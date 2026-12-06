@@ -85,6 +85,23 @@ impl Queue {
         Some(job)
     }
 
+    /// The best of the first `look` queued cubes that `skip` passes over, taken off the queue;
+    /// the best one if `skip` passes over all of them. A skipped cube stays queued for a later
+    /// worker (each queued cube has its own job).
+    pub fn pop_skipping(&self, look: usize, mut skip: impl FnMut(&Job) -> bool) -> Option<Job> {
+        let mut q = self.inner.lock();
+        let key = q
+            .order
+            .iter()
+            .take(look)
+            .find(|(_, j)| !skip(j))
+            .map(|(&k, _)| k)
+            .or_else(|| q.order.keys().next().copied())?;
+        let job = q.order.remove(&key).unwrap();
+        q.at.remove(&(job.dim, job.pos));
+        Some(job)
+    }
+
     /// Drops queued cubes `keep` says no; returns them so the caller can stop counting them.
     pub fn drop_unwanted(&self, mut keep: impl FnMut(u32, IVec3) -> bool) -> Vec<(u32, IVec3)> {
         let mut q = self.inner.lock();
@@ -131,5 +148,18 @@ mod tests {
         let order: Vec<i32> = std::iter::from_fn(|| q.pop()).map(|j| j.pos.x).collect();
         assert_eq!(order, vec![3, 2, 1]);
         assert_eq!(q.len(), 0);
+    }
+
+    #[test]
+    fn skipping_takes_the_next_free_cube() {
+        let q = Queue::default();
+        for x in 1..=3 {
+            q.push(x, job(x));
+        }
+        // Cube 1's column is being worked out elsewhere: cube 2 goes first, cube 1 stays queued.
+        assert_eq!(q.pop_skipping(8, |j| j.pos.x == 1).map(|j| j.pos.x), Some(2));
+        // Every cube busy: the best one anyway.
+        assert_eq!(q.pop_skipping(8, |_| true).map(|j| j.pos.x), Some(1));
+        assert_eq!(q.len(), 1);
     }
 }

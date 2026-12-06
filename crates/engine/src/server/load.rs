@@ -368,7 +368,14 @@ impl Server {
         crate::background().spawn(move || {
             // Every queued cube has its job, so an empty queue means another job took this one's
             // cube, or the cube was dropped.
-            let Some(load_queue::Job { dim, pos, edits, asked: _asked }) = queue.pop() else { return };
+            // A cube whose column's starts another worker is working out would wait for them here:
+            // take the next best one meanwhile (`core:load_skip_busy`).
+            let job = if skip_busy() {
+                queue.pop_skipping(SKIP_LOOK, |j| crate::features::starts_busy(content(), j.dim, seed, j.pos.x, j.pos.z))
+            } else {
+                queue.pop()
+            };
+            let Some(load_queue::Job { dim, pos, edits, asked: _asked }) = job else { return };
             scope.with(|| {
                 if !still_wanted(&shared, dim, pos) {
                     let _ = tx.send(Generated { dim, pos, cube: None, entities: Vec::new(), conn: 0 });
@@ -630,6 +637,18 @@ pub(super) fn send_far(
 fn queue_on() -> bool {
     crate::config::try_by_name("core:load_queue").is_none_or(|id| crate::config::get(id) != 0.0)
 }
+
+/// `core:load_skip_busy`, on unless set off (chiacraft, load-priority 12-06): a worker passes over
+/// a queued cube whose column's starts another worker is working out (Mesh upload cb0a, 5090 20x:
+/// finish tasks on a core only 21-34% of their wall time, about half of grid-start time spent
+/// waiting on a column's `OnceLock`).
+fn skip_busy() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::try_by_name("core:load_skip_busy").is_none_or(|id| crate::config::get(id) != 0.0))
+}
+
+/// How many of the best queued cubes a worker looks through for one whose column is free.
+const SKIP_LOOK: usize = 16;
 
 /// How long a teleport's landing spot goes first at most (chiacraft, `load_queue`).
 const LANDING_FOR: Duration = Duration::from_secs(60);
