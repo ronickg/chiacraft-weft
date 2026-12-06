@@ -2087,7 +2087,11 @@ impl DimTops {
         // writing any: after a rebuild (`all`) that is the whole world's columns twice over (the
         // 411,610-chunk import, g3f). The columns' keys sorted by region once (8 bytes a column),
         // so each batch finds its own; the files are byte for byte the same.
-        let wanted = |r: &IVec2| all || dirty.contains(r);
+        // chiacraft (indexkeep, 12-06): a whole write goes over the regions held in memory only. It
+        // went over every region on disk, and a region on disk but not in memory has no columns
+        // here, so it read as emptied and its file was removed (fb1: 38 of 47 far regions).
+        let resident = &self.index_resident;
+        let wanted = |r: &IVec2| (all && resident.contains(r)) || dirty.contains(r);
         // chiacraft (lodstall, 12-05): the world ids first (`world_id` adds those the save has
         // not), then the regions on every core (`write_index_regions`).
         // Not whole: the changed regions' columns looked up, not every column's key read (an
@@ -2121,7 +2125,14 @@ impl DimTops {
                 add(col.plant);
             }
         }
-        let lookup = |s: u32| ids.get(&s).copied();
+        // chiacraft (indexkeep, 12-06): test only, off unless `WEFT_TEST_INDEX_FAIL=1`: the first
+        // server write with columns leaves one state's id out (as fb1's missing water id did), so
+        // its regions are not written and the retry and the files kept can be shown in a run.
+        let poison = if !cols.is_empty() && test_index_fail_once() { cols.first().map(|p| self.columns[p].top) } else { None };
+        if let Some(s) = poison {
+            log::warn!("saved LOD index: WEFT_TEST_INDEX_FAIL: state {s}'s id left out of this write");
+        }
+        let lookup = |s: u32| if Some(s) == poison { None } else { ids.get(&s).copied() };
         let w =
             write_index_regions(&lod, cols, &self.columns, &self.edited_scatter, &self.index_files, &self.biome_world, &wanted, &lookup);
         for r in &w.emptied {
@@ -2129,6 +2140,8 @@ impl DimTops {
         }
         let (regions, mut failed, columns_written) = (w.regions, w.failed, w.columns);
         failed += w.skipped.len();
+        // chiacraft (indexkeep, 12-06): what was not written is tried again, by itself.
+        let retry: Vec<IVec2> = w.skipped.iter().chain(&w.failed_at).copied().collect();
         self.index_files.extend(regions.iter().copied());
         if self.index_broken {
             log::error!(
@@ -2137,8 +2150,14 @@ impl DimTops {
             return;
         }
         if failed > 0 {
-            // No manifest: the next load works the index out again; this run writes it all again.
-            self.index_all = true;
+            // No manifest: the next load works the index out again. chiacraft (indexkeep, 12-06):
+            // this run writes again only the regions not written (`index_all` here made the next
+            // write a whole one, which removed every region file not in memory).
+            log::error!(
+                "saved LOD index: {failed} regions not written ({:?}); no index.bin till they are, tried again at the next save",
+                retry
+            );
+            self.index_dirty.extend(retry);
             return;
         }
         let mut m = INDEX_MAGIC.to_vec();
@@ -2222,6 +2241,13 @@ impl DimTops {
     }
 }
 
+/// chiacraft (indexkeep, 12-06): true once a run, the first time it is asked, when the environment
+/// sets `WEFT_TEST_INDEX_FAIL=1` (test runs only: a failed index write on purpose).
+fn test_index_fail_once() -> bool {
+    static FIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    std::env::var("WEFT_TEST_INDEX_FAIL").is_ok_and(|v| v == "1") && !FIRED.swap(true, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The index files' layout (manifest and regions). chiacraft (lodstale): raise it with any change
 /// to their layout: an old index's regions are sent while a rebuild runs, and a region of another
 /// layout must fail to read, not read as other columns.
@@ -2237,6 +2263,8 @@ struct IndexWritten {
     /// Regions not written: a state in them has no world id in the table given.
     skipped: Vec<IVec2>,
     failed: usize,
+    /// chiacraft (indexkeep, 12-06): the regions whose files could not be written (`failed` of them).
+    failed_at: Vec<IVec2>,
     columns: u64,
 }
 
@@ -2300,7 +2328,9 @@ fn write_index_regions(
     for r in &emptied {
         let _ = std::fs::remove_file(lod.join(format!("i.{}.{}.bin", r.x, r.y)));
     }
-    let body = |r: IVec2| -> Option<IndexBody> {
+    // chiacraft (indexkeep, 12-06): a region not written says which state had no world id.
+    let id = |s: u32| -> Result<u32, u32> { id(s).ok_or(s) };
+    let body = |r: IVec2| -> Result<IndexBody, u32> {
         let (mut b, mut n) = (Vec::new(), 0u64);
         for p in &cols[span(&cols, r)] {
             let col = &columns[p];
@@ -2336,14 +2366,19 @@ fn write_index_regions(
                 m.extend_from_slice(&f.to_le_bytes());
             }
         }
-        Some((r, b, n, m, k))
+        Ok((r, b, n, m, k))
     };
-    let mut out = IndexWritten { regions: Vec::new(), emptied, skipped: Vec::new(), failed: 0, columns: 0 };
+    let mut out = IndexWritten { regions: Vec::new(), emptied, skipped: Vec::new(), failed: 0, failed_at: Vec::new(), columns: 0 };
     for batch in regions.chunks(WRITE_BATCH) {
-        let bodies: Vec<(IVec2, Option<IndexBody>)> = batch.par_iter().map(|&r| (r, body(r))).collect();
+        let bodies: Vec<(IVec2, Result<IndexBody, u32>)> = batch.par_iter().map(|&r| (r, body(r))).collect();
+        for (r, b) in &bodies {
+            if let Err(state) = b {
+                log::error!("saved LOD index: region {r} not written: block state {state} has no world id in the table given");
+            }
+        }
         let written: Vec<(IVec2, bool)> = bodies
             .into_par_iter()
-            .filter_map(|(r, b)| b.map(|b| (r, b)))
+            .filter_map(|(r, b)| b.ok().map(|b| (r, b)))
             .map(|(r, (_, cols, n_cols, marks, n_marks))| {
                 let mut b = Vec::with_capacity(INDEX_MAGIC.len() + 16 + cols.len() + marks.len());
                 b.extend_from_slice(INDEX_MAGIC);
@@ -2364,7 +2399,10 @@ fn write_index_regions(
             .collect();
         for &r in batch {
             match written.iter().find(|w| w.0 == r) {
-                Some((_, true)) => out.failed += 1,
+                Some((_, true)) => {
+                    out.failed += 1;
+                    out.failed_at.push(r);
+                }
                 Some((_, false)) => out.regions.push(r),
                 None => out.skipped.push(r),
             }
