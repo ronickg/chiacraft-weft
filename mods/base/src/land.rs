@@ -62,6 +62,8 @@ pub fn terrain(r: &mut Registry) {
     // chiacraft (finish pool F1): cave mouths' grid kept per cube column (`mouth_column`); on by
     // default since landmarks-column (12-06: 1.3 s of the 5090's join asked it again per cube).
     crate::developer::page(r.config(&MOUTH_COLUMN).bool(true));
+    // mouth-speed (12-06): each cube works out only its own columns' (`MOUTH_CUBE`); on by default.
+    crate::developer::page(r.config(&MOUTH_CUBE).bool(true));
     crate::developer::page(r.config(&MOUTH_LAP).bool(false));
     // chiacraft (cave-mouth-fast): cave mouths ask a column only when their search reaches it (on since nc93).
     crate::developer::page(r.config(&MOUTH_LAZY).bool(true));
@@ -591,7 +593,12 @@ fn cave_mouths(g: &mut Gen) {
     }
     lap.count(mouth_lap::PASSED);
     let seed = g.seed();
-    let nears = if MOUTH_COLUMN.get() {
+    let nears = if MOUTH_CUBE.get() && MOUTH_LAZY.get() {
+        // Only the columns whose rock or widened slit could be in this cube: rock from `h - 3` to
+        // `h`, the slit at `h` (see the writes below).
+        let want: [bool; 256] = std::array::from_fn(|i| (oy..=oy + 18).contains(&cols[i].height));
+        mouth_lazy(g, seed, ox, oz, min_h, max_h, &want, &mut lap)
+    } else if MOUTH_COLUMN.get() {
         lap.enter(mouth_lap::WAIT);
         mouth_column(g, seed, ox, oz, min_h, max_h, &mut lap)
     } else {
@@ -746,6 +753,13 @@ mod mouth_lap {
 /// the Developer page, on by default since landmarks-column, 12-06): the same blocks either way.
 pub static MOUTH_COLUMN: Config<bool> = Config::named("mouth_column");
 
+/// mouth-speed (12-06): whether each cube works out how near a mouth only its own columns are, those
+/// whose rock or slit could be in it (`mouth_lazy` with a `want`), instead of the cube column's
+/// 256 kept for every worker (`MOUTH_COLUMN`): the 2-4 cubes of a hillside then split the search
+/// between them, where all but one waited for the one working it out (m2_lap: 54-59 % of cave
+/// mouths' time). `base:mouth_cube`, on the Developer page, on. The same blocks either way.
+pub static MOUTH_CUBE: Config<bool> = Config::named("mouth_cube");
+
 /// chiacraft (finish pool F2, 12-02): whether rock faces take each column's fall from their cube
 /// column's, worked out once (`column_falls`), landmarks pass over a cube column with none near
 /// (`landmarks_near`) and tarn water keeps its cube column's tarns for every worker
@@ -861,7 +875,7 @@ fn mouth_column(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32, la
 
 fn mouth_nears(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32, lap: &mut mouth_lap::Lap) -> Option<[u8; 256]> {
     if MOUTH_LAZY.get() {
-        return mouth_lazy(g, seed, ox, oz, min_h, max_h, lap);
+        return mouth_lazy(g, seed, ox, oz, min_h, max_h, &[true; 256], lap);
     }
     lap.enter(mouth_lap::HEIGHTS);
     // The columns round the cube (as far as a mouth's reach and its five by five) and their
@@ -959,7 +973,19 @@ pub static MOUTH_LAZY: Config<bool> = Config::named("mouth_lazy");
 /// 6 % for the caves' tests. The search only looks at mouths within `MOUTH_LIP` of the cube, and a
 /// mouth's five by five only past its own open middle, so most of the window's outer four rings is
 /// never asked. Some(nears) only with a mouth near (an empty grid writes nothing either way).
-fn mouth_lazy(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32, lap: &mut mouth_lap::Lap) -> Option<[u8; 256]> {
+///
+/// mouth-speed (12-06): only for the columns `want` says (the rest `NO_MOUTH`), so a cube asks
+/// only the search round its own columns (`MOUTH_CUBE`).
+fn mouth_lazy(
+    g: &Gen,
+    seed: u64,
+    ox: i32,
+    oz: i32,
+    min_h: i32,
+    max_h: i32,
+    want: &[bool; 256],
+    lap: &mut mouth_lap::Lap,
+) -> Option<[u8; 256]> {
     const M: i32 = l::MOUTH_LIP + 2;
     const N: i32 = 16 + 2 * M;
     // Heights kept on a grid over the window and its cells' corners, as in `mouth_nears`.
@@ -1057,6 +1083,9 @@ fn mouth_lazy(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32, lap:
     let mut any = false;
     for z in 0..16i32 {
         for x in 0..16i32 {
+            if !want[(z * 16 + x) as usize] {
+                continue;
+            }
             let (i, j) = (x + M, z + M);
             // How near a mouth (Chebyshev, blocks): 0 in one.
             let mut near = None;
