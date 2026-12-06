@@ -1997,6 +1997,145 @@ pub fn buried(c: &Content, dim: u32) -> &Buried {
     })
 }
 
+/// chiacraft (G2, GPU ores): how many of dimension `dim`'s first features the GPU puts into the
+/// cubes it makes (`terrain.wgsl` `ores`), right after their blocks: buried ore veins
+/// (`buried_prefix`) placed per cube as random walks, in every biome, with one block and no
+/// variants, none taking a block one before it puts, at most `GPU_ORES_MAX`, in a dimension with
+/// no generator of a mod's (it runs between the blocks and the features). The CPU goes on from the
+/// next one. Placing one again changes nothing (its cells are
+/// its block already, or another's that it does not take, or left out by the same hash), so a cube
+/// placed whole on the CPU comes out the same.
+pub fn gpu_ores(c: &Content, dim: u32) -> usize {
+    static N: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
+    N.get_or_init(|| {
+        (0..c.dims.len() as u32)
+            .map(|d| {
+                let def = &c.dims[d as usize];
+                if def.generator.is_some() || def.builtin.is_some() {
+                    return 0;
+                }
+                // The GPU marks every one's cells against the blocks as generated and a cell takes
+                // the first one's block: exact while none takes a block one before it puts.
+                let mut puts: Vec<u32> = Vec::new();
+                let n = def.features[..buried_prefix(c, d)]
+                    .iter()
+                    .take(GPU_ORES_MAX)
+                    .take_while(|f| {
+                        let ok = f.biome.is_none()
+                            && f.write.variants.is_empty()
+                            && matches!(f.spread, Spread::PerCube { .. })
+                            && matches!(f.shape, Shape::Vein { kind: abi::vein_shape::WALK, .. })
+                            && ore_weights(f).is_some()
+                            && puts
+                                .iter()
+                                .all(|&s| f.write.state_in(&c.matchers, s).is_none());
+                        puts.push(f.write.block);
+                        ok
+                    })
+                    .count();
+                if n > 0 {
+                    log::info!(
+                        target: "load",
+                        "GPU ores in {}: {}",
+                        def.name,
+                        def.features[..n]
+                            .iter()
+                            .map(|f| f.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                }
+                n
+            })
+            .collect()
+    })
+    .get(dim as usize)
+    .copied()
+    .unwrap_or(0)
+}
+
+/// At most this many ores on the GPU (`terrain.wgsl` `ore_marks`, a bit per cell each).
+const GPU_ORES_MAX: usize = 8;
+
+/// The least integer over `w` * 2^53: `weft_noise::unit(h) < w` exactly when `h >> 11` is under it.
+fn unit_threshold(w: f64) -> u64 {
+    (w.clamp(0.0, 1.0) * (1u64 << 53) as f64).ceil() as u64
+}
+
+/// A GPU ore's keep thresholds by start height (`weight`), from its lowest start y up: `Some(None)`
+/// when every start is kept, `None` when its heights span too many to list.
+fn ore_weights(f: &FeatureDef) -> Option<Option<Vec<u64>>> {
+    if f.y[0] > f.y[1] {
+        return Some(None);
+    }
+    let Spread::PerCube { curve, .. } = f.spread else { return None };
+    let half = (f.y[1] as f64 - f.y[0] as f64) / 2.0;
+    if half <= 0.0 || curve == abi::height_curve::UNIFORM {
+        return Some(None);
+    }
+    if f.y[1] as i64 - f.y[0] as i64 > 4096 {
+        return None;
+    }
+    Some(Some(
+        (f.y[0]..=f.y[1])
+            .map(|y| unit_threshold(f.weight(y)))
+            .collect(),
+    ))
+}
+
+/// The description words of dimension `dim`'s GPU ores (`gpu_ores`) for world `seed`: their
+/// records (`words::ORE`), then the bits of what each replaces and its keep thresholds. `at` is
+/// where the first record goes in the description.
+pub fn gpu_ore_words(c: &Content, dim: u32, seed: u64, at: usize) -> Vec<i32> {
+    use crate::gpu_layout::terrain::words;
+    let def = &c.dims[dim as usize];
+    let n = gpu_ores(c, dim);
+    let rw = words::ORE as usize;
+    let mut w = vec![0i32; n * rw];
+    let split = |v: u64| [v as u32 as i32, (v >> 32) as u32 as i32];
+    for (i, f) in def.features[..n].iter().enumerate() {
+        let Shape::Vein { size, .. } = f.shape else { unreachable!() };
+        let reach = f.vein_reach();
+        let takes = at + w.len();
+        let states = c.states.len();
+        let mut bits = vec![0u32; states.div_ceil(32)];
+        for s in 0..states as u32 {
+            if f.write.state_in(&c.matchers, s).is_some() {
+                bits[s as usize / 32] |= 1 << (s % 32);
+            }
+        }
+        w.extend(bits.iter().map(|&b| b as i32));
+        let weights = match ore_weights(f).flatten() {
+            Some(t) => {
+                let o = (at + w.len()) as i32;
+                w.extend(t.iter().flat_map(|&v| split(v)));
+                o
+            }
+            None => -1,
+        };
+        let seed = split(seed ^ f.salt);
+        let exposed = split(if f.write.exposed > 0.0 { unit_threshold(f.write.exposed as f64) } else { 0 });
+        let record = [
+            f.tries() as i32,
+            f.y[0],
+            f.y[1],
+            f.y[0].saturating_sub(reach),
+            f.y[1].saturating_add(reach),
+            reach,
+            size as i32,
+            seed[0],
+            seed[1],
+            exposed[0],
+            exposed[1],
+            f.write.block as i32,
+            takes as i32,
+            weights,
+        ];
+        w[i * rw..(i + 1) * rw].copy_from_slice(&record);
+    }
+    w
+}
+
 /// Generation time by feature, in ns summed over the workers, per dimension (the first four):
 /// the last slot is working out a column's grid starts (`column_starts`). lod-ab's profile, on
 /// the `load` channel.
@@ -2140,4 +2279,25 @@ pub(crate) fn sample(
         .iter()
         .map(|&(at, state)| (at - pos, state))
         .collect()
+}
+
+#[cfg(test)]
+mod gpu_ore_tests {
+    /// chiacraft (G2): the GPU's integer test for `weft_noise::unit(h) < w` agrees with the f64 one.
+    #[test]
+    fn unit_threshold_is_exact() {
+        let mut r = weft_noise::Rng(7);
+        for w in [0.0, 1e-9, 0.25, 0.5, 1.0 / 3.0, 0.999_999, 1.0] {
+            let t = super::unit_threshold(w);
+            for _ in 0..10_000 {
+                let h = r.next();
+                assert_eq!(weft_noise::unit(h) < w, (h >> 11) < t, "w {w} h {h:#x}");
+            }
+            // At the edge itself.
+            for q in [t.saturating_sub(1), t] {
+                let h = q << 11;
+                assert_eq!(weft_noise::unit(h) < w, (h >> 11) < t, "w {w} edge {q}");
+            }
+        }
+    }
 }
