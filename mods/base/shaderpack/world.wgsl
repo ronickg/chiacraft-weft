@@ -3035,6 +3035,24 @@ fn fs_translucent(in: VOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_layers(in: VOut) -> @location(0) vec4<f32> {
     look_init();
+    // A plant's upper layer (tall_tallgrass's seed heads over its tinted blades) is cut out as the
+    // plant under it is and lit as it is (`fs_cutout`): lit as glass, its empty texels took the
+    // sky's Fresnel share and every panel showed as a pale pane (grass-sheet, 12-06).
+    if in.kind.z != 0u {
+        BLADE_N = blade_normal(in);
+        let du = dpdx(in.uv) * mip_scale();
+        let dv = dpdy(in.uv) * mip_scale();
+        let nuv = nearest_uv(in.size, in.uv, du, dv);
+        mat_place(in, nuv, du, dv);
+        let albedo = sample_cutout(in, nuv, du, dv);
+        if albedo.a <= cutout_edge(in, nuv, du, dv) {
+            discard;
+        }
+        if scene.rt.x > 2.5 {
+            return pass_tint(plain_shade(in, vec4(albedo.rgb, 1.0), in.ao), vec3(1.0, 0.15, 0.15), false);
+        }
+        return pass_tint(vec4(shade(in, vec4(albedo.rgb, 1.0)).rgb, 1.0), vec3(1.0, 0.15, 0.15), false);
+    }
     if scene.rt.x > 2.5 {
         return pass_tint(plain_shade(in, translucent_albedo(in), in.ao), vec3(1.0, 0.15, 0.15), false);
     }
