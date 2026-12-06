@@ -1198,6 +1198,8 @@ fn mouth_lazy(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32, lap:
 /// on its own: the spring a source, the block in front of it flowing (amount 7, `drop_off` 1),
 /// under that a falling column down to the sea's surface, which doesn't spread over the sea.
 fn landmarks(g: &mut Gen) {
+    static LAP: deco_lap::Stats = deco_lap::Stats::new("landmarks", &["start", "near", "arches", "rest"]);
+    let mut lap = deco_lap::Lap::new(DECO_LAP.get(), &LAP);
     let [ox, oy, oz] = g.origin().to_array();
     // far-g4a (11-30): nothing of theirs in a cube wholly under its ground (most cubes, which all
     // asked for the sites near): an arch only stands over its column's ground, a meteorite lies at
@@ -1210,10 +1212,15 @@ fn landmarks(g: &mut Gen) {
     }
     let seed = g.seed();
     let f = l::fields(seed);
+    lap.add(deco_lap::PASSED, 1);
+    lap.enter(1);
     let near = landmarks_column(&f, seed, g.dimension(), ox, oz);
+    lap.enter(0);
     if !near.any() {
         return;
     }
+    lap.add(deco_lap::WROTE, 1);
+    lap.enter(2);
     let inside = |x: i32, y: i32, z: i32| (ox..ox + 16).contains(&x) && (oy..oy + 16).contains(&y) && (oz..oz + 16).contains(&z);
     for a in &near.arches {
         let (x0, x1, z0, z1, top) = a.reach();
@@ -1231,6 +1238,7 @@ fn landmarks(g: &mut Gen) {
             }
         }
     }
+    lap.enter(3);
     // The meteorites buried under old craters (`base_api::land::crater_meteorites`): First
     // hours' block (with the sky events), none until it is there.
     static METEORITE: Block = Block::named("meteorite");
