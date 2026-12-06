@@ -163,42 +163,52 @@ fn waterfall(f: &Fields, cx: i32, cz: i32) -> Option<Waterfall> {
         if (fixed::fmix(hash) & 4095) >= q12(FALL_CHANCE) as u32 {
             return None;
         }
-        let ground = |x: i32, z: i32| height(f, x * 16, z * 16) >> 4;
-        let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
         let (x0, z0) = (cx * FALL_CELL, cz * FALL_CELL);
         // Start the search somewhere in the cell, so the falls don't line up.
         let off = (hash % (FALL_CELL / 8) as u32) as i32;
-        for j in 0..FALL_CELL / 8 {
-            for i in 0..FALL_CELL / 8 {
-                let (sx, sz) = (x0 + ((i + off) % (FALL_CELL / 8)) * 8 + 4, z0 + j * 8 + 4);
-                if ground(sx, sz) < SEA + FALL_CLIFF
-                    || !dirs
-                        .iter()
-                        .any(|(dx, dz)| ground(sx + dx * 4, sz + dz * 4) < SEA)
-                {
-                    continue;
-                }
-                for dz in -4..=4 {
-                    for dx in -4..=4 {
-                        let (x, z) = (sx + dx, sz + dz);
-                        let h = ground(x, z);
-                        if h < SEA + FALL_CLIFF {
-                            continue;
-                        }
-                        let y = h - 2;
-                        for (ex, ez) in dirs {
-                            let (fx, fz) = (x + ex, z + ez);
-                            // Over water, the sides of the spring solid at its height.
-                            if ground(fx, fz) < SEA && ground(x + ez, z + ex) >= y && ground(x - ez, z - ex) >= y {
-                                return Some(Waterfall { spring: [x, y, z], front: [fx, fz] });
-                            }
+        // noise-speed (12-06): the search's points every 8 blocks are a grid (`fixed::with_grid`):
+        // a noise asked at most of them is worked out for all at once. The same heights.
+        let n = FALL_CELL / 8;
+        let (xs, zs): (Vec<i32>, Vec<i32>) = (0..n * n).map(|k| ((x0 + k % n * 8 + 4) * 16, (z0 + k / n * 8 + 4) * 16)).unzip();
+        fixed::with_grid(&xs, &zs, || fall_search(f, cx, cz, off))
+    })
+}
+
+/// `waterfall`'s search of cell (`cx`, `cz`), from the column `off` (of eight blocks) on.
+fn fall_search(f: &Fields, cx: i32, cz: i32, off: i32) -> Option<Waterfall> {
+    let ground = |x: i32, z: i32| height(f, x * 16, z * 16) >> 4;
+    let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    let (x0, z0) = (cx * FALL_CELL, cz * FALL_CELL);
+    for j in 0..FALL_CELL / 8 {
+        for i in 0..FALL_CELL / 8 {
+            let (sx, sz) = (x0 + ((i + off) % (FALL_CELL / 8)) * 8 + 4, z0 + j * 8 + 4);
+            if ground(sx, sz) < SEA + FALL_CLIFF
+                || !dirs
+                    .iter()
+                    .any(|(dx, dz)| ground(sx + dx * 4, sz + dz * 4) < SEA)
+            {
+                continue;
+            }
+            for dz in -4..=4 {
+                for dx in -4..=4 {
+                    let (x, z) = (sx + dx, sz + dz);
+                    let h = ground(x, z);
+                    if h < SEA + FALL_CLIFF {
+                        continue;
+                    }
+                    let y = h - 2;
+                    for (ex, ez) in dirs {
+                        let (fx, fz) = (x + ex, z + ez);
+                        // Over water, the sides of the spring solid at its height.
+                        if ground(fx, fz) < SEA && ground(x + ez, z + ex) >= y && ground(x - ez, z - ex) >= y {
+                            return Some(Waterfall { spring: [x, y, z], front: [fx, fz] });
                         }
                     }
                 }
             }
         }
-        None
-    })
+    }
+    None
 }
 
 /// The arches whose box comes within `r` blocks of (`x`, `z`) (blocks).
