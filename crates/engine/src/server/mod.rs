@@ -1349,13 +1349,30 @@ impl Server {
                 let dim = dim as u32;
                 tops.finish_checks(c, dim, seed);
                 let all = tops.finish_rebuild(c, dim, seed);
+                // chiacraft (lodstale, 12-06): the regions a rebuild wrote, before the changes.
+                let swaps = tops.take_swaps();
                 // A whole list is sent below in parts, straight from the columns.
                 let cols = if all { Vec::new() } else { tops.take_changed() };
-                (dim, all, cols)
+                (dim, all, cols, swaps)
             })
-            .filter(|(_, all, cols)| *all || !cols.is_empty())
+            .filter(|(_, all, cols, swaps)| *all || !cols.is_empty() || !swaps.is_empty())
             .collect();
-        for (dim, all, cols) in changed {
+        for (dim, all, cols, swaps) in changed {
+            // chiacraft (lodstale): each a later part of the whole list the players were sent from
+            // the old index (`DimTops::stale_by_region`): swapped in place, nothing cleared first.
+            for (_, part) in swaps {
+                let m = ToClient::LodColumns { dim, all: false, part: true, cols: part };
+                for p in self
+                    .players
+                    .iter_mut()
+                    .filter(|p| p.streams_world() && p.dim == dim)
+                {
+                    p.conn.send(m.clone());
+                }
+            }
+            if !all && cols.is_empty() {
+                continue;
+            }
             if all {
                 // chiacraft (lod-ab, 11-28): the whole list in parts, each sent as it is copied.
                 // Copied whole first, the 411,610-chunk import's 105 million columns asked for one
