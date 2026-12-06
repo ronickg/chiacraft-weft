@@ -38,6 +38,24 @@ impl Default for Counter {
 
 pub static LIGHT_CUBES: Counter = Counter::new();
 pub static LIGHT_STEPS: Counter = Counter::new();
+/// chiacraft (light-compact): time in `light_new`, `light_prelit` (per `LIGHT_CUBES`) and
+/// `prelight` (per `PRELIT`), in ns.
+pub static LIGHT_NS: Counter = Counter::new();
+pub static PRELIT: Counter = Counter::new();
+pub static PRELIT_NS: Counter = Counter::new();
+
+/// Adds the time from its making to its drop to a counter.
+pub struct Timed(&'static Counter, Instant);
+
+pub fn timed(c: &'static Counter) -> Timed {
+    Timed(c, Instant::now())
+}
+
+impl Drop for Timed {
+    fn drop(&mut self) {
+        self.0.add(self.1.elapsed().as_nanos() as u64);
+    }
+}
 pub static MESHED: Counter = Counter::new();
 pub static MESH_NS: Counter = Counter::new();
 /// Client terrain: cubes the GPU made, time finishing cubes on workers, cubes the terrain thread
@@ -73,6 +91,11 @@ pub static TERRAIN_PART_NS: [AtomicU64; 14] = [const { AtomicU64::new(0) }; 14];
 /// threads, how many calls and items. Work over wall is how many threads it had on average.
 /// chiacraft (T2): "bands", the ground bands worked out ahead (`core:bands_ahead`; work only).
 pub const TERRAIN_POOL_PARTS: [&str; 5] = ["light runs", "outward", "around", "ready", "bands"];
+/// chiacraft (light-runs, 12-06): the client's `light_run` cubes by kind: how many and their time
+/// summed over the pool's threads (`load` debug, a second).
+pub const LIGHT_RUN_KINDS: [&str; 5] = ["air in full sky", "uniform other", "solid all through", "mixed joined", "mixed lit new"];
+pub static LIGHT_RUN_N: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+pub static LIGHT_RUN_NS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 pub static TERRAIN_POOL_WALL_NS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 pub static TERRAIN_POOL_WORK_NS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 pub static TERRAIN_POOL_CALLS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
@@ -234,7 +257,33 @@ pub fn memory() -> u64 {
         fn K32GetProcessMemoryInfo(process: *mut core::ffi::c_void, counters: *mut Counters, cb: u32) -> i32;
     }
     let mut c = Counters { cb: size_of::<Counters>() as u32, ..Default::default() };
-    if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } != 0 { c.working_set as u64 } else { 0 }
+    if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } != 0 {
+        PEAK.fetch_max(c.peak_working_set as u64, Ordering::Relaxed);
+        c.working_set as u64
+    } else {
+        0
+    }
+}
+
+/// chiacraft (memory-cuts): the most resident memory the process has had (Windows' peak working
+/// set, Linux's `VmHWM`), in bytes; 0 where unknown. Imports log it at their end.
+#[cfg(windows)]
+pub fn memory_peak() -> u64 {
+    memory();
+    PEAK.load(Ordering::Relaxed)
+}
+
+#[cfg(windows)]
+static PEAK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn memory_peak() -> u64 {
+    proc_kb("/proc/self/status", "VmHWM:")
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+pub fn memory_peak() -> u64 {
+    0
 }
 
 /// A `<key> <value> kB` line of a `/proc` file, in bytes (0 where it is missing).
@@ -255,7 +304,33 @@ pub fn memory() -> u64 {
     proc_kb("/proc/self/status", "VmRSS:")
 }
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+/// chiacraft (memory-leaks, 12-06): on macOS (and iOS) the task's physical footprint
+/// (`task_info(TASK_VM_INFO).phys_footprint`, what Activity Monitor's Memory column shows: resident
+/// and compressed memory the process owns), where this was 0 and the Mac's memory lines read 0.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub fn memory() -> u64 {
+    // `task_vm_info_data_t` as 64-bit words: virtual_size, region_count + page_size, resident_size,
+    // resident_size_peak, device, device_peak, internal, internal_peak, external, external_peak, reusable,
+    // reusable_peak, purgeable_volatile_pmap, _resident, _virtual, compressed, compressed_peak,
+    // compressed_lifetime, then phys_footprint (word 18, the end of TASK_VM_INFO_REV1); room for the
+    // later revisions after it.
+    const TASK_VM_INFO: i32 = 22;
+    const PHYS_FOOTPRINT: usize = 18;
+    unsafe extern "C" {
+        static mach_task_self_: u32;
+        fn task_info(task: u32, flavor: i32, info: *mut i32, count: *mut u32) -> i32;
+    }
+    let mut info = [0u64; 64];
+    // In 32-bit words (`natural_t`), as `TASK_VM_INFO_COUNT`.
+    let mut count = (info.len() * 2) as u32;
+    let kr = unsafe { task_info(mach_task_self_, TASK_VM_INFO, info.as_mut_ptr().cast(), &mut count) };
+    if kr != 0 || (count as usize) < (PHYS_FOOTPRINT + 1) * 2 {
+        return 0;
+    }
+    info[PHYS_FOOTPRINT]
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
 pub fn memory() -> u64 {
     0
 }
@@ -549,9 +624,15 @@ impl Reporter {
             }
         }
         if on(Channel::Light, Level::Debug) {
-            let (cubes, steps) = (LIGHT_CUBES.take(), LIGHT_STEPS.take());
-            if cubes + steps > 0 {
-                log::debug!(target: "light", "{cubes} cubes lit, {steps} flood steps in {secs:.1} s");
+            let (cubes, steps, ns) = (LIGHT_CUBES.take(), LIGHT_STEPS.take(), LIGHT_NS.take());
+            let (pre, pre_ns) = (PRELIT.take(), PRELIT_NS.take());
+            if cubes + steps + pre > 0 {
+                log::debug!(
+                    target: "light",
+                    "{cubes} cubes lit, {steps} flood steps in {secs:.1} s ({:.0} us a cube); {pre} prelit ({:.0} us each)",
+                    ns as f64 / cubes.max(1) as f64 / 1000.0,
+                    pre_ns as f64 / pre.max(1) as f64 / 1000.0
+                );
             }
         }
         if on(Channel::Load, Level::Debug) {
@@ -591,6 +672,14 @@ impl Reporter {
                     })
                     .collect();
                 log::debug!(target: "load", "terrain light pool ms a second ({} threads): {}", crate::client::terrain::pool().current_num_threads(), pool.join("; "));
+                let kinds: Vec<String> = (0..5)
+                    .map(|i| {
+                        let n = LIGHT_RUN_N[i].swap(0, Ordering::Relaxed);
+                        let ns = LIGHT_RUN_NS[i].swap(0, Ordering::Relaxed) as f64;
+                        format!("{} {n} cubes {:.0} ms ({:.0} us each)", LIGHT_RUN_KINDS[i], ns / secs / 1e6, ns / 1e3 / n.max(1) as f64)
+                    })
+                    .collect();
+                log::debug!(target: "load", "client light runs a second by cube: {}", kinds.join("; "));
             }
             let (made, off, age) = (LOD_MADE.take(), LOD_CALLED_OFF.take(), LOD_AGE_NS.take());
             let (heights, heights_ns, meshed, mesh_ns) = (LOD_HEIGHTS.take(), LOD_HEIGHTS_NS.take(), LOD_MESHED.take(), LOD_MESH_NS.take());

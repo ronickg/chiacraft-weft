@@ -1871,6 +1871,7 @@ pub fn prelude(shader: &str, common: &str) -> String {
     s.push_str(if ground { GROUND_MAP_ON } else { GROUND_MAP_OFF });
     s.push_str(CALM_OFF);
     s.push_str(DRY_OFF);
+    s.push_str(if METAL_PRELUDE.load(std::sync::atomic::Ordering::Relaxed) { METAL_ON } else { METAL_OFF });
     s.push_str(&bake_consts(shader));
     s.push_str(common);
     s.push('\n');
@@ -1994,6 +1995,20 @@ fn far_corner_normal(face: u32, corner: vec3<f32>, step: f32) -> vec3<f32> {
 ";
 
 static RT_PRELUDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// chiacraft (pack-lod-metal, 12-05): whether the shaders composed next go to Apple's GPU compiler
+/// (MoltenVK on macOS and iOS): `METAL` in every prelude, so a pack can keep a shape that compiler
+/// takes where the one others compile fastest makes it abort (chiacraft's far land light, inlined
+/// once, ended Apple's MTLCompilerService in LLVM's `MCObjectStreamer::emitInstruction`). A
+/// constant, so the side not taken is not in the pipelines.
+static METAL_PRELUDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(any(target_os = "macos", target_os = "ios")));
+
+/// chiacraft: `METAL` for the shaders composed next (`METAL_PRELUDE`; tools that check the other
+/// platforms' source on a Mac).
+pub fn set_metal_prelude(on: bool) {
+    METAL_PRELUDE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+pub const METAL_ON: &str = "const METAL: bool = true;\n";
+pub const METAL_OFF: &str = "const METAL: bool = false;\n";
 static GROUND_PRELUDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Whether the world shader composed next has the ground map (`core:ground_map`): `GROUND_MAP_ON`

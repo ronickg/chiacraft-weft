@@ -59,13 +59,15 @@ pub fn terrain(r: &mut Registry) {
     }
     finish(t);
 
-    // chiacraft (finish pool F1): cave mouths' grid kept per cube column (`mouth_column`), off as before.
-    crate::developer::page(r.config(&MOUTH_COLUMN).bool(false));
+    // chiacraft (finish pool F1): cave mouths' grid kept per cube column (`mouth_column`); on by
+    // default since landmarks-column (12-06: 1.3 s of the 5090's join asked it again per cube).
+    crate::developer::page(r.config(&MOUTH_COLUMN).bool(true));
     crate::developer::page(r.config(&MOUTH_LAP).bool(false));
     // chiacraft (cave-mouth-fast): cave mouths ask a column only when their search reaches it (on since nc93).
     crate::developer::page(r.config(&MOUTH_LAZY).bool(true));
-    // chiacraft (finish pool F2): rock faces' falls and landmarks' "anything here" per cube column.
-    crate::developer::page(r.config(&COLUMN_SKIPS).bool(false));
+    // chiacraft (finish pool F2): rock faces' falls and tarn water's tarns per cube column; on by
+    // default since landmarks-column (12-06).
+    crate::developer::page(r.config(&COLUMN_SKIPS).bool(true));
     // chiacraft (tarn-touch): tarn water says it touches a cube only where a column's water reaches
     // over that column's ground in it; on by default since tree-point-on (off: every cube under the
     // highest tarn near).
@@ -727,13 +729,15 @@ mod mouth_lap {
 }
 
 /// Whether cave mouths keep their grid per cube column (`mouth_column`; `base:mouth_column`, on
-/// the Developer page, off as before): the same blocks either way.
+/// the Developer page, on by default since landmarks-column, 12-06): the same blocks either way.
 pub static MOUTH_COLUMN: Config<bool> = Config::named("mouth_column");
 
 /// chiacraft (finish pool F2, 12-02): whether rock faces take each column's fall from their cube
 /// column's, worked out once (`column_falls`), landmarks pass over a cube column with none near
 /// (`landmarks_near`) and tarn water keeps its cube column's tarns for every worker
-/// (`tarn_shared`); `base:column_skips`, on the Developer page, off as before. The same blocks.
+/// (`tarn_shared`); `base:column_skips`, on the Developer page, on by default since
+/// landmarks-column (12-06; landmarks now keep their sites per cube column either way). The same
+/// blocks.
 pub static COLUMN_SKIPS: Config<bool> = Config::named("column_skips");
 
 /// chiacraft (tarn-touch, 12-02): whether `tarn_touches` asks each column's water level
@@ -745,28 +749,34 @@ pub static TARN_TOUCH: Config<bool> = Config::named("tarn_touch");
 /// Kept for every worker (a cube column's cubes are finished on any of them), keyed by (seed,
 /// dimension, x, z), in 16 shards of up to 1024 cube columns each.
 type ColumnKey = (u64, u32, i32, i32);
-type ColumnKept<T> = std::sync::LazyLock<[std::sync::Mutex<std::collections::HashMap<ColumnKey, T>>; 16]>;
+type ColumnKept<T> = std::sync::LazyLock<[std::sync::Mutex<std::collections::HashMap<ColumnKey, ColumnSlot<T>>>; 16]>;
+type ColumnSlot<T> = std::sync::Arc<std::sync::OnceLock<T>>;
 
 const fn column_kept<T>() -> ColumnKept<T> {
     std::sync::LazyLock::new(|| std::array::from_fn(|_| Default::default()))
 }
 
-/// The value kept for `key`, made with `make` the first time (two workers asking at once may
-/// both make it: the same value).
+/// The value kept for `key`, made with `make` the first time.
+///
+/// chiacraft (landmarks-column, 12-06): made once: a worker asking while another makes it waits
+/// for that one's (a cube column's cubes are generated on several workers at once, which all
+/// missed and all made it).
 fn kept<T: Clone>(m: &ColumnKept<T>, key: ColumnKey, make: impl FnOnce() -> T) -> T {
     // By the cube column's index, not its block coordinates: those are multiples of 16, which put
     // every key in shard 0 (nc62: all 14 workers on one lock, wiped every 1024 cube columns).
     let shard = &m[((key.2 >> 4).wrapping_mul(31).wrapping_add(key.3 >> 4) & 15) as usize];
-    if let Some(v) = shard.lock().unwrap().get(&key).cloned() {
-        return v;
-    }
-    let v = make();
-    let mut map = shard.lock().unwrap();
-    if map.len() >= 1024 {
-        map.clear();
-    }
-    map.insert(key, v.clone());
-    v
+    let slot = {
+        let mut map = shard.lock().unwrap();
+        if let Some(s) = map.get(&key) {
+            s.clone()
+        } else {
+            if map.len() >= 1024 {
+                map.clear();
+            }
+            map.entry(key).or_default().clone()
+        }
+    };
+    slot.get_or_init(make).clone()
 }
 
 /// Each column's `fall` in cube column (`ox`, `oz`), from its height in `cols`: it depends on the

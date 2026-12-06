@@ -247,29 +247,46 @@ pub(crate) fn gb(bytes: u64) -> f64 {
 }
 
 /// The size of `entry` with every function it calls inlined, in naga expressions (each callee's
-/// own, once per call): what a driver that inlines everything compiles.
+/// own, once per call): what a driver that inlines everything compiles. An `if` on a constant
+/// bool (a prelude flag such as `METAL` or `BAKED`) counts only the branch it takes: drivers
+/// prune the other, and counting both held compiles that fit (chiacraft, gate-const-if).
 pub(crate) fn inlined_size(module: &naga::Module, entry: &str) -> u64 {
-    fn calls(block: &naga::Block, out: &mut Vec<naga::Handle<naga::Function>>) {
+    /// The value of a condition known before the compile: a bool literal or a bool `const`.
+    fn known(f: &naga::Function, module: &naga::Module, e: naga::Handle<naga::Expression>) -> Option<bool> {
+        let lit = |x: &naga::Expression| match x {
+            naga::Expression::Literal(naga::Literal::Bool(b)) => Some(*b),
+            _ => None,
+        };
+        match &f.expressions[e] {
+            naga::Expression::Constant(c) => lit(&module.global_expressions[module.constants[*c].init]),
+            x => lit(x),
+        }
+    }
+    fn calls(block: &naga::Block, f: &naga::Function, module: &naga::Module, out: &mut Vec<naga::Handle<naga::Function>>) {
         for s in block.iter() {
             match s {
                 naga::Statement::Call { function, .. } => out.push(*function),
-                naga::Statement::Block(b) => calls(b, out),
-                naga::Statement::If { accept, reject, .. } => {
-                    calls(accept, out);
-                    calls(reject, out);
-                }
+                naga::Statement::Block(b) => calls(b, f, module, out),
+                naga::Statement::If { condition, accept, reject } => match known(f, module, *condition) {
+                    Some(true) => calls(accept, f, module, out),
+                    Some(false) => calls(reject, f, module, out),
+                    None => {
+                        calls(accept, f, module, out);
+                        calls(reject, f, module, out);
+                    }
+                },
                 naga::Statement::Loop { body, continuing, .. } => {
-                    calls(body, out);
-                    calls(continuing, out);
+                    calls(body, f, module, out);
+                    calls(continuing, f, module, out);
                 }
-                naga::Statement::Switch { cases, .. } => cases.iter().for_each(|c| calls(&c.body, out)),
+                naga::Statement::Switch { cases, .. } => cases.iter().for_each(|c| calls(&c.body, f, module, out)),
                 _ => {}
             }
         }
     }
     fn size(f: &naga::Function, module: &naga::Module, memo: &mut std::collections::HashMap<naga::Handle<naga::Function>, u64>) -> u64 {
         let mut out = Vec::new();
-        calls(&f.body, &mut out);
+        calls(&f.body, f, module, &mut out);
         let mut n = f.expressions.len() as u64;
         for h in out {
             let one = match memo.get(&h) {

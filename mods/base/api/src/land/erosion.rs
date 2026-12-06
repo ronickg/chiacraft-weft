@@ -59,7 +59,11 @@ pub const SALT: u64 = 0xE205;
 /// twin gives 0 differences under `core:terrain_check`, and two near-loading pairs on the 5090 found
 /// no cost past noise). Read through `refresh`
 /// by the land's callbacks, since only a mod's own threads can read a setting.
-pub static EROSION: weft_sdk::Config<bool> = weft_sdk::Config::named("erosion");
+///
+/// Named with its mod: the animals mod's Cretaceous runs these land callbacks too, where a bare
+/// "erosion" meant `animals:erosion`, which no mod has (14 "no config named" errors a start, and
+/// the Cretaceous's land read it as off).
+pub static EROSION: weft_sdk::Config<bool> = weft_sdk::Config::named("base:erosion");
 
 std::thread_local! {
     /// This thread's pinned answer (`set_on`, `refresh`), or `None`: follow the world's setting.

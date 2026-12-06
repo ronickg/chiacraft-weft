@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Packs a built game into one archive a player unpacks and runs: the `weft` executable, the
-# engine's assets (assets/core), our mods each packed into run/mods/<mod>.zip (base carries the
+# engine's assets (assets/core), our mods each in run/mods/<mod>/ (a zip on macOS; base carries the
 # chiacraft shader pack inside its library and writes it out on the first start), and on macOS
 # MoltenVK, which stands in for Vulkan there.
 #
@@ -59,14 +59,21 @@ fail() { echo "package: $*" >&2; exit 1; }
 [ -f "$folder/assets/core/icon.png" ] || fail "no engine assets in $folder/assets/core"
 [ -s "$folder/mod-abi.txt" ] || fail "no mod-abi.txt (what mods must be built against) in $folder"
 # Every mod in mods/ is packed, except the development ones marked `dist = false`.
-[ -f "$folder/run/mods/base.zip" ] || fail "base was not packed"
+# Windows and Linux get each mod as a folder with its library (no unpack at the first start),
+# macOS a zip (macos-sign.sh signs the library inside it).
+case "$platform" in
+	windows-*) shipped() { [ -f "$folder/run/mods/$1/$1.dll" ]; } ;;
+	linux-*) shipped() { [ -f "$folder/run/mods/$1/lib$1.so" ]; } ;;
+	*) shipped() { [ -f "$folder/run/mods/$1.zip" ]; } ;;
+esac
+shipped base || fail "base was not packed"
 for dir in mods/*/; do
 	m=$(basename "$dir")
 	[ -f "$dir/Cargo.toml" ] || continue
 	if tr -d ' ' < "$dir/Cargo.toml" | grep -qx 'dist=false'; then
-		[ ! -e "$folder/run/mods/$m.zip" ] || fail "development mod $m was packed"
+		[ ! -e "$folder/run/mods/$m.zip" ] && [ ! -e "$folder/run/mods/$m" ] || fail "development mod $m was packed"
 	else
-		[ -f "$folder/run/mods/$m.zip" ] || fail "mod $m was not packed (is its library missing from target/$profile?)"
+		shipped "$m" || fail "mod $m was not packed (is its library missing from target/$profile?)"
 	fi
 done
 ls "$folder/run/mods"

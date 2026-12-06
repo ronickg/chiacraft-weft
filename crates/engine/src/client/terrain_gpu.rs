@@ -37,6 +37,8 @@ const LOD_LAND_BATCH: usize = 4;
 
 pub static GPU_CUBES: AtomicU64 = AtomicU64::new(0);
 pub static GPU_MISMATCHES: AtomicU64 = AtomicU64::new(0);
+/// chiacraft (compiled-terrain, 12-06): jobs asked with another description's layout, made on the CPU.
+pub static STALE_JOBS: AtomicU64 = AtomicU64::new(0);
 
 /// A cube for the GPU, with the heights of the features made on the CPU (mods' code runs here).
 pub struct Job {
@@ -209,7 +211,7 @@ pub fn gpu_land_tiles_on() -> bool {
 /// chiacraft (gpu-land): set once the terrain shader compiled with the GPU landforms' WGSL.
 static LAND_READY: AtomicBool = AtomicBool::new(false);
 
-fn land_ready() -> bool {
+pub(in crate::client) fn land_ready() -> bool {
     LAND_READY.load(Ordering::Relaxed)
 }
 
@@ -1147,7 +1149,17 @@ impl GpuTerrain {
         let land = *land as usize;
         let mut batch = Vec::new();
         while batch.len() < BATCH && self.queue.front().is_some_and(|j| (j.dim, j.seed) == key) {
-            batch.push(self.queue.pop_front().unwrap());
+            let job = self.queue.pop_front().unwrap();
+            // chiacraft (compiled-terrain, 12-06): asked with another description's CPU-made
+            // heights (before the GPU landform came on, `terrain::describe_gpu`): made on the CPU.
+            if !job.custom.is_empty() && job.custom.len() != custom * CUSTOM_WORDS {
+                if STALE_JOBS.fetch_add(1, Ordering::Relaxed) == 0 {
+                    log::info!("GPU terrain: cubes asked before the GPU landform came on made on the CPU");
+                }
+                crate::client_terrain().spawn(move || cpu(job));
+                continue;
+            }
+            batch.push(job);
         }
         // chiacraft (gpu-land): with a GPU landform, one more word: where its column's tables
         // start in `jobs` (after the column list), -1 for none.
