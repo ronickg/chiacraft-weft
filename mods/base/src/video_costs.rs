@@ -122,8 +122,9 @@ const TABLE: &[(&str, f64, f64, f64, f64, f64, f64)] = &[
     // (whole frame 3.4-4.8 less, spawn's clocks moved so its arms were left out of the frame figure).
     ("fog_res", 1.0, 0.32, 3.9, f64::NAN, f64::NAN, f64::NAN),
     // The bloomy fog's bank march in all 8 steps over 4 (bloomy_fog_res 2 is the 4, the row's cheapest;
-    // bloomy-fog-detail 12-05, to be measured: the whole march is about 1.7 ms on the 3060 at night, 0 at dry noon).
-    ("bloomy_fog_res", 1.0, f64::NAN, f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+    // bloomy-fog-detail 12-05, be8400cb4 at Medium, the last post pass at dawn and night: 5090 fx12 0.29 -> 0.23-0.24 ms;
+    // 3060 fx_lap11 on the imported save 3.38-3.59 -> 2.73-2.88 ms; none at dry noon, where the march is skipped).
+    ("bloomy_fog_res", 1.0, 0.06, 0.68, f64::NAN, f64::NAN, f64::NAN),
     ("cloud_shadows", 1.0, 0.21, 2.02, f64::NAN, f64::NAN, f64::NAN),
     ("leaf_holes", 1.0, 0.03, 0.15, f64::NAN, f64::NAN, f64::NAN),
     ("far_detail", 3.0, 0.03, 0.11, f64::NAN, f64::NAN, f64::NAN),
