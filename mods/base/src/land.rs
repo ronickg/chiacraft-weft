@@ -759,7 +759,7 @@ mod mouth_lap {
 }
 
 /// gpu-surface (G5, 12-06): rock faces', the fray's and tarn water's time by part (`DECO_LAP`),
-/// logged (`decoration lap`) every 4096 timed calls of each; `base:deco_lap`, on the Developer
+/// logged (`decoration lap`) every 1024 timed calls of each; `base:deco_lap`, on the Developer
 /// page, off. Only a measure: the same blocks either way. It says which parts are worth moving to
 /// the GPU.
 pub static DECO_LAP: Config<bool> = Config::named("deco_lap");
@@ -803,6 +803,10 @@ mod deco_lap {
             let at = (on && stats.seen.fetch_add(1, Relaxed).is_multiple_of(16)).then(Instant::now);
             Lap { stats, at, cur: 0, ns: [0; 8], tally: [0; 3] }
         }
+        /// Times every call while `on` (for rare ones, like a cube column's landmarks made).
+        pub fn all(on: bool, stats: &'static Stats) -> Self {
+            Lap { stats, at: on.then(Instant::now), cur: 0, ns: [0; 8], tally: [0; 3] }
+        }
         #[inline]
         pub fn enter(&mut self, part: usize) {
             if let Some(t) = self.at {
@@ -833,7 +837,7 @@ mod deco_lap {
                 total.fetch_add(n, Relaxed);
             }
             let n = s.timed.fetch_add(1, Relaxed) + 1;
-            if n.is_multiple_of(4096) {
+            if n.is_multiple_of(1024) {
                 let total: u64 = s.ns.iter().map(|a| a.load(Relaxed)).sum();
                 let parts: Vec<String> = (0..s.parts.len())
                     .map(|i| {
@@ -953,7 +957,7 @@ fn landmarks_column(f: &weft_sdk::noise::fixed::Fields, seed: u64, dimension: u3
     static NEAR: ColumnKept<std::sync::Arc<LandmarksNear>> = column_kept();
     kept(&NEAR, (seed, dimension, ox, oz), || {
         static LAP: deco_lap::Stats = deco_lap::Stats::new("landmarks made", &["start", "arches", "meteorites", "falls"]);
-        let mut lap = deco_lap::Lap::new(DECO_LAP.get(), &LAP);
+        let mut lap = deco_lap::Lap::all(DECO_LAP.get(), &LAP);
         lap.enter(1);
         let arches = l::landmarks::arches_near(f, ox + 8, oz + 8, 9);
         lap.enter(2);
