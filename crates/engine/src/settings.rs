@@ -442,6 +442,12 @@ pub fn lod_skip_kinds() -> u8 {
     crate::config::try_by_name("core:lod_skip_kinds").map_or(0, |id| crate::config::get(id).round().clamp(0.0, 7.0) as u8)
 }
 
+/// chiacraft (far ground cull, 12-06): leave out the in-mask far ground every pixel of which the cubes
+/// hide (`core:lod_cull_covered`, on; off only to compare), live.
+pub fn lod_cull_covered() -> bool {
+    crate::config::try_by_name("core:lod_cull_covered").is_none_or(|id| crate::config::get(id) > 0.5)
+}
+
 /// Named GPU timestamps for a finer bench split (`core:gpu_probes`), live.
 pub fn gpu_probes() -> bool {
     number("core:gpu_probes") > 0.5
