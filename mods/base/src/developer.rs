@@ -29,7 +29,7 @@ pub fn video(b: ConfigBuilder<'_>) -> ConfigBuilder<'_> {
 
 /// The knobs, their settings' names and ranges as `look.rs` registers them (change both together).
 /// Not the ones a feature's row sets (leaf holes, mist banks, shadow reach: `video.rs`' parts).
-pub static KNOBS: [(&Config<f32>, &str, f32, f32); 59] = {
+pub static KNOBS: [(&Config<f32>, &str, f32, f32); 60] = {
     use crate::look::*;
     [
         (&LOOK_EXPOSURE, "look_exposure", 0.5, 2.0),
@@ -69,6 +69,7 @@ pub static KNOBS: [(&Config<f32>, &str, f32, f32); 59] = {
         (&LOOK_WATER_MIRROR, "look_water_mirror", 0.0, 1.0),
         (&LOOK_TWILIGHT, "look_twilight", 0.0, 8.0),
         (&LOOK_WATER_BODY, "look_water_body", 0.0, 2.0),
+        (&LOOK_WATER_STYLE, "look_water_style", 0.0, 3.0),
         (&LOOK_LOW_AIR, "look_low_air", 0.0, 2.0),
         (&LOOK_HAZE_SUN, "look_haze_sun", 0.0, 1.0),
         (&LOOK_SUN_GLOW, "look_sun_glow", 0.0, 4.0),

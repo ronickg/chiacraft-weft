@@ -108,6 +108,10 @@ impl ScreenShade {
             self.passes
                 .push(Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: 0 });
             self.passes.push(Cmd::EndPass);
+            // With `core:gpu_probes`: the shade's own time (`ss_ao`); the app's `screen_shade` is the filter.
+            if target == t.raw {
+                crate::diag::probe(&mut self.passes, "ss_ao");
+            }
         }
     }
 }

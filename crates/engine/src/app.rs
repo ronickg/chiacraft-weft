@@ -2384,6 +2384,7 @@ impl Running {
         match Client::new(&mut *self.gpu, &self.assets, &self.textures, &self.cache_dir, conn, view, skin) {
             Ok(mut client) => {
                 client.sent = load_chat_history(&self.settings.run_dir);
+                self.drop_input();
                 self.game = Some(Game { client, server: None, world: String::new(), identity: None });
                 self.screens.clear();
                 self.hud.invalidate();
@@ -2633,6 +2634,7 @@ impl Running {
                 // The synced settings the player changes here are this world's.
                 crate::config::playing_in(Some(server.configs.clone()));
                 client.local_host = true;
+                self.drop_input();
                 self.game = Some(Game { client, server: Some(server), world, identity });
                 self.host_if_listed();
                 self.hud.invalidate();
@@ -2679,6 +2681,7 @@ impl Running {
             self.leave_world_silent();
             return;
         }
+        self.drop_input();
         let Some(mut g) = self.game.take() else { return };
         // Away from it: the visited world's rules stay out of it.
         crate::config::playing_in(None);
@@ -2735,7 +2738,17 @@ impl Running {
         self.open(screens::engine("core:title"));
     }
 
+    /// chiacraft (portal-keys, 12-06): a world left or opened starts with no key down. A key held
+    /// through a portal trip home (a script's `hold core:forward 3`, or W kept down) walked the
+    /// reopened world's player on from its arrival spot, about 8 blocks along the old facing.
+    fn drop_input(&mut self) {
+        self.input.release_all();
+        self.mod_held.clear();
+        self.touches = Default::default();
+    }
+
     fn leave_world_silent(&mut self) {
+        self.drop_input();
         self.opening_world = None;
         self.entering = None;
         self.world_dir = None;
@@ -5443,7 +5456,7 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
             g.client
                 .render(&mut *r.gpu, &mut world, &mut after, &mut r.list, world_info, &r.textures, &signs, r.entering.is_none());
         drop(s);
-        // (Named GPU times inside "shadows" with `core:gpu_probes`: each step's own.)
+        // (Named GPU times inside "pre_world" with `core:gpu_probes`: each step's own.)
         crate::diag::probe(&mut r.list, "client_pre");
         // The soft clouds' cover around the eye, before every pass that traces them.
         r.list.append(&mut g.client.sky.cloud_cover.passes);
@@ -5461,7 +5474,7 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         r.list.append(&mut g.client.sky.cloud_shadow.passes);
         crate::diag::probe(&mut r.list, "cloud_shadow");
         // The shadow map once the models are posed, ahead of the world's pass that samples it.
-        let s = crate::diag::span("shadows");
+        let s = crate::diag::span("pre_world");
         g.client
             .render_shadows(&mut *r.gpu, &mut r.list, world_info);
         crate::diag::probe(&mut r.list, "shadow_map");
@@ -5682,7 +5695,7 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
         if b.done() {
             let extra = match &r.game {
                 Some(g) => format!(
-                    "pos {:.1} {:.1} {:.1}, cubes {}, draws {}, faces {}k, lod {} tiles {}k quads {}k drawn ({}; ground in mask {}k open {}k end {}k), entities {}, regions {}",
+                    "pos {:.1} {:.1} {:.1}, cubes {}, draws {}, faces {}k, lod {} tiles {}k quads {}k drawn ({}; ground in mask {}k open {}k end {}k; Hi-Z gives up on mask {}k open {}k end {}k), entities {}, regions {}",
                     g.client.player.pos.x,
                     g.client.player.pos.y,
                     g.client.player.pos.z,
@@ -5705,6 +5718,9 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
                     g.client.render.lod_drawn_kind[0] / 1000,
                     g.client.render.lod_drawn_kind[1] / 1000,
                     g.client.render.lod_drawn_kind[2] / 1000,
+                    g.client.render.lod_giveup_kind[0] / 1000,
+                    g.client.render.lod_giveup_kind[1] / 1000,
+                    g.client.render.lod_giveup_kind[2] / 1000,
                     g.client.entities.len(),
                     g.server.as_ref().map_or(0, |s| s.regions())
                 ),

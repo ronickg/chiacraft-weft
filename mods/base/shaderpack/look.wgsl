@@ -482,6 +482,10 @@ const OPT_BANK_SKIP: u32 = 186u;
 const OPT_FINISH_HOIST: u32 = 187u;
 // `base:bloomy_fog_res` (188): the bloomy fog's bank march in 8 steps (1, every preset) or 4 (2, opt-in).
 const OPT_BLOOMY_FOG_RES: u32 = 188u;
+// `base:look_water_style` (189, water-look 12-05): 0 as made, 1 clear sky blue, 2 deep blue, 3 turquoise
+// into deep blue (`water_medium` in world.wgsl).
+const OPT_WATER_STYLE: u32 = 189u;
+fn water_style() -> u32 { return u32(round(clamp(fantasy_opt(OPT_WATER_STYLE), 0.0, 3.0))); }
 fn post_cost() -> u32 { return u32(round(fantasy_opt(OPT_POST_COST))); }
 const OPT_FOG_SKIP: u32 = 183u;
 // `base:look_fog_cloud_ray` (effects-cost 12-05): the cloud shadow's plane points along the march's ray worked
@@ -581,6 +585,9 @@ fn sun_cone() -> f32 {
 // `base:look_pt_cutout_drawn` (option 157, 1 as made): the path tracer's test of a drawn surface takes a
 // cutout (leaves, plants) where the world drew it (the prelude's `RT_CUTOUT_AT`); 0 the ray's own texel.
 const OPT_PT_CUTOUT_DRAWN: u32 = 157u;
+// `base:look_lod_cut` (option 158, 1 as made): far faces the cubes stand in for get no triangle
+// (`world.wgsl` `vs_lod_cut`); 0 draws them and leaves their pixels out as before. Same picture.
+const OPT_LOD_CUT: u32 = 158u;
 fn cutout_drawn() -> bool { return fantasy_opt(OPT_PT_CUTOUT_DRAWN) > 0.5; }
 // The sky's march (`atm_sky`), Bliss's (ROBOBO_sky.glsl, method only; rebuilt from its source
 // 11-25, Ronald's "nearly one-to-one"): Rayleigh, Mie and Bliss's ozone (its cross-section x number

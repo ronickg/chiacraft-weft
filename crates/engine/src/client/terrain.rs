@@ -460,6 +460,21 @@ fn light_run(
         if prelit && sky == SkyBelow::Dark {
             cube.mask_light(!0xFF);
         }
+        // chiacraft (light-runs): which kind of cube the time goes to (`diag::LIGHT_RUN_KINDS`).
+        let kind = match cube.uniform_state() {
+            Some(s) if c.tight[s as usize].dark() => 2,
+            Some(_)
+                if cube
+                    .uniform_light()
+                    .is_some_and(|l| (l & 0xFF) as u8 == light::SKY_FULL) =>
+            {
+                0
+            }
+            Some(_) => 1,
+            None if prelit => 3,
+            None => 4,
+        };
+        let t = std::time::Instant::now();
         map.own.resize_with((top.y - pos.y) as usize, || None);
         map.own.push(Some((pos, cube)));
         let mut lighter = Lighter::new(&mut map, c, def.sky_light);
@@ -468,6 +483,9 @@ fn light_run(
         } else {
             lighter.light_new(pos, open_above);
         }
+        drop(lighter);
+        crate::diag::LIGHT_RUN_N[kind].fetch_add(1, Ordering::Relaxed);
+        crate::diag::LIGHT_RUN_NS[kind].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
     map.own.into_iter().flatten().collect()
 }
@@ -606,6 +624,11 @@ struct Terrain {
     /// chiacraft (gpu-land): the landform made on the GPU (`terrain_gpu::describe_with`), whose
     /// tables each cube column's jobs carry.
     gpu_land: Option<usize>,
+    /// chiacraft (compiled-terrain, 12-06): `terrain_gpu::land_ready` when `gpu_custom` and
+    /// `gpu_land` were described; they are described again once it changes (a cold start's GPU
+    /// terrain, deferred while its pipelines compile, turns its landform on later: jobs described
+    /// without it gave the shader the wrong layout, about a quarter of the cubes differing).
+    gpu_land_ready: bool,
     vis: crate::server::visibility::Visibility,
     /// Which faces of each cube see each other, for `vis`; cubes changed since go into
     /// `edited`, and the fill looks at them again.
@@ -678,6 +701,7 @@ impl Terrain {
             gpu: None,
             gpu_custom: None,
             gpu_land: None,
+            gpu_land_ready: false,
             vis: crate::server::visibility::Visibility::new(),
             conn: FxHashMap::default(),
             edited: Vec::new(),
@@ -802,9 +826,7 @@ impl Terrain {
                     ..Terrain::new(self.pending.clone(), self.gen_tx.clone())
                 };
                 (self.dim, self.seed, self.active) = (dim, seed, true);
-                let described = super::terrain_gpu::describe_with(c, dim, seed, super::terrain_gpu::gpu_land_on());
-                self.gpu_land = described.as_ref().and_then(|d| d.2);
-                self.gpu_custom = described.map(|(_, custom, _)| Arc::new(custom));
+                self.describe_gpu();
                 self.view.radius = 0;
             }
             In::View { center, radius } => self.set_view(center, radius),
@@ -1331,8 +1353,21 @@ impl Terrain {
         crate::diag::terrain_part(8, &mut t);
     }
 
+    /// chiacraft (compiled-terrain, 12-06): `gpu_custom` and `gpu_land` for this dimension, as the
+    /// GPU terrain describes it now (`terrain_gpu::land_ready`).
+    fn describe_gpu(&mut self) {
+        self.gpu_land_ready = super::terrain_gpu::land_ready();
+        let described = super::terrain_gpu::describe_with(content(), self.dim, self.seed, super::terrain_gpu::gpu_land_on());
+        self.gpu_land = described.as_ref().and_then(|d| d.2);
+        self.gpu_custom = described.map(|(_, custom, _)| Arc::new(custom));
+    }
+
     /// Has the cubes `list` of one cube column made: on the GPU when it can, else on a worker.
     fn ask_column(&mut self, list: Vec<IVec3>) {
+        // chiacraft (compiled-terrain, 12-06): described again once the GPU landform came on.
+        if self.gpu_land_ready != super::terrain_gpu::land_ready() {
+            self.describe_gpu();
+        }
         let c = content();
         let (tx, epoch, dim, seed, edits) = (self.gen_tx.clone(), self.epoch, self.dim, self.seed, self.edits.clone());
         let def = &c.dims[dim as usize];
@@ -1596,7 +1631,7 @@ impl Terrain {
         for ch in 0..4u8 {
             lighter.spread(ch as usize, seeds.iter().filter(|s| s.1 == ch).map(|s| (s.0, s.2)));
         }
-        let changed = std::mem::take(&mut lighter.changed);
+        let changed = lighter.finish().0;
         crate::diag::terrain_part(3, &mut t);
         crate::diag::TERRAIN_JOINED.add(new.len() as u64);
         // What may go now: these, held ones around them, and handed over ones whose light
@@ -1671,7 +1706,7 @@ impl Terrain {
         let mut map = Map(&mut self.cubes);
         let mut lighter = Lighter::new(&mut map, c, c.dims[self.dim as usize].sky_light);
         lighter.sky_above_came(below);
-        std::mem::take(&mut lighter.changed)
+        lighter.finish().0
     }
 
     /// Joins the light of a cube the server sent (complete already) with its neighbors; the
@@ -1681,7 +1716,7 @@ impl Terrain {
         let mut map = Sent { cubes: &mut self.cubes, server: &self.server, saved: &self.saved, sent: pos };
         let mut lighter = Lighter::new(&mut map, c, c.dims[self.dim as usize].sky_light);
         lighter.light_prelit(pos);
-        let mut changed = std::mem::take(&mut lighter.changed);
+        let mut changed = lighter.finish().0;
         changed.remove(&pos);
         changed
     }
