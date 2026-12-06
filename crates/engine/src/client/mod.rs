@@ -1453,12 +1453,16 @@ impl Client {
         let mark = |what: &str| crate::chiacraft::join_timeline::mark(what);
         let render = WorldRenderer::new(gpu, c, textures, assets)?;
         mark("client: world renderer");
+        // chiacraft (joinclient, 12-05): each marked (together 0.6-1.1 s of the laptop's join).
         let entity_render = EntityRenderer::new(gpu, assets)?;
+        mark("client: entities");
         let particles = particles::Particles::new(gpu, assets);
+        mark("client: particles");
         let wires = wires::Wires::new(gpu, assets);
         let weather_render = weather::Weather::new(gpu, assets);
+        mark("client: wires, weather");
         let sky = sky::Sky::new(gpu, assets);
-        mark("client: entities, particles, wires, weather, sky");
+        mark("client: sky");
         let (gpu_tx, gpu_rx) = crossbeam_channel::unbounded();
         let gpu_on = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let gpu_terrain = terrain_gpu::GpuTerrain::new(gpu, assets, gpu_rx, gpu_on.clone());
