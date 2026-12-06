@@ -557,6 +557,8 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
     let unknown = storage.lock().unwrap().unknown_id();
     {
         use rayon::prelude::*;
+        // chiacraft (batch-unpack): freed pages back at once while every thread churns cubes.
+        let _purge = crate::diag::PurgeAtOnce::new();
         regions.par_iter().for_each(|(rx, rz, path)| {
             // chiacraft (batch-unpack): thread time by part, nanoseconds (`spent`).
             let add = |i: usize, t: Instant| spent[i].fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);

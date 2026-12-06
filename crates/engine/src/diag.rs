@@ -235,6 +235,39 @@ unsafe impl GlobalAlloc for CountingAlloc {
     }
 }
 
+// chiacraft (batch-unpack, 12-06): mimalloc's own option calls (compiled into libmimalloc-sys
+// whatever its features; its Rust declarations need the `extended` feature and a crate more).
+unsafe extern "C" {
+    fn mi_option_get(option: std::ffi::c_int) -> std::ffi::c_long;
+    fn mi_option_set(option: std::ffi::c_int, value: std::ffi::c_long);
+}
+/// `mi_option_purge_delay` in the mimalloc v3 that libmimalloc-sys 0.1.49 builds by default.
+const MI_OPTION_PURGE_DELAY: std::ffi::c_int = 15;
+
+/// chiacraft (batch-unpack, 12-06): while held, memory mimalloc frees goes back to the system at
+/// once instead of after its purge delay (10 ms). With every import thread busy at once (none
+/// left waiting on the storage), the pages each kept within that delay raised the demo_world
+/// import's commit peak from 3.6-3.8 to 3.95 GB; MIMALLOC_PURGE_DELAY=0 brought it to 3.70 GB in
+/// the same 42 s. The delay before is put back on drop.
+pub struct PurgeAtOnce(std::ffi::c_long);
+
+impl PurgeAtOnce {
+    #[allow(clippy::new_without_default)] // a guard: made only to be held
+    pub fn new() -> PurgeAtOnce {
+        // SAFETY: plain option calls on the allocator this executable links (`CountingAlloc`).
+        let before = unsafe { mi_option_get(MI_OPTION_PURGE_DELAY) };
+        unsafe { mi_option_set(MI_OPTION_PURGE_DELAY, 0) };
+        PurgeAtOnce(before)
+    }
+}
+
+impl Drop for PurgeAtOnce {
+    fn drop(&mut self) {
+        // SAFETY: as in `new`.
+        unsafe { mi_option_set(MI_OPTION_PURGE_DELAY, self.0) };
+    }
+}
+
 /// Resident memory of the process in bytes, 0 where unknown.
 #[cfg(windows)]
 pub fn memory() -> u64 {
