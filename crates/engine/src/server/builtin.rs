@@ -83,6 +83,8 @@ pub const COMMANDS: &[(&str, &str, Handler, u32)] = &[
     ("lightbench", "[radius:int]", light_bench, p::ADMIN),
     // chiacraft (light-load, 12-06): a hash of the light round the player, to compare two runs.
     ("lighthash", "[radius:int]", light_hash, p::ADMIN),
+    // chiacraft (light-load, 12-06): the light round the player against the same cubes lit afresh.
+    ("lightcheck", "[radius:int]", light_check, p::ADMIN),
     ("seed", "", seed, p::GAME_MASTER),
     ("locate", "biome <biome_name:word(#core:biomes)> [radius:int] | structure <name:word> [radius:int]", locate, p::GAME_MASTER),
     ("weather", "vary | default | <weather:word(#core:weathers)> [ticks:int]", weather, p::GAME_MASTER),
@@ -682,6 +684,22 @@ fn tick(s: &mut Server, x: &Ctx) -> Vec<Msg> {
         return say("tick.sprinting", vec![int(n)]);
     }
     say(if s.frozen { "tick.query_frozen" } else { "tick.rate" }, vec![int(s.tick_rate)])
+}
+
+fn light_check(s: &mut Server, x: &Ctx) -> Vec<Msg> {
+    let r = x.a.int("radius").unwrap_or(5).clamp(3, 12) as i32;
+    let at: IVec3 = x.here.floor().as_ivec3() >> 4i32;
+    let (dim, _) = x.me;
+    let Some(d) = s.dims.get(dim as usize) else { return Vec::new() };
+    // Whole columns, so the sky comes from their top as the server's does.
+    let cubes = d
+        .regions
+        .iter()
+        .flat_map(|reg| reg.space.cubes.iter())
+        .filter(|(p, _)| (p.x - at.x).abs().max((p.z - at.z).abs()) <= r)
+        .map(|(p, cube)| (*p, (**cube).clone()))
+        .collect();
+    say("lightbench.done", vec![text(&super::light_bench::check(x.c, dim, at, r, cubes))])
 }
 
 fn light_hash(s: &mut Server, x: &Ctx) -> Vec<Msg> {

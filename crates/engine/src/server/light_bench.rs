@@ -140,3 +140,37 @@ pub(super) fn hash(cubes: &[(IVec3, &Cube)]) -> String {
     }
     format!("{} cubes, {lit} lit cells, hash {h:016x}", cubes.len())
 }
+
+/// `/lightcheck`: columns within `r` of `at` lit afresh from nothing, compared cell by cell with the
+/// light they have (kept from storage or worked out as they came) in the columns within `r - 2`,
+/// which light from outside the copy cannot reach.
+pub(super) fn check(c: &Content, dim: u32, at: IVec3, r: i32, cubes: FxHashMap<IVec3, Cube>) -> String {
+    let sky = c.dims[dim as usize].sky_light;
+    let live = cubes.clone();
+    let mut order: Vec<IVec3> = cubes.keys().copied().collect();
+    order.sort_unstable_by_key(|p| (std::cmp::Reverse(p.y), p.x, p.z));
+    let mut own = Own(cubes);
+    light_all(c, sky, &mut own, &order);
+    let inner = r - 2;
+    let (mut n, mut cells, mut worst) = (0usize, 0usize, Vec::new());
+    for (p, now) in &live {
+        if (p.x - at.x).abs().max((p.z - at.z).abs()) > inner {
+            continue;
+        }
+        n += 1;
+        let afresh = &own.0[p];
+        let d = (0..crate::world::cube::VOLUME).filter(|&i| now.light(i) != afresh.light(i)).count();
+        if d > 0 {
+            cells += d;
+            let i = (0..crate::world::cube::VOLUME).find(|&i| now.light(i) != afresh.light(i)).unwrap();
+            worst.push((d, *p, *p * 16 + crate::world::cube::offset(i), now.light(i), afresh.light(i)));
+        }
+    }
+    worst.sort_unstable_by_key(|w| std::cmp::Reverse(w.0));
+    for (d, p, cell, a, b) in worst.iter().take(12) {
+        log::info!(target: "light", "light check: cube {p}: {d} cells differ, first {cell}: has {a:08x}, afresh {b:08x}");
+    }
+    let line = format!("{n} cubes checked, {} differ, {cells} cells differ", worst.len());
+    log::info!(target: "light", "light check round {at} (radius {r}): {line}");
+    line
+}
