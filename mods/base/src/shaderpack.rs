@@ -120,7 +120,10 @@ pub fn register_for_scripts(r: &mut Registry) {
         if SHADER_PACK.get() != pack && TIMES.fetch_add(1, Ordering::Relaxed) < 3 {
             weft_sdk::info!("shader pack {pack} on");
             SHADER_PACK.set(&pack);
-            c.reload_assets();
+            // As a player's pick: compiled behind while the world goes on (`until pack_ready`
+            // waits for it), so runs time what players get; a reload here compiled it cold on
+            // the main thread (131 s frozen on the laptop, jc_c 12-05).
+            c.shader_pack_picked();
         }
     });
 }
