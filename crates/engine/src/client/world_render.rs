@@ -3597,7 +3597,8 @@ impl WorldRenderer {
         // chiacraft (far ground cull, 12-06): see `covered` below.
         let cull_covered = crate::settings::lod_cull_covered();
         let mask_cpu = &self.lod_mask_cpu;
-        let fade_from = if fade > 0 { Some(fade as f64 - band as f64) } else { None };
+        let cubes_end = (fade > 0).then_some(fade as f64);
+        let fade_from = cubes_end.map(|e| e - band as f64);
         // As `occlusion.wgsl`'s `hidden` (the box grown by how far the camera moved, its corners through
         // the last frame's matrix): whether it gives up on a box, judged here for the probe.
         let giveup_of = last_frame.map(|l| {
@@ -3642,7 +3643,21 @@ impl WorldRenderer {
                 (o.div_euclid(IVec2::splat(16)) - cam_col, (o + IVec2::splat(key.size() - 1)).div_euclid(IVec2::splat(16)) - cam_col);
             let in_mask = cols.0.x <= mask_half && cols.1.x >= -mask_half && cols.0.y <= mask_half && cols.1.y >= -mask_half;
             let far = glam::Vec2::new(center.x.abs() + half.x, center.z.abs() + half.z).length();
-            let ground_kind = if in_mask || !open {
+            // chiacraft (far ground cull, 12-06): an in-mask tile lying wholly past where the cubes end
+            // (`cubes_end`, plus a margin for its walls, spill and plants) is never left to them, `cube_faded`
+            // being true at every pixel of it, so it takes the open pipe as the tiles outside the mask do,
+            // keeping a tiled GPU's hidden-surface removal; only once done fading between detail levels (its
+            // `fade` past 1: `fs_lod_open` draws a tile whole).
+            let past_cubes = cull_covered
+                && fade > 1.5
+                && cubes_end.is_some_and(|end| {
+                    let reach = (spill + 2 * (key.size() / super::lod::CELLS) + 2) as f64;
+                    let lo = glam::DVec2::new(o.x as f64 - reach, o.y as f64 - reach);
+                    let hi = lo + glam::DVec2::splat(key.size() as f64 + 2.0 * reach);
+                    let c = glam::DVec2::new(cam.pos.x, cam.pos.z);
+                    (c.clamp(lo, hi) - c).length() >= end + 1.0
+                });
+            let ground_kind = if in_mask && !past_cubes || !open {
                 3
             } else if end && far > end_from {
                 7
