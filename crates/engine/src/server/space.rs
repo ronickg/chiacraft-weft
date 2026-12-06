@@ -363,7 +363,7 @@ impl Space {
                 let mut cubes = Cubes(&mut self.cubes);
                 let mut light = Lighter::new(&mut cubes, c, true);
                 light.light_new(cp, true);
-                self.light_dirty.extend(light.changed);
+                self.light_dirty.extend(light.finish().0);
             }
         }
     }
@@ -421,7 +421,7 @@ impl Space {
         for pos in columns {
             light.light_new(pos, true);
         }
-        self.light_dirty.extend(light.changed);
+        self.light_dirty.extend(light.finish().0);
     }
 
     pub(super) fn relight_at(&mut self, c: &Content, sky_light: bool, pos: IVec3, old: Option<u32>) {

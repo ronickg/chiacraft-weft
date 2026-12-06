@@ -1685,8 +1685,8 @@ impl Dim {
         for cell in changed {
             lighter.source_changed(cell);
         }
-        let changed = std::mem::take(&mut lighter.changed);
-        light_missed.extend(std::mem::take(&mut lighter.missed));
+        let (changed, missed) = lighter.finish();
+        light_missed.extend(missed);
         light_dirty.extend(changed);
     }
 

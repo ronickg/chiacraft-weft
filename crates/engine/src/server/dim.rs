@@ -1081,10 +1081,8 @@ impl Dim {
         } else {
             lighter.light_new(pos, open_above);
         }
-        let changed = std::mem::take(&mut lighter.changed);
-        self.space
-            .light_missed
-            .extend(std::mem::take(&mut lighter.missed));
+        let (changed, missed) = lighter.finish();
+        self.space.light_missed.extend(missed);
         changed.into_iter().filter(|&p| p != pos).for_each(|p| {
             self.space.light_dirty.insert(p);
         });

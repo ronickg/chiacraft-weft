@@ -1596,7 +1596,7 @@ impl Terrain {
         for ch in 0..4u8 {
             lighter.spread(ch as usize, seeds.iter().filter(|s| s.1 == ch).map(|s| (s.0, s.2)));
         }
-        let changed = std::mem::take(&mut lighter.changed);
+        let changed = lighter.finish().0;
         crate::diag::terrain_part(3, &mut t);
         crate::diag::TERRAIN_JOINED.add(new.len() as u64);
         // What may go now: these, held ones around them, and handed over ones whose light
@@ -1671,7 +1671,7 @@ impl Terrain {
         let mut map = Map(&mut self.cubes);
         let mut lighter = Lighter::new(&mut map, c, c.dims[self.dim as usize].sky_light);
         lighter.sky_above_came(below);
-        std::mem::take(&mut lighter.changed)
+        lighter.finish().0
     }
 
     /// Joins the light of a cube the server sent (complete already) with its neighbors; the
@@ -1681,7 +1681,7 @@ impl Terrain {
         let mut map = Sent { cubes: &mut self.cubes, server: &self.server, saved: &self.saved, sent: pos };
         let mut lighter = Lighter::new(&mut map, c, c.dims[self.dim as usize].sky_light);
         lighter.light_prelit(pos);
-        let mut changed = std::mem::take(&mut lighter.changed);
+        let mut changed = lighter.finish().0;
         changed.remove(&pos);
         changed
     }
