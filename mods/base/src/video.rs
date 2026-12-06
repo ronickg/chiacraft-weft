@@ -61,11 +61,11 @@ static SHADOW_WARP: Config<i32> = Config::named("core:shadow_warp");
 /// Pixels each way one soft-cloud trace pixel stands for (`core:cloud_res`): 2 half, 1 full (Bliss's
 /// one ray per pixel, its VL_RENDER_RESOLUTION 1.0).
 static CLOUD_RES: Config<i32> = Config::named("core:cloud_res");
-/// The one fog's march (the pass before TAA) at full size (`core:fog_res` 1, every preset) or half each way (2),
+/// The one fog's march (the pass before TAA) at full size (`core:fog_res` 1, High up) or half each way (2, Low and Medium),
 /// brought up by depth (effects-cost 12-05; Bliss's VL_RENDER_RESOLUTION, Ronald's at 1.0).
 static FOG_RES: Config<i32> = Config::named("core:fog_res");
 /// The bloomy fog's mist-bank march (`bank_hidden`, the last post pass: how much of the glow the mist takes) in 8 steps
-/// (1, every preset) or 4 (2, "fast", opt-in; bloomy-fog-detail 12-05). Pack option slot 188.
+/// (1, High up) or 4 (2, "fast", Low and Medium; bloomy-fog-detail 12-05). Pack option slot 188.
 static BLOOMY_FOG_RES: Config<f32> = Config::named("bloomy_fog_res");
 static VIEW: Config<i32> = Config::named("core:view_distance");
 static LOD: Config<i32> = Config::named("core:lod_distance");
@@ -619,11 +619,12 @@ const FEATURES: [Feature; 7] = [
     // half size softened their edges and grain into a 2 x 2 box after TAA).
     Feature {
         key: "effect_quality",
-        // And the one fog's march at full size in every preset (`fog_res` 1; half, 2, only by hand until Ronald
-        // picks a preset for it, effects-cost 12-05).
-        // The bloomy fog's march in all 8 steps too (`bloomy_fog_res` 1; 4 steps, 2, only by hand, 12-05).
+        // And the one fog's march at half size each way at Low and Medium (`fog_res` 2), full from High up;
+        // the bloomy fog's march in 4 steps at Low and Medium (`bloomy_fog_res` 2, "fast"), all 8 from High
+        // up (Ronald, 12-05: "Low and Medium"; laptop at Medium -0.6 to -0.7 ms each, pictures within the
+        // noise: effects-cost fx3, fx5, lap4, lap11).
         parts: &["effect_detail", "cloud_res", "fog_res", "bloomy_fog_res"],
-        steps: [&[1.0, 2.0, 1.0, 1.0], &[1.0, 2.0, 1.0, 1.0], &[0.0, 2.0, 1.0, 1.0], &[0.0, 1.0, 1.0, 1.0], &[0.0, 1.0, 1.0, 1.0]],
+        steps: [&[1.0, 2.0, 2.0, 2.0], &[1.0, 2.0, 2.0, 2.0], &[0.0, 2.0, 1.0, 1.0], &[0.0, 1.0, 1.0, 1.0], &[0.0, 1.0, 1.0, 1.0]],
     },
     // Material maps (LabPBR `_n`/`_s`; Ronald, 11-27: bumps and roughness "allows for cooler 3d
     // blocks, parallax effect etc"): normal maps and the shine on in every preset; parallax off at
