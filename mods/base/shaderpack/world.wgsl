@@ -3501,6 +3501,12 @@ fn lod_taken(pos: vec3<f32>, part: u32, pixel: vec2<f32>) -> bool {
 // `fs_lod`). A wall between two columns stays until the column beside it draws cubes too, as a near
 // column may leave out its side against it.
 fn lod_hidden(in: VOut) -> bool {
+    // chiacraft (load-priority, 12-06): a far water face where the cubes show the column's sea top
+    // is theirs, though its ground is below their reach: a whole water cell standing in near a
+    // teleport (`core:lod_stand_in`) stood over the cubes' lake as a pale slab.
+    if in.kind.x == TINT_WATER && lod_taken(in.pos, 1u, in.clip.xy) {
+        return true;
+    }
     if !lod_taken(in.pos, 0u, in.clip.xy) {
         return false;
     }

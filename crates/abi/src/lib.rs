@@ -6671,6 +6671,9 @@ pub mod client_input {
     /// `text` typed into the focused field.
     pub const TYPE: u32 = 5;
     pub const RELEASE_ALL: u32 = 6;
+    /// chiacraft (mouse-look, 12-06): a raw mouse move of (`x`, `y`) device counts, as the
+    /// mouse's own: the look's while the mouse is taken.
+    pub const MOTION: u32 = 7;
 }
 
 /// Fields of `PlayerControl` to apply.

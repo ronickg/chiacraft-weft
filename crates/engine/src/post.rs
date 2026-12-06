@@ -279,6 +279,10 @@ pub struct Post {
     pipeline: Option<PipelineId>,
     /// With the HDR world: the same shader drawing the last pass onto the screen (its format).
     final_pipe: Option<PipelineId>,
+    /// chiacraft (phone-passes 12-06): `fs_plain` onto the screen, for a last pass that only
+    /// filters the image (slot 0, no upscaler): `fs` holds every effect's registers, which halved
+    /// a Mali-G57's threads and cost it ~4 ms there. None where the shader (a pack's) lacks it.
+    plain_pipe: Option<PipelineId>,
     slots: Slots,
     /// The half-size parts' pipeline and slots (`HOOK_LOW`), and each effect's image for it:
     /// (name, texture, bindless index, size).
@@ -378,6 +382,7 @@ impl Post {
         let mut p = Post {
             pipeline: None,
             final_pipe: None,
+            plain_pipe: None,
             slots: Slots::default(),
             low_pipe: None,
             low_slots: Slots::default(),
@@ -737,6 +742,30 @@ impl Post {
                 } else {
                     None
                 };
+                // The plain last pass (`plain_pipe`), where the shader has `fs_plain`.
+                let plain = s
+                    .module
+                    .entry_points
+                    .iter()
+                    .any(|e| e.name == "fs_plain")
+                    .then(|| {
+                        gpu.create_pipeline(&PipelineDesc {
+                            label: "post plain",
+                            shader: &s,
+                            vertex: "vs",
+                            fragment: Some("fs_plain"),
+                            color: Some(Format::Surface),
+                            depth: None,
+                            blend: Blend::None,
+                            cull_back: false,
+                            topology: Topology::Triangles,
+                            motion: false,
+                        })
+                        .map_err(|e| log::warn!("post: no plain last pass: {}", e.0))
+                        .ok()
+                    })
+                    .flatten();
+                let last = (last, plain);
                 // The HDR world's bloom pyramid and exposure, when the pack's post.wgsl has them.
                 let bloom = if hdr() {
                     // Said only when a pack's post.wgsl is in use and lacks them: the built-in one
@@ -778,7 +807,10 @@ impl Post {
                 Ok((p, copy, slots.pop().unwrap_or_default(), low, low_slots, last, bloom, pre))
             });
         match made {
-            Ok((p, copy, slots, low, low_slots, last, bloom, pre)) => {
+            Ok((p, copy, slots, low, low_slots, (last, plain), bloom, pre)) => {
+                if let Some(old) = std::mem::replace(&mut self.plain_pipe, plain) {
+                    gpu.destroy_pipeline(old);
+                }
                 if let Some(old) = std::mem::replace(&mut self.pre_pipe, pre.0) {
                     gpu.destroy_pipeline(old);
                 }
@@ -1671,8 +1703,17 @@ impl Post {
         for (i, entry) in draws.into_iter().enumerate() {
             let target = if i + 1 == n { Target::Surface } else { Target::Texture(tex[(i + 1) % 2]) };
             list.push(Cmd::BeginPass { motion: None, color: Some((target, Some([0.0; 4]))), depth: None });
-            // Onto the screen from the HDR world: the pipeline of the screen's format.
-            list.pipeline(if i + 1 == n { self.final_pipe.unwrap_or(pipe) } else { pipe });
+            // Onto the screen from the HDR world: the pipeline of the screen's format; `fs_plain`'s
+            // where that pass only filters the image (`plain_pipe`).
+            let plain = self.plain_pipe.filter(|_| {
+                i + 1 == n
+                    && passes
+                        .get(entry as usize)
+                        .is_some_and(|p| p.slot == 0 && p.pad <= 1 && p.low == 0)
+                    && crate::settings::upscaler() == 0
+                    && !crate::app::api::launch_options().contains_key("no-plain-post")
+            });
+            list.pipeline(if i + 1 == n { plain.or(self.final_pipe).unwrap_or(pipe) } else { pipe });
             list.bind(crate::gpu_layout::bind::post::PASSES, buf);
             list.bind(crate::gpu_layout::bind::post::SCENE, scene);
             list.push(Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: entry });

@@ -516,6 +516,13 @@ pub const REPLACE: u64 = 1 << 62;
 /// Cube jobs dropped out of view: in the GPU queue, at unpacking, before finishing.
 pub static CUBES_DROPPED: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 
+/// chiacraft (job-backpressure, 12-06, the flight measure): cube jobs in flight now (asked, not
+/// back), cubes made, and cubes made for a place no longer in view when they came back (the work
+/// wasted: the camera had moved past them).
+pub static CUBES_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
+pub static CUBES_MADE: AtomicU64 = AtomicU64::new(0);
+pub static CUBES_MADE_GONE: AtomicU64 = AtomicU64::new(0);
+
 /// `core:cube_queue_near` (on; off is upstream's FIFO with no dropping).
 /// chiacraft (lod-ab N2): how often `release_held` looks.
 const RELEASE_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
@@ -804,6 +811,7 @@ impl Terrain {
             let scanning = if self.vis_on { !self.wanted.is_empty() } else { self.rest_cursor < self.offsets.len() };
             let left = self.generating.len() + self.waiting.len() + scanning as usize;
             self.pending.store(left as u64, Ordering::Relaxed);
+            CUBES_IN_FLIGHT.store(self.generating.len() as u64, Ordering::Relaxed);
         }
     }
 
@@ -1458,7 +1466,11 @@ impl Terrain {
         if epoch != self.epoch || !self.generating.remove(&pos) {
             return;
         }
+        CUBES_MADE.fetch_add(1, Ordering::Relaxed);
         if self.server.contains(&pos) || self.saved.contains(&pos) || !self.in_view(pos) {
+            if !self.in_view(pos) {
+                CUBES_MADE_GONE.fetch_add(1, Ordering::Relaxed);
+            }
             return;
         }
         super::cube_times::stamp(pos, super::cube_times::Stage::Made);

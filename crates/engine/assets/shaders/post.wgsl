@@ -93,6 +93,18 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return color;
 }
 
+// chiacraft (phone-passes 12-06): `fs` when the only pass is the plain one (no effect, no upscaler,
+// `Post::apply`): the world image filtered onto the screen, alpha passed or opaque as `fs`'s. Its
+// own entry, as `fs` carries every effect's and both upscalers' registers and stack: on a
+// Mali-G57 that was 27 load/store cycles a pixel even on this path, 4.5 ms at 1600 x 720.
+@fragment
+fn fs_plain(in: VOut) -> @location(0) vec4<f32> {
+    let scene_index = passes[in.pass_index].scene;
+    let last = passes[in.pass_index].last;
+    let color = textureSampleLevel(textures[render_target(scene_index)], linear_clamp, in.uv, 0.0);
+    return vec4(color.rgb, select(color.a, 1.0, last != 0u));
+}
+
 // An effect's own half-size image (`shaders/post_low/<name>.wgsl`), drawn before the effects: the
 // world's image and depth as the effects see them, at a quarter of the pixels (chiacraft).
 @fragment

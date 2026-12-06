@@ -22,6 +22,7 @@ mod light_bench;
 mod lightning;
 mod liquid;
 mod load;
+mod load_queue;
 pub mod lod_store;
 pub mod lod_tops;
 mod mob_gizmos;
@@ -193,6 +194,9 @@ pub struct Player {
     /// Set by teleports: moves sent before the client saw the teleport are stale and would read
     /// as a long fall, so they are ignored until one arrives near this point.
     teleported: Option<DVec3>,
+    /// Since a teleport (chiacraft): until the cubes around the landing spot are loaded, they go
+    /// ahead of everything else (`load_queue::URGENT`).
+    landing: Option<Instant>,
     /// Gizmo groups the client shows.
     gizmos: Vec<String>,
     /// Walking speed and jump multipliers the client has (attributes).
@@ -310,6 +314,8 @@ pub struct Server {
     pub sprint: Option<(u32, u32, Instant)>,
     gen_tx: Sender<Generated>,
     gen_rx: Receiver<Generated>,
+    /// Cubes waiting for a worker, best first (chiacraft, `load_queue`).
+    gen_queue: Arc<load_queue::Queue>,
     incoming: Receiver<ServerConn>,
     /// Generated cubes waiting for insertion (lighting is budgeted per tick).
     backlog: std::collections::VecDeque<Generated>,
@@ -696,6 +702,7 @@ impl Server {
             tick: 0,
             gen_tx,
             gen_rx,
+            gen_queue: Arc::default(),
             incoming,
             backlog: Default::default(),
             lod_sweeps: Vec::new(),
@@ -816,6 +823,7 @@ impl Server {
                 sync_range: None,
                 vis: None,
                 teleported: None,
+                landing: None,
                 gizmos: Vec::new(),
                 view_radius: self.cfg.view_radius,
                 played: 0,
@@ -1369,13 +1377,30 @@ impl Server {
                 let dim = dim as u32;
                 tops.finish_checks(c, dim, seed);
                 let all = tops.finish_rebuild(c, dim, seed);
+                // chiacraft (lodstale, 12-06): the regions a rebuild wrote, before the changes.
+                let swaps = tops.take_swaps();
                 // A whole list is sent below in parts, straight from the columns.
                 let cols = if all { Vec::new() } else { tops.take_changed() };
-                (dim, all, cols)
+                (dim, all, cols, swaps)
             })
-            .filter(|(_, all, cols)| *all || !cols.is_empty())
+            .filter(|(_, all, cols, swaps)| *all || !cols.is_empty() || !swaps.is_empty())
             .collect();
-        for (dim, all, cols) in changed {
+        for (dim, all, cols, swaps) in changed {
+            // chiacraft (lodstale): each a later part of the whole list the players were sent from
+            // the old index (`DimTops::stale_by_region`): swapped in place, nothing cleared first.
+            for (_, part) in swaps {
+                let m = ToClient::LodColumns { dim, all: false, part: true, cols: part };
+                for p in self
+                    .players
+                    .iter_mut()
+                    .filter(|p| p.streams_world() && p.dim == dim)
+                {
+                    p.conn.send(m.clone());
+                }
+            }
+            if !all && cols.is_empty() {
+                continue;
+            }
             if all {
                 // chiacraft (lod-ab, 11-28): the whole list in parts, each sent as it is copied.
                 // Copied whole first, the 411,610-chunk import's 105 million columns asked for one
@@ -1743,6 +1768,7 @@ impl Server {
         }
         p.last_place = (None, pos);
         p.teleported = Some(pos);
+        p.landing = Some(Instant::now());
         p.conn.send(ToClient::Teleport { dim: to, pos, frame });
         if from != to as usize
             && let Some(s) = storage

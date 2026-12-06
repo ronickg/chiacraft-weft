@@ -846,6 +846,20 @@ impl GpuTerrain {
 
     /// Takes in what the GPU finished in this slot's last frame and records the next batches.
     pub fn frame(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, slot: usize) {
+        // chiacraft (phone-cpu-terrain 12-06): which path makes the terrain, said at the first
+        // frame and whenever `core:terrain_gpu` changes (off by default on Android).
+        {
+            static SAID: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+            let on = enabled();
+            if SAID.swap(1 + on as u8, Ordering::Relaxed) != 1 + on as u8 {
+                log::info!(
+                    "terrain: cubes and far tiles made on the {} (core:terrain_gpu {}{})",
+                    if on { "GPU" } else { "CPU" },
+                    on as u8,
+                    if cfg!(target_os = "android") { "; off by default on Android" } else { "" }
+                );
+            }
+        }
         let (Some(pipeline), Some(columns)) = (self.pipeline, self.columns) else { return };
         self.on.store(enabled(), Ordering::Relaxed);
         while self.slots.len() < gpu.frames_in_flight() {
@@ -899,6 +913,8 @@ impl GpuTerrain {
                 .make_contiguous()
                 .sort_by_cached_key(|j| (j.description().0, super::lod::ahead_score(j.key, stretch)));
         }
+        // chiacraft (job-backpressure, 12-06): the queue's length for the flight measure, empty too.
+        super::lod::timing::GPU_QUEUE.store(self.lod_queue.len() as u64, std::sync::atomic::Ordering::Relaxed);
         let Some(first) = self.lod_queue.front() else { return };
         let key = first.description().0;
         let mut batch = Vec::new();
@@ -1758,7 +1774,28 @@ fn pop_unpacking() -> Option<Unpacking> {
 fn pop_finishing() -> Option<Finishing> {
     let mut heap = FINISHING.lock().unwrap();
     rescore(&mut heap, &FINISH_SCORED, |f| f.job.pos, |f| &mut f.score);
-    heap.pop()
+    if !crate::features::skip_busy() {
+        return heap.pop();
+    }
+    // chiacraft (load-priority, 12-06, `core:load_skip_busy`): a cube whose column's starts the warm
+    // pool (or another finish task) is working out would wait for them inside `finish`: of the best
+    // few, the first whose column is free goes; the ones passed over go back. All busy: the best.
+    let mut passed = Vec::new();
+    let mut taken = None;
+    while passed.len() < crate::features::SKIP_LOOK
+        && let Some(f) = heap.pop()
+    {
+        if crate::features::starts_busy(content(), f.job.dim, f.job.seed, f.job.pos.x, f.job.pos.z) {
+            passed.push(f);
+        } else {
+            taken = Some(f);
+            break;
+        }
+    }
+    let mut passed = passed.into_iter();
+    let taken = taken.or_else(|| passed.next());
+    heap.extend(passed);
+    taken
 }
 
 /// chiacraft (U1): `core:queue_rescore` and `core:readback_copy`, read once.

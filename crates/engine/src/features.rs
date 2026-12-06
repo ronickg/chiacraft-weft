@@ -1048,6 +1048,26 @@ pub(crate) fn column_starts(c: &Content, def: &DimensionDef, dim: u32, seed: u64
     })
 }
 
+/// chiacraft (load-priority, 12-06): another worker is working out the starts of cube column
+/// (`x`, `z`) right now, so a cube of it started now would wait for them (`column_starts`).
+pub fn starts_busy(c: &Content, dim: u32, seed: u64, x: i32, z: i32) -> bool {
+    c.dims
+        .get(dim as usize)
+        .is_some_and(|def| def.sites.busy(seed, x, z))
+}
+
+/// `core:load_skip_busy`, on unless set off (chiacraft, load-priority 12-06): a worker passes over
+/// a queued cube (the server's generation queue, the client's finish queue) whose column's starts
+/// another worker is working out (Mesh upload cb0a, 5090 20x: finish tasks on a core only 21-34% of their wall time, about half of grid-start time spent
+/// waiting on a column's `OnceLock`).
+pub fn skip_busy() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::try_by_name("core:load_skip_busy").is_none_or(|id| crate::config::get(id) != 0.0))
+}
+
+/// How many of the best queued cubes a worker looks through for one whose column is free.
+pub const SKIP_LOOK: usize = 16;
+
 /// Works out the starts of cube column (`x`, `z`) ahead of its cubes: they all need them, and the
 /// ones finished meanwhile waited for whichever was working them out. chiacraft (U1): with `count`,
 /// the grid cells it looks up and works out are counted (`warm_stats`).
