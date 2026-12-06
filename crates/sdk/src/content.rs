@@ -2506,9 +2506,15 @@ impl<'a> BlockBuilder<'a> {
     }
 
     /// Which way it faces as an item and by default (after `facing`).
-    pub fn default_facing(mut self, d: crate::Dir) -> Self {
-        if let Some((_, values)) = self.props.iter_mut().find(|p| p.0 == "facing") {
-            if let Some(i) = values.iter().position(|v| v == d.name()) {
+    pub fn default_facing(self, d: crate::Dir) -> Self {
+        self.default_prop("facing", d.name())
+    }
+
+    /// (chiacraft) Property `name`'s value as an item and by default, the state a bare block name
+    /// gives (after the property is made): moss's `down=true,west=false` so it lies on the floor.
+    pub fn default_prop(mut self, name: &str, value: &str) -> Self {
+        if let Some((_, values)) = self.props.iter_mut().find(|p| p.0 == name) {
+            if let Some(i) = values.iter().position(|v| v == value) {
                 values.swap(0, i);
             }
         }

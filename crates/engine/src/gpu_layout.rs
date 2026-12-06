@@ -245,8 +245,11 @@ pub mod terrain {
             FACE_FALL = 26,
             /// The continent noise's scale (Q4, `Terrain::continent_scale`).
             CONT_SCALE = 27,
+            /// chiacraft (G2, GPU ores): the ore veins the GPU puts after the blocks
+            /// (`features::gpu_ores`), how many and where their records (`ORE`) start.
+            ORES = 28, ORE_OFF = 29,
             /// The header's length.
-            LEN = 28,
+            LEN = 30,
         }
         /// Words per record of the description and per cube made. A rule is: biome, lowest and
         /// highest surface height, the word where its conditions start and how many there
@@ -288,6 +291,12 @@ pub mod terrain {
             /// (`terrain.wgsl` `columns`): 256 heights, 256 biome | rule << 16, 256 cavern roofs,
             /// 25 corner heights, the highest column.
             COLUMN = 256 * 3 + 25 + 1,
+            /// chiacraft (G2): an ore vein the GPU puts (`features::gpu_ores`): starts tried per
+            /// cube, lowest and highest start y, the cube heights it can reach (lowest, highest),
+            /// reach, walk length, hash seed (two words, low first), the share left out beside air
+            /// (a 53-bit threshold, two words), block, where the bits of the states it replaces
+            /// start, where its keep thresholds by start y start (two words a height; -1: kept).
+            ORE = 14,
         }
         /// Sizes of the shader's own arrays: the values of the fields at one column, and what an
         /// expression keeps on its stack.
