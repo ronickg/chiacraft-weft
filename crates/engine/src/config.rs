@@ -1060,7 +1060,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // whose tiled GPU removes hidden pixels itself): 0 off, 1 (default) on, 2 on while it is the
         // faster (`LodPrepassAuto`, experimental: its timing tries dipped the laptop's 1% lows, and in
         // a cave, the far land hidden, the extra depth pass can cost the laptop's 3060 up to 3.5 ms;
-        // the Manager 12-04: ship on, auto opt-in, a cheaper signal later).
+        // the Manager 12-04: ship on, auto opt-in, a cheaper signal later). Since prepass-cost (12-05) 2 tries
+        // only the tiles in the cubes' mask; the open and end tiles are always laid (they never lost, pp1).
         number("core:lod_prepass", ck::INT, 1.0, 0.0, 2.0, 1.0),
         // DLSS frame generation, where the GPU has it (`core:gpu_frame_gen`, an RTX 40 or 50 on
         // Windows): on by default. Not read yet: its present path isn't built (`core:gpu_frame_gen_why`).
@@ -1130,6 +1131,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (cavecost, 12-05): which far ground kinds `core:lod_prepass` lays first, live:
         // 1 the tiles in the cubes' mask, 2 those wholly outside it, 4 those toward the end.
         number("core:lod_prepass_kinds", ck::INT, 7.0, 0.0, 7.0, 1.0),
+        // chiacraft (prepass-cost, 12-06, debug, 0 off): far ground kinds left out of every pass, bits as
+        // `core:lod_prepass_kinds`: perfect culling of them, the ceiling finer Hi-Z boxes could reach where they are
+        // hidden (only a pose whose shot stays the same tells that).
+        number("core:lod_skip_kinds", ck::INT, 0.0, 0.0, 7.0, 1.0),
         // chiacraft (lod-ab, 12-01): a far tile split now stays split up to this share over the split budget
         // (`client::lod` `select`); 0: no gap, as before.
         number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),

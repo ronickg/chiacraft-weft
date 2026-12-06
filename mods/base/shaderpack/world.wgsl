@@ -2986,8 +2986,7 @@ const LOD_DETAIL: vec2<f32> = vec2(220.0, 520.0);
 // (lod-ab, 11-28: the pack still read the old far-grid records after the lod-paging merge, and
 // world.wgsl did not build). Far plants (cross planes) are left out: this shader textures by
 // world position and has no plane coordinates for them, the look it had before they existed.
-@vertex
-fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
     let origin = origins[ii];
     let data = u32(origin.w);
     var out: VOut;
@@ -3063,6 +3062,13 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
         // barely reaches it, so at noon it stands dark against its lit ground as Bliss's do (hv69:
         // lit as the ground's top, a tuft came out as bright as the grass around it).
         tuft_normal = normalize(vec3(-eye.x, 0.0, -eye.z) * inverseSqrt(max(dot(eye.xz, eye.xz), 1e-6)) + vec3(0.0, FAR_TUFT_TIP, 0.0));
+    }
+    // chiacraft (prepass-cost, 12-05): `vs_lod_cut`'s faces whose every pixel `fs_lod` and
+    // `fs_lod_depth` would leave out (`lod_hidden`, not `faded`): no triangle at all, in the far depth
+    // prepass nor in its shading on that depth.
+    if cut && !cover && (partial || abs(FACE_DIRS[dir].y) > 0.5) && lod_face_cut(w0, w2, w3, dir, scale, origin) {
+        out.clip = vec4(0.0, 0.0, -1.0, 1.0);
+        return out;
     }
     let pos = finish(local, vec4<i32>(origin.xyz, 0));
     out.clip = scene.view_proj * pos;
@@ -3175,6 +3181,63 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     out.tint = tint;
     out.color = pow(tint, vec3(2.2)) * select(vec3(1.0), foliage_test(), tint_kind == TINT_GRASS || tint_kind == TINT_FOLIAGE);
     return out;
+}
+
+@vertex
+fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+    return lod_vertex(vi, ii, false);
+}
+
+// chiacraft (prepass-cost, 12-05): `vs_lod` for the far tiles in the cubes' mask laid first and
+// then shaded on their depth (the engine's `lod_depth_pipes` and `lod_on_depth`, slot 0), with
+// `base:look_lod_cut` (option 158, 1 as made): a top face or a box part's face lying wholly in
+// one column and 16-block layer the cubes show, fully faded in, nearer than the band where the
+// cubes end, has every pixel left out by `lod_hidden` (none `faded`), so it gets no triangle. Its
+// vertices were the far prepass's and the far shading's cost: at Medium on the 3060 those tiles
+// were 619k of the spawn's 1098k far quads (pw1b).
+@vertex
+fn vs_lod_cut(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+    return lod_vertex(vi, ii, fantasy_opt(OPT_LOD_CUT) > 0.5);
+}
+
+// Whether every pixel of a far face (the record `w0`, `w2`, `w3` facing `dir`, cells `scale` wide,
+// in the tile at `origin`) is one `fs_lod` leaves to the cubes: `lod_taken` true there (its column
+// shown in part 0 at its layer, its fade done, out of the band) and `faded` false. Its four
+// corners as `in.pos` (pushed back a quarter block, as `lod_vertex`'s) all in one column and one
+// layer; each corner's distance from the camera, plus a block for the push, short of the band.
+fn lod_face_cut(w0: u32, w2: u32, w3: u32, dir: u32, scale: f32, origin: vec4<i32>) -> bool {
+    let o = vec3<f32>((origin + g.cam_cube).xyz * 16);
+    let end = f32(g.extra.y & 65535u);
+    let near = end - max(f32(g.extra.y >> 16u), 1.0) - 1.0;
+    var lo = vec3(1e9);
+    var hi = vec3(-1e9);
+    for (var c = 0u; c < 4u; c++) {
+        let local = (lod_pos(w0, w2) + lod_corner(w0, w2, w3, CORNERS[dir * 4u + c])) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
+        let rel = finish(local, vec4<i32>(origin.xyz, 0)).xyz;
+        if end > 0.0 && length(rel.xz) > near {
+            return false;
+        }
+        let p = o + local - FACE_DIRS[dir] * 0.25;
+        lo = min(lo, p);
+        hi = max(hi, p);
+    }
+    // One column and layer: the corners' cells, the far edge's own (a corner on the line ends there).
+    let a = floor(lo / 16.0);
+    let b = ceil(hi / 16.0) - 1.0;
+    if any(a != b) {
+        return false;
+    }
+    let mid = (lo + hi) * 0.5;
+    if !lod_shown(mid, 0u) {
+        return false;
+    }
+    let half = i32(g.extra.w & 0x7FFFFFu);
+    let w = 2 * half + 1;
+    let col = vec2<i32>(floor(mid.xz / 16.0));
+    let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
+    let header = 2u * ((u32(w * w) + 31u) / 32u);
+    let fades = header + 2u + u32(w * w) * lod_mask[header + 1u];
+    return ((lod_mask[fades + i / 4u] >> ((i % 4u) * 8u)) & 255u) == 255u;
 }
 
 // A pixel's place in the far tiles' fades (the engine's `lod_threshold`): a 4x4 ordered dither moved
