@@ -2017,28 +2017,41 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
         }
         return vec4(amb, 1.0);
     }
-    switch u32(in.clip.x) {
+    // chiacraft (shadow-speed, 12-05): this frame's average from the parts and each look's clear sky
+    // under it, worked out once ahead of the switch for texels 4, 5, 10 and 11. They share one warp,
+    // which ran each case's path in turn: the average four times over (in rain 4 rounds x 9 looks
+    // each; the row 0.37 ms clear, 0.92 in rain on the 3060 at Medium, pw1b). The same sums.
+    let parts_now = from_sky && frame_look_parts_on() && (x == 4u || x == 5u || x == 10u || x == 11u);
+    var mean_now = vec3(0.0);
+    var wet_now: array<vec3<f32>, 9>;
+    var clear_now = vec3(0.0);
+    if parts_now {
+        mean_now = frame_look_mean_now(sun);
+        for (var i = 0; i < 9; i++) {
+            if i == ATM_MEAN_SKIP { continue; }
+            wet_now[i] = fl_wet(i, sun, mean_now);
+            clear_now += wet_now[i];
+        }
+    }
+    switch x {
         case 0u: { return vec4(p.zenith, 1.0); }
         case 1u: { return vec4(p.horizon, 1.0); }
         case 2u: { return vec4(p.glow, 1.0); }
         case 3u: { return vec4(select(p.sun, land_sun(sun, moon_k), from_sky), 1.0); }
         case 4u: {
             // The nine looks from the parts, worked out a thread each (`fs_frame_look_parts`).
-            if from_sky && frame_look_parts_on() {
-                let mean = frame_look_mean_now(sun);
-                var clear = vec3(0.0);
+            if parts_now {
                 var fixed = vec3(0.0);
                 var per = vec3(0.0);
                 for (var i = 0; i < 9; i++) {
                     if i == ATM_MEAN_SKIP { continue; }
-                    let wet = fl_wet(i, sun, mean);
+                    let wet = wet_now[i];
                     let cl = frame_look_part(i, 1);
                     let fog = frame_look_part(i, 2);
-                    clear += wet;
                     fixed += (wet * cl.a + cl.rgb) * fog.a + fog.rgb;
                     per += frame_look_part(i, 3).rgb;
                 }
-                var amb = land_ambient(clear / 9.0);
+                var amb = land_ambient(clear_now / 9.0);
                 for (var k = 0; k < 4; k++) {
                     amb = land_ambient((fixed + per * amb) / 9.0);
                 }
@@ -2053,31 +2066,25 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
                 let sky_k = moon_strength() * smoothstep(0.0, -0.1, scene.sun.y);
                 // Texel 11: the sky's average for next frame (`frame_look_mean`).
                 if u32(in.clip.x) == 11u {
-                    if frame_look_parts_on() {
-                        return fl_pack(frame_look_mean_now(sun));
+                    if parts_now {
+                        return fl_pack(mean_now);
                     }
                     return vec4(0.0);
                 }
                 // In rain the average Bliss settles on (`atm_rain_mean`) lights it.
                 if rain_amount() > 0.0 && u32(in.clip.x) == 5u {
-                    if frame_look_parts_on() {
-                        return vec4(bc_ground_sky(sun, moon, sky_k, frame_look_mean_now(sun)), 1.0);
+                    if parts_now {
+                        return vec4(bc_ground_sky(sun, moon, sky_k, mean_now), 1.0);
                     }
                     return vec4(bc_ground_sky(sun, moon, sky_k, atm_rain_mean(sun, moon, sky_k)), 1.0);
                 }
                 // The clear average from the parts (`fs_frame_look_parts`); texel 10 keeps it for
                 // next frame's parts.
-                if frame_look_parts_on() {
-                    let mean = frame_look_mean_now(sun);
-                    var clear = vec3(0.0);
-                    for (var i = 0; i < 9; i++) {
-                        if i == ATM_MEAN_SKIP { continue; }
-                        clear += fl_wet(i, sun, mean);
-                    }
+                if parts_now {
                     if u32(in.clip.x) == 10u {
-                        return fl_pack(clear / 9.0);
+                        return fl_pack(clear_now / 9.0);
                     }
-                    return vec4(bc_ground_sky(sun, moon, sky_k, clear / 9.0), 1.0);
+                    return vec4(bc_ground_sky(sun, moon, sky_k, clear_now / 9.0), 1.0);
                 }
                 if u32(in.clip.x) == 10u {
                     return vec4(0.0);

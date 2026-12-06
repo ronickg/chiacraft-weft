@@ -993,6 +993,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:anchor_achievements", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         rule("core:mob_spawn_limit", ck::INT, 0.0, 0.0, 1_000_000.0),
         number("core:simulation_distance", ck::INT, 8.0, 2.0, 64.0, 1.0).set(c::SCOPE, scope::WORLD),
+        // chiacraft (fast-flight-server): simulated cubes a client generates the same are not sent
+        // to it (its own copy stays); off sends them all, as upstream (A/B).
+        number("core:skip_generated_cubes", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (fast-flight-server): flying faster than this (blocks a second) in creative or
+        // spectator, the server simulates only the cubes right round the player; 0: never (A/B).
+        number("core:fast_flight_speed", ck::INT, 40.0, 0.0, 1000.0, 1.0),
         // Entities are sent to players within this many blocks (at most the simulation
         // distance); their moves every tick within a third of it, every 2nd within two
         // thirds, every 4th beyond.
