@@ -1620,8 +1620,7 @@ impl Dim {
                     });
                 let (lo, hi) = (cube_of(lo), cube_of(hi));
                 self.space
-                    .light_dirty
-                    .iter()
+                    .light_changed()
                     .any(|d| d.cmpge(lo).all() && d.cmple(hi).all())
             })
             .map(|(id, _)| *id)

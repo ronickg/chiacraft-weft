@@ -48,6 +48,18 @@ pub struct Space {
     /// chiacraft (light-load): cubes not loaded that light taken back would have reached
     /// (`Lighter::missed`): lit afresh when they load (`Storage::light_stale`).
     pub(super) light_missed: FxHashSet<IVec3>,
+    /// chiacraft (light-load): cubes whose light an edit changed (`relight_at`), with the cells it
+    /// changed (repeats of a tick merged): sent as only those cells' light, unless also in
+    /// `light_dirty` (sent whole) or past `LIGHT_CELLS_MAX`.
+    pub(super) light_cells: FxHashMap<IVec3, FxHashSet<u16>>,
+    /// chiacraft (light-load): cubes an edit's relight changed, for the server to mark those not
+    /// saved again with it stale on disk (`Server::mark_light_stale`): their saved light is old.
+    pub(super) light_touched: FxHashSet<IVec3>,
+    /// This tick's of those: (cube, [(cell, its light)]), sent with `changes`.
+    pub light_sent: Vec<(IVec3, Vec<(u16, u32)>)>,
+    /// `changes` were relit here and their light is all in `resend` and `light_sent`: clients
+    /// take it and relight nothing.
+    pub lit: bool,
     /// Cubes changed since the last save. Untouched cubes are never written (regenerating is cheaper).
     pub modified: FxHashSet<IVec3>,
     /// Cubes with block changes since players' sight was last brought up to date (lines of
@@ -246,6 +258,7 @@ impl Space {
         }
         self.light_structure(c);
         self.light_dirty.clear();
+        self.light_cells.clear();
         for (&pos, cube) in &self.cubes {
             self.grid.cube_loaded(c, pos, cube);
             self.signals.cube_loaded(c, pos, cube);
@@ -413,9 +426,29 @@ impl Space {
 
     pub(super) fn relight_at(&mut self, c: &Content, sky_light: bool, pos: IVec3, old: Option<u32>) {
         let sky = Sky::local(self.finite, sky_light);
-        let relit = light::relight_tracked(&mut Cubes(&mut self.cubes), c, sky, &self.body_light, pos, old, false);
-        self.light_dirty.extend(relit.changed);
-        self.light_missed.extend(relit.missed);
+        let delta = light_delta_on();
+        let t = std::time::Instant::now();
+        let relit = light::relight_tracked(&mut Cubes(&mut self.cubes), c, sky, &self.body_light, pos, old, delta);
+        if !relit.changed.is_empty() {
+            log::debug!(target: "light", "server relit an edit at {pos}: {} us, {} cubes", t.elapsed().as_micros(), relit.changed.len());
+        }
+        // A body's space is never saved by cube, nor read back: nothing to mark there.
+        if !self.finite {
+            self.light_missed.extend(relit.missed);
+            self.light_touched.extend(relit.changed.iter().copied());
+        }
+        if !delta {
+            self.light_dirty.extend(relit.changed);
+            return;
+        }
+        for p in relit.cells {
+            self.light_cells.entry(cube_of(p)).or_default().insert(local_index(p) as u16);
+        }
+    }
+
+    /// Cubes whose light changed this tick, whole or cell by cell.
+    pub(super) fn light_changed(&self) -> impl Iterator<Item = &IVec3> {
+        self.light_dirty.iter().chain(self.light_cells.keys())
     }
 
     pub(super) fn queue_cell(&mut self, pos: IVec3) {
@@ -425,6 +458,22 @@ impl Space {
     }
 
     pub(super) fn publish(&mut self) {
+        // chiacraft (light-load): an edit's light goes out cell by cell where it touched few cells.
+        let cells = std::mem::take(&mut self.light_cells);
+        self.lit = light_delta_on();
+        for (cp, set) in cells {
+            if self.light_dirty.contains(&cp) {
+                continue;
+            }
+            let Some(cube) = self.cubes.get(&cp) else { continue };
+            if set.len() > Self::LIGHT_CELLS_MAX {
+                self.light_dirty.insert(cp);
+                continue;
+            }
+            let mut list: Vec<(u16, u32)> = set.into_iter().map(|i| (i, cube.light(i as usize))).collect();
+            list.sort_unstable_by_key(|&(i, _)| i);
+            self.light_sent.push((cp, list));
+        }
         self.changes
             .retain(|(pos, _)| !self.light_dirty.contains(&cube_of(*pos)));
         self.extra_changes
@@ -436,6 +485,10 @@ impl Space {
             }
         }
     }
+
+    /// chiacraft (light-load): a cube's changed cells sent past this many go whole (a cell's
+    /// light is 6 bytes against ~16 KB for a whole cube's light and blocks).
+    pub(super) const LIGHT_CELLS_MAX: usize = 1500;
 
     pub(super) fn visible_cube(&self, pos: IVec3, cube: Arc<Cube>) -> Arc<Cube> {
         Self::mask_cube(&self.not_shown, pos, cube)
@@ -456,4 +509,12 @@ impl Space {
             .flat_map(|&(p, state)| self.layout(p).residents(state).map(move |part| (p, part)))
             .collect()
     }
+}
+
+/// chiacraft (light-load): an edit's light is sent cell by cell (`Space::light_sent`), the client
+/// relighting nothing; `WEFT_LIGHT_DELTA=0`: whole cubes, as before, the client relighting each
+/// block change itself.
+pub fn light_delta_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WEFT_LIGHT_DELTA").map_or(true, |v| v != "0"))
 }

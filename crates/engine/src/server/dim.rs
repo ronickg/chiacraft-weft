@@ -3971,7 +3971,7 @@ impl Dim {
     }
 
     pub(super) fn publish_spaces(&mut self) {
-        if !self.bodies.is_empty() && !self.space.light_dirty.is_empty() {
+        if !self.bodies.is_empty() && self.space.light_changed().next().is_some() {
             self.bodies_see_light();
         }
         for space in std::iter::once(&mut *self.space).chain(self.bodies.values_mut().map(Box::as_mut)) {
@@ -4818,6 +4818,12 @@ impl Dim {
             .partition(|q| take(section_of_cube(cube_of(*q))));
         p.edge_updates = moved;
         self.space.edge_updates.extend(kept);
+        // chiacraft (light-load): cells an edit relit go whole with a handed-over part.
+        let relit: Vec<IVec3> = self.space.light_cells.keys().copied().filter(|q| take(section_of_cube(*q))).collect();
+        for q in relit {
+            self.space.light_cells.remove(&q);
+            self.space.light_dirty.insert(q);
+        }
         p.light_dirty = self
             .space
             .light_dirty

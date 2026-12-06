@@ -344,6 +344,21 @@ impl Server {
                 .iter_mut()
                 .flat_map(|r| std::mem::take(&mut r.space.light_missed))
                 .collect();
+            // Loaded cubes an edit relit that will not be saved with it: a copy on disk is old.
+            let touched: Vec<IVec3> = d
+                .regions
+                .iter_mut()
+                .flat_map(|r| {
+                    let touched = std::mem::take(&mut r.space.light_touched);
+                    let modified = &r.space.modified;
+                    touched.into_iter().filter(move |p| !modified.contains(p))
+                })
+                .collect();
+            if !touched.is_empty() {
+                if let Some(s) = &self.storage {
+                    s.lock().mark_light_stale(di as u32, touched);
+                }
+            }
             if missed.is_empty() {
                 continue;
             }
