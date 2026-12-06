@@ -928,7 +928,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // Taken at the next start; the others are tried if it can't run.
         number("core:renderer", ck::CHOICE, 0.0, 0.0, 1.0, 0.0).set(c::CHOICES, ["vulkan", "wgpu"].map(String::from).to_vec()),
         number("core:fullscreen", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
-        number("core:terrain_gpu", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (phone-cpu-terrain 12-06): off on Android. On the Infinix X6725 (Mali-G57 MP1)
+        // the GPU's cube batches were ~42 ms compute passes every ~0.6 s in flight, on a GPU already
+        // full: with the CPU making them, a 20 blocks/s flight's p95 went ~90 -> 66 ms, p99 ~124 ->
+        // 94-103 ms, the static poses' p50 the same, the ground there as soon (IDEAS 74).
+        number("core:terrain_gpu", ck::BOOL, if cfg!(target_os = "android") { 0.0 } else { 1.0 }, 0.0, 1.0, 0.0),
         number("core:terrain_check", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (far-g4a): CPU landforms' heights (`Landform::custom_batch`) asked a near cube
         // column's or a distant tile's points in one call (on), or one call a point (off): the same
