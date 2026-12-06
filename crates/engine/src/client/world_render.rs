@@ -3484,6 +3484,7 @@ impl WorldRenderer {
         self.lod_drawn_level = [0; 8];
         self.lod_drawn_kind = [0; 3];
         self.lod_giveup_kind = [0; 3];
+        let skip_kinds = crate::settings::lod_skip_kinds();
         // As `occlusion.wgsl`'s `hidden` (the box grown by how far the camera moved, its corners through
         // the last frame's matrix): whether it gives up on a box, judged here for the probe.
         let giveup_of = last_frame.map(|l| {
@@ -3555,6 +3556,9 @@ impl WorldRenderer {
                     self.lod_drawn_kind[k] += len as u64;
                     if giveup_of.as_ref().is_none_or(|g| g(&bounds)) {
                         self.lod_giveup_kind[k] += len as u64;
+                    }
+                    if skip_kinds & (1 << k) != 0 {
+                        return;
                     }
                 }
                 lod.push(((kind, layer, a.page, args, origin, center, super::mesher::WHOLE_CUBE), bounds));
