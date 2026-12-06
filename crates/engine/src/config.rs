@@ -1097,6 +1097,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // upright window, captures turned back: a shot must match one with 0). Off until the
         // Galaxy A22 has shown it; read at start; a debug setting, no menu row.
         number("core:pre_rotate", ck::INT, 0.0, 0.0, 3.0, 1.0),
+        // chiacraft (phone-passes 12-06): the swapchain's images, 0 the surface's least + 1 (as
+        // before), else that many where the surface allows; for frame pacing on phones. Read at
+        // start; a debug setting, no menu row.
+        number("core:swapchain_images", ck::INT, 0.0, 0.0, 5.0, 1.0),
         // A check of the path tracer's denoiser on today's frame, before the path tracer exists
         // (`denoise::test_on`; checks only, no menu row): today's picture as the albedo, a noisy light.
         number("core:pt_denoise_test", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
