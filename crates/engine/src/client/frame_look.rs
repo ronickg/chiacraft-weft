@@ -399,7 +399,7 @@ impl FrameLook {
             };
             if a.iter().zip(b).zip(step).any(|((x, y), s)| {
                 let d = (f32::from_bits(*x) - f32::from_bits(*y)).abs();
-                !(d <= *s)
+                d.is_nan() || d > *s
             }) {
                 return true;
             }
@@ -442,12 +442,15 @@ fn reached(module: &naga::Module, entries: &[&str]) -> Vec<naga::Handle<naga::Fu
     seen
 }
 
+/// A part of a struct read: its member's name, the component, its byte range (`struct_reads`).
+pub type StructRead = (String, Option<u32>, std::ops::Range<usize>);
+
 /// What `entries` read of the struct global `global` (chiacraft's `scene`), through every function
 /// they call: each part read, by its member's name, the component (a vector's x y z w, a matrix's
 /// column, an array's element; None: the member whole) and its byte range. None when one reads the
 /// struct some other way than by a member (whole, or passed on), or the module has no such struct:
 /// then all of it counts.
-pub fn struct_reads(module: &naga::Module, entries: &[&str], global: &str) -> Option<Vec<(String, Option<u32>, std::ops::Range<usize>)>> {
+pub fn struct_reads(module: &naga::Module, entries: &[&str], global: &str) -> Option<Vec<StructRead>> {
     let (g, var) = module
         .global_variables
         .iter()

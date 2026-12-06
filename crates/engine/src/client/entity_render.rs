@@ -2084,7 +2084,7 @@ impl EntityRenderer {
             self.models
                 .retain_kept(|id| id == local || entities.contains_key(&id));
             self.seen.retain(|id, _| entities.contains_key(id));
-            if self.occluded.0 > 0 && self.models.frame_number() % 2048 == 0 {
+            if self.occluded.0 > 0 && self.models.frame_number().is_multiple_of(2048) {
                 log::info!("entity occlusion: {} of {} tested left out", self.occluded.1, self.occluded.0);
             }
         }
