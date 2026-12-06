@@ -3771,14 +3771,14 @@ impl WorldRenderer {
         // depth is already laid: each pixel once.
         self.prepass_now = self.pre_pipes.is_some() && self.rt_traced() && crate::settings::depth_prepass();
         // chiacraft (farcost): distant terrain on its own depth, laid before the pass.
-        self.lod_pre_now = self.lod_depth_pipes.is_some()
-            && self.lod_on_depth.is_some()
-            && match crate::settings::lod_prepass() {
-                0 => false,
-                1 => true,
-                _ => self.lod_pre_auto.next(),
-            };
-        self.lod_pre_kinds = crate::settings::lod_prepass_kinds() & if self.lod_pre_enclosed { !1 } else { !0 };
+        // chiacraft (prepass-cost, 12-05): `core:lod_prepass` 2 lays the open and end tiles always and
+        // tries only the tiles in the cubes' mask both ways (`LodPrepassAuto`): on the 5090 at Medium
+        // (pp1) those were the one kind that lost (the spawn behind a wall: laid 0.26 ms, saved 0.11)
+        // or won (the coast: 0.36 ms net) by the view; the open tiles always won (vista 0.86 ms).
+        let mode = crate::settings::lod_prepass();
+        self.lod_pre_now = self.lod_depth_pipes.is_some() && self.lod_on_depth.is_some() && mode != 0;
+        let mask = !self.lod_pre_now || mode != 2 || self.lod_pre_auto.next();
+        self.lod_pre_kinds = crate::settings::lod_prepass_kinds() & if self.lod_pre_enclosed || !mask { !1 } else { !0 };
         for (i, &(kind, layer, page, ..)) in groups.iter().enumerate() {
             let (pipe, buf) = self.pipe_of(kind, layer, page);
             let pipe = self.equal_pipe(kind, layer).unwrap_or(pipe);
@@ -4881,7 +4881,8 @@ impl Occlusion {
 const INDIRECT_COUNT: bool = true;
 
 /// chiacraft (farcost, 12-04): `core:lod_prepass` 2, the far land's depth prepass on while it makes the
-/// world pass faster. The picture is the same either way, so it may switch at any frame: it draws
+/// world pass faster (since prepass-cost 12-05 only for the tiles in the cubes' mask; the others are
+/// always laid). The picture is the same either way, so it may switch at any frame: it draws
 /// `TRY` frames the other way and keeps whichever way's world pass took less (by `MARGIN`), the
 /// first `SETTLE` of each run left out (the GPU's times come a few frames late). It tries `FIRST`
 /// frames in, and after that only when the scene has changed: the world pass's recent time

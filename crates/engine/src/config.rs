@@ -1057,7 +1057,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // whose tiled GPU removes hidden pixels itself): 0 off, 1 (default) on, 2 on while it is the
         // faster (`LodPrepassAuto`, experimental: its timing tries dipped the laptop's 1% lows, and in
         // a cave, the far land hidden, the extra depth pass can cost the laptop's 3060 up to 3.5 ms;
-        // the Manager 12-04: ship on, auto opt-in, a cheaper signal later).
+        // the Manager 12-04: ship on, auto opt-in, a cheaper signal later). Since prepass-cost (12-05) 2 tries
+        // only the tiles in the cubes' mask; the open and end tiles are always laid (they never lost, pp1).
         number("core:lod_prepass", ck::INT, 1.0, 0.0, 2.0, 1.0),
         // DLSS frame generation, where the GPU has it (`core:gpu_frame_gen`, an RTX 40 or 50 on
         // Windows): on by default. Not read yet: its present path isn't built (`core:gpu_frame_gen_why`).
