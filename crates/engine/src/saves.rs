@@ -623,7 +623,12 @@ pub struct Storage {
 /// chiacraft (light-load): a dimension's `light_stale.bin`: a count, then x, y, z of each cube.
 fn read_light_stale(dim: u32, dir: &Path, into: &mut FxHashSet<(u32, IVec3)>) {
     let Ok(raw) = std::fs::read(dir.join("light_stale.bin")) else { return };
-    let Some(n) = raw.get(..4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize) else { return };
+    let Some(n) = raw
+        .get(..4)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
+    else {
+        return;
+    };
     for e in raw[4..].chunks_exact(12).take(n) {
         let v = |k: usize| i32::from_le_bytes(e[k * 4..k * 4 + 4].try_into().unwrap());
         into.insert((dim, IVec3::new(v(0), v(1), v(2))));
@@ -631,7 +636,11 @@ fn read_light_stale(dim: u32, dir: &Path, into: &mut FxHashSet<(u32, IVec3)>) {
 }
 
 fn write_light_stale(dim: u32, dir: &Path, all: &FxHashSet<(u32, IVec3)>) {
-    let mine: Vec<IVec3> = all.iter().filter(|(d, _)| *d == dim).map(|&(_, p)| p).collect();
+    let mine: Vec<IVec3> = all
+        .iter()
+        .filter(|(d, _)| *d == dim)
+        .map(|&(_, p)| p)
+        .collect();
     let path = dir.join("light_stale.bin");
     if mine.is_empty() {
         let _ = std::fs::remove_file(path);

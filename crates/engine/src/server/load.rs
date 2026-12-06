@@ -321,7 +321,7 @@ impl Server {
                 let mut st = t;
                 let loaded = storage.and_then(|s| load_unlocked(&s, dim, pos));
                 dim::gen_stage(4, &mut st);
-                let (cube, entities, lit) = make_ready(content(), dim, seed, &edits, pos, loaded);
+                let (cube, entities, lit) = make_ready(content(), dim, seed, &edits, pos, loaded, &mut st);
                 dim::gen_stage(5, &mut st);
                 let conn = dim::see_through(content(), &cube);
                 dim::gen_stage(6, &mut st);
@@ -477,7 +477,7 @@ impl Server {
             .par_iter()
             .map(|&pos| {
                 let loaded = storage.as_ref().and_then(|s| load_unlocked(s, dim, pos));
-                let (cube, entities, lit) = make_ready(c, dim, seed, edits, pos, loaded);
+                let (cube, entities, lit) = make_ready(c, dim, seed, edits, pos, loaded, &mut Instant::now());
                 let conn = dim::see_through(c, &cube);
                 (pos, cube, entities, conn, lit)
             })
@@ -534,10 +534,20 @@ fn load_unlocked(storage: &Arc<Mutex<Storage>>, dim: u32, pos: IVec3) -> Option<
 
 /// chiacraft (light-load, 12-05): a cube read from storage keeps its saved light where it can
 /// (`dim::prepare_saved`); one generated is lit on its own (`dim::prepare`).
-fn make_ready(c: &Content, dim: u32, seed: u64, edits: &[super::area::AreaFill], pos: IVec3, loaded: Option<(Cube, Vec<u8>, bool)>) -> (Cube, Vec<u8>, dim::Lit) {
+/// `st`: the stage clock, restarted once the cube is made so `prepare`'s stage times only that.
+fn make_ready(
+    c: &Content,
+    dim: u32,
+    seed: u64,
+    edits: &[super::area::AreaFill],
+    pos: IVec3,
+    loaded: Option<(Cube, Vec<u8>, bool)>,
+    st: &mut Instant,
+) -> (Cube, Vec<u8>, dim::Lit) {
     match loaded {
         Some((mut cube, entities, stale)) => {
             restore_cave_biomes(c, dim, seed, pos, &mut cube);
+            *st = Instant::now();
             if !light_load_on() {
                 dim::prepare(c, dim, edits, pos, &mut cube);
                 return (cube, entities, dim::Lit::Prelit);
@@ -552,6 +562,7 @@ fn make_ready(c: &Content, dim: u32, seed: u64, edits: &[super::area::AreaFill],
         }
         None => {
             let mut cube = dim::generate(c, dim, seed, pos);
+            *st = Instant::now();
             dim::prepare(c, dim, edits, pos, &mut cube);
             (cube, Vec::new(), dim::Lit::Prelit)
         }

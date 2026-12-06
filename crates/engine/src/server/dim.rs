@@ -1082,7 +1082,9 @@ impl Dim {
             lighter.light_new(pos, open_above);
         }
         let changed = std::mem::take(&mut lighter.changed);
-        self.space.light_missed.extend(std::mem::take(&mut lighter.missed));
+        self.space
+            .light_missed
+            .extend(std::mem::take(&mut lighter.missed));
         changed.into_iter().filter(|&p| p != pos).for_each(|p| {
             self.space.light_dirty.insert(p);
         });
@@ -4824,7 +4826,13 @@ impl Dim {
         p.edge_updates = moved;
         self.space.edge_updates.extend(kept);
         // chiacraft (light-load): cells an edit relit go whole with a handed-over part.
-        let relit: Vec<IVec3> = self.space.light_cells.keys().copied().filter(|q| take(section_of_cube(*q))).collect();
+        let relit: Vec<IVec3> = self
+            .space
+            .light_cells
+            .keys()
+            .copied()
+            .filter(|q| take(section_of_cube(*q)))
+            .collect();
         for q in relit {
             self.space.light_cells.remove(&q);
             self.space.light_dirty.insert(q);

@@ -449,7 +449,10 @@ impl Space {
             return;
         }
         for p in relit.cells {
-            self.light_cells.entry(cube_of(p)).or_default().insert(local_index(p) as u16);
+            self.light_cells
+                .entry(cube_of(p))
+                .or_default()
+                .insert(local_index(p) as u16);
         }
     }
 
@@ -477,7 +480,10 @@ impl Space {
                 self.light_dirty.insert(cp);
                 continue;
             }
-            let mut list: Vec<(u16, u32)> = set.into_iter().map(|i| (i, cube.light(i as usize))).collect();
+            let mut list: Vec<(u16, u32)> = set
+                .into_iter()
+                .map(|i| (i, cube.light(i as usize)))
+                .collect();
             list.sort_unstable_by_key(|&(i, _)| i);
             self.light_sent.push((cp, list));
         }

@@ -61,7 +61,9 @@ fn differ(a: &Own, b: &Own) -> usize {
     a.0.iter()
         .map(|(p, x)| {
             let y = &b.0[p];
-            (0..crate::world::cube::VOLUME).filter(|&i| x.light(i) != y.light(i)).count()
+            (0..crate::world::cube::VOLUME)
+                .filter(|&i| x.light(i) != y.light(i))
+                .count()
         })
         .sum()
 }
@@ -159,10 +161,14 @@ pub(super) fn check(c: &Content, dim: u32, at: IVec3, r: i32, cubes: FxHashMap<I
         }
         n += 1;
         let afresh = &own.0[p];
-        let d = (0..crate::world::cube::VOLUME).filter(|&i| now.light(i) != afresh.light(i)).count();
+        let d = (0..crate::world::cube::VOLUME)
+            .filter(|&i| now.light(i) != afresh.light(i))
+            .count();
         if d > 0 {
             cells += d;
-            let i = (0..crate::world::cube::VOLUME).find(|&i| now.light(i) != afresh.light(i)).unwrap();
+            let i = (0..crate::world::cube::VOLUME)
+                .find(|&i| now.light(i) != afresh.light(i))
+                .unwrap();
             worst.push((d, *p, *p * 16 + crate::world::cube::offset(i), now.light(i), afresh.light(i)));
         }
     }

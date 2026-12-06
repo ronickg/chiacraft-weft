@@ -242,9 +242,14 @@ fn send_space_changes(conn: &mut crate::net::ServerConn, dim: u32, frame: u64, s
             conn.send(m);
         }
     }
-    let light: Option<Vec<_>> = space
-        .lit
-        .then(|| space.light_sent.iter().filter(|(cp, _)| sent(*cp)).cloned().collect());
+    let light: Option<Vec<_>> = space.lit.then(|| {
+        space
+            .light_sent
+            .iter()
+            .filter(|(cp, _)| sent(*cp))
+            .cloned()
+            .collect()
+    });
     let changes: Vec<_> = space
         .changes
         .iter()
