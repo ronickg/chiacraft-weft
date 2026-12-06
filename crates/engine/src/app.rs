@@ -4323,6 +4323,13 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     if r.quads_dirty {
         let _s = crate::diag::span("ui quads");
         build_ui_quads(r, scale, drag.as_ref());
+        // chiacraft (ui-speed): while a loading screen covers the window as a world opens, the
+        // UI is built again only when something marks it (a status text changing, a resize, a
+        // screen opening): it was built every frame (nothing has set `quads_dirty` back since
+        // Weft's 359c42553; the render mods study saw 24-47 ms CPU records on the laptop's join).
+        if loading_covers(r) {
+            r.quads_dirty = false;
+        }
     }
     let quads_ms = quads_start.elapsed().as_secs_f32() * 1000.0;
     let s = crate::diag::span("overlays");
@@ -4354,6 +4361,15 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     }
     count_fps(r);
     false
+}
+
+/// chiacraft (ui-speed): a world is opening and one of the loading screens is on top, which
+/// change only through what marks the UI dirty.
+fn loading_covers(r: &Running) -> bool {
+    (r.opening_world.is_some() || r.entering.is_some())
+        && r.screens
+            .last()
+            .is_some_and(|(s, _)| matches!(s.name(), "core:loading" | "core:loading_world" | "core:compiling" | "core:joining"))
 }
 
 /// chiacraft (ui-speed): the UI's share of the frames while a world opens ("join ui", a line a
