@@ -196,7 +196,10 @@ impl Server {
         // frees the budget at once.
         let ranked = queue_on();
         if ranked {
-            for (d, p) in self.gen_queue.drop_unwanted(|d, p| still_wanted(&self.shared, d, p)) {
+            for (d, p) in self
+                .gen_queue
+                .drop_unwanted(|d, p| still_wanted(&self.shared, d, p))
+            {
                 self.dims[d as usize].generating.remove(&p);
             }
         }
@@ -220,7 +223,11 @@ impl Server {
         }
         let in_flight: usize = self.dims.iter().map(|d| d.generating.len()).sum::<usize>() + self.backlog.len();
         // A joining or teleported player's cubes skip the budget, like the blockers.
-        let urgent_player = ranked && self.players.iter().any(|p| p.arrival.is_some() || p.landing.is_some());
+        let urgent_player = ranked
+            && self
+                .players
+                .iter()
+                .any(|p| p.arrival.is_some() || p.landing.is_some());
         if in_flight >= budget && !urgent_player {
             if ranked {
                 self.gen_queue.rerank(rerank);
@@ -262,9 +269,7 @@ impl Server {
             } else {
                 i32::MAX
             };
-            let urgent_cube = |pos: IVec3| {
-                urgent && (pos.x - center.x).abs() <= 2 && (pos.z - center.z).abs() <= 2 && pos.y >= floor
-            };
+            let urgent_cube = |pos: IVec3| urgent && (pos.x - center.x).abs() <= 2 && (pos.z - center.z).abs() <= 2 && pos.y >= floor;
             let priority = |pos: IVec3| view.order(pos) - if urgent_cube(pos) { load_queue::URGENT } else { 0 };
             let mut urgent_left = false;
             let Server { players, dims, wanted: wanted_set, .. } = &mut *self;
@@ -360,7 +365,10 @@ impl Server {
         let mut seen = FxHashSet::default();
         wanted.retain(|w| seen.insert((w.1, w.2)));
         let urgent = wanted.partition_point(|w| w.0 < 0);
-        for &(priority, dim, pos) in wanted.iter().take(urgent.max(budget.saturating_sub(in_flight))) {
+        for &(priority, dim, pos) in wanted
+            .iter()
+            .take(urgent.max(budget.saturating_sub(in_flight)))
+        {
             self.spawn_generation(dim, pos, priority);
         }
     }
