@@ -1543,6 +1543,8 @@ pub use weft_sdk::shapes::{TORCH_FACINGS, stick_faces, torch_state};
 pub const FLAME_TAG: &str = "flame";
 /// The torch's drawn flame (`shaders/block/flame.wgsl`): its shape and colour on clear planes.
 pub static FLAME_SHADER: Shader = Shader::named("flame");
+/// The soul torch's flame (`shaders/block/soul_flame.wgsl`): the same flame in soul fire's colours.
+pub static SOUL_FLAME_SHADER: Shader = Shader::named("soul_flame");
 /// The fire blocks' own art flickering (`shaders/block/flame_glow.wgsl`): campfires, fire, lanterns.
 pub static FLAME_GLOW: Shader = Shader::named("flame_glow");
 /// The planes' texture: clear (the shader draws the flame; with the pack off, none shows).
@@ -1816,6 +1818,10 @@ fn upstream_blocks(r: &mut Registry) {
     r.block(&MOSS)
         .grid_placement()
         .on_sides(Facings::ALL)
+        // A bare `moss` lies on the floor, as in MC (12-06): on_sides' first state lay on its west
+        // side and fell off with nothing solid there.
+        .default_prop("west", "false")
+        .default_prop("down", "true")
         .sound_group("grass")
         .shares_cell_with("#water")
         .hardness(0.1)
