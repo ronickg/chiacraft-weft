@@ -419,6 +419,11 @@ pub fn pre_rotate() -> u32 {
     number("core:pre_rotate").clamp(0.0, 3.0) as u32
 }
 
+/// chiacraft (phone-passes 12-06): `core:swapchain_images`, read at start (0 the surface's least + 1).
+pub fn swapchain_images() -> u32 {
+    number("core:swapchain_images").clamp(0.0, 5.0) as u32
+}
+
 /// The world's opaque depth prepass while it traces (`core:depth_prepass`), live.
 pub fn depth_prepass() -> bool {
     number("core:depth_prepass") > 0.5
