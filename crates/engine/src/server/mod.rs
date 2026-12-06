@@ -31,6 +31,7 @@ mod sense;
 pub mod signal;
 pub mod space;
 mod spawn;
+pub(crate) mod storage_lock;
 mod sync;
 pub use builtin::COMMANDS as BUILTIN_COMMANDS;
 pub use extend::explanation;
@@ -1292,7 +1293,7 @@ impl Server {
                 .as_ref()
                 .map_or_else(|| d.entity(p.entity).map_or(DVec3::ZERO, |e| e.pos), |a| a.data.entity.pos);
             let t = std::time::Instant::now();
-            let regions = s.lock().lod_columns(dim, near_chunk(pos));
+            let regions = storage_lock::lock(s, storage_lock::Site::Join).lod_columns(dim, near_chunk(pos));
             let (n_regions, n_cols) = (regions.len(), regions.iter().map(Vec::len).sum::<usize>());
             let read = t.elapsed();
             for m in lod_region_messages(dim, regions) {
@@ -1328,7 +1329,7 @@ impl Server {
                 .collect()
         });
         let Some(storage) = self.storage.clone() else { return };
-        let Some(mut s) = storage.try_lock() else { return };
+        let Some(mut s) = storage_lock::try_lock(&storage, storage_lock::Site::LodTick) else { return };
         if let Some(keep) = keep {
             for dim in 0..s.lod.len() as u32 {
                 let centers: Vec<(glam::IVec2, i32)> = keep
@@ -1516,7 +1517,7 @@ impl Server {
         let Some(storage) = self.storage.clone() else { return };
         let c = content();
         let t = Instant::now();
-        let mut s = storage.lock();
+        let mut s = storage_lock::lock(&storage, storage_lock::Site::WorldSave);
         let mut n = 0;
         for d in &mut self.dims {
             for r in &mut d.regions {
@@ -1714,7 +1715,7 @@ impl Server {
         if from != to as usize
             && let Some(s) = storage
         {
-            let regions = s.lock().lod_columns(to, near_chunk(pos));
+            let regions = storage_lock::lock(s, storage_lock::Site::Join).lod_columns(to, near_chunk(pos));
             for m in lod_region_messages(to, regions) {
                 players[pi].conn.send(m);
             }

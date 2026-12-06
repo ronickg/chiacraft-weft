@@ -8,6 +8,10 @@ fn restore_cave_biomes(c: &Content, dim: u32, seed: u64, pos: IVec3, cube: &mut 
     }
 }
 
+/// chiacraft (joinwelcome, 12-05): cube loads' time from asked to a worker taking them up.
+static QUEUED_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static QUEUED_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl Server {
     /// Inserts generated cubes and keeps the workers fed until `deadline`, between ticks.
     pub(super) fn load_until(&mut self, deadline: Instant) {
@@ -75,6 +79,14 @@ impl Server {
             sh.gen_ns.load(Ordering::Relaxed) as f64 / n,
             sh.insert_ns.load(Ordering::Relaxed) as f64 / put.max(1) as f64 / 1000.0,
         );
+        if let Some(line) = super::storage_lock::report() {
+            let n = QUEUED_N.load(Ordering::Relaxed);
+            log::debug!(
+                target: "load",
+                "{line}; cube loads waited {:.1} ms each for a worker ({n})",
+                QUEUED_NS.load(Ordering::Relaxed) as f64 / 1e6 / n.max(1) as f64
+            );
+        }
         if let Some(t) = content().dims.first().and_then(|d| d.terrain.as_ref()) {
             static PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let (n, bytes) = t.cached();
@@ -302,7 +314,11 @@ impl Server {
         let shared = self.shared.clone();
         let edits = self.dims[dim as usize].edits.clone();
         let scope = Scope::current().unwrap_or_else(Scope::now);
+        let asked = Instant::now();
         crate::background().spawn(move || {
+            // chiacraft (joinwelcome): how long it waited for a worker (`report_load`).
+            QUEUED_NS.fetch_add(asked.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            QUEUED_N.fetch_add(1, Ordering::Relaxed);
             scope.with(|| {
                 // Columns go up to open sky, so nothing above the view's floor counts as left behind.
                 let wanted = shared.views.read().iter().any(|&(d, v)| {
@@ -392,7 +408,11 @@ impl Server {
                         let (s, mut bytes, dim) = (s.clone(), super::serialize_tree(c, r, &inside), r.id);
                         persist::append_timers(&mut bytes, c, &r.take_timers(pos));
                         let scope = Scope::current().unwrap_or_else(Scope::now);
-                        crate::background().spawn(move || scope.with(|| s.lock().save(c, dim, pos, &cube, &around, &bytes)));
+                        crate::background().spawn(move || {
+                            scope.with(|| {
+                                super::storage_lock::lock(&s, super::storage_lock::Site::CubeSave).save(c, dim, pos, &cube, &around, &bytes)
+                            })
+                        });
                     }
                     for id in inside {
                         r.entities.remove(id, weft_abi::removal::UNLOADED);
@@ -487,12 +507,13 @@ impl Server {
 /// decompressing and reading the cube happen outside it, so workers loading saved cubes no
 /// longer wait on each other (the imported world's spawn: 742 us a cube, all in turn, lc9).
 fn load_unlocked(storage: &Arc<Mutex<Storage>>, dim: u32, pos: IVec3) -> Option<(Cube, Vec<u8>)> {
-    let raw = storage.lock().load_raw(dim, pos)?;
+    use super::storage_lock::{Site, lock};
+    let raw = lock(storage, Site::CubeLoad).load_raw(dim, pos)?;
     // Only a world with blocks of missing content keeps anything of the cube afterwards.
     let missing = raw.missing_content();
     let (cube, entities, unknown) = raw.decode();
     if missing {
-        storage.lock().loaded_unknown(dim, pos, unknown);
+        lock(storage, Site::CubeUnknown).loaded_unknown(dim, pos, unknown);
     }
     Some((cube?, entities))
 }
@@ -528,7 +549,7 @@ pub(super) fn send_far(
             let hi = IVec3::new(center.x + view.radius, hi_y, center.z + view.radius);
             let announced = &p.announced;
             new.extend(
-                s.lock()
+                super::storage_lock::lock(s, super::storage_lock::Site::SavedIn)
                     .saved_in(p.dim, lo, hi, |q| in_view(q) && !announced.contains(&q)),
             );
         }
@@ -553,7 +574,11 @@ pub(super) fn send_far(
             Some(cube) => cube,
             None => {
                 n += 1;
-                let Some((mut cube, _)) = storage.and_then(|s| s.lock().load(p.dim, pos)) else { continue };
+                let Some((mut cube, _)) =
+                    storage.and_then(|s| super::storage_lock::lock(s, super::storage_lock::Site::FarLoad).load(p.dim, pos))
+                else {
+                    continue;
+                };
                 restore_cave_biomes(c, p.dim, dim.seed(), pos, &mut cube);
                 dim.catch_up_edits(pos, &mut cube);
                 Arc::new(cube)
