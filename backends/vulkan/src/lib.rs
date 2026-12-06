@@ -1307,7 +1307,8 @@ impl VulkanBackend {
                 .into_iter()
                 .find(|&a| caps.supported_composite_alpha.contains(a))
                 .unwrap_or(vk::CompositeAlphaFlagsKHR::OPAQUE);
-            let mut count = if self.swapchain_images > 0 { self.swapchain_images.max(caps.min_image_count) } else { caps.min_image_count + 1 };
+            let mut count =
+                if self.swapchain_images > 0 { self.swapchain_images.max(caps.min_image_count) } else { caps.min_image_count + 1 };
             if caps.max_image_count > 0 {
                 count = count.min(caps.max_image_count);
             }

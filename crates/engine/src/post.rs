@@ -1707,7 +1707,9 @@ impl Post {
             // where that pass only filters the image (`plain_pipe`).
             let plain = self.plain_pipe.filter(|_| {
                 i + 1 == n
-                    && passes.get(entry as usize).is_some_and(|p| p.slot == 0 && p.pad <= 1 && p.low == 0)
+                    && passes
+                        .get(entry as usize)
+                        .is_some_and(|p| p.slot == 0 && p.pad <= 1 && p.low == 0)
                     && crate::settings::upscaler() == 0
                     && !crate::app::api::launch_options().contains_key("no-plain-post")
             });
