@@ -491,6 +491,10 @@ const OPT_GLOW_CORE: u32 = 168u;
 const OPT_GLOW_FLAME: u32 = 176u;
 const RAIN_CLOUD_SUN: f32 = 0.1;
 const RAIN_AIR_SUN: f32 = 0.5;
+// The clouds' many-times-scattered sun in full rain (`base:look_rain_cloud_multi`, slot 175): the rain deck's
+// bright beige patches at bdc 17 (sky 0.80 against Bliss's 0.56, land equal) are this light; 1 as before.
+const OPT_RAIN_CLOUD_MULTI: u32 = 175u;
+const RAIN_CLOUD_MULTI: f32 = 1.0;
 fn rain_sun_k(opt: u32, made: f32) -> f32 {
     return mix(1.0, look_opt(opt, made), rain_amount());
 }
@@ -3765,7 +3769,7 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
     // already below Bliss's: rain_6b sheets.)
     let rain_k = rain_sun_k(OPT_RAIN_CLOUD_SUN, RAIN_CLOUD_SUN);
     var sun1 = sun * mie * 3.14 * select(1.0, 0.0, dbg_light == 25u) * rain_k;
-    var sun_multi = sun * mie_multi * 3.14 * 2.0 * select(1.0, 0.0, dbg_light == 25u);
+    var sun_multi = sun * mie_multi * 3.14 * 2.0 * select(1.0, 0.0, dbg_light == 25u) * rain_sun_k(OPT_RAIN_CLOUD_MULTI, RAIN_CLOUD_MULTI);
     // Toward the horizon they take the sky's light alone (its ground blend), and the sun reaching the
     // far ones is reddened by the air between (its rough Rayleigh).
     let ay = abs(normalize(d).y);
