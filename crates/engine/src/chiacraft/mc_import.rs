@@ -553,11 +553,21 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
     // Where new players start: on the ground under the vista (our own spawn search would put
     // them anywhere in the imported land, the sea included).
     let ground = Mutex::new(None);
+    let spent: [AtomicU64; 6] = Default::default();
     {
         use rayon::prelude::*;
         regions.par_iter().for_each(|(rx, rz, path)| {
+            // chiacraft (batch-unpack): thread time by part, nanoseconds (`spent`).
+            let add = |i: usize, t: Instant| spent[i].fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+            let t = Instant::now();
             // A chunk at a time (memory-cuts): a whole region unpacked held about 250 MB a thread.
-            for chunk in anvil::region_chunks(path) {
+            let mut chunks_in = anvil::region_chunks(path);
+            add(0, t);
+            loop {
+                let t = Instant::now();
+                let Some(chunk) = chunks_in.next() else { break };
+                add(0, t);
+                let t = Instant::now();
                 let cubes = chunk_cubes(c, &r, dim, &chunk, lo, hi, &lit);
                 if dh.is_none() {
                     let sq = far_square(c, &chunk, &cubes, &far_names);
@@ -566,19 +576,42 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
                 if (chunk.x, chunk.z) == (SPAWN[0] >> 4, SPAWN[1] >> 4) {
                     *ground.lock().unwrap() = top_solid(c, &cubes, SPAWN[0] & 15, SPAWN[1] & 15);
                 }
+                add(1, t);
+                let t = Instant::now();
                 let mut st = storage.lock().unwrap();
+                add(2, t);
+                let t = Instant::now();
                 for (pos, cube) in &cubes {
                     st.save_imported(c, dim as u32, *pos, cube);
                 }
+                drop(st);
+                add(3, t);
+                let t = Instant::now();
+                drop(cubes);
+                drop(chunk);
+                add(4, t);
                 chunks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             // Its far runs written and let go (memory-cuts): one thread a region, so all its cubes are in.
-            storage
-                .lock()
-                .unwrap()
-                .finish_imported_region(c, dim as u32, IVec2::new(*rx, *rz));
+            let t = Instant::now();
+            let mut st = storage.lock().unwrap();
+            add(2, t);
+            let t = Instant::now();
+            st.finish_imported_region(c, dim as u32, IVec2::new(*rx, *rz));
+            add(5, t);
         });
     }
+    let secs = |i: usize| spent[i].load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e9;
+    log::info!(
+        "mc import: thread time unpacking {:.0} s, chunks to cubes {:.0} s, waiting for the storage {:.0} s, saving cubes in it {:.0} s, letting chunks go {:.0} s, writing regions in it {:.0} s; {} threads",
+        secs(0),
+        secs(1),
+        secs(2),
+        secs(3),
+        secs(4),
+        secs(5),
+        rayon::current_num_threads()
+    );
     let chunks = chunks.into_inner();
     let near_secs = start.elapsed().as_secs_f64();
     let mut storage = storage.into_inner().unwrap();
@@ -634,6 +667,7 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
         }
     }
     let near_peak = crate::diag::memory_peak();
+    let near_commit = crate::diag::commit_peak();
     storage.flush();
     // chiacraft (memory-cuts): the import's memory, to compare its builds by.
     let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
@@ -676,6 +710,8 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
     }
     let _ = std::fs::write(&marker, &report);
     log::info!("mc import: memory peak {:.2} GB (chunks and far grid {:.2} GB)", gb(crate::diag::memory_peak()), gb(near_peak));
+    // chiacraft (batch-unpack): committed memory, which other programs on the machine do not trim.
+    log::info!("mc import: commit peak {:.2} GB (chunks and far grid {:.2} GB)", gb(crate::diag::commit_peak()), gb(near_commit));
     log::info!("mc import: done in {:.0} s: {}", start.elapsed().as_secs_f64(), report.lines().take(3).collect::<Vec<_>>().join("; "));
 }
 

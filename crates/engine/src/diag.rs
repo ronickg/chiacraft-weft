@@ -259,6 +259,7 @@ pub fn memory() -> u64 {
     let mut c = Counters { cb: size_of::<Counters>() as u32, ..Default::default() };
     if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } != 0 {
         PEAK.fetch_max(c.peak_working_set as u64, Ordering::Relaxed);
+        COMMIT_PEAK.fetch_max(c.peak_pagefile as u64, Ordering::Relaxed);
         c.working_set as u64
     } else {
         0
@@ -275,6 +276,24 @@ pub fn memory_peak() -> u64 {
 
 #[cfg(windows)]
 static PEAK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (batch-unpack, 12-06): the most private memory the process has committed (Windows'
+/// `PeakPagefileUsage`), in bytes; 0 where unknown. Unlike the peak working set, Windows does not
+/// trim it when other programs want the RAM: one demo_world import commit read 2.16 and 2.97 GB
+/// of working set beside other games.
+#[cfg(windows)]
+pub fn commit_peak() -> u64 {
+    memory();
+    COMMIT_PEAK.load(Ordering::Relaxed)
+}
+
+#[cfg(windows)]
+static COMMIT_PEAK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(not(windows))]
+pub fn commit_peak() -> u64 {
+    0
+}
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn memory_peak() -> u64 {
