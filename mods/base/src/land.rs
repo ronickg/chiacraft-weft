@@ -636,8 +636,9 @@ fn cave_mouths(g: &mut Gen) {
 }
 
 /// chiacraft (cave-mouth-fast, 12-03): whether cave mouths time their parts in one cube in 16 and
-/// log them (`cave mouths lap`) every 4096 timed cubes; `base:mouth_lap`, on the Developer page,
-/// off. Only a measure: the same blocks either way.
+/// log them (`cave mouths lap`) every 256 timed cubes (4096 before mouth-speed, 12-06: a join
+/// times some 1800); `base:mouth_lap`, on the Developer page, off. Only a measure: the same blocks
+/// either way.
 pub static MOUTH_LAP: Config<bool> = Config::named("mouth_lap");
 
 /// Cave mouths' time by part (`MOUTH_LAP`): each `enter` closes the part before it; `count` and
@@ -706,7 +707,7 @@ mod mouth_lap {
                 total.fetch_add(n, Relaxed);
             }
             let n = TIMED.fetch_add(1, Relaxed) + 1;
-            if n.is_multiple_of(4096) {
+            if n.is_multiple_of(256) {
                 let total: u64 = NS.iter().map(|a| a.load(Relaxed)).sum();
                 let parts: Vec<String> = (0..N)
                     .map(|i| {
