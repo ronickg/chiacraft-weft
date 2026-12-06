@@ -4,7 +4,12 @@ use super::*;
 
 fn restore_cave_biomes(c: &Content, dim: u32, seed: u64, pos: IVec3, cube: &mut Cube) {
     if let (Some(terrain), Some(biomes)) = (&c.dims[dim as usize].terrain, &mut cube.biomes) {
-        terrain.backfill_cave_biomes(seed, pos, biomes);
+        // On a copy, shared again only if it changed (memory-cuts: biomes are shared arrays).
+        let mut v = **biomes;
+        terrain.backfill_cave_biomes(seed, pos, &mut v);
+        if v != **biomes {
+            *biomes = crate::world::biomes::share(v);
+        }
     }
 }
 

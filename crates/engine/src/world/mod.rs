@@ -1,3 +1,4 @@
+pub mod biomes;
 pub mod cube;
 pub mod light;
 pub mod placement;

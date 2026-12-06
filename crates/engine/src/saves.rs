@@ -657,12 +657,14 @@ impl RawCube {
         let Some(body) = data.get(4..4 + len) else { return corrupt() };
         let mut cube = Cube::read(&mut &body[..], |w| tables.blocks.get(w as usize).copied().unwrap_or(AIR));
         if let Some(b) = cube.as_mut().and_then(|c| c.biomes.as_mut()) {
-            for b in b.iter_mut() {
+            let mut v = **b;
+            for b in v.iter_mut() {
                 *b = match tables.biomes.get(*b as usize) {
                     Some(&r) if r != NO_BIOME => r,
                     _ => 0,
                 };
             }
+            *b = crate::world::biomes::share(v);
         }
         if cube.is_none() {
             log::error!("corrupt cube {pos} in dimension {dim}, regenerating it");
@@ -1106,7 +1108,10 @@ impl Storage {
         // Biomes by world id on disk; the far columns below take the runtime ones.
         let runtime_biomes = cube.biomes.clone();
         if let Some(b) = cube.biomes.as_mut() {
-            self.biomes.to_world(b);
+            // A copy of its own (not shared: written and dropped here).
+            let mut v = **b;
+            self.biomes.to_world(&mut v);
+            *b = std::sync::Arc::new(v);
         }
         cube.write(&mut buf, |s| map[&s]);
         cube.biomes = runtime_biomes;
