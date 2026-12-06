@@ -87,36 +87,26 @@ fn lerp(a: i32, b: i32, t: i32) -> i32 {
     a + (((b - a) * t) >> 12)
 }
 
+// chiacraft (noise-speed): the gradients from small tables instead of a `match`. The same
+// integers (`gradients_match_the_cases`), but no jump that mispredicts whenever neighbouring
+// columns fall in different lattice cells (`perlin2` on a 7-block lattice 37 -> 15 ns on the Mac,
+// `reports/fast-noise-study.md`). `terrain.wgsl` keeps its `switch`: the bits are the same.
+const G2X: [i32; 8] = [1, 1, -1, -1, 1, -1, 0, 0];
+const G2Y: [i32; 8] = [1, -1, 1, -1, 0, 0, 1, -1];
+const G3X: [i32; 12] = [1, -1, 1, -1, 1, -1, 1, -1, 0, 0, 0, 0];
+const G3Y: [i32; 12] = [1, 1, -1, -1, 0, 0, 0, 0, 1, -1, 1, -1];
+const G3Z: [i32; 12] = [0, 0, 0, 0, 1, 1, -1, -1, 1, 1, -1, -1];
+
 #[inline]
 fn grad2(h: u32, x: i32, y: i32) -> i32 {
-    match h & 7 {
-        0 => x + y,
-        1 => x - y,
-        2 => -x + y,
-        3 => -x - y,
-        4 => x,
-        5 => -x,
-        6 => y,
-        _ => -y,
-    }
+    let i = (h & 7) as usize;
+    x * G2X[i] + y * G2Y[i]
 }
 
 #[inline]
 fn grad3(h: u32, x: i32, y: i32, z: i32) -> i32 {
-    match h % 12 {
-        0 => x + y,
-        1 => -x + y,
-        2 => x - y,
-        3 => -x - y,
-        4 => x + z,
-        5 => -x + z,
-        6 => x - z,
-        7 => -x - z,
-        8 => y + z,
-        9 => -y + z,
-        10 => y - z,
-        _ => -y - z,
-    }
+    let i = (h % 12) as usize;
+    x * G3X[i] + y * G3Y[i] + z * G3Z[i]
 }
 
 /// About -1..1 (Q12) at (`x`, `y`) (Q4), `scale` (Q4) per lattice cell.
@@ -144,8 +134,19 @@ pub fn perlin3(seed: u32, x: i32, y: i32, z: i32, sx: i32, sy: i32, sz: i32) -> 
     lerp(lerp(x00, x10, v), lerp(x01, x11, v), w)
 }
 
-/// Octaves of `perlin2`, each twice as fine and half as strong, about -1..1.
+/// Octaves of `perlin2`, each twice as fine and half as strong, about -1..1. Inside a grid scope
+/// (`with_grid`) a point of the grid reads the whole grid's values, worked out at once
+/// (`fbm_grid`) once the same noise has been asked there a few times: the same integers.
 pub fn fbm(seed: u32, x: i32, z: i32, scale: i32, octaves: u32) -> i32 {
+    if GRID_ON.with(|g| g.get())
+        && let Some(v) = grid::lookup(seed, x, z, scale, octaves)
+    {
+        return v;
+    }
+    fbm_point(seed, x, z, scale, octaves)
+}
+
+fn fbm_point(seed: u32, x: i32, z: i32, scale: i32, octaves: u32) -> i32 {
     let (mut sum, mut norm) = (0i32, 0i32);
     for o in 0..octaves.min(12) {
         let amp = ONE >> o;
@@ -153,6 +154,213 @@ pub fn fbm(seed: u32, x: i32, z: i32, scale: i32, octaves: u32) -> i32 {
         norm += amp;
     }
     if norm == 0 { 0 } else { sum * ONE / norm }
+}
+
+/// `fbm` at the `nx` x `nz` points (`ox` + `i` * `step`, `oz` + `j` * `step`) (Q4) into `out`
+/// (row by row, x fastest): exactly `fbm` at each (`grid_matches_fbm`). Per octave each axis's
+/// cells and fades are worked out once, and each lattice cell's corner hashes once where cells
+/// hold several points, so a cube column's 16 x 16 cost about a quarter of asking them one by one.
+#[allow(clippy::too_many_arguments)]
+pub fn fbm_grid(seed: u32, ox: i32, oz: i32, step: i32, nx: usize, nz: usize, scale: i32, octaves: u32, out: &mut [i32]) {
+    let n = nx * nz;
+    let out = &mut out[..n];
+    out.fill(0);
+    if n == 0 {
+        return;
+    }
+    let mut norm = 0i32;
+    let mut xs = Vec::with_capacity(nx);
+    let mut zs = Vec::with_capacity(nz);
+    let mut hs: Vec<u32> = Vec::new();
+    for o in 0..octaves.min(12) {
+        let amp = ONE >> o;
+        let sd = seed.wrapping_add(o * 7919);
+        let sc = (scale >> o).max(1);
+        xs.clear();
+        zs.clear();
+        for i in 0..nx {
+            let (c, f) = lattice(ox.wrapping_add(i as i32 * step), sc);
+            xs.push((c, f, fade(f)));
+        }
+        for j in 0..nz {
+            let (c, f) = lattice(oz.wrapping_add(j as i32 * step), sc);
+            zs.push((c, f, fade(f)));
+        }
+        let (cx0, cz0) = (xs[0].0, zs[0].0);
+        let w = (xs[nx - 1].0 - cx0) as i64 + 2;
+        let h = (zs[nz - 1].0 - cz0) as i64 + 2;
+        let table = w > 0 && h > 0 && w * h <= 4 * n as i64;
+        if table {
+            let w = w as usize;
+            hs.clear();
+            hs.extend((0..h as i32).flat_map(|j| (0..w as i32).map(move |i| (i, j))).map(|(i, j)| hash(sd, cx0 + i, cz0 + j, 0)));
+        }
+        for (j, &(zc, zf, v)) in zs.iter().enumerate() {
+            let row = &mut out[j * nx..(j + 1) * nx];
+            for (i, &(xc, xf, u)) in xs.iter().enumerate() {
+                let g = |dx: i32, dz: i32| {
+                    let hh = if table {
+                        hs[((zc - cz0 + dz) as i64 * w + (xc - cx0 + dx) as i64) as usize]
+                    } else {
+                        hash(sd, xc + dx, zc + dz, 0)
+                    };
+                    grad2(hh, xf - dx * ONE, zf - dz * ONE)
+                };
+                let a = lerp(g(0, 0), g(1, 0), u);
+                let b = lerp(g(0, 1), g(1, 1), u);
+                let p = (lerp(a, b, v) * 2867) >> 12;
+                row[i] += (p * amp) >> 12;
+            }
+        }
+        norm += amp;
+    }
+    for o in out.iter_mut() {
+        *o = if norm == 0 { 0 } else { *o * ONE / norm };
+    }
+}
+
+thread_local! {
+    static GRID_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with a grid scope over the points (`xs[i]`, `zs[i]`) (Q4) when they lie on a regular
+/// lattice that they fill at least half of (a cube column's 256 and its 25 corners, a distant
+/// tile's samples): within it `fbm` on that lattice reads whole grids (`fbm_grid`). Off the
+/// lattice, or for scattered points, `fbm` works each point out as before. Scopes nest.
+pub fn with_grid<R>(xs: &[i32], zs: &[i32], f: impl FnOnce() -> R) -> R {
+    match grid::Grid::of(xs, zs) {
+        Some(g) => grid::scoped(g, f),
+        None => f(),
+    }
+}
+
+mod grid {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::hash::{BuildHasherDefault, Hasher};
+
+    /// After how many asks at points of the grid a noise is worked out for the whole of it: a
+    /// noise only a few columns need (behind a mask) stays per point.
+    const FILL_AFTER: u32 = 12;
+
+    #[derive(Default)]
+    pub(super) struct Mix(u64);
+
+    impl Hasher for Mix {
+        fn finish(&self) -> u64 {
+            self.0
+        }
+        fn write(&mut self, bytes: &[u8]) {
+            for &b in bytes {
+                self.write_u32(b as u32);
+            }
+        }
+        fn write_u32(&mut self, v: u32) {
+            self.0 = (self.0 ^ v as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
+        }
+        fn write_i32(&mut self, v: i32) {
+            self.write_u32(v as u32);
+        }
+    }
+
+    enum Slot {
+        Asked(u32),
+        Done(Box<[i32]>),
+    }
+
+    pub(super) struct Grid {
+        ox: i32,
+        oz: i32,
+        step: i32,
+        nx: usize,
+        nz: usize,
+        noises: HashMap<(u32, i32, u32), Slot, BuildHasherDefault<Mix>>,
+    }
+
+    fn gcd(mut a: i64, mut b: i64) -> i64 {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a.abs()
+    }
+
+    impl Grid {
+        pub(super) fn of(xs: &[i32], zs: &[i32]) -> Option<Grid> {
+            if xs.len() < 16 || xs.len() != zs.len() {
+                return None;
+            }
+            let (x0, x1) = (*xs.iter().min()?, *xs.iter().max()?);
+            let (z0, z1) = (*zs.iter().min()?, *zs.iter().max()?);
+            let mut step = 0i64;
+            for (&x, &z) in xs.iter().zip(zs) {
+                step = gcd(step, x as i64 - x0 as i64);
+                step = gcd(step, z as i64 - z0 as i64);
+            }
+            if step == 0 || step > 1 << 20 {
+                return None;
+            }
+            let nx = ((x1 as i64 - x0 as i64) / step + 1) as usize;
+            let nz = ((z1 as i64 - z0 as i64) / step + 1) as usize;
+            if nx.saturating_mul(nz) > 2 * xs.len() {
+                return None;
+            }
+            Some(Grid { ox: x0, oz: z0, step: step as i32, nx, nz, noises: HashMap::default() })
+        }
+
+        fn index(&self, x: i32, z: i32) -> Option<usize> {
+            let (dx, dz) = (x as i64 - self.ox as i64, z as i64 - self.oz as i64);
+            let s = self.step as i64;
+            if dx < 0 || dz < 0 || dx % s != 0 || dz % s != 0 {
+                return None;
+            }
+            let (i, j) = ((dx / s) as usize, (dz / s) as usize);
+            (i < self.nx && j < self.nz).then_some(j * self.nx + i)
+        }
+    }
+
+    thread_local! {
+        static GRID: RefCell<Option<Grid>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn scoped<R>(g: Grid, f: impl FnOnce() -> R) -> R {
+        struct Restore(Option<Grid>, bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let (old, on) = (self.0.take(), self.1);
+                GRID.with(|c| *c.borrow_mut() = old);
+                GRID_ON.with(|c| c.set(on));
+            }
+        }
+        let old = GRID.with(|c| c.borrow_mut().replace(g));
+        let on = GRID_ON.with(|c| c.replace(true));
+        let _restore = Restore(old, on);
+        f()
+    }
+
+    pub(super) fn lookup(seed: u32, x: i32, z: i32, scale: i32, octaves: u32) -> Option<i32> {
+        GRID.with(|c| {
+            let mut c = c.borrow_mut();
+            let g = c.as_mut()?;
+            let i = g.index(x, z)?;
+            let (ox, oz, step, nx, nz) = (g.ox, g.oz, g.step, g.nx, g.nz);
+            let slot = g.noises.entry((seed, scale, octaves.min(12))).or_insert(Slot::Asked(0));
+            match slot {
+                Slot::Done(v) => Some(v[i]),
+                Slot::Asked(k) if *k + 1 < FILL_AFTER => {
+                    *k += 1;
+                    None
+                }
+                Slot::Asked(_) => {
+                    let mut v = vec![0; nx * nz].into_boxed_slice();
+                    fbm_grid(seed, ox, oz, step, nx, nz, scale, octaves, &mut v);
+                    let out = v[i];
+                    *slot = Slot::Done(v);
+                    Some(out)
+                }
+            }
+        })
+    }
 }
 
 /// 0 at `from`, 1 at `to` (Q12), linear in between; `from > to` gives a falling edge.
@@ -594,6 +802,71 @@ pub fn erode(seed: u32, x: i32, z: i32, height: i32, scale: i32, strength: i32, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The gradient tables give what the cases gave (`terrain.wgsl` keeps the cases).
+    #[test]
+    fn gradients_match_the_cases() {
+        let case2 = |h: u32, x: i32, y: i32| match h & 7 {
+            0 => x + y,
+            1 => x - y,
+            2 => -x + y,
+            3 => -x - y,
+            4 => x,
+            5 => -x,
+            6 => y,
+            _ => -y,
+        };
+        let case3 = |h: u32, x: i32, y: i32, z: i32| match h % 12 {
+            0 => x + y,
+            1 => -x + y,
+            2 => x - y,
+            3 => -x - y,
+            4 => x + z,
+            5 => -x + z,
+            6 => x - z,
+            7 => -x - z,
+            8 => y + z,
+            9 => -y + z,
+            10 => y - z,
+            _ => -y - z,
+        };
+        for h in 0..10_000u32 {
+            let h = fmix(h);
+            for (x, y, z) in [(4096, -3, 77), (-1, 2048, -4096), (0, 0, 1), (123, 456, -789)] {
+                assert_eq!(grad2(h, x, y), case2(h, x, y));
+                assert_eq!(grad3(h, x, y, z), case3(h, x, y, z));
+            }
+        }
+    }
+
+    /// `fbm_grid` and a grid scope give `fbm` point by point, at block and coarser steps, both
+    /// signs, fine and coarse scales.
+    #[test]
+    fn grid_matches_fbm() {
+        let seed = seed32(7, salt::HILLS);
+        for (ox, oz, step) in [(-12345, 777, 16), (4096, -65536, 16), (-160_000, 3200, 64 * 16), (31, -17, 3)] {
+            for (scale, octaves) in [(16, 3), (7 * 16, 3), (60 * 16, 4), (1100 * 16, 3), ((1 << 20) + 5, 2)] {
+                let mut out = vec![0; 17 * 13];
+                fbm_grid(seed, ox, oz, step, 17, 13, scale, octaves, &mut out);
+                for j in 0..13 {
+                    for i in 0..17 {
+                        let (x, z) = (ox + i as i32 * step, oz + j as i32 * step);
+                        assert_eq!(out[j * 17 + i], fbm_point(seed, x, z, scale, octaves), "{ox} {oz} {step} {scale} {i} {j}");
+                    }
+                }
+                let (xs, zs): (Vec<i32>, Vec<i32>) = (0..17 * 13).map(|k| (ox + (k % 17) * step, oz + (k / 17) * step)).unzip();
+                with_grid(&xs, &zs, || {
+                    for _ in 0..2 {
+                        for k in 0..xs.len() {
+                            assert_eq!(fbm(seed, xs[k], zs[k], scale, octaves), fbm_point(seed, xs[k], zs[k], scale, octaves));
+                            // Off the grid: per point.
+                            assert_eq!(fbm(seed, xs[k] + 1, zs[k], scale, octaves), fbm_point(seed, xs[k] + 1, zs[k], scale, octaves));
+                        }
+                    }
+                });
+            }
+        }
+    }
 
     /// The fade runs 0 to 1, never falls back, keeps within 1.5 of Perlin's curve and steps by 2 at
     /// most (the old t^3-first form was 0 under 256, then jumped 9).

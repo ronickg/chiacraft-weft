@@ -784,11 +784,36 @@ fn column_falls(g: &Gen, cols: &[Column; 256], ox: i32, oz: i32) -> std::sync::A
 /// Whether any arch, buried meteorite or waterfall that `landmarks` looks up lies near cube
 /// column (`ox`, `oz`): with none, it writes nothing in any of its cubes.
 fn landmarks_near(f: &weft_sdk::noise::fixed::Fields, seed: u64, dimension: u32, ox: i32, oz: i32) -> bool {
-    static NEAR: ColumnKept<bool> = column_kept();
+    landmarks_column(f, seed, dimension, ox, oz).any()
+}
+
+/// The landmarks near cube column (`ox`, `oz`) (blocks): its arches, crater meteorites and
+/// waterfalls, as `landmarks` places them.
+#[derive(Default)]
+struct LandmarksNear {
+    arches: Vec<l::landmarks::Arch>,
+    meteorites: Vec<[i32; 3]>,
+    falls: Vec<l::landmarks::Waterfall>,
+}
+
+impl LandmarksNear {
+    fn any(&self) -> bool {
+        !self.arches.is_empty() || !self.meteorites.is_empty() || !self.falls.is_empty()
+    }
+}
+
+/// noise-speed (12-05): `LandmarksNear` worked out once a cube column and kept for every worker
+/// (`kept`): every cube of the column asked the same three lists again, each from the sites and
+/// the land around (the 5090's join jc_h5: 651 us a call, 4.4 s of its features, nothing written).
+/// The same blocks.
+fn landmarks_column(f: &weft_sdk::noise::fixed::Fields, seed: u64, dimension: u32, ox: i32, oz: i32) -> std::sync::Arc<LandmarksNear> {
+    static NEAR: ColumnKept<std::sync::Arc<LandmarksNear>> = column_kept();
     kept(&NEAR, (seed, dimension, ox, oz), || {
-        !l::landmarks::arches_near(f, ox + 8, oz + 8, 9).is_empty()
-            || !l::crater_meteorites(f, ox + 8, oz + 8, 8 + (l::CRATER_RADIUS.1 as f64 * l::CRATER_METEORITE_SPREAD) as i32 + 1).is_empty()
-            || !l::landmarks::waterfalls_near(f, ox + 8, oz + 8, 9).is_empty()
+        std::sync::Arc::new(LandmarksNear {
+            arches: l::landmarks::arches_near(f, ox + 8, oz + 8, 9),
+            meteorites: l::crater_meteorites(f, ox + 8, oz + 8, 8 + (l::CRATER_RADIUS.1 as f64 * l::CRATER_METEORITE_SPREAD) as i32 + 1),
+            falls: l::landmarks::waterfalls_near(f, ox + 8, oz + 8, 9),
+        })
     })
 }
 
@@ -1048,11 +1073,12 @@ fn landmarks(g: &mut Gen) {
     }
     let seed = g.seed();
     let f = l::fields(seed);
-    if COLUMN_SKIPS.get() && !landmarks_near(&f, seed, g.dimension(), ox, oz) {
+    let near = landmarks_column(&f, seed, g.dimension(), ox, oz);
+    if !near.any() {
         return;
     }
     let inside = |x: i32, y: i32, z: i32| (ox..ox + 16).contains(&x) && (oy..oy + 16).contains(&y) && (oz..oz + 16).contains(&z);
-    for a in l::landmarks::arches_near(&f, ox + 8, oz + 8, 9) {
+    for a in &near.arches {
         let (x0, x1, z0, z1, top) = a.reach();
         if top < oy || a.base - 48 > oy + 15 {
             continue;
@@ -1072,7 +1098,7 @@ fn landmarks(g: &mut Gen) {
     // hours' block (with the sky events), none until it is there.
     static METEORITE: Block = Block::named("meteorite");
     let meteorite = METEORITE.id();
-    for [mx, my, mz] in l::crater_meteorites(&f, ox + 8, oz + 8, 8 + (l::CRATER_RADIUS.1 as f64 * l::CRATER_METEORITE_SPREAD) as i32 + 1) {
+    for &[mx, my, mz] in &near.meteorites {
         if meteorite != u32::MAX && inside(mx, my, mz) {
             g.set((mx - ox) as usize, (my - oy) as usize, (mz - oz) as usize, meteorite);
         }
@@ -1083,7 +1109,7 @@ fn landmarks(g: &mut Gen) {
         return;
     }
     let water = WATER.id();
-    for w in l::landmarks::waterfalls_near(&f, ox + 8, oz + 8, 9) {
+    for w in &near.falls {
         let [sx, sy, sz] = w.spring;
         if inside(sx, sy, sz) {
             g.set((sx - ox) as usize, (sy - oy) as usize, (sz - oz) as usize, water);
