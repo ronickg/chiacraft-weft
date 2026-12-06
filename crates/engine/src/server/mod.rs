@@ -142,6 +142,9 @@ pub struct Player {
     pub dim: u32,
     pub entity: u64,
     sent: FxHashSet<IVec3>,
+    /// chiacraft (fast-flight-server): of `sent`, the cubes not sent because the client generates
+    /// the same (`sync::send_cubes`): its own copy stands until one changes here, then it is sent.
+    own: FxHashSet<IVec3>,
     /// Sent cubes whose light was not final when they went (`load::send_far` sends cubes from
     /// storage, or loaded ones not settled yet): `send_cubes` sends each again once it settles here.
     provisional: FxHashSet<IVec3>,
@@ -228,6 +231,8 @@ pub struct Generated {
     conn: u16,
     /// chiacraft (light-load): how it was lit on its worker.
     lit: dim::Lit,
+    /// chiacraft (fast-flight-server): generated, not read from storage.
+    fresh: bool,
 }
 
 /// Cubes around a player that are loaded whether visible or not, so digging and walking into
@@ -776,6 +781,7 @@ impl Server {
                 dim: 0,
                 entity: 0,
                 sent: FxHashSet::default(),
+                own: FxHashSet::default(),
                 provisional: FxHashSet::default(),
                 announced: FxHashSet::default(),
                 announced_view: None,
@@ -1701,6 +1707,7 @@ impl Server {
             p.dim = to;
             p.glow_sent = false;
             p.sent.clear();
+            p.own.clear();
             p.provisional.clear();
             p.announced.clear();
             p.announced_view = None;
