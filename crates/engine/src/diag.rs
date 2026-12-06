@@ -252,7 +252,33 @@ pub fn memory() -> u64 {
         fn K32GetProcessMemoryInfo(process: *mut core::ffi::c_void, counters: *mut Counters, cb: u32) -> i32;
     }
     let mut c = Counters { cb: size_of::<Counters>() as u32, ..Default::default() };
-    if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } != 0 { c.working_set as u64 } else { 0 }
+    if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } != 0 {
+        PEAK.fetch_max(c.peak_working_set as u64, Ordering::Relaxed);
+        c.working_set as u64
+    } else {
+        0
+    }
+}
+
+/// chiacraft (memory-cuts): the most resident memory the process has had (Windows' peak working
+/// set, Linux's `VmHWM`), in bytes; 0 where unknown. Imports log it at their end.
+#[cfg(windows)]
+pub fn memory_peak() -> u64 {
+    memory();
+    PEAK.load(Ordering::Relaxed)
+}
+
+#[cfg(windows)]
+static PEAK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn memory_peak() -> u64 {
+    proc_kb("/proc/self/status", "VmHWM:")
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+pub fn memory_peak() -> u64 {
+    0
 }
 
 /// A `<key> <value> kB` line of a `/proc` file, in bytes (0 where it is missing).

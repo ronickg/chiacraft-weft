@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use chiacraft_mcimport::{anvil, far, map, swamp};
-use glam::IVec3;
+use glam::{IVec2, IVec3};
 
 use crate::content::{AIR, Content};
 use crate::saves::{Storage, WorldMeta};
@@ -555,8 +555,9 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
     let ground = Mutex::new(None);
     {
         use rayon::prelude::*;
-        regions.par_iter().for_each(|(_, _, path)| {
-            for chunk in anvil::read_region(path) {
+        regions.par_iter().for_each(|(rx, rz, path)| {
+            // A chunk at a time (memory-cuts): a whole region unpacked held about 250 MB a thread.
+            for chunk in anvil::region_chunks(path) {
                 let cubes = chunk_cubes(c, &r, dim, &chunk, lo, hi, &lit);
                 if dh.is_none() {
                     let sq = far_square(c, &chunk, &cubes, &far_names);
@@ -571,6 +572,11 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
                 }
                 chunks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
+            // Its far runs written and let go (memory-cuts): one thread a region, so all its cubes are in.
+            storage
+                .lock()
+                .unwrap()
+                .finish_imported_region(c, dim as u32, IVec2::new(*rx, *rz));
         });
     }
     let chunks = chunks.into_inner();
@@ -627,7 +633,16 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
             report += &format!("far grid: none ({e})\n");
         }
     }
+    let near_peak = crate::diag::memory_peak();
     storage.flush();
+    // chiacraft (memory-cuts): the import's memory, to compare its builds by.
+    let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
+    report += &format!(
+        "memory: peak {:.2} GB by the end of the chunks and far grid, {:.2} GB by the end; {:.2} GB now\n",
+        gb(near_peak),
+        gb(crate::diag::memory_peak()),
+        gb(crate::diag::memory())
+    );
     match ground.into_inner().unwrap() {
         Some(y) => {
             let _ = std::fs::write(meta.dir.join(SPAWN_FILE), format!("{dim_name} {}.5 {} {}.5\n", SPAWN[0], y + 1, SPAWN[1]));
@@ -660,6 +675,7 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
         report += &format!("  {mc} -> {ours}: {lost} {n}\n");
     }
     let _ = std::fs::write(&marker, &report);
+    log::info!("mc import: memory peak {:.2} GB (chunks and far grid {:.2} GB)", gb(crate::diag::memory_peak()), gb(near_peak));
     log::info!("mc import: done in {:.0} s: {}", start.elapsed().as_secs_f64(), report.lines().take(3).collect::<Vec<_>>().join("; "));
 }
 

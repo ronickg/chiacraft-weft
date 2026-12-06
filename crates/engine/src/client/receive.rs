@@ -195,14 +195,14 @@ impl Client {
                 self.wires.cube_gone(0, pos);
                 fwd.push(terrain::In::Unload(pos));
             }
-            ToClient::Blocks { dim, frame, changes, extras } if dim == self.world.dim => {
+            ToClient::Blocks { dim, frame, changes, extras, light } if dim == self.world.dim => {
                 if frame == 0 {
                     for &(p, _) in &changes {
                         super::world::note_received(11, p);
                     }
-                    fwd.push(terrain::In::Blocks(changes, extras));
+                    fwd.push(terrain::In::Blocks(changes, extras, light));
                 } else if let Some(space) = self.space_mut(frame) {
-                    space.apply_update(terrain::Out::Blocks(changes, extras));
+                    space.apply_update(terrain::Out::Blocks(changes, extras, light));
                 }
             }
             ToClient::SpaceLanded { dim, frame, destination, cubes } if dim == self.world.dim => {

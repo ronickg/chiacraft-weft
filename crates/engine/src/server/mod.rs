@@ -18,6 +18,7 @@ pub mod forced;
 mod gaze;
 mod guard;
 pub mod holder;
+mod light_bench;
 mod lightning;
 mod liquid;
 mod load;
@@ -225,6 +226,8 @@ pub struct Generated {
     cube: Option<Cube>,
     entities: Vec<u8>,
     conn: u16,
+    /// chiacraft (light-load): how it was lit on its worker.
+    lit: dim::Lit,
 }
 
 /// Cubes around a player that are loaded whether visible or not, so digging and walking into
@@ -943,6 +946,7 @@ impl Server {
             }
         }
         self.finish_joins(c);
+        self.mark_light_stale();
         self.request_generation(c);
         lap(3, &self.shared);
         self.sync_players(c);

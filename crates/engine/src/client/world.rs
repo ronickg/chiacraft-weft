@@ -363,13 +363,27 @@ impl ClientWorld {
         use super::terrain::Out;
         match update {
             Out::Cube { pos, cube, around } => self.insert(pos, cube, around),
-            Out::Blocks(changes, extras) => {
+            Out::Blocks(changes, extras, light) => {
+                // chiacraft (light-load): with the server's light, nothing is relit here.
+                let relight = light.is_none();
+                let t = std::time::Instant::now();
+                let n = changes.len();
+                let cells: usize = light.iter().flatten().map(|(_, l)| l.len()).sum();
                 for (pos, state) in changes {
-                    self.set_block(pos, state);
+                    self.set_block_lit(pos, state, relight);
                 }
                 for (pos, parts) in extras {
-                    self.set_layout(pos, parts);
+                    self.set_layout_lit(pos, parts, relight);
                 }
+                for (cp, cells) in light.into_iter().flatten() {
+                    self.take_light(cp, &cells);
+                }
+                log::debug!(
+                    target: "light",
+                    "client took {n} block changes ({}): {} us",
+                    if relight { "relit here".to_string() } else { format!("server light, {cells} cells") },
+                    t.elapsed().as_micros()
+                );
             }
             Out::Unload(pos) => self.remove(pos),
             Out::Swap(pos, cells) => self.swap(pos, &cells),
@@ -928,6 +942,11 @@ impl ClientWorld {
     }
 
     pub fn set_block(&mut self, p: IVec3, state: u32) {
+        self.set_block_lit(p, state, true);
+    }
+
+    /// chiacraft (light-load): `relight` false when the server sends the light it made.
+    fn set_block_lit(&mut self, p: IVec3, state: u32, relight: bool) {
         let cp = cube_of(p);
         self.glow.changed(cp);
         let Some(slot) = self.cubes.get_mut(&cp) else { return };
@@ -961,7 +980,33 @@ impl ClientWorld {
         }
         let l = p & 15;
         cause(5, || self.touch(cp, around_mask(l.x, l.y, l.z)));
-        self.relight_at(p, Some(was));
+        if relight {
+            self.relight_at(p, Some(was));
+        }
+    }
+
+    /// chiacraft (light-load): the server's light of cells of cube `cp` (`ToClient::Blocks::light`);
+    /// the cubes those cells border are drawn again, not all 27.
+    fn take_light(&mut self, cp: IVec3, cells: &[(u16, u32)]) {
+        let Some(slot) = self.cubes.get_mut(&cp) else { return };
+        let mut mask = 0;
+        let cube = Arc::make_mut(&mut slot.cube);
+        for &(i, l) in cells {
+            if cube.light(i as usize) != l {
+                cube.set_light(i as usize, l);
+                let o = crate::world::cube::offset(i as usize);
+                mask |= around_mask(o.x, o.y, o.z);
+            }
+        }
+        if mask == 0 {
+            return;
+        }
+        self.next_rev += 1;
+        (slot.rev, slot.stamp) = (self.next_rev, self.next_rev);
+        if let Some(b) = &mut self.open {
+            b.update = true;
+        }
+        cause(7, || self.touch(cp, mask));
     }
 
     /// chiacraft (G1): phase B's cells for the cube at `pos` (`phase_b`), where it still holds what it
@@ -1042,6 +1087,10 @@ impl ClientWorld {
 
     /// What else is in the cell at `p` is now `extras`.
     pub fn set_layout(&mut self, p: IVec3, layout: CellLayout) {
+        self.set_layout_lit(p, layout, true);
+    }
+
+    fn set_layout_lit(&mut self, p: IVec3, layout: CellLayout, relight_ok: bool) {
         let cp = cube_of(p);
         self.glow.changed(cp);
         let Some(slot) = self.cubes.get_mut(&cp) else { return };
@@ -1071,7 +1120,7 @@ impl ClientWorld {
         (slot.rev, slot.stamp) = (self.next_rev, self.next_rev);
         let l = p & 15;
         cause(8, || self.touch(cp, around_mask(l.x, l.y, l.z)));
-        if relight {
+        if relight && relight_ok {
             self.relight_at(p, None);
         }
     }
