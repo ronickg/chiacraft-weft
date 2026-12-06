@@ -64,6 +64,7 @@ pub fn terrain(r: &mut Registry) {
     crate::developer::page(r.config(&MOUTH_COLUMN).bool(true));
     crate::developer::page(r.config(&MOUTH_LAP).bool(false));
     crate::developer::page(r.config(&DECO_LAP).bool(false));
+    crate::developer::page(r.config(&DECO_CUTS).bool(true));
     // chiacraft (cave-mouth-fast): cave mouths ask a column only when their search reaches it (on since nc93).
     crate::developer::page(r.config(&MOUTH_LAZY).bool(true));
     // chiacraft (finish pool F2): rock faces' falls and tarn water's tarns per cube column; on by
@@ -525,7 +526,7 @@ fn rock_faces(g: &mut Gen) {
             // `ROCK_DEPTH` down, over this cube; their rocks were 78 % of rock faces' time, sl1).
             let depth = fall.clamp(l::ROCK_DEPTH, l::ROCK_MAX_DEPTH);
             let (lo, hi) = ((h - depth).max(oy), h.min(oy + 15));
-            if lo > hi {
+            if lo > hi && DECO_CUTS.get() {
                 continue;
             }
             lap.add(deco_lap::COLUMNS, 1);
@@ -762,6 +763,11 @@ mod mouth_lap {
 /// page, off. Only a measure: the same blocks either way. It says which parts are worth moving to
 /// the GPU.
 pub static DECO_LAP: Config<bool> = Config::named("deco_lap");
+
+/// gpu-surface (G5, 12-06): the decorations' exact cuts (rock faces skip faces that end over the
+/// cube) on, or off as before, for A/B pairs and `/tk hash` same-blocks proofs; `base:deco_cuts`,
+/// on the Developer page, on. The same blocks either way.
+pub static DECO_CUTS: Config<bool> = Config::named("deco_cuts");
 
 mod deco_lap {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
