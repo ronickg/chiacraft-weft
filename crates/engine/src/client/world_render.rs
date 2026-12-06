@@ -273,6 +273,22 @@ impl Mapped {
 /// Blocks over which the cubes fade into distant terrain, before `lod_fade`: `core:cube_fade_band`
 /// (chiacraft, lod-ab 11-29: was 24 fixed; Ronald wants the cube edge invisible in flight, Manager: a
 /// wider overlap band). 0 turns the fade off.
+/// chiacraft (far ground cull, 12-06): whether every column from `first` to `last` has its fade-in
+/// done (its byte 255, `Lod::update_mask`), as `cubes_have` reads it.
+fn fades_settled(mask: &[u32], half: i32, first: IVec2, last: IVec2) -> bool {
+    let w = 2 * half + 1;
+    let header = 2 * ((w * w) as usize).div_ceil(32);
+    let Some(&stride) = mask.get(header + 1) else { return false };
+    let fades = header + 2 + (w * w) as usize * stride as usize;
+    (first.y..=last.y).all(|z| {
+        (first.x..=last.x).all(|x| {
+            let i = (z.rem_euclid(w) * w + x.rem_euclid(w)) as usize;
+            mask.get(fades + i / 4)
+                .is_some_and(|v| (v >> ((i % 4) * 8)) & 255 == 255)
+        })
+    })
+}
+
 fn fade_band() -> u32 {
     crate::config::by_name("core:cube_fade_band")
         .map_or(32, |id| crate::config::get(id).max(0.0) as u32)
@@ -684,6 +700,10 @@ pub struct WorldRenderer {
     /// How far from the camera (blocks, across) the cubes end while distant terrain is shown; 0:
     /// no fade. Cubes past it aren't drawn.
     pub lod_fade: u32,
+    /// chiacraft (far ground cull, 12-06): the cubes' mask as last uploaded (`set_lod_mask`), its centre
+    /// column and half width, for `draw` to leave out the in-mask far ground whose every pixel `fs_lod`
+    /// would discard (`covered_columns`).
+    pub lod_mask_cpu: (Vec<u32>, (IVec2, i32)),
     /// Distant terrain tiles (`lod`): their quads (in `faces`, four words like a face), counts per
     /// part and side, the heights they span and how far past the tile they reach; the ones to draw
     /// this frame and their fade; and the columns whose cubes show
@@ -1025,6 +1045,7 @@ impl WorldRenderer {
             cutout_split,
             fade_pipes,
             lod_fade: 0,
+            lod_mask_cpu: (Vec::new(), (IVec2::ZERO, 0)),
             lod: FxHashMap::default(),
             lod_quads: 0,
             lod_draw: Vec::new(),
@@ -3573,6 +3594,10 @@ impl WorldRenderer {
         self.lod_drawn_kind = [0; 3];
         self.lod_giveup_kind = [0; 3];
         let skip_kinds = crate::settings::lod_skip_kinds();
+        // chiacraft (far ground cull, 12-06): see `covered` below.
+        let cull_covered = crate::settings::lod_cull_covered();
+        let mask_cpu = &self.lod_mask_cpu;
+        let fade_from = if fade > 0 { Some(fade as f64 - band as f64) } else { None };
         // As `occlusion.wgsl`'s `hidden` (the box grown by how far the camera moved, its corners through
         // the last frame's matrix): whether it gives up on a box, judged here for the probe.
         let giveup_of = last_frame.map(|l| {
@@ -3624,6 +3649,25 @@ impl WorldRenderer {
             } else {
                 6
             };
+            // chiacraft (far ground cull, 12-06): an in-mask tile whose ground and plants `fs_lod` (and
+            // the pack's) would discard at every pixel is left out: every column it can reach, its
+            // walls' neighbours too, shown by cubes over its whole height (upstream's `ground_covered`),
+            // each done fading in (its byte 255), and the whole tile nearer than where the cubes begin
+            // to fade out (`fade - band`), so no pixel of it lies in their band. The same picture; on
+            // the Infinix's tiled GPU those discarded fragments were ~10 ms of the world pass.
+            let covered = cull_covered
+                && ground_kind == 3
+                && near_cubes
+                && super::lod::covered_columns(&mask_cpu.0, mask_cpu.1.0, mask_cpu.1.1, key, (y0, y1), spill, cam_cube).is_some_and(
+                    |(first, last, margin)| {
+                        let reach = (spill as i64 + margin) as f64;
+                        let lo = glam::DVec2::new(o.x as f64 - reach, o.y as f64 - reach);
+                        let hi = lo + glam::DVec2::splat(key.size() as f64 + 2.0 * reach);
+                        let c = glam::DVec2::new(cam.pos.x, cam.pos.z);
+                        let far = (lo - c).abs().max((hi - c).abs()).length();
+                        fade_from.is_none_or(|f| far + 1.0 <= f) && fades_settled(&mask_cpu.0, mask_cpu.1.1, first, last)
+                    },
+                );
             // A block of margin: the tiles are drawn a little lower than their records say.
             let extent = half + Vec3::ONE + Vec3::new(spill as f32, 0.0, spill as f32);
             let seen = seen_sides(center - extent, center + extent);
@@ -3639,6 +3683,9 @@ impl WorldRenderer {
                 self.lod_drawn_level[level] += len as u64;
                 let args =
                     DrawIndexedArgs { indices: len * 6, instances: 1, first_index: 0, vertex_offset: (s * 4) as i32, first_instance: 0 };
+                if layer == 0 && covered {
+                    return;
+                }
                 let kind = if layer == 0 && !plants { ground_kind } else { 3 };
                 if let Some(k) = lod_depth_slot(kind).filter(|_| layer == 0) {
                     self.lod_drawn_kind[k] += len as u64;
