@@ -2149,7 +2149,11 @@ impl DimTops {
         // writing any: after a rebuild (`all`) that is the whole world's columns twice over (the
         // 411,610-chunk import, g3f). The columns' keys sorted by region once (8 bytes a column),
         // so each batch finds its own; the files are byte for byte the same.
-        let wanted = |r: &IVec2| all || dirty.contains(r);
+        // chiacraft (indexkeep, 12-06): a whole write goes over the regions held in memory only. It
+        // went over every region on disk, and a region on disk but not in memory has no columns
+        // here, so it read as emptied and its file was removed (fb1: 38 of 47 far regions).
+        let resident = &self.index_resident;
+        let wanted = |r: &IVec2| (all && resident.contains(r)) || dirty.contains(r);
         // chiacraft (lodstall, 12-05): the world ids first (`world_id` adds those the save has
         // not), then the regions on every core (`write_index_regions`).
         // Not whole: the changed regions' columns looked up, not every column's key read (an
@@ -2197,6 +2201,8 @@ impl DimTops {
         }
         let (regions, mut failed, columns_written) = (w.regions, w.failed, w.columns);
         failed += w.skipped.len();
+        // chiacraft (indexkeep, 12-06): what was not written is tried again, by itself.
+        let retry: Vec<IVec2> = w.skipped.iter().chain(&w.failed_at).copied().collect();
         self.index_files.extend(regions.iter().copied());
         if self.index_broken {
             log::error!(
@@ -2205,8 +2211,14 @@ impl DimTops {
             return;
         }
         if failed > 0 {
-            // No manifest: the next load works the index out again; this run writes it all again.
-            self.index_all = true;
+            // No manifest: the next load works the index out again. chiacraft (indexkeep, 12-06):
+            // this run writes again only the regions not written (`index_all` here made the next
+            // write a whole one, which removed every region file not in memory).
+            log::error!(
+                "saved LOD index: {failed} regions not written ({:?}); no index.bin till they are, tried again at the next save",
+                retry
+            );
+            self.index_dirty.extend(retry);
             return;
         }
         let mut m = INDEX_MAGIC.to_vec();
@@ -2306,6 +2318,8 @@ struct IndexWritten {
     /// Regions not written: a state in them has no world id in the table given.
     skipped: Vec<IVec2>,
     failed: usize,
+    /// chiacraft (indexkeep, 12-06): the regions whose files could not be written (`failed` of them).
+    failed_at: Vec<IVec2>,
     columns: u64,
 }
 
@@ -2369,7 +2383,9 @@ fn write_index_regions(
     for r in &emptied {
         let _ = std::fs::remove_file(lod.join(format!("i.{}.{}.bin", r.x, r.y)));
     }
-    let body = |r: IVec2| -> Option<IndexBody> {
+    // chiacraft (indexkeep, 12-06): a region not written says which state had no world id.
+    let id = |s: u32| -> Result<u32, u32> { id(s).ok_or(s) };
+    let body = |r: IVec2| -> Result<IndexBody, u32> {
         let (mut b, mut n) = (Vec::new(), 0u64);
         for p in &cols[span(&cols, r)] {
             let col = &columns[p];
@@ -2412,14 +2428,19 @@ fn write_index_regions(
                 m.extend_from_slice(&f.to_le_bytes());
             }
         }
-        Some((r, b, n, m, k))
+        Ok((r, b, n, m, k))
     };
-    let mut out = IndexWritten { regions: Vec::new(), emptied, skipped: Vec::new(), failed: 0, columns: 0 };
+    let mut out = IndexWritten { regions: Vec::new(), emptied, skipped: Vec::new(), failed: 0, failed_at: Vec::new(), columns: 0 };
     for batch in regions.chunks(WRITE_BATCH) {
-        let bodies: Vec<(IVec2, Option<IndexBody>)> = batch.par_iter().map(|&r| (r, body(r))).collect();
+        let bodies: Vec<(IVec2, Result<IndexBody, u32>)> = batch.par_iter().map(|&r| (r, body(r))).collect();
+        for (r, b) in &bodies {
+            if let Err(state) = b {
+                log::error!("saved LOD index: region {r} not written: block state {state} has no world id in the table given");
+            }
+        }
         let written: Vec<(IVec2, bool)> = bodies
             .into_par_iter()
-            .filter_map(|(r, b)| b.map(|b| (r, b)))
+            .filter_map(|(r, b)| b.ok().map(|b| (r, b)))
             .map(|(r, (_, cols, n_cols, marks, n_marks))| {
                 let mut b = Vec::with_capacity(INDEX_MAGIC.len() + 16 + cols.len() + marks.len());
                 b.extend_from_slice(INDEX_MAGIC);
@@ -2440,7 +2461,10 @@ fn write_index_regions(
             .collect();
         for &r in batch {
             match written.iter().find(|w| w.0 == r) {
-                Some((_, true)) => out.failed += 1,
+                Some((_, true)) => {
+                    out.failed += 1;
+                    out.failed_at.push(r);
+                }
                 Some((_, false)) => out.regions.push(r),
                 None => out.skipped.push(r),
             }
