@@ -96,7 +96,8 @@ pub static LOOK_TWILIGHT: Config<f32> = Config::named("look_twilight");
 pub static LOOK_WATER_BODY: Config<f32> = Config::named("look_water_body");
 /// Water's colour (Ronald, 12-05: blue and fantasy-like, as Minecraft shader packs' water):
 /// 0 as made (Bliss's grey-teal body), 1 a clear sky blue, 2 a deep saturated blue, 3 turquoise
-/// shallows into deep blue. Each keeps the biome's tint. Pack option slot 189.
+/// shallows into deep blue. Each keeps the biome's tint. Pack option slot 189. 1 by default
+/// (Ronald, 12-06: "Water colour a for now").
 pub static LOOK_WATER_STYLE: Config<f32> = Config::named("look_water_style");
 /// The blue near air's share with the sun low: 0 as made (a fifth), up to 1 (as with the sun high).
 pub static LOOK_LOW_AIR: Config<f32> = Config::named("look_low_air");
@@ -848,7 +849,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_WATER_MIRROR).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_TWILIGHT).float(0.5, 0.0, 8.0));
     crate::developer::page(r.config(&LOOK_WATER_BODY).float(0.35, 0.0, 2.0));
-    crate::developer::page(r.config(&LOOK_WATER_STYLE).float(0.0, 0.0, 3.0));
+    crate::developer::page(r.config(&LOOK_WATER_STYLE).float(1.0, 0.0, 3.0));
     crate::developer::page(r.config(&LOOK_LOW_AIR).float(0.75, 0.0, 2.0));
     crate::developer::page(r.config(&LOOK_HAZE_SUN).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_SUN_GLOW).float(1.0, 0.0, 4.0));
