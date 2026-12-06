@@ -423,10 +423,17 @@ pub(crate) struct Running {
     fps_timer: Instant,
     fps_frames: u32,
     quads_dirty: bool,
+    /// chiacraft (ui-speed): what the UI cost while a world opens, logged each second ("join ui").
+    join_ui: JoinUi,
+    /// The same in the game, a line each 10 s ("game ui").
+    game_ui: JoinUi,
     debug: bool,
     quit: bool,
     mods: Vec<LoadedMod>,
     client_hash: u64,
+    /// chiacraft (ui-speed): what else the built UI shows from outside its nodes (`ui_changes`, the
+    /// camera's HUD and hand, the player's kind), as last built.
+    ui_watch: u64,
     /// Texture generation the UI quads were built with (icons drawn blank until loaded).
     ui_textures: u64,
     pub(crate) stats: Stats,
@@ -936,10 +943,13 @@ impl App {
             fps_timer: Instant::now(),
             fps_frames: 0,
             quads_dirty: true,
+            join_ui: JoinUi::default(),
+            game_ui: JoinUi::default(),
             debug: false,
             quit: false,
             mods,
             client_hash: 0,
+            ui_watch: 0,
             ui_textures: 0,
             stats: Stats {
                 gpu_name: gpu_name.clone(),
@@ -4312,10 +4322,20 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
         let (button, slots) = g.client.drag.as_ref()?;
         Some(g.client.menu.as_ref()?.drag_preview(*button, slots))
     });
+    let quads_start = Instant::now();
+    let rebuilt = r.quads_dirty;
     if r.quads_dirty {
         let _s = crate::diag::span("ui quads");
         build_ui_quads(r, scale, drag.as_ref());
+        // Built again only when something marks it (Weft bug: 359c42553 lost this reset, so the
+        // whole UI was built every frame; ui-speed, 12-06). Everything the built UI draws marks
+        // it when it changes: the nodes' own bindings (`update_screens`), the HUD's key
+        // (`Hud::update`), the inventory and menus (`client_hash`), the rest (`ui_watch`).
+        // What follows the mouse or time is drawn each frame outside it (`draw_overlays`,
+        // `animate`, strips in `UiRenderer::draw`).
+        r.quads_dirty = false;
     }
+    let quads_ms = quads_start.elapsed().as_secs_f32() * 1000.0;
     let s = crate::diag::span("overlays");
     draw_overlays(r, &info, scale, text_unit, drag.as_ref());
     drop(s);
@@ -4323,6 +4343,13 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     let capture_now = r.shot_pending;
     let t3 = Instant::now();
     r.prof[3] = t3.duration_since(t2).as_secs_f32() * 1000.0;
+    if opening {
+        r.join_ui
+            .tally("join ui", 1.0, rebuilt, quads_ms, r.prof[1], r.prof[3], r.screens.len());
+    } else if r.game.is_some() {
+        r.game_ui
+            .tally("game ui", 10.0, rebuilt, quads_ms, r.prof[1], r.prof[3], r.screens.len());
+    }
     crate::diag::slow_record(r.prof[3]);
     r.capture.before_present(&mut *r.gpu);
     if r.gpu.end_frame(&r.list) {
@@ -4338,6 +4365,54 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     }
     count_fps(r);
     false
+}
+
+/// chiacraft (ui-speed): the UI's share of the frames while a world opens ("join ui", a line a
+/// second) and in the game ("game ui", each 10 s):
+/// how many frames built the UI's quads again, what that took, and the frames' main and record
+/// times beside it.
+#[derive(Default)]
+struct JoinUi {
+    frames: u32,
+    rebuilt: u32,
+    quads_ms: f32,
+    quads_max: f32,
+    main_ms: f32,
+    record_ms: f32,
+    record_max: f32,
+    screens: usize,
+    since: Option<Instant>,
+}
+
+impl JoinUi {
+    #[allow(clippy::too_many_arguments)]
+    fn tally(&mut self, label: &str, period: f32, rebuilt: bool, quads_ms: f32, main_ms: f32, record_ms: f32, screens: usize) {
+        let now = Instant::now();
+        let since = *self.since.get_or_insert(now);
+        self.frames += 1;
+        self.rebuilt += rebuilt as u32;
+        self.quads_ms += quads_ms;
+        self.quads_max = self.quads_max.max(quads_ms);
+        self.main_ms += main_ms;
+        self.record_ms += record_ms;
+        self.record_max = self.record_max.max(record_ms);
+        self.screens = self.screens.max(screens);
+        if (now - since).as_secs_f32() >= period {
+            let f = self.frames.max(1) as f32;
+            log::info!(
+                "{label}: {} frames, {} built the UI again, ui quads {:.2} ms a frame (max {:.2}), main {:.2} ms, record {:.2} ms (max {:.1}), {} screens",
+                self.frames,
+                self.rebuilt,
+                self.quads_ms / f,
+                self.quads_max,
+                self.main_ms / f,
+                self.record_ms / f,
+                self.record_max,
+                self.screens
+            );
+            *self = JoinUi { since: Some(now), ..Default::default() };
+        }
+    }
 }
 
 /// Reflex's measured PC latency into `core:gpu_latency_ms` (the DLSS tab shows it) and, every
@@ -4859,6 +4934,21 @@ fn refresh_hud(r: &mut Running) {
     }
     if r.textures.generation() != r.ui_textures {
         r.ui_textures = r.textures.generation();
+        r.quads_dirty = true;
+    }
+    // chiacraft (ui-speed): the rest of what the built UI draws from outside its nodes. An effect
+    // in its last ten seconds fades in and out (`hud::draw_custom`), built each frame meanwhile.
+    let mut w = crate::ui::render::ui_changes();
+    if let Some(g) = &r.game {
+        use crate::tag_bits::camera::{HAND, HUD};
+        let cl = &g.client;
+        w = crate::world::mix(w ^ (cl.camera_has(HUD) as u64) << 40 ^ (cl.camera_has(HAND) as u64) << 41 ^ (cl.me.kind as u64) << 42);
+        if crate::hud::shown_effects(cl).iter().any(|f| f.2 <= 200) {
+            r.quads_dirty = true;
+        }
+    }
+    if w != r.ui_watch {
+        r.ui_watch = w;
         r.quads_dirty = true;
     }
 }

@@ -1937,6 +1937,7 @@ impl Client {
         self.take_messages(dt);
         self.tell_entry_progress();
         drop(p);
+        self.world.log_light_census();
         // The frame that receives the welcome may include time spent loading.
         let dt = if !was_joined && self.joined { 0.0 } else { dt };
         self.read_look(input);

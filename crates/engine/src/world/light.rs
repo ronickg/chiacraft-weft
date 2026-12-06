@@ -461,6 +461,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
     /// `open_above`: the cube above is unloaded but known to be open sky.
     pub fn light_new(&mut self, cp: IVec3, open_above: bool) {
         crate::diag::LIGHT_CUBES.add(1);
+        let _t = crate::diag::timed(&crate::diag::LIGHT_NS);
         let base = cp * 16;
         let Some(cube) = self.map.cube(cp) else { return };
         let states = &self.c.tight;
@@ -578,6 +579,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
 
     fn join(&mut self, cp: IVec3, saved: bool) {
         crate::diag::LIGHT_CUBES.add(1);
+        let _t = crate::diag::timed(&crate::diag::LIGHT_NS);
         self.forget();
         self.changed.insert(cp);
         let base = cp * 16;
@@ -819,6 +821,8 @@ fn parts_glow(t: &[Tight], parts: &[u32]) -> [u8; 3] {
 /// Lights a cube alone, as if open sky were above it and nothing beside it: the expensive
 /// inside part of `light_new`, done on a generation worker.
 pub fn prelight(c: &Content, cube: &mut Cube, sky: bool) {
+    crate::diag::PRELIT.add(1);
+    let _t = crate::diag::timed(&crate::diag::PRELIT_NS);
     if cube.layouts().next().is_some() {
         return prelight_reference(c, cube, sky);
     }
