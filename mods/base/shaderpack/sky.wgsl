@@ -1892,6 +1892,131 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
     let from_sky = land_from_sky();
     let sun = normalize(scene.sun.xyz);
     let moon_k = moon_strength() * mix(1.0, 0.12, smoothstep(0.5, 1.0, blood_moon()));
+    // (pack-warm2, 12-05) Texel 4 without the parts (the land's light from the sky, Bliss's cloudy
+    // average) and debug view 13/14's swatches (texels 6-9) march the same nine looks: one block for
+    // both, so the clouds' march (74 k expressions inlined) and the fog's (44 k) are each in the
+    // shader once, not twice. Texel 4 the same as before, line for line; the swatches the same
+    // values (`fog_march` is the parts with the air's sky light added).
+    let x = u32(in.clip.x);
+    let swatch = x >= 6u && x <= 9u;
+    if from_sky && ((x == 4u && !frame_look_parts_on()) || (swatch && (look_debug() == 13u || look_debug() == 14u))) {
+        let moon = moon_light_dir();
+        let sky_k = moon_strength() * smoothstep(0.0, -0.1, scene.sun.y);
+        let raining = rain_amount() > 0.0;
+        var rain_mean = vec3(0.0);
+        if raining {
+            rain_mean = atm_rain_mean(sun, moon, sky_k);
+        }
+        var mean = atm_mean(sun, moon, sky_k);
+        // In rain the average Bliss settles on (`atm_rain_mean`); the swatches march the clear air.
+        if raining && !swatch {
+            mean = rain_mean;
+        }
+        var wet: array<vec3<f32>, 9>;
+        var clear = vec3(0.0);
+        for (var i = 0; i < 9; i++) {
+            if i == ATM_MEAN_SKIP { continue; }
+            let dir = atm_mean_look(i, sun);
+            let a = atm_march(dir, sun, moon, sky_k, atm_background(mean), atm_mean_n(), atm_mean_nl());
+            wet[i] = atm_rain(a.light, dir, a.through, mean);
+            clear += wet[i];
+        }
+        // Bliss averages its sky with the clouds in it (deferred.vsh's skyCloudsFromTex,
+        // method only): an overcast sky's light is the decks' grey-white, not the clear
+        // air's blue behind them. The soft clouds marched along the same nine looks (this
+        // pass is drawn with their entry, `frame_look.z`), lit by this frame's sun and the
+        // clear sky's light (the palette set here: this pass may not read its own target).
+        // Without them the land under rain and snow, and the caves, took the clear sky's
+        // blue (lkmxS1: dark blue snow at noon, blue cave stone, a blue rain vista).
+        // With the soft clouds off the looks are clear (`frame_look.z` 0: no clouds' entry), but the
+        // fog and the air still go over them, as Bliss's map runs GetVolumetricFog with its clouds
+        // off too. Ours had skipped the whole map then, and the land's night light lacked the haze's
+        // blue (cap3, 11-27: Bliss's Haze_amount 0 takes its land light from 1.86 5.41 28.9 to 2.53
+        // 6.80 23.0 e-3; ours did not move).
+        // No night share here (`palette_now`): Bliss's night sky colours as marched. (The swatches
+        // never set it, as before.)
+        if !swatch {
+            PAL = Palette(p.zenith, p.horizon, p.glow, land_sun(sun, moon_k), land_ambient(clear / 9.0));
+        }
+        // And the fog over both, as in Bliss's map (deferred.fsh: GetVolumetricFog 1024 blocks
+        // along each look, lit by the same sun and sky light as its clouds, its air by the
+        // cloudy average, here this frame's clear one: this pass may not read its own
+        // target): in rain its deep, sunlit fog is what turns the cloudy average, and so
+        // the land's light, warm grey (Bliss's rain ground INDIRECT, 1 : 0.73 : 0.39).
+        // The fog's air is lit by the cloudy average itself, x 5 (deferred.fsh's
+        // GetVolumetricFog(..., averageSkyCol_Clouds * 5): last frame's, so over frames it
+        // settles where the two agree; `land_ambient` is that x 5 in ours). Settled here in
+        // four rounds from the clear average, the clouds marched once. Lit by the clear
+        // one alone, a rain's map stayed a dark blue-grey where Bliss's settles warm
+        // (lkmxE2d: the sun's share 0.016 under the deck, the map's air all the light).
+        let lit_mean = select(clear / 9.0, rain_mean, raining);
+        let ground = bc_ground_sky(sun, moon, sky_k, lit_mean);
+        // The map's clouds and fog take its light source x 2 (deferred.fsh's suncol * 2.0);
+        // the screen's take its stored copy / 80 (composite2: x 150 / 80 = x 1.875), which
+        // `land_sun` is: so x 2 / 1.875 here. Swatch 9: the clouds' light with no sun.
+        let map_sun = land_sun(sun, moon_k) * (2.0 / 1.875);
+        let cl_sun = select(map_sun, vec3(0.0), x == 9u);
+        var cl: array<vec4<f32>, 9>;
+        for (var i = 0; i < 9; i++) {
+            if i == ATM_MEAN_SKIP { continue; }
+            cl[i] = vec4(0.0, 0.0, 0.0, 1.0);
+            if swatch || scene.frame_look.z > 0.5 {
+                cl[i] = bc_clouds(atm_mean_dir(i, sun), BC_SKY_FAR, vec2(0.5), cl_sun, ground);
+            }
+            // Debug view 14: view 13's swatches with no clouds in this average (Bliss's capture 5
+            // has its cloud cover at 0), to set the clear sky's fill against Bliss's.
+            if !swatch && look_debug() == 14u {
+                cl[i] = vec4(0.0, 0.0, 0.0, 1.0);
+            }
+        }
+        // Lit as the screen's fog is, by the sky light at the eye (`eye_sky_k`): Bliss's map runs
+        // the same GetVolumetricFog (deferred.fsh:292), whose fog and air take their sky light x
+        // eyeBrightness^3 x 0.99 + 0.01 (overworld_fog.glsl:174, 240, 266). At 1 here, a cave mouth's
+        // land light kept the open air's blue haze (icap, 11-27: icecave r:g:b 0.47 : 0.59 : 1, Bliss's
+        // 0.74 : 0.93 : 1; at cherry_noon both 0.40-0.43 : 0.54-0.59 : 1). The swatches at 1.
+        let eye_k = select(eye_sky_k(), 1.0, swatch);
+        let air = land_ambient(lit_mean);
+        // Each look's fog marched once: the rounds differ only in the air's sky light,
+        // which its light takes linearly (`fog_march_parts`), so the sum splits into what
+        // does not change (`fixed`) and what each round's light is multiplied by (`per`).
+        var fixed = vec3(0.0);
+        var per = vec3(0.0);
+        var cl_rgb = vec3(0.0);
+        var fog_rgb = vec3(0.0);
+        var alphas = vec3(0.0);
+        for (var i = 0; i < 9; i++) {
+            if i == ATM_MEAN_SKIP { continue; }
+            let dir = atm_mean_dir(i, sun);
+            let fog = fog_march_parts(dir, 1024.0, 0.5, map_sun, ground, eye_k, false);
+            // The sky and clouds dimmed by the air, then the fog over them (deferred.fsh: sky *=
+            // atmosphereAlpha before the fog; method only).
+            fixed += (wet[i] * cl[i].a + cl[i].rgb) * fog.air_grey * fog.through + fog.light;
+            per += fog.air_k;
+            if swatch {
+                var sh = 0.0;
+                for (var k = 0; k < 4; k++) {
+                    sh += bc_shadow_of(dir * (64.0 * pow(2.0, f32(k))), true) / 4.0;
+                }
+                cl_rgb += cl[i].rgb / 9.0;
+                fog_rgb += (fog.light + fog.air_k * air) / 9.0;
+                alphas += vec3(cl[i].a, fog.through * fog.air_grey, sh) / 9.0;
+            }
+        }
+        // For debug view 13 only, laid out as Bliss's capture 2 swatches: along the nine looks of the
+        // cloudy average, 6 the clouds' light alone and 7 the fog's alone, in Bliss's raw units (x 12.3,
+        // as `land_ambient` takes the mean); 8 the clouds' and the fog's mean transmittance and, where
+        // Bliss has its atmosphereAlpha, our mean cloud shadow on the fog's steps.
+        // 9 (11-26): the clouds' light with no sun, their sky light alone (Bliss's capture 4 has the same:
+        // the sun's share is 6 less this).
+        if swatch {
+            return vec4(select(select(alphas, fog_rgb * 12.3, x == 7u), cl_rgb * 12.3, x == 6u || x == 9u), 1.0);
+        }
+        var amb = land_ambient(clear / 9.0);
+        for (var k = 0; k < 4; k++) {
+            amb = land_ambient((fixed + per * amb) / 9.0);
+        }
+        return vec4(amb, 1.0);
+    }
     switch u32(in.clip.x) {
         case 0u: { return vec4(p.zenith, 1.0); }
         case 1u: { return vec4(p.horizon, 1.0); }
@@ -1918,92 +2043,6 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
                     amb = land_ambient((fixed + per * amb) / 9.0);
                 }
                 return vec4(amb, 1.0);
-            }
-            if from_sky {
-                let moon = moon_light_dir();
-                let sky_k = moon_strength() * smoothstep(0.0, -0.1, scene.sun.y);
-                var mean = atm_mean(sun, moon, sky_k);
-                // In rain the average Bliss settles on (`atm_rain_mean`).
-                if rain_amount() > 0.0 {
-                    mean = atm_rain_mean(sun, moon, sky_k);
-                }
-                var wet: array<vec3<f32>, 9>;
-                var clear = vec3(0.0);
-                for (var i = 0; i < 9; i++) {
-                    if i == ATM_MEAN_SKIP { continue; }
-                    let dir = atm_mean_look(i, sun);
-                    let a = atm_march(dir, sun, moon, sky_k, atm_background(mean), atm_mean_n(), atm_mean_nl());
-                    wet[i] = atm_rain(a.light, dir, a.through, mean);
-                    clear += wet[i];
-                }
-                // Bliss averages its sky with the clouds in it (deferred.vsh's skyCloudsFromTex,
-                // method only): an overcast sky's light is the decks' grey-white, not the clear
-                // air's blue behind them. The soft clouds marched along the same nine looks (this
-                // pass is drawn with their entry, `frame_look.z`), lit by this frame's sun and the
-                // clear sky's light (the palette set here: this pass may not read its own target).
-                // Without them the land under rain and snow, and the caves, took the clear sky's
-                // blue (lkmxS1: dark blue snow at noon, blue cave stone, a blue rain vista).
-                // With the soft clouds off the looks are clear (`frame_look.z` 0: no clouds' entry), but the
-                // fog and the air still go over them, as Bliss's map runs GetVolumetricFog with its clouds
-                // off too. Ours had skipped the whole map then, and the land's night light lacked the haze's
-                // blue (cap3, 11-27: Bliss's Haze_amount 0 takes its land light from 1.86 5.41 28.9 to 2.53
-                // 6.80 23.0 e-3; ours did not move).
-                {
-                    // No night share here (`palette_now`): Bliss's night sky colours as marched.
-                    PAL = Palette(p.zenith, p.horizon, p.glow, land_sun(sun, moon_k), land_ambient(clear / 9.0));
-                    // And the fog over both, as in Bliss's map (deferred.fsh: GetVolumetricFog 1024 blocks
-                    // along each look, lit by the same sun and sky light as its clouds, its air by the
-                    // cloudy average, here this frame's clear one: this pass may not read its own
-                    // target): in rain its deep, sunlit fog is what turns the cloudy average, and so
-                    // the land's light, warm grey (Bliss's rain ground INDIRECT, 1 : 0.73 : 0.39).
-                    // The fog's air is lit by the cloudy average itself, x 5 (deferred.fsh's
-                    // GetVolumetricFog(..., averageSkyCol_Clouds * 5): last frame's, so over frames it
-                    // settles where the two agree; `land_ambient` is that x 5 in ours). Settled here in
-                    // four rounds from the clear average, the clouds marched once. Lit by the clear
-                    // one alone, a rain's map stayed a dark blue-grey where Bliss's settles warm
-                    // (lkmxE2d: the sun's share 0.016 under the deck, the map's air all the light).
-                    let ground = bc_ground_sky(sun, moon, sky_k, select(clear / 9.0, mean, rain_amount() > 0.0));
-                    // The map's clouds and fog take its light source x 2 (deferred.fsh's suncol * 2.0);
-                    // the screen's take its stored copy / 80 (composite2: x 150 / 80 = x 1.875), which
-                    // `land_sun` is: so x 2 / 1.875 here.
-                    let map_sun = land_sun(sun, moon_k) * (2.0 / 1.875);
-                    var cl: array<vec4<f32>, 9>;
-                    for (var i = 0; i < 9; i++) {
-                        if i == ATM_MEAN_SKIP { continue; }
-                        cl[i] = vec4(0.0, 0.0, 0.0, 1.0);
-                        if scene.frame_look.z > 0.5 {
-                            cl[i] = bc_clouds(atm_mean_dir(i, sun), BC_SKY_FAR, vec2(0.5), map_sun, ground);
-                        }
-                        // Debug view 14: view 13's swatches with no clouds in this average (Bliss's capture 5
-                        // has its cloud cover at 0), to set the clear sky's fill against Bliss's.
-                        if look_debug() == 14u {
-                            cl[i] = vec4(0.0, 0.0, 0.0, 1.0);
-                        }
-                    }
-                    // Each look's fog marched once: the rounds differ only in the air's sky light,
-                    // which its light takes linearly (`fog_march_parts`), so the sum splits into what
-                    // does not change (`fixed`) and what each round's light is multiplied by (`per`).
-                    var fixed = vec3(0.0);
-                    var per = vec3(0.0);
-                    for (var i = 0; i < 9; i++) {
-                        if i == ATM_MEAN_SKIP { continue; }
-                        // Lit as the screen's fog is, by the sky light at the eye (`eye_sky_k`): Bliss's map runs
-                        // the same GetVolumetricFog (deferred.fsh:292), whose fog and air take their sky light x
-                        // eyeBrightness^3 x 0.99 + 0.01 (overworld_fog.glsl:174, 240, 266). At 1 here, a cave mouth's
-                        // land light kept the open air's blue haze (icap, 11-27: icecave r:g:b 0.47 : 0.59 : 1, Bliss's
-                        // 0.74 : 0.93 : 1; at cherry_noon both 0.40-0.43 : 0.54-0.59 : 1).
-                        let fog = fog_march_parts(atm_mean_dir(i, sun), 1024.0, 0.5, map_sun, ground, eye_sky_k(), false);
-                        // The sky and clouds dimmed by the air, then the fog over them (deferred.fsh: sky *=
-                        // atmosphereAlpha before the fog; method only).
-                        fixed += (wet[i] * cl[i].a + cl[i].rgb) * fog.air_grey * fog.through + fog.light;
-                        per += fog.air_k;
-                    }
-                    var amb = land_ambient(clear / 9.0);
-                    for (var k = 0; k < 4; k++) {
-                        amb = land_ambient((fixed + per * amb) / 9.0);
-                    }
-                    return vec4(amb, 1.0);
-                }
             }
             return vec4(p.ambient, 1.0);
         }
@@ -2065,41 +2104,7 @@ fn fs_frame_look(in: CloudOut) -> @location(0) vec4<f32> {
         // Bliss has its atmosphereAlpha, our mean cloud shadow on the fog's steps.
         // 9 (11-26): the clouds' light with no sun, their sky light alone (Bliss's capture 4 has the same:
         // the sun's share is 6 less this).
-        case 6u, 7u, 8u, 9u: {
-            if from_sky && (look_debug() == 13u || look_debug() == 14u) {
-                let moon = moon_light_dir();
-                let sky_k = moon_strength() * smoothstep(0.0, -0.1, scene.sun.y);
-                var mean = atm_mean(sun, moon, sky_k);
-                var clear = vec3(0.0);
-                for (var i = 0; i < 9; i++) {
-                    if i == ATM_MEAN_SKIP { continue; }
-                    let dir = atm_mean_look(i, sun);
-                    let a = atm_march(dir, sun, moon, sky_k, atm_background(mean), atm_mean_n(), atm_mean_nl());
-                    clear += atm_rain(a.light, dir, a.through, mean);
-                }
-                mean = select(clear / 9.0, atm_rain_mean(sun, moon, sky_k), rain_amount() > 0.0);
-                var cl_rgb = vec3(0.0);
-                var fog_rgb = vec3(0.0);
-                var alphas = vec3(0.0);
-                for (var i = 0; i < 9; i++) {
-                    if i == ATM_MEAN_SKIP { continue; }
-                    let dir = atm_mean_dir(i, sun);
-                    let cl_sun = select(land_sun(sun, moon_k) * (2.0 / 1.875), vec3(0.0), u32(in.clip.x) == 9u);
-                    let cl = bc_clouds(dir, BC_SKY_FAR, vec2(0.5), cl_sun, bc_ground_sky(sun, moon, sky_k, mean));
-                    let fog = fog_march(dir, 1024.0, 0.5, land_sun(sun, moon_k) * (2.0 / 1.875), bc_ground_sky(sun, moon, sky_k, mean), land_ambient(mean), 1.0, false);
-                    var sh = 0.0;
-                    for (var k = 0; k < 4; k++) {
-                        sh += bc_shadow_of(dir * (64.0 * pow(2.0, f32(k))), true) / 4.0;
-                    }
-                    cl_rgb += cl.rgb / 9.0;
-                    fog_rgb += fog.rgb / 9.0;
-                    alphas += vec3(cl.a, fog.a, sh) / 9.0;
-                }
-                let x = u32(in.clip.x);
-                return vec4(select(select(alphas, fog_rgb * 12.3, x == 7u), cl_rgb * 12.3, x == 6u || x == 9u), 1.0);
-            }
-            return vec4(0.0);
-        }
+        case 6u, 7u, 8u, 9u: { return vec4(0.0); }
         default: { return vec4(0.0); }
     }
 }
