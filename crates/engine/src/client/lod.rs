@@ -4775,9 +4775,6 @@ impl Lod {
                 crate::diag::memory() as f64 / (1u64 << 30) as f64,
                 crate::diag::memory_peak() as f64 / (1u64 << 30) as f64
             );
-            // chiacraft (memory-cuts): the cubes' biome arrays, each kept once (`world::biomes`).
-            let (arrays, biome_bytes) = crate::world::biomes::live();
-            log::info!("cube biomes: {arrays} distinct arrays, ~{} KB", biome_bytes >> 10);
             // What the wanted set takes by level (quads as last meshed; GPU-made far tiles and tiles
             // not meshed yet unknown), against the far-tile budget.
             if self.made_quads.len() > 1 << 17 {

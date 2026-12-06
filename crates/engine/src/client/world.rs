@@ -249,7 +249,7 @@ impl LiquidSampler<'_> {
 /// Biomes of a block column, taken from the first of its cubes that has them; cubes store none
 /// when every biome is 0.
 struct Column {
-    biomes: Option<crate::world::biomes::Biomes>,
+    biomes: Option<Box<[u16; 256]>>,
     cubes: u32,
 }
 

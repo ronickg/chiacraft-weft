@@ -88,8 +88,7 @@ pub struct Cube {
     extras: std::collections::BTreeMap<u16, CellLayout>,
     shape_light: std::sync::OnceLock<rustc_hash::FxHashMap<u16, crate::content::Tight>>,
     light: Light,
-    /// Shared with every cube that has the same (`biomes::share`, memory-cuts).
-    pub biomes: Option<crate::world::biomes::Biomes>,
+    pub biomes: Option<Box<[u16; 256]>>,
     /// World time it was simulated to when it was last unloaded (0: never), for growth to catch
     /// up on.
     pub ticked: u64,
@@ -552,11 +551,11 @@ impl Cube {
         };
         let flags = r.take(1)?[0];
         let biomes = if flags & 1 != 0 {
-            let mut b = [0u16; 256];
+            let mut b = Box::new([0u16; 256]);
             for (d, c) in b.iter_mut().zip(r.take(512)?.chunks_exact(2)) {
                 *d = u16::from_le_bytes([c[0], c[1]]);
             }
-            Some(crate::world::biomes::share(b))
+            Some(b)
         } else {
             None
         };

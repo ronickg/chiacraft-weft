@@ -278,7 +278,7 @@ fn chunk_cubes(c: &Content, r: &Resolver, dim: usize, chunk: &anvil::Chunk, lo: 
         let Some(sec) = chunk.sections.iter().find(|s| s.y == y) else {
             // A section Minecraft left out: air, with the column's biomes like the rest.
             let mut cube = Cube::uniform(AIR, 0);
-            cube.biomes = Some(crate::world::biomes::share(surface));
+            cube.biomes = Some(Box::new(surface));
             crate::world::light::prelight(c, &mut cube, sky);
             out.push((pos, cube));
             continue;
@@ -309,7 +309,8 @@ fn chunk_cubes(c: &Content, r: &Resolver, dim: usize, chunk: &anvil::Chunk, lo: 
         // Our biomes are per column (the client tints a column by the first of its cubes to
         // arrive): every cube takes the biome at its column's surface, not Minecraft's 3D one,
         // whose caves turned an island's grass and leaves teal.
-        cube.biomes = Some(crate::world::biomes::share(surface));
+        let biomes = Box::new(surface);
+        cube.biomes = Some(biomes);
         crate::world::light::prelight(c, &mut cube, sky);
         out.push((pos, cube));
     }
