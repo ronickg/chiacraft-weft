@@ -247,7 +247,12 @@ fn send_changed_own(p: &mut Player, dim: &DimSet) {
         }
         changed.extend(s.changes.iter().map(|(q, _)| cube_of(*q)));
         changed.extend(s.extra_changes.iter().map(|(q, _)| cube_of(*q)));
-        changed.extend(s.signals.level_changes.iter().map(|(q, ..)| cube_of(q.cell)));
+        changed.extend(
+            s.signals
+                .level_changes
+                .iter()
+                .map(|(q, ..)| cube_of(q.cell)),
+        );
     }
     changed.sort_unstable_by_key(|q| q.to_array());
     changed.dedup();

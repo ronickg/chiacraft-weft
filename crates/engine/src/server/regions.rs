@@ -256,9 +256,7 @@ impl DimSet {
         let Some(r) = self.region_index(pos * 16) else { return false };
         let space = &self.regions[r].space;
         let (Some(copy), Some(cube)) = (space.generated_as.get(&pos), space.cubes.get(&pos)) else { return false };
-        cube.same_as(copy)
-            && !space.not_shown.keys().any(|&q| cube_of(q) == pos)
-            && space.signals.levels_in(c, pos, cube).is_empty()
+        cube.same_as(copy) && !space.not_shown.keys().any(|&q| cube_of(q) == pos) && space.signals.levels_in(c, pos, cube).is_empty()
     }
 
     pub fn snapshot(&self, pos: IVec3) -> Option<Arc<Cube>> {
@@ -282,7 +280,16 @@ impl DimSet {
     }
 
     /// `fresh`: generated just now, not read from storage (chiacraft, fast-flight-server).
-    pub fn insert(&mut self, c: &'static Content, pos: IVec3, mut cube: Cube, entities: &[u8], mut conn: u16, mut lit: super::dim::Lit, fresh: bool) {
+    pub fn insert(
+        &mut self,
+        c: &'static Content,
+        pos: IVec3,
+        mut cube: Cube,
+        entities: &[u8],
+        mut conn: u16,
+        mut lit: super::dim::Lit,
+        fresh: bool,
+    ) {
         self.generating.remove(&pos);
         // Loaded meanwhile (an area edit loads what it opens up at once).
         if self.has(pos) {

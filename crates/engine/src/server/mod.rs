@@ -2078,7 +2078,12 @@ impl Server {
         let limit = crate::config::try_by_name("core:fast_flight_speed").map_or(40.0, crate::config::get);
         for i in 0..self.players.len() {
             let p = &self.players[i];
-            let Some((pos, mode)) = self.dims[p.dim as usize].entity(p.entity).map(|e| (e.pos, e.mode)) else { continue };
+            let Some((pos, mode)) = self.dims[p.dim as usize]
+                .entity(p.entity)
+                .map(|e| (e.pos, e.mode))
+            else {
+                continue;
+            };
             let p = &mut self.players[i];
             let speed = match p.pace {
                 Some((last, speed)) if last.distance(pos) <= 64.0 => speed * 0.9 + last.distance(pos) * TPS as f64 * 0.1,
