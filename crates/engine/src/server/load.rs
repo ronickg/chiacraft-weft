@@ -4,7 +4,7 @@ use super::*;
 
 fn restore_cave_biomes(c: &Content, dim: u32, seed: u64, pos: IVec3, cube: &mut Cube) {
     if let (Some(terrain), Some(biomes)) = (&c.dims[dim as usize].terrain, &mut cube.biomes) {
-        terrain.backfill_cave_biomes(seed, pos, biomes);
+        crate::world::cube::edit_biomes(biomes, |b| terrain.backfill_cave_biomes(seed, pos, b));
     }
 }
 
