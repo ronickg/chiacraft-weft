@@ -1910,6 +1910,7 @@ fn shaped(r: &mut Registry) {
     r.block(Block::generated("soul_torch".to_string()))
         .sound_group("wood")
         .facing(crate::blocks::TORCH_FACINGS, Toward::Face)
+        .default_facing(Dir::Up)
         .states(|p, s| crate::blocks::torch_state(p.facing(), s, "soul_torch"))
         .item_texture("soul_torch")
         .not_solid()

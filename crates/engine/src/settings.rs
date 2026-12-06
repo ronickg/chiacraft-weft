@@ -419,6 +419,11 @@ pub fn pre_rotate() -> u32 {
     number("core:pre_rotate").clamp(0.0, 3.0) as u32
 }
 
+/// chiacraft (phone-passes 12-06): `core:swapchain_images`, read at start (0 the surface's least + 1).
+pub fn swapchain_images() -> u32 {
+    number("core:swapchain_images").clamp(0.0, 5.0) as u32
+}
+
 /// The world's opaque depth prepass while it traces (`core:depth_prepass`), live.
 pub fn depth_prepass() -> bool {
     number("core:depth_prepass") > 0.5
@@ -440,6 +445,12 @@ pub fn lod_prepass_kinds() -> u8 {
 /// `lod_prepass_kinds`.
 pub fn lod_skip_kinds() -> u8 {
     crate::config::try_by_name("core:lod_skip_kinds").map_or(0, |id| crate::config::get(id).round().clamp(0.0, 7.0) as u8)
+}
+
+/// chiacraft (far ground cull, 12-06): leave out the in-mask far ground every pixel of which the cubes
+/// hide (`core:lod_cull_covered`, on; off only to compare), live.
+pub fn lod_cull_covered() -> bool {
+    crate::config::try_by_name("core:lod_cull_covered").is_none_or(|id| crate::config::get(id) > 0.5)
 }
 
 /// Named GPU timestamps for a finer bench split (`core:gpu_probes`), live.

@@ -229,6 +229,11 @@ impl Client {
         self.input(abi::client_input::CURSOR, "", x, y);
     }
 
+    /// A raw mouse move of (`dx`, `dy`) device counts, as the mouse's own (chiacraft, mouse-look).
+    pub fn input_motion(&self, dx: f32, dy: f32) {
+        self.input(abi::client_input::MOTION, "", dx, dy);
+    }
+
     pub fn input_scroll(&self, steps: f32) {
         self.input(abi::client_input::SCROLL, "", steps, 0.0);
     }

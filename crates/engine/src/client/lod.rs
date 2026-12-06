@@ -76,6 +76,9 @@ const FAR_TILES_PER_FRAME: usize = 32;
 const UNDERGROUND: i32 = 32;
 /// Tiles asked for and not back yet, at most.
 const IN_FLIGHT: usize = 256;
+/// chiacraft (job-backpressure, 12-06, the flight measure): how near the camera a fine tile (L0, L1)
+/// counts as near: the cubes' reach at view 32 (504 blocks) and a quarter-tile ring past it.
+const FINE_NEAR: f64 = 768.0;
 /// Quads a tile may hold. Past this the index buffer does not cover the draw.
 const MAX_QUADS: usize = 48_000;
 /// More model boxes than this become one box around all of them.
@@ -369,9 +372,19 @@ pub mod flight {
     pub(super) struct Leg {
         pub number: u32,
         pub last: Option<std::time::Instant>,
-        /// Per sample: coarsest level within 64, 128, 256 (-1: none), coarse share %, hole share %.
-        pub samples: Vec<[f32; 5]>,
+        /// Per sample: coarsest level within 64, 128, 256 (-1: none), coarse share %, hole share %;
+        /// (job-backpressure) far jobs in flight, far jobs in the GPU queue, cube jobs in flight,
+        /// fine (L0, L1) tiles wanted within `FINE_NEAR` not shown %, the oldest of them in flight
+        /// (ms since asked), the coarsest level wanted within 256.
+        pub samples: Vec<[f32; SAMPLE]>,
+        /// (job-backpressure) the job counters when the leg began: far tiles made and back, of them
+        /// no longer wanted, dropped by the workers unmade, cubes made, of them out of view.
+        pub base: [u64; 5],
+        /// Asked-to-shown ms of the fine tiles shown within `FINE_NEAR` during the leg.
+        pub fine_ms: Vec<f32>,
     }
+
+    pub(super) const SAMPLE: usize = 11;
 
     pub(super) static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
     pub(super) static LEG: Mutex<Option<Leg>> = Mutex::new(None);
@@ -385,7 +398,8 @@ pub mod flight {
         *SEEN.lock().unwrap() = Some(seen);
     }
 
-    pub(super) fn log(leg: Leg) {
+    /// `now`: the job counters as `Leg::base` holds them, at the leg's end.
+    pub(super) fn log(leg: Leg, now: [u64; 5]) {
         let mut s = leg.samples;
         if s.is_empty() {
             return;
@@ -396,6 +410,12 @@ pub mod flight {
             "within 256",
             "coarse (>L1) far tiles in cube reach % of screen",
             "sky below horizon % of screen",
+            "far jobs in flight",
+            "far jobs in the GPU queue",
+            "cube jobs in flight",
+            "fine (L0-L1) wanted near not shown %",
+            "oldest fine in flight ms",
+            "coarsest wanted within 256",
         ];
         let mut out = String::new();
         for (k, name) in names.iter().enumerate() {
@@ -404,6 +424,26 @@ pub mod flight {
             out.push_str(&format!("; {name} p50 {:.1} p95 {:.1} max {:.1}", at(0.5), at(0.95), s[s.len() - 1][k]));
         }
         log::info!("flight measure leg {}: {} samples{out}", leg.number, s.len());
+        let d: Vec<u64> = (0..5).map(|i| now[i].saturating_sub(leg.base[i])).collect();
+        let share = |a: u64, b: u64| a as f64 / b.max(1) as f64 * 100.0;
+        let mut f = leg.fine_ms;
+        f.sort_by(f32::total_cmp);
+        let q = |x: f32| if f.is_empty() { -1.0 } else { f[((f.len() - 1) as f32 * x).round() as usize] };
+        log::info!(
+            "flight jobs leg {}: far tiles made {} of them no longer wanted when back {} ({:.1}%), dropped unmade by the workers {}; cubes made {} of them out of view when back {} ({:.1}%); fine tiles shown near {} asked to shown ms p50 {:.0} p95 {:.0} max {:.0}",
+            leg.number,
+            d[0],
+            d[1],
+            share(d[1], d[0]),
+            d[2],
+            d[3],
+            d[4],
+            share(d[4], d[3]),
+            f.len(),
+            q(0.5),
+            q(0.95),
+            q(1.0)
+        );
     }
 }
 
@@ -2600,6 +2640,14 @@ pub struct Lod {
     /// were asked again without end (ffb, 11-29: 96,000 a 10 s, the start never settled).
     alive_seen: FxHashMap<TileKey, Instant>,
     dropped: u64,
+    /// chiacraft (job-backpressure, 12-06, the flight measure): when each tile in flight was asked;
+    /// tiles made that came back (meshed or far) and of them those no longer wanted when they came
+    /// (not alive, not shown: the camera had moved past, the work wasted); the asked-to-shown times
+    /// (ms) of fine tiles (L0, L1) shown near the camera since the last flight sample.
+    asked_at: FxHashMap<TileKey, Instant>,
+    made_back: u64,
+    made_unwanted: u64,
+    fine_shown_ms: Vec<f32>,
     /// chiacraft (lod-ab diagnostic): picks made and tiles new to the alive set since the last churn log.
     picks: u64,
     alive_new: u64,
@@ -2757,6 +2805,10 @@ impl Lod {
             picks: 0,
             alive_new: 0,
             dropped: 0,
+            asked_at: FxHashMap::default(),
+            made_back: 0,
+            made_unwanted: 0,
+            fine_shown_ms: Vec::new(),
             dim: u32::MAX,
             seed: 0,
             shader,
@@ -3157,6 +3209,7 @@ impl Lod {
             }
             render.far_lod.invalidate_description(gpu);
             self.pending.clear();
+            self.asked_at.clear();
             self.done = unbounded();
             self.inbox.clear();
             self.stale.clear();
@@ -3362,6 +3415,13 @@ impl Lod {
                 Err(key) => *key,
             };
             self.pending.remove(&key);
+            let asked_at = self.asked_at.remove(&key);
+            if matches!(result, Ok(BuiltTile::Meshed(_) | BuiltTile::Far(..))) {
+                self.made_back += 1;
+                if !self.frontier.contains(&key) && !self.alive.read().contains(&key) {
+                    self.made_unwanted += 1;
+                }
+            }
             self.dirty = true;
             trace::step(key, "popped", self.inbox.len(), false);
             timing::stamp(key, timing::Stage::Popped);
@@ -3434,6 +3494,12 @@ impl Lod {
             self.cache_misses.remove(&key);
             trace::step(key, "uploaded", 0, true);
             timing::shown(key, matches!(tile, ReadyTile { far: true, .. }));
+            if key.level <= 1
+                && let Some(t) = asked_at
+                && key.distance(glam::DVec2::new(cam.x, cam.z)).0 <= FINE_NEAR
+            {
+                self.fine_shown_ms.push(t.elapsed().as_secs_f32() * 1000.0);
+            }
             self.ready.insert(key, tile);
             if far_built >= FAR_TILES_PER_FRAME || upload_start.elapsed() >= upload_budget {
                 break;
@@ -4053,13 +4119,19 @@ impl Lod {
     fn flight_tick(&mut self, cam: DVec3, view: i32) {
         let number = flight::leg();
         let mut leg = flight::LEG.lock().unwrap();
+        let counters = self.job_counters();
         if leg.as_ref().is_some_and(|l| l.number != number) {
-            flight::log(leg.take().unwrap());
+            flight::log(leg.take().unwrap(), counters);
         }
         if number == 0 {
+            self.fine_shown_ms.clear();
             return;
         }
-        let l = leg.get_or_insert_with(|| flight::Leg { number, last: None, samples: Vec::new() });
+        let l = leg.get_or_insert_with(|| {
+            self.fine_shown_ms.clear();
+            flight::Leg { number, last: None, samples: Vec::new(), base: counters, fine_ms: Vec::new() }
+        });
+        l.fine_ms.append(&mut self.fine_shown_ms);
         let now = Instant::now();
         if l.last.is_some_and(|t| now - t < Duration::from_millis(250)) {
             return;
@@ -4110,68 +4182,58 @@ impl Lod {
             coarse = n as f32 / texels * 100.0;
             hole = seen.holes as f32 / texels * 100.0;
         }
-        l.samples
-            .push([coarsest[0], coarsest[1], coarsest[2], coarse, hole]);
+        // (job-backpressure) the queues, and the fine tiles wanted near the camera.
+        let (mut fine, mut fine_missing, mut oldest, mut wanted_coarsest) = (0u32, 0u32, 0f32, -1f32);
+        for &key in &self.wanted {
+            let d = key.distance(p).0;
+            if d <= 256.0 {
+                wanted_coarsest = wanted_coarsest.max(key.level as f32);
+            }
+            if key.level > 1 || d > FINE_NEAR {
+                continue;
+            }
+            fine += 1;
+            if !self.ready.contains_key(&key) {
+                fine_missing += 1;
+                if let Some(t) = self.asked_at.get(&key) {
+                    oldest = oldest.max((now - *t).as_secs_f32() * 1000.0);
+                }
+            }
+        }
+        let relaxed = std::sync::atomic::Ordering::Relaxed;
+        l.samples.push([
+            coarsest[0],
+            coarsest[1],
+            coarsest[2],
+            coarse,
+            hole,
+            self.pending.len() as f32,
+            timing::GPU_QUEUE.load(relaxed) as f32,
+            super::terrain::CUBES_IN_FLIGHT.load(relaxed) as f32,
+            if fine == 0 { 0.0 } else { fine_missing as f32 / fine as f32 * 100.0 },
+            oldest,
+            wanted_coarsest,
+        ]);
+    }
+
+    /// chiacraft (job-backpressure, 12-06): the counters a flight leg logs (`flight::Leg::base`).
+    fn job_counters(&self) -> [u64; 5] {
+        let relaxed = std::sync::atomic::Ordering::Relaxed;
+        [
+            self.made_back,
+            self.made_unwanted,
+            self.dropped,
+            super::terrain::CUBES_MADE.load(relaxed),
+            super::terrain::CUBES_MADE_GONE.load(relaxed),
+        ]
     }
 
     /// Every possible ground-mask lookup for this tile, including the neighbor across a wall,
     /// resolves to a shown cube. Partial coverage is still tested per pixel.
+    /// chiacraft (12-06): only upstream's test calls it; the draw uses `covered_columns` on its copy.
+    #[cfg(test)]
     pub(super) fn ground_covered(&self, key: TileKey, heights: (i32, i32), spill: i32, camera: IVec3) -> bool {
-        let center = IVec2::new(camera.x, camera.z);
-        if self.mask.is_empty() || self.center != center || heights.0 < i32::from(i16::MIN) || heights.1 > i32::from(i16::MAX) {
-            return false;
-        }
-        let origin = key.origin().as_i64vec2();
-        let lo = origin - i64::from(spill);
-        let hi = origin + i64::from(key.size()) + i64::from(spill);
-        let magnitude = lo
-            .abs()
-            .max(hi.abs())
-            .max_element()
-            .max(i64::from(heights.0).abs())
-            .max(i64::from(heights.1).abs());
-        // Packed box edges, the quarter-block wall offset, and interpolation in world-space f32.
-        let margin = 2 * i64::from(key.scale()) + (magnitude as f64 * 4.0 * f64::from(f32::EPSILON)).ceil() as i64;
-        if magnitude + margin + i64::from(lod_face::DETAIL_PAD) > i64::from(i32::MAX) {
-            return false;
-        }
-        let first = ((lo - margin) >> 4u32).as_ivec2();
-        let last = ((hi + margin) >> 4u32).as_ivec2();
-        if (first - center)
-            .abs()
-            .max((last - center).abs())
-            .max_element()
-            > self.half
-        {
-            return false;
-        }
-        let width = 2 * self.half + 1;
-        let header = 2 * (width as usize * width as usize).div_ceil(32);
-        let base_y = self.mask[header] as i32;
-        let stride = self.mask[header + 1] as usize;
-        let bottom = ((i64::from(heights.0) - margin) >> 4) as i32 - base_y;
-        let top = ((i64::from(heights.1) + margin) >> 4) as i32 - base_y;
-        if bottom < 0 || top < bottom || top as usize / 32 >= stride {
-            return false;
-        }
-        for z in first.y..=last.y {
-            for x in first.x..=last.x {
-                let i = (z.rem_euclid(width) * width + x.rem_euclid(width)) as usize;
-                if self.mask[i / 32] & (1 << (i % 32)) == 0 {
-                    return false;
-                }
-                let column = header + 2 + i * stride;
-                for word in bottom / 32..=top / 32 {
-                    let from = (bottom - word * 32).max(0);
-                    let to = (top - word * 32).min(31);
-                    let needed = (u32::MAX << from) & (u32::MAX >> (31 - to));
-                    if self.mask[column + word as usize] & needed != needed {
-                        return false;
-                    }
-                }
-            }
-        }
-        true
+        covered_columns(&self.mask, self.center, self.half, key, heights, spill, camera).is_some()
     }
 
     /// Keeps the mask of columns shown by cubes current: columns that changed, and the ones
@@ -4359,6 +4421,28 @@ impl Lod {
                 .floor()
                 .max(0.0) as i32
         };
+        // chiacraft (coarsepatch, 12-06, debug): `core:hole_log`, the nearest columns still missing.
+        if nearest_missing != i32::MAX && super::world::ClientWorld::hole_log() {
+            static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+            let mut last = LAST.lock().unwrap();
+            if last.is_none_or(|t| t.elapsed().as_secs() >= 5) {
+                *last = Some(Instant::now());
+                let mut missing: Vec<(i32, IVec2)> = Vec::new();
+                for z in -r..=r {
+                    for x in -r..=r {
+                        let i = slot(center + IVec2::new(x, z));
+                        if x * x + z * z <= r * r && self.mask[i / 32] >> (i % 32) & 1 == 0 {
+                            missing.push((x * x + z * z, center + IVec2::new(x, z)));
+                        }
+                    }
+                }
+                missing.sort_unstable_by_key(|m| m.0);
+                log::info!("lod holes: {} of {inside_disc} disc columns not shown, centre {center}", missing.len());
+                for (_, col) in missing.iter().take(8) {
+                    log::info!("lod hole: col {} {}{}", col.x, col.y, world.hole_report(*col));
+                }
+            }
+        }
         let share = shown as f32 / inside_disc.max(1) as f32;
         if self.hide_covered && share < 0.6 || !self.hide_covered && share >= 0.9 {
             self.hide_covered = !self.hide_covered;
@@ -4396,8 +4480,16 @@ impl Lod {
                 );
             }
             render.set_lod_mask(gpu, &self.mask);
+            render.lod_mask_cpu.0.clone_from(&self.mask);
         } else if fades_changed {
             render.set_lod_mask_from(gpu, fades_at, &self.mask[fades_at..]);
+            render.lod_mask_cpu.0.clone_from(&self.mask);
+        }
+        // chiacraft (far ground cull, 12-06): the copy `WorldRenderer::draw` reads is the mask just
+        // uploaded, and where it is centred (`covered_columns` asks for the camera's column).
+        if render.lod_mask_cpu.1 != (self.center, self.half) {
+            render.lod_mask_cpu.0.clone_from(&self.mask);
+            render.lod_mask_cpu.1 = (self.center, self.half);
         }
     }
 
@@ -4737,6 +4829,7 @@ impl Lod {
                 2
             }] += 1;
             self.pending.insert(key);
+            self.asked_at.insert(key, Instant::now());
             trace::asked(key, rank, self.pending.len(), wanted_len);
             timing::stamp(key, timing::Stage::Asked);
             if self.zooming && !self.remembered.contains_key(&key) && !self.ready.contains_key(&key) {
@@ -4998,6 +5091,76 @@ fn tile_columns(
         });
     }
     (columns, hash.finish())
+}
+
+/// chiacraft (far ground cull, 12-06): `Lod::ground_covered` on a copy of the mask (`WorldRenderer`'s
+/// `lod_mask_cpu`), with the columns it checked (first, last) and its margin in blocks: upstream's
+/// body, unchanged but for returning those.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn covered_columns(
+    mask: &[u32],
+    mask_center: IVec2,
+    mask_half: i32,
+    key: TileKey,
+    heights: (i32, i32),
+    spill: i32,
+    camera: IVec3,
+) -> Option<(IVec2, IVec2, i64)> {
+    let center = IVec2::new(camera.x, camera.z);
+    if mask.is_empty() || mask_center != center || heights.0 < i32::from(i16::MIN) || heights.1 > i32::from(i16::MAX) {
+        return None;
+    }
+    let origin = key.origin().as_i64vec2();
+    let lo = origin - i64::from(spill);
+    let hi = origin + i64::from(key.size()) + i64::from(spill);
+    let magnitude = lo
+        .abs()
+        .max(hi.abs())
+        .max_element()
+        .max(i64::from(heights.0).abs())
+        .max(i64::from(heights.1).abs());
+    // Packed box edges, the quarter-block wall offset, and interpolation in world-space f32.
+    let margin = 2 * i64::from(key.scale()) + (magnitude as f64 * 4.0 * f64::from(f32::EPSILON)).ceil() as i64;
+    if magnitude + margin + i64::from(lod_face::DETAIL_PAD) > i64::from(i32::MAX) {
+        return None;
+    }
+    let first = ((lo - margin) >> 4u32).as_ivec2();
+    let last = ((hi + margin) >> 4u32).as_ivec2();
+    if (first - center)
+        .abs()
+        .max((last - center).abs())
+        .max_element()
+        > mask_half
+    {
+        return None;
+    }
+    let width = 2 * mask_half + 1;
+    let header = 2 * (width as usize * width as usize).div_ceil(32);
+    let base_y = mask[header] as i32;
+    let stride = mask[header + 1] as usize;
+    let bottom = ((i64::from(heights.0) - margin) >> 4) as i32 - base_y;
+    let top = ((i64::from(heights.1) + margin) >> 4) as i32 - base_y;
+    if bottom < 0 || top < bottom || top as usize / 32 >= stride {
+        return None;
+    }
+    for z in first.y..=last.y {
+        for x in first.x..=last.x {
+            let i = (z.rem_euclid(width) * width + x.rem_euclid(width)) as usize;
+            if mask[i / 32] & (1 << (i % 32)) == 0 {
+                return None;
+            }
+            let column = header + 2 + i * stride;
+            for word in bottom / 32..=top / 32 {
+                let from = (bottom - word * 32).max(0);
+                let to = (top - word * 32).min(31);
+                let needed = (u32::MAX << from) & (u32::MAX >> (31 - to));
+                if mask[column + word as usize] & needed != needed {
+                    return None;
+                }
+            }
+        }
+    }
+    Some((first, last, margin))
 }
 
 #[cfg(test)]

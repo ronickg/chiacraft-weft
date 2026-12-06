@@ -20,7 +20,7 @@
 //! vsync off           # the same for vsync
 //! occlusion off       # and for occlusion culling, to compare
 //! shot name.png       # into run/screenshots (or --shot-dir); logs the 30 frames before it: gpu and frame ms
-//! bench 5 label       # BENCH line over 5 seconds
+//! bench 5 label       # BENCH line over 5 seconds; starts no sooner than 60 s after the last load, /tp or setting change
 //! host ticket.txt     # host, write the join ticket there
 //! join ticket.txt     # join with the ticket from that file (waits for it)
 //! open name           # leave this world and open (or make) the saved world called name
@@ -158,6 +158,8 @@ const COMMANDS: &[&str] = &[
     "hold",
     "click",
     "cursor",
+    "motion",
+    "facing",
     "scroll",
     "type",
     "key",
@@ -642,8 +644,28 @@ async fn joined(t: &T) -> R {
         .await
 }
 
+/// A `bench` starts no sooner than this after the last world load (`loaded`, `idle`, `open`,
+/// `join`), teleport (`chat /tp`) or setting change (`set_config`, `view`): a shorter settle
+/// measured the first arm of a pair slow (bench windows 12-06: three 10 s pairs after 20 s, the
+/// first arm 0.05-0.07 ms slower every time at 6.4 ms a frame). `bench_bg` (in flight) doesn't wait.
+const BENCH_SETTLE_S: f32 = 60.0;
+
+/// The commands after which a bench waits out [`BENCH_SETTLE_S`].
+fn unsettles(cmd: &str, rest: &str) -> bool {
+    match cmd {
+        "loaded" | "idle" | "open" | "open_shots" | "join" | "set_config" | "view" => true,
+        "chat" | "chatf" => {
+            let text = if cmd == "chatf" { rest.split_once(' ').map_or("", |(_, t)| t) } else { rest };
+            let text = text.trim_start();
+            text.starts_with("/tp ") || text.starts_with("/teleport ") || text.starts_with("/tk tp ")
+        }
+        _ => false,
+    }
+}
+
 async fn run_lines(t: T, src: String) -> R {
     let started = Instant::now();
+    let mut settle_from: Option<(Instant, usize)> = None;
     let mut via: Vec<[f64; 5]> = Vec::new();
     let mut origin = [0.0f64; 3];
     let mut compare_on = false;
@@ -771,6 +793,12 @@ async fn run_lines(t: T, src: String) -> R {
             }
             "click" => t.c().input_click(num(0, 0.0) as u32, num(1, 0.0)),
             "cursor" => t.c().input_cursor(num(0, 0.5), num(1, 0.5)),
+            // chiacraft (mouse-look 12-06): a raw mouse move in device counts; `facing` logs the look.
+            "motion" => t.c().input_motion(num(0, 0.0), num(1, 0.0)),
+            "facing" => {
+                let s = t.state();
+                weft_sdk::info!("script: facing yaw {:.3} pitch {:.3} {rest}", s.yaw.to_degrees(), s.pitch.to_degrees());
+            }
             "scroll" => t.c().input_scroll(num(0, -1.0)),
             "type" => t.c().input_type(rest),
             "key" => {
@@ -901,6 +929,17 @@ async fn run_lines(t: T, src: String) -> R {
             }
             "bench" => {
                 let (secs, label) = rest.split_once(' ').unwrap_or((rest, ""));
+                if let Some((from, at)) = settle_from {
+                    let left = BENCH_SETTLE_S - from.elapsed().as_secs_f32();
+                    if left > 0.05 {
+                        weft_sdk::info!(
+                            "script: bench {} waits {left:.1} s more: {BENCH_SETTLE_S:.0} s after line {} (a load, /tp or setting change) before it measures",
+                            label.trim(),
+                            at + 1
+                        );
+                        t.secs(left).await?;
+                    }
+                }
                 t.bench(secs.parse().unwrap_or(5.0), label.trim()).await?;
             }
             "host" => {
@@ -1239,6 +1278,9 @@ async fn run_lines(t: T, src: String) -> R {
             }
             "quit" => return Ok(()),
             _ => t.fail(format!("unknown script line '{line}'")),
+        }
+        if unsettles(cmd, rest) {
+            settle_from = Some((Instant::now(), n));
         }
         // One step per frame.
         t.frames(1).await?;
@@ -1692,5 +1734,18 @@ mod tests {
         assert!(!block_matches(got, "furnace[lit=false]"));
         assert!(!block_matches(got, "base:stone"));
         assert!(!block_matches("animals:furnace", "base:furnace"));
+    }
+
+    #[test]
+    fn bench_settle_starts_after_loads_tps_and_settings() {
+        assert!(unsettles("loaded", ""));
+        assert!(unsettles("set_config", "core:dlss 0"));
+        assert!(unsettles("chat", "/tp 0.5 250 0.5"));
+        assert!(unsettles("chat", "/tk tp 0 100 0"));
+        assert!(unsettles("chatf", "ticket.txt /tp {}"));
+        assert!(!unsettles("chat", "/time set 6000"));
+        assert!(!unsettles("chat", "/tpa someone"));
+        assert!(!unsettles("look", "30 -10"));
+        assert!(!unsettles("bench_bg", "10 fly"));
     }
 }

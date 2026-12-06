@@ -928,7 +928,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // Taken at the next start; the others are tried if it can't run.
         number("core:renderer", ck::CHOICE, 0.0, 0.0, 1.0, 0.0).set(c::CHOICES, ["vulkan", "wgpu"].map(String::from).to_vec()),
         number("core:fullscreen", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
-        number("core:terrain_gpu", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (phone-cpu-terrain 12-06): off on Android. On the Infinix X6725 (Mali-G57 MP1)
+        // the GPU's cube batches were ~42 ms compute passes every ~0.6 s in flight, on a GPU already
+        // full: with the CPU making them, a 20 blocks/s flight's p95 went ~90 -> 66 ms, p99 ~124 ->
+        // 94-103 ms, the static poses' p50 the same, the ground there as soon (IDEAS 74).
+        number("core:terrain_gpu", ck::BOOL, if cfg!(target_os = "android") { 0.0 } else { 1.0 }, 0.0, 1.0, 0.0),
         number("core:terrain_check", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (far-g4a): CPU landforms' heights (`Landform::custom_batch`) asked a near cube
         // column's or a distant tile's points in one call (on), or one call a point (off): the same
@@ -1082,7 +1086,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (a22-fixes, 12-05): every sampler in the form Arm's Mali keeps compact (the
         // same address mode on U, V and W, no anisotropy, max LOD unclamped; Arm's GPU Best
         // Practices, "Buffers and textures"): on on phones, off elsewhere (the desktop's
-        // anisotropy kept); read at start. A debug setting, no menu row.
+        // anisotropy kept); read at start. A debug setting, no menu row. Only where textures are
+        // paged (no descriptor indexing): a bindless phone keeps anisotropy (phone-samplers, 12-06).
         number("core:compact_samplers", ck::BOOL, if cfg!(target_os = "android") { 1.0 } else { 0.0 }, 0.0, 1.0, 1.0),
         // chiacraft (a22-fixes): the block page where textures are paged (no descriptor indexing:
         // the Galaxy A22): block textures in one array, read through one binding. Off, as since
@@ -1096,6 +1101,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // upright window, captures turned back: a shot must match one with 0). Off until the
         // Galaxy A22 has shown it; read at start; a debug setting, no menu row.
         number("core:pre_rotate", ck::INT, 0.0, 0.0, 3.0, 1.0),
+        // chiacraft (phone-passes 12-06): the swapchain's images, 0 the surface's least + 1 (as
+        // before), else that many where the surface allows; for frame pacing on phones. Read at
+        // start; a debug setting, no menu row.
+        number("core:swapchain_images", ck::INT, 0.0, 0.0, 5.0, 1.0),
         // A check of the path tracer's denoiser on today's frame, before the path tracer exists
         // (`denoise::test_on`; checks only, no menu row): today's picture as the albedo, a noisy light.
         number("core:pt_denoise_test", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
@@ -1149,6 +1158,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // `core:lod_prepass_kinds`: perfect culling of them, the ceiling finer Hi-Z boxes could reach where they are
         // hidden (only a pose whose shot stays the same tells that).
         number("core:lod_skip_kinds", ck::INT, 0.0, 0.0, 7.0, 1.0),
+        // chiacraft (far ground cull, 12-06): leave out the in-mask far ground whose every pixel the cubes
+        // hide (`WorldRenderer::draw`'s `covered`), live; the picture is the same, 0 only to compare.
+        number("core:lod_cull_covered", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 12-01): a far tile split now stays split up to this share over the split budget
         // (`client::lod` `select`); 0: no gap, as before.
         number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),
@@ -1208,6 +1220,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:band_margin", ck::INT, 2.0, 0.0, 4.0, 1.0),
         // chiacraft (near cubes, 11-30): a debug log, `pit:` lines (`ClientWorld::pit_report`).
         number("core:pit_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (coarsepatch, 12-06): a debug log, every 5 s the nearest columns of the far tiles' hide
+        // disc the cubes don't show yet, each cube of them from the top down (`ClientWorld::hole_report`).
+        number("core:hole_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 12-01): checks only, each world pass drawn in its own flat colour (`pass_tint`).
         number("core:pass_colour", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // Far tiles over what the screen showed a few frames ago asked first (a small read-back of
@@ -1265,6 +1280,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // and ridge fields were ~1.6 of a column's ~5.6 us (`column_time`). Read once. On since
         // nc94/nc97 (the engine's part of a column worked out in the game 7-35 % less).
         number("core:lazy_fields", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (cpu-terrain, no page): a whole cube column of terrain worked out on the CPU
+        // (`server::terrain::Terrain::columns`) with its expressions compiled (`weft_noise::expr`)
+        // and run for its 256 columns at once, noise of the position on the cube column's grid
+        // (`fixed::fbm_grid`); the same columns (`core:terrain_check` compares). Read once.
+        number("core:terrain_cpu_compiled", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (U3, no page): while a cube column's starts are worked out, a terrain column
         // not yet known worked out alone instead of with its whole cube column
         // (`server::terrain::warm_single`); the same columns. On since U4 (nc57: with the memo and
@@ -1364,6 +1384,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // that differ and draws the CPU's. Read once; needs the GPU landform (`core:gpu_land`'s
         // shader), which it compiles in by itself.
         number("core:gpu_land_tiles", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (G2 GPU ores, 12-06, no page): the GPU puts the dimension's first ore veins
+        // (`features::gpu_ores`: buried random walks in every biome, coal to diamond in base's
+        // overworld) into the cubes it makes, after their blocks (`terrain.wgsl` `ores`); the CPU
+        // finishes from the next feature. Off: all on the CPU, as before. `core:terrain_check`
+        // compares the finished cubes. Read once.
+        number("core:terrain_gpu_ores", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (sounds-freeze, 11-30): the game's music opened on the sound files' thread and
         // `name*` sound files listed from the asset index, not the disk (`audio::off_thread`); off:
         // both on the frame's thread as upstream (a 165-209 ms frame when a track started), live.

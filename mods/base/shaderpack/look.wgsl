@@ -495,6 +495,12 @@ const OPT_GLOW_CORE: u32 = 168u;
 const OPT_GLOW_FLAME: u32 = 176u;
 const RAIN_CLOUD_SUN: f32 = 0.1;
 const RAIN_AIR_SUN: f32 = 0.5;
+// The clouds' many-times-scattered sun in full rain (`base:look_rain_cloud_multi`, slot 175): the rain deck's
+// bright beige patches at bdc 17 (sky 0.80 against Bliss's 0.56, land equal) are this light. 0.25 (rainp3/4, 12-06): the
+// glare gone to a dim even deck (sky 0.79 to 0.72; the deck's sky light at 0.3 moved it only to 0.68, so left as made);
+// 1 the rain sky before.
+const OPT_RAIN_CLOUD_MULTI: u32 = 175u;
+const RAIN_CLOUD_MULTI: f32 = 0.25;
 fn rain_sun_k(opt: u32, made: f32) -> f32 {
     return mix(1.0, look_opt(opt, made), rain_amount());
 }
@@ -608,6 +614,9 @@ const ATM_FLOOR: vec3<f32> = vec3(0.5, 0.75, 1.0) * 3.05e-5;
 // transmittance), and its moonlight (200 x 15000 K, likewise).
 const LAND_SUN: f32 = 2.86;
 const LAND_MOON: f32 = 0.00229;
+// The land's moonlight as a multiple (`base:look_land_moon`, slot 174, 1 as made): a probe for bdc 12's night, where
+// Bliss's moon lights the leaf tops and ours leaves them flat under the navy air.
+const OPT_LAND_MOON_K: u32 = 174u;
 // The chain's night (`base:look_chain_night`, 0.08 as made; 0.25 left the night land a lit blue,
 // lkmxG1: the log curve lifts a dark scene, so its light must come down far more than its picture): our night's light and sky to this share,
 // with the chain. Ours were set for the per-hour exposures; under Bliss's one log curve the night
@@ -1272,7 +1281,7 @@ fn land_sun(sun: vec3<f32>, moon_k: f32) -> vec3<f32> {
         return select(c, vec3(luma(c)), remix_sun() > 0.5) * LAND_SUN * sun_vis;
     }
     let moon_vis = pow(clamp(-e, 0.0, 0.05) / 0.05, 2.0);
-    return moon_kelvin_linear() * LAND_MOON * moon_k * moon_vis;
+    return moon_kelvin_linear() * LAND_MOON * moon_k * moon_vis * look_opt(OPT_LAND_MOON_K, 1.0);
 }
 fn land_ambient(mean: vec3<f32>) -> vec3<f32> {
     // `base:look_remix_sun` 6: the Remix mod's sky's mean (`remix_sky_on`).
@@ -3769,7 +3778,7 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
     // already below Bliss's: rain_6b sheets.)
     let rain_k = rain_sun_k(OPT_RAIN_CLOUD_SUN, RAIN_CLOUD_SUN);
     var sun1 = sun * mie * 3.14 * select(1.0, 0.0, dbg_light == 25u) * rain_k;
-    var sun_multi = sun * mie_multi * 3.14 * 2.0 * select(1.0, 0.0, dbg_light == 25u);
+    var sun_multi = sun * mie_multi * 3.14 * 2.0 * select(1.0, 0.0, dbg_light == 25u) * rain_sun_k(OPT_RAIN_CLOUD_MULTI, RAIN_CLOUD_MULTI);
     // Toward the horizon they take the sky's light alone (its ground blend), and the sun reaching the
     // far ones is reddened by the air between (its rough Rayleigh).
     let ay = abs(normalize(d).y);

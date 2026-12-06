@@ -753,6 +753,7 @@ impl App {
             compact_samplers: crate::settings::compact_samplers(),
             block_page: crate::settings::block_page(),
             pre_rotate: crate::settings::pre_rotate(),
+            swapchain_images: crate::settings::swapchain_images(),
             cache: Some(&self.opts.cache_dir),
             anisotropy: crate::settings::anisotropy(),
             mip_levels: crate::settings::mip_levels(),
@@ -1289,6 +1290,11 @@ impl Running {
                 self.center_cursor();
             }
             self.window.set_cursor_visible(true);
+        }
+        // chiacraft (mouse-look, 12-06): taken again, the first move is the cursor's jump back to
+        // the middle on macOS, not the hand's (`Input::motion_skip`).
+        if on && !self.input.captured {
+            self.input.motion_skip = 1;
         }
         self.input.captured = on;
     }
@@ -3889,9 +3895,7 @@ impl ApplicationHandler for App {
 
     fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
         if let (Some(r), DeviceEvent::MouseMotion { delta }) = (&mut self.run, event) {
-            if r.input.captured {
-                r.input.mouse_delta += Vec2::new(delta.0 as f32, delta.1 as f32);
-            }
+            r.input.motion(Vec2::new(delta.0 as f32, delta.1 as f32));
         }
     }
 
@@ -3911,6 +3915,8 @@ impl ApplicationHandler for App {
                 if r.input.captured && !r.settings.read_only {
                     r.center_cursor();
                     r.grab_cursor();
+                    // chiacraft (mouse-look): the jump to the middle is no look (`Input::motion_skip`).
+                    r.input.motion_skip = 1;
                 }
             }
             WindowEvent::Focused(false) if !self.opts.automated => {
@@ -5695,7 +5701,7 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
         if b.done() {
             let extra = match &r.game {
                 Some(g) => format!(
-                    "pos {:.1} {:.1} {:.1}, cubes {}, draws {}, faces {}k, lod {} tiles {}k quads {}k drawn ({}; ground in mask {}k open {}k end {}k; Hi-Z gives up on mask {}k open {}k end {}k), entities {}, regions {}",
+                    "pos {:.1} {:.1} {:.1}, cubes {}, draws {}, faces {}k, lod {} tiles {}k quads {}k drawn ({}; ground in mask {}k open {}k end {}k; Hi-Z gives up on mask {}k open {}k end {}k{}), entities {}, regions {}",
                     g.client.player.pos.x,
                     g.client.player.pos.y,
                     g.client.player.pos.z,
@@ -5721,6 +5727,16 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
                     g.client.render.lod_giveup_kind[0] / 1000,
                     g.client.render.lod_giveup_kind[1] / 1000,
                     g.client.render.lod_giveup_kind[2] / 1000,
+                    // chiacraft (far ground split probe, 12-06): in-mask ground by level and how much of
+                    // it lies over columns the cubes hold whole, with `core:gpu_probes`.
+                    {
+                        let r = &g.client.render;
+                        let v: Vec<String> = (0..8)
+                            .filter(|&l| r.lod_mask_level[l] > 0)
+                            .map(|l| format!("L{l} {}k/{}k", r.lod_coverable_level[l] / 1000, r.lod_mask_level[l] / 1000))
+                            .collect();
+                        if v.is_empty() { String::new() } else { format!("; mask ground held by cubes {}", v.join(" ")) }
+                    },
                     g.client.entities.len(),
                     g.server.as_ref().map_or(0, |s| s.regions())
                 ),

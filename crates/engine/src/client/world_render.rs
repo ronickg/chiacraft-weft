@@ -273,6 +273,48 @@ impl Mapped {
 /// Blocks over which the cubes fade into distant terrain, before `lod_fade`: `core:cube_fade_band`
 /// (chiacraft, lod-ab 11-29: was 24 fixed; Ronald wants the cube edge invisible in flight, Manager: a
 /// wider overlap band). 0 turns the fade off.
+/// chiacraft (far ground split probe, 12-06): whether the cubes hold column `col` whole between block
+/// heights `ys` (`cubes_have` true there at every pixel but for the fade band): shown, its layers set,
+/// faded in. `at`: the mask's centre column and half width.
+fn column_held(mask: &[u32], at: (IVec2, i32), col: IVec2, ys: (i32, i32)) -> bool {
+    let (center, half) = at;
+    if mask.is_empty() || (col - center).abs().max_element() > half {
+        return false;
+    }
+    let w = 2 * half + 1;
+    let header = 2 * ((w * w) as usize).div_ceil(32);
+    let (base, stride) = (mask[header] as i32, mask[header + 1] as usize);
+    let i = (col.y.rem_euclid(w) * w + col.x.rem_euclid(w)) as usize;
+    if mask[i / 32] & (1 << (i % 32)) == 0 {
+        return false;
+    }
+    let (bottom, top) = ((ys.0 >> 4) - base, (ys.1 >> 4) - base);
+    if bottom < 0 || top < bottom || top as usize / 32 >= stride {
+        return false;
+    }
+    let column = header + 2 + i * stride;
+    if !(bottom..=top).all(|l| mask[column + l as usize / 32] >> (l % 32) & 1 != 0) {
+        return false;
+    }
+    fades_settled(mask, half, col, col)
+}
+
+/// chiacraft (far ground cull, 12-06): whether every column from `first` to `last` has its fade-in
+/// done (its byte 255, `Lod::update_mask`), as `cubes_have` reads it.
+fn fades_settled(mask: &[u32], half: i32, first: IVec2, last: IVec2) -> bool {
+    let w = 2 * half + 1;
+    let header = 2 * ((w * w) as usize).div_ceil(32);
+    let Some(&stride) = mask.get(header + 1) else { return false };
+    let fades = header + 2 + (w * w) as usize * stride as usize;
+    (first.y..=last.y).all(|z| {
+        (first.x..=last.x).all(|x| {
+            let i = (z.rem_euclid(w) * w + x.rem_euclid(w)) as usize;
+            mask.get(fades + i / 4)
+                .is_some_and(|v| (v >> ((i % 4) * 8)) & 255 == 255)
+        })
+    })
+}
+
 fn fade_band() -> u32 {
     crate::config::by_name("core:cube_fade_band")
         .map_or(32, |id| crate::config::get(id).max(0.0) as u32)
@@ -684,6 +726,10 @@ pub struct WorldRenderer {
     /// How far from the camera (blocks, across) the cubes end while distant terrain is shown; 0:
     /// no fade. Cubes past it aren't drawn.
     pub lod_fade: u32,
+    /// chiacraft (far ground cull, 12-06): the cubes' mask as last uploaded (`set_lod_mask`), its centre
+    /// column and half width, for `draw` to leave out the in-mask far ground whose every pixel `fs_lod`
+    /// would discard (`covered_columns`).
+    pub lod_mask_cpu: (Vec<u32>, (IVec2, i32)),
     /// Distant terrain tiles (`lod`): their quads (in `faces`, four words like a face), counts per
     /// part and side, the heights they span and how far past the tile they reach; the ones to draw
     /// this frame and their fade; and the columns whose cubes show
@@ -847,6 +893,12 @@ pub struct WorldRenderer {
     /// occlusion test can't judge (`occlusion.wgsl`'s `hidden`: a corner behind the last frame's camera,
     /// or off its screen), so never culled however hidden: the room finer boxes would have.
     pub lod_giveup_kind: [u64; 3],
+    /// chiacraft (far ground split, 12-06, probe, `core:gpu_probes`): per level, the in-mask far ground
+    /// quads drawn on `fs_lod` and their share over columns the cubes hold whole (shown over the tile's
+    /// heights, faded in, nearer than their fade band), weighted by those columns' share of the tile:
+    /// what drawing only a tile's other columns could leave out.
+    pub lod_mask_level: [u64; 8],
+    pub lod_coverable_level: [u64; 8],
 }
 
 /// Block shaders: `fn shade(p: BlockPixel) -> vec4<f32>` in `shaders/block/<name>.wgsl`, for
@@ -1025,6 +1077,7 @@ impl WorldRenderer {
             cutout_split,
             fade_pipes,
             lod_fade: 0,
+            lod_mask_cpu: (Vec::new(), (IVec2::ZERO, 0)),
             lod: FxHashMap::default(),
             lod_quads: 0,
             lod_draw: Vec::new(),
@@ -1129,6 +1182,8 @@ impl WorldRenderer {
             lod_drawn_level: [0; 8],
             lod_drawn_kind: [0; 3],
             lod_giveup_kind: [0; 3],
+            lod_mask_level: [0; 8],
+            lod_coverable_level: [0; 8],
         };
         // The calm sets only speed a calm scene up (the plain ones draw it the same meanwhile):
         // compiled behind, the world opens without them (the 3060 laptop: 34 of the 56
@@ -1206,6 +1261,12 @@ impl WorldRenderer {
                 let opaque = if vs == "vs_face" { opaque_face_entry(s) } else { "fs_opaque" };
                 descs.push(desc(s, vs, Some(opaque), true, depth_write, Blend::None, true));
                 descs.push(desc(s, vs, Some(cutout), true, depth_write, Blend::None, true));
+                // As `cutout_split_pipelines` makes them (chiacraft, phone cutout split 12-06).
+                if cutout_split_entries(s) {
+                    descs.push(desc(s, vs, Some("fs_cutout_depth"), true, depth_write, Blend::NoColor, true));
+                    let equal = Some(DepthState { write: false, compare: Compare::Equal });
+                    descs.push(desc(s, vs, Some("fs_cutout_shade"), true, equal, Blend::None, true));
+                }
                 descs.push(desc(s, vs, Some("fs_translucent"), true, depth_read, Blend::Alpha, true));
                 descs.push(desc(s, vs, Some(layers), true, layer_depth, Blend::Alpha, true));
             }
@@ -1850,12 +1911,47 @@ impl WorldRenderer {
             .map(|k| p[k])
     }
 
-    /// `cutout_split`: None when `cutout_prepass()` is off, the pack lacks `fs_cutout_depth` or
+    /// `cutout_split`: None when `cutout_prepass()` is off, the shader lacks `fs_cutout_depth` or
     /// `fs_cutout_shade`, or one fails.
-    // chiacraft: the split needs a depth-only blend (`Blend::NoColor`), which went with our
-    // Android backend when upstream's came in (Weft sync 11-22); no split until the backend has it.
-    fn cutout_split_pipelines(_gpu: &mut dyn Backend, _shader: &Shader) -> Option<[PipelineId; 4]> {
-        None
+    // chiacraft (phone cutout split, 12-06): back with `Blend::NoColor` (gone with our Android backend
+    // at the Weft sync 11-22), and the engine's own world shader has the two entries (phones draw
+    // with no pack).
+    fn cutout_split_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[PipelineId; 4]> {
+        if !cutout_split_entries(shader) {
+            return None;
+        }
+        let lay = DepthState { write: true, compare: Compare::GreaterEqual };
+        let equal = DepthState { write: false, compare: Compare::Equal };
+        let mut made = Vec::new();
+        for (label, vs, fs, depth, blend) in [
+            ("faces cutout depth", "vs_face", "fs_cutout_depth", lay, Blend::NoColor),
+            ("faces cutout shade", "vs_face", "fs_cutout_shade", equal, Blend::None),
+            ("quads cutout depth", "vs_quad", "fs_cutout_depth", lay, Blend::NoColor),
+            ("quads cutout shade", "vs_quad", "fs_cutout_shade", equal, Blend::None),
+        ] {
+            match gpu.create_pipeline(&PipelineDesc {
+                label,
+                shader,
+                vertex: vs,
+                fragment: Some(fs),
+                color: Some(crate::post::world_format()),
+                depth: Some(depth),
+                blend,
+                cull_back: true,
+                topology: Topology::Triangles,
+                motion: crate::post::motion(),
+            }) {
+                Ok(p) => made.push(p),
+                Err(e) => {
+                    log::error!("world shader {fs}: {}", e.0);
+                    for p in made {
+                        gpu.destroy_pipeline(p);
+                    }
+                    return None;
+                }
+            }
+        }
+        made.try_into().ok()
     }
 
     /// With this frame's depth prepass (`prepass_now`), the pipeline of a run of `kind` (0 faces, 1
@@ -3572,7 +3668,15 @@ impl WorldRenderer {
         self.lod_drawn_level = [0; 8];
         self.lod_drawn_kind = [0; 3];
         self.lod_giveup_kind = [0; 3];
+        self.lod_mask_level = [0; 8];
+        self.lod_coverable_level = [0; 8];
+        let split_probe = crate::settings::gpu_probes();
         let skip_kinds = crate::settings::lod_skip_kinds();
+        // chiacraft (far ground cull, 12-06): see `covered` below.
+        let cull_covered = crate::settings::lod_cull_covered();
+        let mask_cpu = &self.lod_mask_cpu;
+        let cubes_end = (fade > 0).then_some(fade as f64);
+        let fade_from = cubes_end.map(|e| e - band as f64);
         // As `occlusion.wgsl`'s `hidden` (the box grown by how far the camera moved, its corners through
         // the last frame's matrix): whether it gives up on a box, judged here for the probe.
         let giveup_of = last_frame.map(|l| {
@@ -3617,17 +3721,71 @@ impl WorldRenderer {
                 (o.div_euclid(IVec2::splat(16)) - cam_col, (o + IVec2::splat(key.size() - 1)).div_euclid(IVec2::splat(16)) - cam_col);
             let in_mask = cols.0.x <= mask_half && cols.1.x >= -mask_half && cols.0.y <= mask_half && cols.1.y >= -mask_half;
             let far = glam::Vec2::new(center.x.abs() + half.x, center.z.abs() + half.z).length();
-            let ground_kind = if in_mask || !open {
+            // chiacraft (far ground cull, 12-06): an in-mask tile lying wholly past where the cubes end
+            // (`cubes_end`, plus a margin for its walls, spill and plants) is never left to them, `cube_faded`
+            // being true at every pixel of it, so it takes the open pipe as the tiles outside the mask do,
+            // keeping a tiled GPU's hidden-surface removal; only once done fading between detail levels (its
+            // `fade` past 1: `fs_lod_open` draws a tile whole).
+            let past_cubes = cull_covered
+                && fade > 1.5
+                && cubes_end.is_some_and(|end| {
+                    let reach = (spill + 2 * (key.size() / super::lod::CELLS) + 2) as f64;
+                    let lo = glam::DVec2::new(o.x as f64 - reach, o.y as f64 - reach);
+                    let hi = lo + glam::DVec2::splat(key.size() as f64 + 2.0 * reach);
+                    let c = glam::DVec2::new(cam.pos.x, cam.pos.z);
+                    (c.clamp(lo, hi) - c).length() >= end + 1.0
+                });
+            let ground_kind = if in_mask && !past_cubes || !open {
                 3
             } else if end && far > end_from {
                 7
             } else {
                 6
             };
+            // chiacraft (far ground cull, 12-06): an in-mask tile whose ground and plants `fs_lod` (and
+            // the pack's) would discard at every pixel is left out: every column it can reach, its
+            // walls' neighbours too, shown by cubes over its whole height (upstream's `ground_covered`),
+            // each done fading in (its byte 255), and the whole tile nearer than where the cubes begin
+            // to fade out (`fade - band`), so no pixel of it lies in their band. The same picture; on
+            // the Infinix's tiled GPU those discarded fragments were ~10 ms of the world pass.
+            let covered = cull_covered
+                && ground_kind == 3
+                && near_cubes
+                && super::lod::covered_columns(&mask_cpu.0, mask_cpu.1.0, mask_cpu.1.1, key, (y0, y1), spill, cam_cube).is_some_and(
+                    |(first, last, margin)| {
+                        let reach = (spill as i64 + margin) as f64;
+                        let lo = glam::DVec2::new(o.x as f64 - reach, o.y as f64 - reach);
+                        let hi = lo + glam::DVec2::splat(key.size() as f64 + 2.0 * reach);
+                        let c = glam::DVec2::new(cam.pos.x, cam.pos.z);
+                        let far = (lo - c).abs().max((hi - c).abs()).length();
+                        fade_from.is_none_or(|f| far + 1.0 <= f) && fades_settled(&mask_cpu.0, mask_cpu.1.1, first, last)
+                    },
+                );
             // A block of margin: the tiles are drawn a little lower than their records say.
             let extent = half + Vec3::ONE + Vec3::new(spill as f32, 0.0, spill as f32);
             let seen = seen_sides(center - extent, center + extent);
             let pad = if key.level == 0 { crate::gpu_layout::lod_face::DETAIL_PAD as i32 / 16 } else { 0 };
+            if split_probe && ground_kind == 3 && !covered {
+                let quads: u32 = counts[ALWAYS]
+                    .iter()
+                    .chain(&counts[BESIDE_CUBES])
+                    .sum::<u32>()
+                    + counts[PLANTS][0];
+                let first = o.div_euclid(IVec2::splat(16));
+                let n = (key.size() / 16).max(1);
+                let c = glam::DVec2::new(cam.pos.x, cam.pos.z);
+                let held = (0..n * n)
+                    .filter(|i| {
+                        let col = first + IVec2::new(i % n, i / n);
+                        let lo = (col * 16).as_dvec2();
+                        let far = (lo - c).abs().max((lo + 16.0 - c).abs()).length();
+                        fade_from.is_none_or(|f| far + 1.0 <= f) && column_held(&mask_cpu.0, mask_cpu.1, col, (y0 - 2, y1 + 2))
+                    })
+                    .count();
+                let level = (key.level as usize).min(7);
+                self.lod_mask_level[level] += quads as u64;
+                self.lod_coverable_level[level] += (quads as u64 * held as u64) / (n * n) as u64;
+            }
             let origin =
                 [o.x / 16 - cam_cube.x - pad, -cam_cube.y, o.y / 16 - cam_cube.z - pad, crate::gpu_layout::lod_draw_data(key.level, fade)];
             use super::lod::{ALWAYS, BESIDE_CUBES, FOREST, PLANTS, SURFACE};
@@ -3639,6 +3797,9 @@ impl WorldRenderer {
                 self.lod_drawn_level[level] += len as u64;
                 let args =
                     DrawIndexedArgs { indices: len * 6, instances: 1, first_index: 0, vertex_offset: (s * 4) as i32, first_instance: 0 };
+                if layer == 0 && covered {
+                    return;
+                }
                 let kind = if layer == 0 && !plants { ground_kind } else { 3 };
                 if let Some(k) = lod_depth_slot(kind).filter(|_| layer == 0) {
                     self.lod_drawn_kind[k] += len as u64;
@@ -5123,16 +5284,26 @@ fn lod_depth_slot(kind: u8) -> Option<usize> {
     }
 }
 
+/// chiacraft (phone cutout split, 12-06): whether cutout blocks are split for `shader`
+/// (`cutout_prepass()` and both entries there). The engine's own shader only (phones draw with no
+/// pack): the pack's two entries date from 11-06 and have not been kept beside its `fs_cutout` since.
+fn cutout_split_entries(shader: &Shader) -> bool {
+    cutout_prepass()
+        && crate::packs::pack_source("world.wgsl").is_none()
+        && ["fs_cutout_depth", "fs_cutout_shade"]
+            .iter()
+            .all(|e| shader.module.entry_points.iter().any(|p| p.name == *e))
+}
+
 /// Cutout blocks drawn depth first, then shaded with no discard (`cutout_split`): on Android, where
-/// GPUs are tiled (`WEFT_CUTOUT_PREPASS=0/1` to compare or to try it elsewhere). Unused while
-/// `cutout_split_pipelines` has no depth-only blend.
-#[allow(dead_code)]
+/// GPUs are tiled (`WEFT_CUTOUT_PREPASS=0/1` to compare or to try it elsewhere).
 fn cutout_prepass() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| match std::env::var("WEFT_CUTOUT_PREPASS").as_deref() {
         Ok("0") => false,
         Ok(_) => true,
-        Err(_) => cfg!(target_os = "android"),
+        // chiacraft (12-06): `--no-cutout-split` for a phone A/B.
+        Err(_) => cfg!(target_os = "android") && !crate::app::api::launch_options().contains_key("no-cutout-split"),
     })
 }
 
