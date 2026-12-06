@@ -1432,21 +1432,41 @@ impl ClientWorld {
         let settle = remesh_settle();
         let now = std::time::Instant::now();
         let mut later = Vec::new();
+        // Settled re-meshes of drawn cubes: after this frame's first meshes, so a cube not shown
+        // yet never waits behind them (c20: near cubes' ready-to-mesh p50 15 -> 66 ms when they
+        // went first). Past the 4x cap one goes at once.
+        let mut due = Vec::new();
         while take > 0 {
             let Some(pos) = self.order.pop() else { break };
             if self.ready.contains(&pos) && !self.in_flight.contains(&pos) {
-                if let Some(&(first, last)) = self.settling.get(&pos) {
-                    if now - last < settle && now - first < settle * 4 {
-                        later.push(pos);
-                        continue;
+                if !settle.is_zero() {
+                    if let Some(&(first, last)) = self.settling.get(&pos) {
+                        if now - first >= settle * 4 {
+                            JOBS[7].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        } else if now - last < settle {
+                            later.push(pos);
+                            continue;
+                        } else {
+                            due.push(pos);
+                            continue;
+                        }
                     }
-                    JOBS[6 + usize::from(now - last < settle)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 start.push(pos);
                 take -= 1;
             }
         }
-        // Still settling: first in line next frame (the order pops from its end).
+        for pos in due {
+            if take > 0 {
+                JOBS[6].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                start.push(pos);
+                take -= 1;
+            } else {
+                later.push(pos);
+            }
+        }
+        // Still settling, or settled with no room left: first in line next frame (the order pops
+        // from its end).
         self.order.extend(later.into_iter().rev());
         count_jobs(&self.cubes, &start, 2);
         self.start_jobs(start, false);
