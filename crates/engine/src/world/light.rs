@@ -734,6 +734,14 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
                     let p = base + local;
                     if let Some(v) = self.get(p, c) {
                         if v > 1 {
+                            // chiacraft (light-runs): only where the cell across can still get
+                            // brighter (Starlight's way; the flood fill would stop there anyway).
+                            if self.fast
+                                && let Some((state, light)) = self.read(p - DIRS[d])
+                                && self.passed_from(p, state, d ^ 1, v, c) <= ch(light, c)
+                            {
+                                continue;
+                            }
                             self.add.push_back((p, v, NO_DIR));
                         }
                     }
