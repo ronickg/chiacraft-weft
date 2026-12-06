@@ -631,7 +631,16 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
             report += &format!("far grid: none ({e})\n");
         }
     }
+    let near_peak = crate::diag::memory_peak();
     storage.flush();
+    // chiacraft (memory-cuts): the import's memory, to compare its builds by.
+    let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
+    report += &format!(
+        "memory: peak {:.2} GB by the end of the chunks and far grid, {:.2} GB by the end; {:.2} GB now\n",
+        gb(near_peak),
+        gb(crate::diag::memory_peak()),
+        gb(crate::diag::memory())
+    );
     match ground.into_inner().unwrap() {
         Some(y) => {
             let _ = std::fs::write(meta.dir.join(SPAWN_FILE), format!("{dim_name} {}.5 {} {}.5\n", SPAWN[0], y + 1, SPAWN[1]));
@@ -664,6 +673,7 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
         report += &format!("  {mc} -> {ours}: {lost} {n}\n");
     }
     let _ = std::fs::write(&marker, &report);
+    log::info!("mc import: memory peak {:.2} GB (chunks and far grid {:.2} GB)", gb(crate::diag::memory_peak()), gb(near_peak));
     log::info!("mc import: done in {:.0} s: {}", start.elapsed().as_secs_f64(), report.lines().take(3).collect::<Vec<_>>().join("; "));
 }
 

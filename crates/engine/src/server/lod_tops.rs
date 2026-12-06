@@ -783,8 +783,9 @@ impl DimTops {
                 snapshot.index_dirty.clear();
             }
             log::info!(
-                "saved LOD rebuild: {} chunk columns in {} bands (at most {} cubes in memory), {} scatter starts; starts {:.1} s, scatter {:.1} s, all {:.1} s on {} threads",
-                n_cols, bands.len(), most, n_starts, t_starts.as_secs_f32(), t_scatter.as_secs_f32(), t0.elapsed().as_secs_f32(), rayon::current_num_threads()
+                "saved LOD rebuild: {} chunk columns in {} bands (at most {} cubes in memory), {} scatter starts; starts {:.1} s, scatter {:.1} s, all {:.1} s on {} threads; process memory peak {:.2} GB",
+                n_cols, bands.len(), most, n_starts, t_starts.as_secs_f32(), t_scatter.as_secs_f32(), t0.elapsed().as_secs_f32(), rayon::current_num_threads(),
+                crate::diag::memory_peak() as f64 / (1u64 << 30) as f64
             );
             // chiacraft (lodstall, 12-05): the whole index written here, on the rebuild's own
             // threads. Written by the server thread at its next save, it held the server 180 s on
