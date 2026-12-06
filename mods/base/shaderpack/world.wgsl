@@ -2126,10 +2126,55 @@ fn caustics(p: vec2<f32>) -> f32 {
 // summed in closed form. Its colour is the dirt's and the water's: a cyan-teal, bright toward the sun.
 // Replaced on this path: the shallow teal, the navy deep, the biome tint, the texture's pattern, the
 // grey mix and `water_body`.
-fn water_body_bliss(rel: vec3<f32>, way: f32, shadow: f32, sky_light: f32, px: vec2<f32>) -> vec3<f32> {
+// Water's colour (`base:look_water_style`, water-look 12-05; Ronald: today's water read dark
+// grey-green and murky, he wants the clear, bright blue of Minecraft shader packs' water): the body
+// (`water_body_bliss`) and the floor seen through it (`water_under`) take their medium here, per
+// block: `eps`, how much of each colour is taken away (the water's own and its dirt's), `scatter`,
+// how much light the water sends back. Style 0 is Bliss's, whose dirt (0.24 over every colour, a
+// grey) is the murk. The others keep a little dirt only, so red goes first, the shallows show their
+// floor and what the water sends back is blue (packs' clear water: absorption mostly red, little grey
+// scatter; the method only, our numbers). 1 a clear sky blue, 2 a deep saturated blue, 3 turquoise
+// shallows (`way`, blocks of water) into deep blue. `tint`: the biome's (`water_biome_tint`).
+struct WaterMedium {
+    eps: vec3<f32>,
+    scatter: vec3<f32>,
+}
+
+fn water_medium(way: f32, tint: vec3<f32>) -> WaterMedium {
+    let dirt = vec3(0.65, 0.85, 1.05);
+    let s = water_style();
+    if s == 1u {
+        return WaterMedium(vec3(0.36, 0.075, 0.028) + 0.04 * dirt, 0.06 * vec3(0.5, 0.82, 1.0) * tint);
+    }
+    if s == 2u {
+        return WaterMedium(vec3(0.45, 0.15, 0.04) + 0.03 * dirt, 0.05 * vec3(0.22, 0.5, 1.0) * tint);
+    }
+    if s == 3u {
+        let k = smoothstep(1.0, 8.0, way);
+        let eps = mix(vec3(0.42, 0.045, 0.07), vec3(0.42, 0.12, 0.035), k) + 0.03 * dirt;
+        return WaterMedium(eps, 0.06 * mix(vec3(0.25, 1.0, 0.85), vec3(0.22, 0.55, 1.0), k) * tint);
+    }
+    return WaterMedium(vec3(0.2629, 0.0565, 0.01011) + 0.24 * dirt, vec3(0.24 * 0.7 / 3.14));
+}
+
+// The biome's share of the water's colour (styles 1-3): its tint (`in.color`, linear) against base's
+// usual water (`WATER_TINT`, 0x607ca0), so most biomes keep the style's blue and a swamp, a lagoon or
+// a cold sea shift it, by 0.6 of their difference, at most about twice a colour. An untinted grey
+// (no biome's colour) shifts nothing.
+fn water_biome_tint(c: vec3<f32>) -> vec3<f32> {
+    if water_style() == 0u || max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)) < 0.01 {
+        return vec3(1.0);
+    }
+    let usual = pow(vec3(96.0, 124.0, 160.0) / 255.0, vec3(2.2));
+    let t = (c / max(luma(c), 1e-3)) / (usual / luma(usual));
+    return clamp(mix(vec3(1.0), t, 0.6), vec3(0.4), vec3(2.0));
+}
+
+fn water_body_bliss(rel: vec3<f32>, way: f32, shadow: f32, sky_light: f32, px: vec2<f32>, tint: vec3<f32>) -> vec3<f32> {
     let p = palette();
-    let eps = vec3(0.2629, 0.0565, 0.01011) + 0.24 * vec3(0.65, 0.85, 1.05);
-    let scatter = 0.24 * 0.7 / 3.14;
+    let medium = water_medium(way, tint);
+    let eps = medium.eps;
+    let scatter = medium.scatter;
     let look = normalize(rel);
     let len = min(2.0 * way, 12.0);
     let end_depth = len * abs(look.y);
@@ -2164,7 +2209,7 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
     let straight = behind_at(uv, size);
     var deep = display(scatter);
     if land_from_sky() {
-        deep = display(water_body_bliss(in.rel, 12.0, shadow, in.light.x, in.clip.xy));
+        deep = display(water_body_bliss(in.rel, 12.0, shadow, in.light.x, in.clip.xy, water_biome_tint(in.color)));
     }
     if straight.w < 0.0 {
         return vec4(deep, 8.0);
@@ -2187,16 +2232,18 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
     var fill = deep;
     // Bliss's: the floor absorbed (below) and the body's own light added (`water_body_bliss`).
     if land_from_sky() {
-        let coef = vec3(0.263, 0.0565, 0.0101) + 0.15 * vec3(0.65, 0.85, 1.05);
+        // (A style's own medium, `water_medium`, for both: its clearer water shows more floor.)
+        let medium = water_medium(through, water_biome_tint(in.color));
+        let coef = select(vec3(0.263, 0.0565, 0.0101) + 0.15 * vec3(0.65, 0.85, 1.05), medium.eps, water_style() > 0u);
         let d = 2.0 * through * max(abs(v.y), 0.05);
         // The body's own pass then dims what lies behind it once more, by the grey mean of its
         // transmittance over the same ray it lights (min(2 x way, 12) blocks: Bliss's
         // fogBehindTranslucent alpha, dot(exp(-len x eps), 0.335), applied at composite1.fsh:1333).
         // Without it our shallows were 2-4x brighter than Bliss's navy lakes (gap table #2, 11-26).
-        let body_eps = vec3(0.2629, 0.0565, 0.01011) + 0.24 * vec3(0.65, 0.85, 1.05);
+        let body_eps = medium.eps;
         let body_t = dot(exp(-body_eps * min(2.0 * through, 12.0)), vec3(0.335));
         let floor_t = mix(exp(-2.0 * coef * d), exp(-8.0 * coef), 1.0 - exp(-0.1 * d)) * body_t;
-        var seen_b = bottom * floor_t + display(water_body_bliss(in.rel, through, shadow, in.light.x, in.clip.xy));
+        var seen_b = bottom * floor_t + display(water_body_bliss(in.rel, through, shadow, in.light.x, in.clip.xy, water_biome_tint(in.color)));
         // Bliss's caustics scale only the floor's direct light, by mix(1, C + 0.25, depth) with its
         // depth estimate (2 x through x |v.y| outdoors, the `d` above). The floor here is the screen's
         // copy, light already in, so its direct share is told from the palette: sun x n.y x shadow
@@ -2437,7 +2484,7 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool, cs: f32) -> WaterLit {
     }
     var body = scatter * (1.0 - through);
     if land_from_sky() {
-        body = water_body_bliss(in.rel, depth, shadow, in.light.x, in.clip.xy);
+        body = water_body_bliss(in.rel, depth, shadow, in.light.x, in.clip.xy, water_biome_tint(in.color));
     }
     let lost = (1.0 - fresnel) * through;
     let a = clamp(max(1.0 - lost, max(luma(glint), foam)), 0.02, 1.0);
@@ -3336,7 +3383,7 @@ fn far_water_lit(in: VOut) -> vec3<f32> {
         sky_seen = 1.0;
         let refl = water_sky(true, normalize(vec3(r.x, max(r.y * water_sky_lift(), 0.03), r.z))) * water_sky_gate(in.light.x);
         sky_seen = 0.0;
-        let body = water_body_bliss(in.rel, 12.0, clouds, in.light.x, in.clip.xy);
+        let body = water_body_bliss(in.rel, 12.0, clouds, in.light.x, in.clip.xy, water_biome_tint(in.color));
         return refl * fresnel + body * (1.0 - fresnel) + bliss_water_glint(n, v, clouds);
     }
     let lit = light_on(vec3(0.0, 1.0, 0.0), in.light, clouds, 1.0, in.pos, in.rel);
