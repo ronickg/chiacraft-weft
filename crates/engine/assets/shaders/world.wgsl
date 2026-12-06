@@ -193,7 +193,12 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     var out: VOut;
     // chiacraft (`core:mc_leaves`, near only): a face into the same leaf block past
     // `MC_LEAVES_NEAR` is left out; the faces behind fill their holes there.
-    let near_leaf = mc_leaves_near(face_pos(w0) + vec3(0.5), origins[ii]);
+    // chiacraft (phone vs_face, 12-06): only a face it can change asks (a leaf face into the same
+    // leaf block, or a backed one with `core:mc_leaves`): the rest skip its distance (5 loads).
+    var near_leaf = false;
+    if (w0 & FACE_SAME_LEAF) != 0u || ((w0 & FACE_BACKED) != 0u && mc_leaves_on()) {
+        near_leaf = mc_leaves_near(face_pos(w0) + vec3(0.5), origins[ii]);
+    }
     if (w0 & FACE_SAME_LEAF) != 0u && !near_leaf {
         out.clip = vec4(0.0, 0.0, -1.0, 1.0);
         return out;
