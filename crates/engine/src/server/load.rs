@@ -171,29 +171,43 @@ impl Server {
         // generation never runs far ahead of lighting.
         let budget = crate::background().current_num_threads() * 64;
         let queued: FxHashSet<(u32, IVec3)> = self.backlog.iter().map(|g| (g.dim, g.pos)).collect();
-        // Cubes the backlog waits on (the ones above, see `receive_generated`) go first, whatever
-        // the budget: a backlog that fills the budget waiting for them would stall loading for good.
-        let mut blockers: Vec<(u32, IVec3)> = self
-            .backlog
-            .iter()
-            .map(|g| (g.dim, g.pos + IVec3::Y))
-            .filter(|&(d, p)| self.wanted.contains(&(d, p)) && !self.dims[d as usize].generating.contains(&p) && !queued.contains(&(d, p)))
-            .collect();
-        blockers.sort_unstable_by_key(|&(d, p)| (d, p.x, p.y, p.z));
-        blockers.dedup();
-        for (d, p) in blockers {
-            self.spawn_generation(d, p);
-        }
-        let in_flight: usize = self.dims.iter().map(|d| d.generating.len()).sum::<usize>() + self.backlog.len();
-        if in_flight >= budget {
-            return;
-        }
         *self.shared.views.write() = self
             .players
             .iter()
             .filter(|p| p.streams_world())
             .map(|p| (p.dim, self.view(p)))
             .collect();
+        // chiacraft (`load_queue`): cubes still waiting for a worker that no view or ticket
+        // wants any more leave the queue now, not when a worker reaches them, so a teleport
+        // frees the budget at once.
+        for (d, p) in self.gen_queue.drop_unwanted(|d, p| still_wanted(&self.shared, d, p)) {
+            self.dims[d as usize].generating.remove(&p);
+        }
+        // Cubes the backlog waits on (the ones above, see `receive_generated`) go first, whatever
+        // the budget: a backlog that fills the budget waiting for them would stall loading for good.
+        let mut blockers: Vec<(u32, IVec3)> = self
+            .backlog
+            .iter()
+            .map(|g| (g.dim, g.pos + IVec3::Y))
+            .filter(|&(d, p)| self.wanted.contains(&(d, p)) && !queued.contains(&(d, p)))
+            .collect();
+        blockers.sort_unstable_by_key(|&(d, p)| (d, p.x, p.y, p.z));
+        blockers.dedup();
+        let mut rerank: FxHashMap<(u32, IVec3), i32> = FxHashMap::default();
+        for (d, p) in blockers {
+            if self.dims[d as usize].generating.contains(&p) {
+                rerank.insert((d, p), load_queue::BLOCKER);
+            } else {
+                self.spawn_generation(d, p, load_queue::BLOCKER);
+            }
+        }
+        let in_flight: usize = self.dims.iter().map(|d| d.generating.len()).sum::<usize>() + self.backlog.len();
+        // A joining or teleported player's cubes skip the budget, like the blockers.
+        let urgent_player = self.players.iter().any(|p| p.arrival.is_some() || p.landing.is_some());
+        if in_flight >= budget && !urgent_player {
+            self.gen_queue.rerank(rerank);
+            return;
+        }
         let mut wanted: Vec<(i32, u32, IVec3)> = Vec::new();
         self.wanted.clear();
         let edited: Vec<Vec<IVec3>> = self.dims.iter_mut().map(|d| d.take_edited()).collect();
@@ -213,6 +227,27 @@ impl Server {
             let def = &c.dims[pdim as usize];
             let (_, hi) = view.loaded_y(def);
             let in_view = |pos: IVec3| view.contains_in(def, pos);
+            // chiacraft: the cubes a joining or teleported player waits on (the client enters
+            // once the 5x5 columns around it show) go ahead of everything else.
+            if p.landing.is_some_and(|t| t.elapsed() > LANDING_FOR) {
+                self.players[pi].landing = None;
+            }
+            let p = &self.players[pi];
+            let urgent = p.arrival.is_some() || p.landing.is_some();
+            // Down to the land under the player (a cube into it): the client counts a column as
+            // shown only once its cubes reach the ground (`World::column_shown`).
+            let floor = if urgent {
+                def.column(self.cfg.seed, center.x * 16 + 8, center.z * 16 + 8)
+                    .map_or(center.y, |col| (col.height >> 4).min(center.y))
+                    - 1
+            } else {
+                i32::MAX
+            };
+            let urgent_cube = |pos: IVec3| {
+                urgent && (pos.x - center.x).abs() <= 2 && (pos.z - center.z).abs() <= 2 && pos.y >= floor
+            };
+            let priority = |pos: IVec3| view.order(pos) - if urgent_cube(pos) { load_queue::URGENT } else { 0 };
+            let mut urgent_left = false;
             let Server { players, dims, wanted: wanted_set, .. } = &mut *self;
             let dim = &mut dims[pdim as usize];
             let p = &mut players[pi];
@@ -266,10 +301,22 @@ impl Server {
                 missing.extend(above);
             }
             for &pos in &missing {
-                if !dim.generating.contains(&pos) && !queued.contains(&(pdim, pos)) {
-                    wanted.push((view.order(pos), pdim, pos));
+                urgent_left |= urgent_cube(pos);
+                if queued.contains(&(pdim, pos)) {
+                    continue;
+                }
+                let order = priority(pos);
+                if dim.generating.contains(&pos) {
+                    // Still queued, maybe: it moves with the view.
+                    let r = rerank.entry((pdim, pos)).or_insert(order);
+                    *r = (*r).min(order);
+                } else {
+                    wanted.push((order, pdim, pos));
                     wanted_set.insert((pdim, pos));
                 }
+            }
+            if !urgent_left {
+                p.landing = None;
             }
             self.players[pi].gen_done = missing.is_empty().then_some(key);
         }
@@ -283,37 +330,38 @@ impl Server {
                 }
             }
         }
+        self.gen_queue.rerank(rerank);
         if wanted.is_empty() {
             return;
         }
         wanted.sort_by_key(|w| w.0);
-        wanted.dedup_by_key(|w| (w.1, w.2));
-        for &(_, dim, pos) in wanted.iter().take(budget - in_flight) {
-            self.spawn_generation(dim, pos);
+        // The best priority of a cube more than one player wants (not always next to each other).
+        let mut seen = FxHashSet::default();
+        wanted.retain(|w| seen.insert((w.1, w.2)));
+        let urgent = wanted.partition_point(|w| w.0 < 0);
+        for &(priority, dim, pos) in wanted.iter().take(urgent.max(budget.saturating_sub(in_flight))) {
+            self.spawn_generation(dim, pos, priority);
         }
     }
 
-    /// Loads or generates a cube on the worker pool; it arrives through `gen_rx`.
-    pub(super) fn spawn_generation(&mut self, dim: u32, pos: IVec3) {
+    /// Queues a cube to load or generate and adds a worker job that takes the best queued cube
+    /// when it starts (chiacraft, `load_queue`); the cube arrives through `gen_rx`.
+    pub(super) fn spawn_generation(&mut self, dim: u32, pos: IVec3, priority: i32) {
         self.dims[dim as usize].generating.insert(pos);
+        self.gen_queue
+            .push(priority, load_queue::Job { dim, pos, edits: self.dims[dim as usize].edits.clone(), asked: Instant::now() });
+        let queue = self.gen_queue.clone();
         let tx = self.gen_tx.clone();
         let seed = self.cfg.seed;
         let storage = self.storage.clone();
         let shared = self.shared.clone();
-        let edits = self.dims[dim as usize].edits.clone();
         let scope = Scope::current().unwrap_or_else(Scope::now);
         crate::background().spawn(move || {
+            // Every queued cube has its job, so an empty queue means another job took this one's
+            // cube, or the cube was dropped.
+            let Some(load_queue::Job { dim, pos, edits, asked: _asked }) = queue.pop() else { return };
             scope.with(|| {
-                // Columns go up to open sky, so nothing above the view's floor counts as left behind.
-                let wanted = shared.views.read().iter().any(|&(d, v)| {
-                    let v = v.grown(2);
-                    d == dim && v.column(pos) && pos.y >= v.center.y - v.down
-                }) || shared
-                    .forced
-                    .read()
-                    .iter()
-                    .any(|&(d, lo, hi)| d == dim && pos.cmpge(lo).all() && pos.cmple(hi).all());
-                if !wanted {
+                if !still_wanted(&shared, dim, pos) {
                     let _ = tx.send(Generated { dim, pos, cube: None, entities: Vec::new(), conn: 0 });
                     return;
                 }
@@ -567,4 +615,20 @@ pub(super) fn send_far(
             p.provisional.insert(pos);
         }
     }
+}
+
+/// How long a teleport's landing spot goes first at most (chiacraft, `load_queue`).
+const LANDING_FOR: Duration = Duration::from_secs(60);
+
+/// Whether a view or ticket still wants a cube: generation jobs and the queue drop the rest.
+/// Columns go up to open sky, so nothing above the view's floor counts as left behind.
+fn still_wanted(shared: &Shared, dim: u32, pos: IVec3) -> bool {
+    shared.views.read().iter().any(|&(d, v)| {
+        let v = v.grown(2);
+        d == dim && v.column(pos) && pos.y >= v.center.y - v.down
+    }) || shared
+        .forced
+        .read()
+        .iter()
+        .any(|&(d, lo, hi)| d == dim && pos.cmpge(lo).all() && pos.cmple(hi).all())
 }
