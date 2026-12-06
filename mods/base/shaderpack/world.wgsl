@@ -111,15 +111,27 @@ fn profile_cover(c: u32, up: f32) -> f32 {
 // The snow lying on a surface at `pos` (world) of biome `biome1` - 1: its biome's profile at its
 // height (the weather's, `seasons.rs` tells it as the tint kind `TINT_SNOW`), so a far desert is not
 // dusted with the player's snow and winter's snow lies lower on far hills. Where the surface doesn't
-// say (a merged far cell, a far tile), the profile of the camera's column; the player's own cover
-// where there is none yet.
+// say (a near LOD cube, a merged far cell), its own column's profile while that column is in the
+// loaded tint area, else the camera's column; the player's own cover where there is none yet.
+// (bliss-medium 12-06, forest-speckle 2b: all of them took the camera's column, so beside the spawn
+// glacier near LOD cubes over green taiga drew white until their chunk's mesh came.)
 fn snow_cover(biome1: u32, pos: vec3<f32>) -> f32 {
     var c = 0u;
     if biome1 != 0u {
         c = biomes[(biome1 - 1u) * g.extra.z + TINT_SNOW - 1u];
     } else {
         let cam = g.cam_cube.xyz * 16 + vec3<i32>(floor(g.cam_frac.xyz));
-        c = column_tint(cam.x, cam.z, TINT_SNOW) & 0xffffffu;
+        // The tint area is `g.ids.w` chunks wide round the player's chunk, addressed modulo its
+        // width: a column a chunk short of its edge is its own, not one that wrapped.
+        let at = vec2<i32>(floor(pos.xz));
+        let half = (i32(g.ids.w) - 1) / 2 - 1;
+        let d = abs((at >> vec2(4u)) - (cam.xz >> vec2(4u)));
+        if half > 0 && max(d.x, d.y) <= half {
+            c = column_tint(at.x, at.y, TINT_SNOW) & 0xffffffu;
+        }
+        if c == 0u {
+            c = column_tint(cam.x, cam.z, TINT_SNOW) & 0xffffffu;
+        }
     }
     if c == 0u {
         return scene.ground.x;
