@@ -727,24 +727,44 @@ fn lod_uv(dir: u32, p: vec3<f32>) -> vec2<f32> {
     return vec2(p.x, -p.y);
 }
 
-// chiacraft (far-vertex, 12-06): the flat values packed into whole words, 5 where they were 11,
-// each unpacked with the sums that made it: a tiled GPU stores every varying word of every far
-// vertex (Mali-G57: far ground ~0.1 ms per 1k quads, mostly its vertices). `layers`: the
-// texture's layer, the next frame's in the high 16 bits. `pattern`: a grass wall's pattern layer,
-// the texture's size in the high 16 bits. `light_fade`: the fade's 16 bits (`LOD_DRAW_FADE_MASK`),
-// then the light (`lod_light_bits`).
+// chiacraft (far-vertex, 12-06): a far vertex's outputs slimmed, 12 values where they were 23: a
+// tiled GPU writes every varying of every vertex to memory and reads it back per pixel (Mali-G57:
+// far ground ~0.1 ms per 1k quads, ~80% of it per quad). The flat values are packed into whole
+// words, each unpacked with the sums that made it. `layers`: the texture's layer, the next frame's
+// in the high 16 bits. `pattern`: a grass wall's pattern layer, the texture's size in the high 16
+// bits. `light_fade`: the fade's 16 bits (`LOD_DRAW_FADE_MASK`), then the light
+// (`lod_light_bits`). `tint`: the colour `shade` multiplies (`lod_tint_of`). The position, its
+// distance and the column it is of come from `rel` (`lod_input`), as upstream's `far_column` takes
+// them.
 struct LodOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) layers: u32,
-    @location(2) color: vec3<f32>,
+    @location(2) shade: f32,
     @location(3) @interpolate(flat) light_fade: u32,
-    @location(4) dist: f32,
+    @location(4) @interpolate(flat) tint: u32,
     @location(5) @interpolate(flat) blend: f32,
     @location(6) @interpolate(flat) pattern: u32,
-    @location(7) pos: vec3<f32>,
-    @location(8) rel: vec3<f32>,
-    @location(9) @interpolate(flat) flags: u32,
+    @location(7) rel: vec3<f32>,
+    @location(8) @interpolate(flat) flags: u32,
+}
+
+// A far plant (`flags`, above `COVER_SIZE_SHIFT`'s bits, which only a grass wall reads).
+const LOD_PLANT: u32 = 0x1000000u;
+// `LodOut::tint`'s kinds, in its top 2 bits: none (white), a covered face's rgb565 (times
+// `LOD_FACE_COVER_GAIN`) and a biome colour's 0xRRGGBB (`unpack_rgb`).
+const LOD_TINT_565: u32 = 0x40000000u;
+const LOD_TINT_RGB: u32 = 0x80000000u;
+
+fn lod_tint_of(t: u32) -> vec3<f32> {
+    if (t & LOD_TINT_RGB) != 0u {
+        return unpack_rgb(t & 0xffffffu);
+    }
+    if (t & LOD_TINT_565) != 0u {
+        let rgb = t & 0xffffu;
+        return f32(LOD_FACE_COVER_GAIN) * vec3(f32(rgb >> 11u) / 31.0, f32((rgb >> 5u) & 63u) / 63.0, f32(rgb & 31u) / 31.0);
+    }
+    return vec3(1.0);
 }
 
 // A far face's light bits (`lod_light`'s): sky, then red, green and blue, 3 bits each.
@@ -771,14 +791,22 @@ fn lod_input(v: LodOut) -> VOut {
     out.layer = v.layers & 0xffffu;
     out.layer2 = v.layers >> 16u;
     out.blend = v.blend;
-    out.color = v.color;
+    out.color = lod_tint_of(v.tint) * v.shade;
     out.light = lod_light_of(v.light_fade >> 16u);
-    out.dist = v.dist;
-    out.pos = v.pos;
+    out.dist = length(v.rel);
     out.size = f32(v.pattern >> 16u);
     out.backed = bitcast<u32>(f32(v.light_fade & LOD_DRAW_FADE_MASK) / f32(LOD_DRAW_FADE_MASK) * 3.0 - 1.0);
     out.rel = v.rel;
     let dir = (v.flags >> LOD_DIR_SHIFT) & FACE_DIR_MASK;
+    // Where in the world, the cubes' coordinates (`lod_vertex`'s `world`, less its 0.125).
+    let at = v.rel + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz;
+    // A wall lies on the line between two columns: it is of the one its box stands in, a little
+    // behind it, or the mask's pick between them flickers along it. A plant is of the column it
+    // stands in (its tile's scale is 1: `FAR_PLANT_LEVELS` under `PACKED_LEVEL`).
+    out.pos = at - FACE_DIRS[dir] * 0.25;
+    if (v.flags & LOD_PLANT) != 0u {
+        out.pos = vec3(floor(at.x) + 0.5, at.y + 0.125, floor(at.z) + 0.5);
+    }
     out.flags = (v.flags & 255u) | surface_normal_bits(FACE_DIRS[dir]);
     out.glow = 0xffffffffu;
     return out;
@@ -841,19 +869,14 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     // Reverse-Z: a fallback wall sharing a plane with loaded geometry stays behind it.
     out.clip.z -= abs(out.clip.z) * 0.00001;
     let fade = data & LOD_DRAW_FADE_MASK;
-    out.dist = length(pos.xyz);
     out.rel = pos.xyz;
     out.flags = (dir << LOD_DIR_SHIFT) | select(0u, LOD_BOX, partial) | select(0u, LOD_CUTOUT, (partial && covered) || cell_leaves);
     let o = origin + g.cam_cube;
     let world = vec3<f32>(o.xyz * 16) + local + vec3(0.0, 0.125, 0.0);
     out.uv = lod_uv(dir, world);
-    // A wall lies on the line between two columns: it is of the one its box stands in, a little
-    // behind it, or the mask's pick between them flickers along it.
-    out.pos = world - vec3(0.0, 0.125, 0.0) - FACE_DIRS[dir] * 0.25;
     if plant {
         out.uv = vec2(select(1.0 - u, u, dir == 0u || dir == 5u), 1.0 - corner.y);
-        let owner = vec3<f32>(o.xyz * 16) + lod_pos(w0, w2) + vec3(0.5, 0.0, 0.5);
-        out.pos = vec3(owner.x, world.y, owner.z);
+        out.flags |= LOD_PLANT;
     }
     let tex_id = w1 & FACE_TEX_MASK;
     let fr = texture_frame(tex_id);
@@ -863,18 +886,18 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     if ((partial && covered) || cell_leaves) && kind == LOD_FACE_FILLED_LEAVES {
         out.flags |= LOD_LEAVES;
     }
-    var tint = vec3(1.0);
+    var tint_bits = 0u;
     var shade = select(SHADE[dir] * AO[a[c]], 1.0, plant);
     if covered {
         let rgb = w1 >> FACE_BIOME_SHIFT;
-        tint = f32(LOD_FACE_COVER_GAIN) * vec3(f32(rgb >> 11u) / 31.0, f32((rgb >> 5u) & 63u) / 63.0, f32(rgb & 31u) / 31.0);
+        tint_bits = LOD_TINT_565 | (rgb & 0xffffu);
         // chiacraft (lod-ab step 2b, `core:lod_leaf_table`): a far leaf box carries its biome and
         // tint kind instead (`lod_leaf_table`), tinted from the live table as the cubes are.
         if table_leaves {
             let k = rgb >> 10u;
-            tint = vec3(1.0);
+            tint_bits = 0u;
             if k != 0u {
-                tint = unpack_rgb(biomes[(rgb & 1023u) * g.extra.z + k - 1u]);
+                tint_bits = LOD_TINT_RGB | (biomes[(rgb & 1023u) * g.extra.z + k - 1u] & 0xffffffu);
             }
         }
         if grass_wall {
@@ -889,12 +912,13 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
             light &= 7u;
         }
     } else if kind != 0u {
-        tint = unpack_rgb(biomes[(w1 >> FACE_BIOME_SHIFT) * g.extra.z + kind - 1u]);
+        tint_bits = LOD_TINT_RGB | (biomes[(w1 >> FACE_BIOME_SHIFT) * g.extra.z + kind - 1u] & 0xffffffu);
     }
-    if any(tint != vec3(1.0)) {
+    if any(lod_tint_of(tint_bits) != vec3(1.0)) {
         out.flags |= LOD_TINTED;
     }
-    out.color = tint * shade;
+    out.shade = shade;
+    out.tint = tint_bits;
     out.layers = (fr.a & 0xffffu) | (fr.b << 16u);
     out.pattern = (pattern_layer & 0xffffu) | (u32(fr.size) << 16u);
     out.light_fade = fade | (light << 16u);
