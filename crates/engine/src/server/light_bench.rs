@@ -117,3 +117,26 @@ pub(super) fn run(c: &Content, dim: u32, cubes: FxHashMap<IVec3, Cube>) -> Strin
     log::info!(target: "light", "light bench: {line}");
     line
 }
+
+/// `/lighthash`: the cubes' count, their lit cells (any light) and an FNV-1a hash of every cell's light
+/// word in position order.
+pub(super) fn hash(cubes: &[(IVec3, &Cube)]) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut lit = 0usize;
+    let mut eat = |v: u32| {
+        for b in v.to_le_bytes() {
+            h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+    };
+    for (p, cube) in cubes {
+        for v in [p.x, p.y, p.z] {
+            eat(v as u32);
+        }
+        for i in 0..crate::world::cube::VOLUME {
+            let l = cube.light(i);
+            lit += (l != 0) as usize;
+            eat(l);
+        }
+    }
+    format!("{} cubes, {lit} lit cells, hash {h:016x}", cubes.len())
+}
