@@ -478,7 +478,10 @@ messages! {
         LodFar { dim: u32, grid: Vec<u8> },
         /// Of the world, or of body `frame`.
         /// `extras`: what else is in cells, after `changes` (which take it away).
-        Blocks { dim: u32, frame: u64, changes: Vec<(IVec3, u32)>, extras: Vec<(IVec3, crate::world::placement::CellLayout)> },
+        /// chiacraft (light-load): `light`, when the server relit `changes` itself: the cells
+        /// whose light that changed, by cube ((cube, [(cell index, light)]), after the blocks),
+        /// the rest coming as whole cubes; the client relights nothing. `None`: it relights them.
+        Blocks { dim: u32, frame: u64, changes: Vec<(IVec3, u32)>, extras: Vec<(IVec3, crate::world::placement::CellLayout)>, light: Option<Vec<(IVec3, Vec<(u16, u32)>)>> },
         /// What moving bodies' lights give cells of the world besides what is there, for a client
         /// to work out light as the server would: (cell, its light), none taking it away.
         BodyGlow { dim: u32, cells: Vec<(IVec3, [u8; 3])> },

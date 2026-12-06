@@ -4817,11 +4817,13 @@ impl Lod {
             let (cells, made, spans, bytes) = self.merged.stats();
             let (blocks, saved, saved_spans, saved_bytes, on_disk) = self.columns.stats();
             log::info!(
-                "lod memory: merged cells {cells} slots, {made} with a column, {spans} spans, ~{} MB; saved columns {saved} in {blocks} blocks, {saved_spans} spans, ~{} MB held, ~{} MB on disk; ready quads {}",
+                "lod memory: merged cells {cells} slots, {made} with a column, {spans} spans, ~{} MB; saved columns {saved} in {blocks} blocks, {saved_spans} spans, ~{} MB held, ~{} MB on disk; ready quads {}; process {:.2} GB (peak {:.2})",
                 bytes >> 20,
                 saved_bytes >> 20,
                 on_disk >> 20,
-                self.ready.values().map(|t| t.quads).sum::<usize>()
+                self.ready.values().map(|t| t.quads).sum::<usize>(),
+                crate::diag::memory() as f64 / (1u64 << 30) as f64,
+                crate::diag::memory_peak() as f64 / (1u64 << 30) as f64
             );
             // What the wanted set takes by level (quads as last meshed; GPU-made far tiles and tiles
             // not meshed yet unknown), against the far-tile budget.

@@ -179,6 +179,8 @@ impl Server {
             for r in &mut d.regions {
                 for space in std::iter::once(&mut r.space).chain(r.bodies.values_mut()) {
                     space.resend.clear();
+                    space.light_sent.clear();
+                    space.lit = false;
                     space.changes.clear();
                     space.extra_changes.clear();
                     space.signals.level_changes.clear();
@@ -227,11 +229,27 @@ fn send_block_changes(p: &mut Player, dim: &DimSet) {
 }
 
 fn send_space_changes(conn: &mut crate::net::ServerConn, dim: u32, frame: u64, space: &super::space::Space, sent: impl Fn(IVec3) -> bool) {
+    // chiacraft (light-load): what an edit's light costs on the wire, for `light=debug`.
+    let count = log::log_enabled!(target: "light", log::Level::Debug);
+    let (mut whole, mut whole_bytes) = (0usize, 0usize);
     for (pos, cube) in &space.resend {
         if sent(*pos) {
-            conn.send(ToClient::Cube { dim, frame, pos: *pos, cube: cube.clone(), edit: true });
+            let m = ToClient::Cube { dim, frame, pos: *pos, cube: cube.clone(), edit: true };
+            if count {
+                whole += 1;
+                whole_bytes += crate::net::codec::encode_client(&m).len();
+            }
+            conn.send(m);
         }
     }
+    let light: Option<Vec<_>> = space.lit.then(|| {
+        space
+            .light_sent
+            .iter()
+            .filter(|(cp, _)| sent(*cp))
+            .cloned()
+            .collect()
+    });
     let changes: Vec<_> = space
         .changes
         .iter()
@@ -244,8 +262,22 @@ fn send_space_changes(conn: &mut crate::net::ServerConn, dim: u32, frame: u64, s
         .filter(|(pos, _)| sent(cube_of(*pos)))
         .cloned()
         .collect();
-    if !changes.is_empty() || !extras.is_empty() {
-        conn.send(ToClient::Blocks { dim, frame, changes, extras });
+    if !changes.is_empty() || !extras.is_empty() || light.as_ref().is_some_and(|l| !l.is_empty()) {
+        let m = ToClient::Blocks { dim, frame, changes, extras, light };
+        if count {
+            let ToClient::Blocks { changes, light, .. } = &m else { unreachable!() };
+            let cells: usize = light.iter().flatten().map(|(_, l)| l.len()).sum();
+            let cubes = light.as_ref().map_or(0, Vec::len);
+            log::debug!(
+                target: "light",
+                "edit sent: {} block changes, light of {cells} cells in {cubes} cubes, {} B; {whole} whole cubes, {whole_bytes} B",
+                changes.len(),
+                crate::net::codec::encode_client(&m).len()
+            );
+        }
+        conn.send(m);
+    } else if count && whole > 0 {
+        log::debug!(target: "light", "edit sent: 0 block changes, light of 0 cells in 0 cubes, 0 B; {whole} whole cubes, {whole_bytes} B");
     }
     let changes: Vec<_> = space
         .signals
