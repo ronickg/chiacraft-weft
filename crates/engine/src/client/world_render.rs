@@ -14,6 +14,7 @@ use super::textures::GameTextures;
 use crate::content::Content;
 
 pub(super) mod far_lod;
+mod horizon;
 mod rt;
 pub use crate::gpu_layout::Globals;
 
@@ -893,6 +894,11 @@ pub struct WorldRenderer {
     /// occlusion test can't judge (`occlusion.wgsl`'s `hidden`: a corner behind the last frame's camera,
     /// or off its screen), so never culled however hidden: the room finer boxes would have.
     pub lod_giveup_kind: [u64; 3],
+    /// chiacraft (horizon cull, 12-06): far quads (ground, surface, plants) of tiles nearer far land
+    /// hides (`horizon::hidden`), left out with `core:lod_horizon` 1, only counted with 2.
+    pub lod_horizon_quads: u64,
+    /// chiacraft (horizon cull): each far tile's lowest solid tops (`horizon::Occluder`).
+    lod_occ: FxHashMap<super::lod::TileKey, horizon::Occluder>,
     /// chiacraft (far ground split, 12-06, probe, `core:gpu_probes`): per level, the in-mask far ground
     /// quads drawn on `fs_lod` and their share over columns the cubes hold whole (shown over the tile's
     /// heights, faded in, nearer than their fade band), weighted by those columns' share of the tile:
@@ -1182,6 +1188,8 @@ impl WorldRenderer {
             lod_drawn_level: [0; 8],
             lod_drawn_kind: [0; 3],
             lod_giveup_kind: [0; 3],
+            lod_horizon_quads: 0,
+            lod_occ: FxHashMap::default(),
             lod_mask_level: [0; 8],
             lod_coverable_level: [0; 8],
         };
@@ -3133,6 +3141,15 @@ impl WorldRenderer {
             .max()
             .unwrap_or(0)
             .max(fine_spill);
+        let always = counts[super::lod::ALWAYS].iter().sum::<u32>() as usize;
+        match horizon::Occluder::of(key, &land[..always.min(land.len())]) {
+            Some(occ) => {
+                self.lod_occ.insert(key, occ);
+            }
+            None => {
+                self.lod_occ.remove(&key);
+            }
+        }
         self.lod.insert(key, (a, counts, y, spill));
         self.lod_quads += quads.len();
         self.terrain_epoch += 1;
@@ -3220,6 +3237,7 @@ impl WorldRenderer {
     }
 
     fn remove_cpu_lod(&mut self, key: super::lod::TileKey) {
+        self.lod_occ.remove(&key);
         if let Some((a, _, _, _)) = self.lod.remove(&key) {
             self.lod_quads -= a.len as usize;
             self.faces.free(a);
@@ -3668,6 +3686,7 @@ impl WorldRenderer {
         self.lod_drawn_level = [0; 8];
         self.lod_drawn_kind = [0; 3];
         self.lod_giveup_kind = [0; 3];
+        self.lod_horizon_quads = 0;
         self.lod_mask_level = [0; 8];
         self.lod_coverable_level = [0; 8];
         let split_probe = crate::settings::gpu_probes();
@@ -3700,8 +3719,29 @@ impl WorldRenderer {
             }
         });
         let masked = [-(self.lod_half as i32) * 16, (self.lod_half as i32 + 1) * 16];
-        for &(key, fade) in &self.lod_draw {
+        // chiacraft (horizon cull, 12-06): the tiles nearer far land hides, all of them taken as
+        // occluders whether in view or not (`horizon`).
+        let horizon_mode = crate::settings::lod_horizon();
+        let behind: Vec<bool> = if horizon_mode == 0 {
+            Vec::new()
+        } else {
+            let boxes: Vec<_> = self
+                .lod_draw
+                .iter()
+                .map(|&(key, _)| {
+                    let (y1, spill) = self.lod.get(&key).map_or((i32::MAX, 0), |e| (e.2.1, e.3));
+                    let o = key.origin().as_dvec2();
+                    let reach = f64::from(spill) + 1.0;
+                    let tile = horizon::TileBox { lo: o - reach, hi: o + f64::from(key.size()) + reach, top: f64::from(y1) };
+                    (key, tile, self.lod_occ.get(&key))
+                })
+                .collect();
+            // Two blocks: drawn an eighth lower, walls a quarter back, a plant's height over its ground.
+            horizon::hidden(cam.pos, &boxes, 2.0)
+        };
+        for (tile_at, &(key, fade)) in self.lod_draw.iter().enumerate() {
             let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
+            let behind_hill = behind.get(tile_at).copied().unwrap_or(false);
             let o = key.origin();
             let half = Vec3::new(key.size() as f32, (y1 - y0) as f32, key.size() as f32) / 2.0;
             let center = Vec3::new(o.x as f32, y0 as f32, o.y as f32) + half - (cam_cube * 16).as_vec3() - cam_frac;
@@ -3799,6 +3839,14 @@ impl WorldRenderer {
                     DrawIndexedArgs { indices: len * 6, instances: 1, first_index: 0, vertex_offset: (s * 4) as i32, first_instance: 0 };
                 if layer == 0 && covered {
                     return;
+                }
+                // A tile behind nearer far land: its ground, see-through surfaces and plants (a
+                // forest's crowns may stand over its tops, so they stay).
+                if behind_hill && layer != 1 {
+                    self.lod_horizon_quads += len as u64;
+                    if horizon_mode == 1 {
+                        return;
+                    }
                 }
                 let kind = if layer == 0 && !plants { ground_kind } else { 3 };
                 if let Some(k) = lod_depth_slot(kind).filter(|_| layer == 0) {

@@ -5701,7 +5701,7 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
         if b.done() {
             let extra = match &r.game {
                 Some(g) => format!(
-                    "pos {:.1} {:.1} {:.1}, cubes {}, draws {}, faces {}k, lod {} tiles {}k quads {}k drawn ({}; ground in mask {}k open {}k end {}k; Hi-Z gives up on mask {}k open {}k end {}k{}), entities {}, regions {}",
+                    "pos {:.1} {:.1} {:.1}, cubes {}, draws {}, faces {}k, lod {} tiles {}k quads {}k drawn ({}; ground in mask {}k open {}k end {}k; Hi-Z gives up on mask {}k open {}k end {}k{}; horizon hides {}k), entities {}, regions {}",
                     g.client.player.pos.x,
                     g.client.player.pos.y,
                     g.client.player.pos.z,
@@ -5737,6 +5737,7 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
                             .collect();
                         if v.is_empty() { String::new() } else { format!("; mask ground held by cubes {}", v.join(" ")) }
                     },
+                    g.client.render.lod_horizon_quads / 1000,
                     g.client.entities.len(),
                     g.server.as_ref().map_or(0, |s| s.regions())
                 ),
