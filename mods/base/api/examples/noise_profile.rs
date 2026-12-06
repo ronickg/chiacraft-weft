@@ -183,9 +183,7 @@ fn fbm_grid16(seed: u32, ox: i32, oz: i32, scale: i32, octaves: u32, out: &mut [
             let j = (zc - cz0) as usize;
             for (i, &(xc, xf, u)) in xs.iter().enumerate() {
                 let c = (xc - cx0) as usize;
-                let g = |dx: usize, dz: usize| {
-                    grad2_bl(hs[(j + dz) * nx + c + dx], xf - dx as i32 * ONE, zf - dz as i32 * ONE)
-                };
+                let g = |dx: usize, dz: usize| grad2_bl(hs[(j + dz) * nx + c + dx], xf - dx as i32 * ONE, zf - dz as i32 * ONE);
                 let a = lerp(g(0, 0), g(1, 0), u);
                 let b = lerp(g(0, 1), g(1, 1), u);
                 let p = (lerp(a, b, v) * 2867) >> 12;
@@ -286,13 +284,7 @@ fn main() {
         let (x, z) = pos(i);
         fbm_bl(seed, x, z, 60 * 16, 4) as i64
     });
-    println!(
-        "  branchless: perlin2 {:.2}x (large) {:.2}x (small), fbm3 {:.2}x, fbm4 {:.2}x",
-        p2l / p2lb,
-        p2s / p2sb,
-        f3 / f3b,
-        f4 / f4b
-    );
+    println!("  branchless: perlin2 {:.2}x (large) {:.2}x (small), fbm3 {:.2}x, fbm4 {:.2}x", p2l / p2lb, p2s / p2sb, f3 / f3b, f4 / f4b);
 
     // Same bits: every variant against `fixed` at many positions, scales and signs.
     let mut differ = 0usize;
@@ -314,7 +306,9 @@ fn main() {
         let k = k as i32;
         ((k % 701 - 350) * 256 + 3 * 16, (k / 701 % 701 - 350) * 256 + 5 * 16)
     };
-    for (name, scale, oct) in [("temperature, 1100 blocks x3", 1100 * 16, 3u32), ("hills, 60 blocks x4", 60 * 16, 4), ("fine, 8 blocks x3", 8 * 16, 3)] {
+    for (name, scale, oct) in
+        [("temperature, 1100 blocks x3", 1100 * 16, 3u32), ("hills, 60 blocks x4", 60 * 16, 4), ("fine, 8 blocks x3", 8 * 16, 3)]
+    {
         let one = {
             let t = Instant::now();
             let mut s = 0i64;

@@ -152,7 +152,9 @@ fn waterfall(f: &Fields, cx: i32, cz: i32) -> Option<Waterfall> {
         // noise-speed (12-06): the search's points every 8 blocks are a grid (`fixed::with_grid`):
         // a noise asked at most of them is worked out for all at once. The same heights.
         let n = FALL_CELL / 8;
-        let (xs, zs): (Vec<i32>, Vec<i32>) = (0..n * n).map(|k| ((x0 + k % n * 8 + 4) * 16, (z0 + k / n * 8 + 4) * 16)).unzip();
+        let (xs, zs): (Vec<i32>, Vec<i32>) = (0..n * n)
+            .map(|k| ((x0 + k % n * 8 + 4) * 16, (z0 + k / n * 8 + 4) * 16))
+            .unzip();
         fixed::with_grid(&xs, &zs, || fall_search(f, cx, cz, off))
     })
 }

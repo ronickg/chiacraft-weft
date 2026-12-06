@@ -193,7 +193,11 @@ pub fn fbm_grid(seed: u32, ox: i32, oz: i32, step: i32, nx: usize, nz: usize, sc
         if table {
             let w = w as usize;
             hs.clear();
-            hs.extend((0..h as i32).flat_map(|j| (0..w as i32).map(move |i| (i, j))).map(|(i, j)| hash(sd, cx0 + i, cz0 + j, 0)));
+            hs.extend(
+                (0..h as i32)
+                    .flat_map(|j| (0..w as i32).map(move |i| (i, j)))
+                    .map(|(i, j)| hash(sd, cx0 + i, cz0 + j, 0)),
+            );
         }
         for (j, &(zc, zf, v)) in zs.iter().enumerate() {
             let row = &mut out[j * nx..(j + 1) * nx];
@@ -257,7 +261,9 @@ mod grid {
             }
         }
         fn write_u32(&mut self, v: u32) {
-            self.0 = (self.0 ^ v as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
+            self.0 = (self.0 ^ v as u64)
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .rotate_left(29);
         }
         fn write_i32(&mut self, v: i32) {
             self.write_u32(v as u32);
@@ -344,7 +350,10 @@ mod grid {
             let g = c.as_mut()?;
             let i = g.index(x, z)?;
             let (ox, oz, step, nx, nz) = (g.ox, g.oz, g.step, g.nx, g.nz);
-            let slot = g.noises.entry((seed, scale, octaves.min(12))).or_insert(Slot::Asked(0));
+            let slot = g
+                .noises
+                .entry((seed, scale, octaves.min(12)))
+                .or_insert(Slot::Asked(0));
             match slot {
                 Slot::Done(v) => Some(v[i]),
                 Slot::Asked(k) if *k + 1 < FILL_AFTER => {
@@ -854,7 +863,9 @@ mod tests {
                         assert_eq!(out[j * 17 + i], fbm_point(seed, x, z, scale, octaves), "{ox} {oz} {step} {scale} {i} {j}");
                     }
                 }
-                let (xs, zs): (Vec<i32>, Vec<i32>) = (0..17 * 13).map(|k| (ox + (k % 17) * step, oz + (k / 17) * step)).unzip();
+                let (xs, zs): (Vec<i32>, Vec<i32>) = (0..17 * 13)
+                    .map(|k| (ox + (k % 17) * step, oz + (k / 17) * step))
+                    .unzip();
                 with_grid(&xs, &zs, || {
                     for _ in 0..2 {
                         for k in 0..xs.len() {
