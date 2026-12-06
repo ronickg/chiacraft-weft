@@ -5721,10 +5721,14 @@ fn one_fog_parts(rel: vec3<f32>) -> vec4<f32> {
     return vec4(lit * through + f.rgb, through);
 }
 fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    // (pack-translucent, 12-05) The fog's march asked once, for the picture and the debug views: as
+    // two calls it was two inlined copies of the whole march (45k expressions each) in every shader
+    // that fogs a picture, the pack's fs_translucent among them.
+    let q = one_fog_parts(rel);
     let dbg = look_debug();
     if dbg == 3u || dbg == 4u || dbg == 5u {
         let eye = scene.eye.xyz;
-        let through = one_fog_parts(rel).a;
+        let through = q.a;
         // Debug views (`base:look_debug`): 3 the fog's and the air's opacity (1 - their transmittance)
         // in grey; 4 the hour's fog weights (red morning, green evening, blue night); 5 the
         // cloudy fog's body at the surface, unworn (red) beside the fog's density there x 8 (green).
@@ -5741,7 +5745,6 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
             return vec3(body, bliss_fog_density(eye + rel) * 8.0, 0.0);
         }
     }
-    let q = one_fog_parts(rel);
     return c * q.a + q.rgb;
 }
 
