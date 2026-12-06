@@ -1328,9 +1328,13 @@ impl Running {
         // chiacraft (first-compile, 12-04): no world client yet: the pack's world shader starts
         // compiling behind now, not after this reload has made the pack's screen pipelines on the
         // main thread (a 3060 laptop's first start: its post took 10 s, the world set waiting).
+        // chiacraft (joinclient, 12-05): each timed on its own; together they were "hud 1008" of
+        // jc_e's 1.5 s join reload (laptop), the HUD's layout itself a small part.
         if self.game.is_none() {
             self.warm_world_ahead();
+            part("warm ahead");
             self.hold_cold_pack();
+            part("cold pack held");
         }
         self.hud.load_layout(&run_dir);
         part("hud");
@@ -4202,6 +4206,21 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     r.pack_marker();
     r.warm_trouble();
     r.look_progress();
+    // chiacraft (joinclient, 12-05): a long frame while joining is a step of the join of its own
+    // (dropped outside the join, `join_timeline::mark`), with that frame's parts (`prof_last`:
+    // the client's update, the rest of main, begin_frame, recording, end_frame).
+    if dt > 0.25 {
+        let p = r.prof_last;
+        crate::chiacraft::join_timeline::mark(format!(
+            "a frame of {:.0} ms (client update {:.0}, main {:.0}, begin {:.0}, record {:.0}, present {:.0} ms)",
+            dt * 1e3,
+            p[0],
+            p[1],
+            p[2],
+            p[3],
+            p[4]
+        ));
+    }
     update_game(r, dt, now);
     // chiacraft (lod-ab): the steps after the client's update, each timed: a frame whose "ui"
     // part (the time from the client's update to the frame's start) took long names the step
@@ -5706,6 +5725,13 @@ fn enter_world(r: &mut Running) {
         return;
     }
     let Some(preparing) = g.client.preparing_since else { return };
+    // chiacraft (joinclient, 12-05): when the entry is first looked at. jc_a2 (laptop) took 2.9 s
+    // from prepare-join to "distant terrain ready" with no "entry time limit" (1.5 s) mark between,
+    // so this was not being called each frame of that wait.
+    if !g.client.join_marks[3] {
+        g.client.join_marks[3] = true;
+        crate::chiacraft::join_timeline::mark("entry: first frame that looks at it");
+    }
     let near = g.client.near_shown(NEAR);
     let lod = g.client.lod_ready_for_entry();
     let scene_ready = near && lod || now - preparing >= ENTER_LOAD_LIMIT;

@@ -101,22 +101,31 @@ pub(super) struct TileForest {
     pub(super) y: (i32, i32),
 }
 
-impl Forest {
-    pub(super) fn new(
-        c: &Content,
-        dim: u32,
-        seed: u64,
-        faces: &[[(u32, u32); 6]],
-        textures: &GameTextures,
-        tints: TintTable,
-        signature: &mut DefaultHasher,
-    ) -> (Self, crossbeam_channel::Receiver<Atlases>) {
-        let mut scatter = Vec::new();
-        let mut models = Vec::new();
-        let mut texels: FxHashMap<(u32, usize), std::sync::Arc<[[u8; 4]]>> = FxHashMap::default();
-        let mut raw: FxHashMap<u32, [RawFace; 6]> = FxHashMap::default();
+/// chiacraft (joinclient, 12-05): every impostor feature's sample shapes in each biome, the slow
+/// part of `Forest::new` (1.5 s on the 5090, 2.9 s on the laptop, jc_c: the whole of the entry's
+/// one long frame). They need no textures, so they are made in the background (`Shapes::start`)
+/// and the far land waits for them while the world opens. Indexed by feature, then biome.
+pub(super) struct Shapes(Vec<Vec<Option<Vec<Voxels>>>>);
+
+impl Shapes {
+    /// `Shapes::new` on the background pool.
+    pub(super) fn start(dim: u32, seed: u64) -> crossbeam_channel::Receiver<Shapes> {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        crate::background().spawn(move || {
+            let started = std::time::Instant::now();
+            let shapes = Shapes::new(crate::content::content(), dim, seed);
+            log::debug!(target: "load", "distant forest: sample shapes made in {:.0} ms (background)", started.elapsed().as_secs_f64() * 1e3);
+            let _ = tx.send(shapes);
+        });
+        rx
+    }
+
+    fn new(c: &Content, dim: u32, seed: u64) -> Self {
+        // An imported world's land carries its own trees and draws none of ours (`instances`).
+        if super::imported(dim) {
+            return Shapes(Vec::new());
+        }
         let def = &c.dims[dim as usize];
-        let leaves = c.components.id("leaves");
         // Mod callbacks can inspect their actual substrate. Take representative surface sites
         // from this seed, preferring the requested biome and a ground accepted by the feature.
         // chiacraft (lod-ab, 11-27): none when no feature is an impostor, and worked out on every
@@ -136,12 +145,15 @@ impl Forest {
                 Some((col.biome, IVec3::new(x, col.height + 1, z), def.surface_block(seed, x, z)))
             })
             .collect();
+        let mut out = Vec::with_capacity(def.features.len());
         for (feature, f) in def.features.iter().enumerate() {
-            let Some((spacing, chance)) = f.impostor_grid() else { continue };
+            let Some((_, chance)) = f.impostor_grid() else {
+                out.push(Vec::new());
+                continue;
+            };
             let template = matches!(f.shape, Shape::Template(_));
             let variants = if template { f.transforms.len() } else { VARIANTS };
             let snapshot = Snapshot::new(c, dim, seed, f.stage);
-            let mut biomes = Vec::new();
             let skip = |b: u32| {
                 chance.in_biome(c, b) <= 0.0
                     || f.biome
@@ -152,7 +164,7 @@ impl Forest {
             // core; the rest below goes in order as before, so the atlases and the signature are
             // the same. One biome after another it was 1.5-2.1 s on the frame thread at every
             // join on the 5090 (ero0, lc9: "forest 2071 ms").
-            let mut per_biome: Vec<Option<Vec<Voxels>>> = (0..c.biomes.len() as u32)
+            let per_biome: Vec<Option<Vec<Voxels>>> = (0..c.biomes.len() as u32)
                 .into_par_iter()
                 .map(|b| {
                     if skip(b) {
@@ -197,6 +209,41 @@ impl Forest {
                     Some(samples)
                 })
                 .collect();
+            out.push(per_biome);
+        }
+        Shapes(out)
+    }
+}
+
+impl Forest {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        c: &Content,
+        dim: u32,
+        seed: u64,
+        faces: &[[(u32, u32); 6]],
+        textures: &GameTextures,
+        tints: TintTable,
+        shapes: Shapes,
+        signature: &mut DefaultHasher,
+    ) -> (Self, crossbeam_channel::Receiver<Atlases>) {
+        let mut scatter = Vec::new();
+        let mut models = Vec::new();
+        let mut texels: FxHashMap<(u32, usize), std::sync::Arc<[[u8; 4]]>> = FxHashMap::default();
+        let mut raw: FxHashMap<u32, [RawFace; 6]> = FxHashMap::default();
+        let def = &c.dims[dim as usize];
+        let leaves = c.components.id("leaves");
+        let mut shapes = shapes.0;
+        for (feature, f) in def.features.iter().enumerate() {
+            let Some((spacing, chance)) = f.impostor_grid() else { continue };
+            let template = matches!(f.shape, Shape::Template(_));
+            let mut biomes = Vec::new();
+            // The sample shapes made in the background (`Shapes`), one list per biome.
+            let mut per_biome = shapes
+                .get_mut(feature)
+                .map(std::mem::take)
+                .unwrap_or_default();
+            per_biome.resize_with(c.biomes.len(), || None);
             for b in 0..c.biomes.len() as u32 {
                 let chance = chance.in_biome(c, b);
                 let Some(mut samples) = per_biome[b as usize].take() else {

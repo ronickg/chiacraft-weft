@@ -90,10 +90,11 @@ fn far_top(sum: i32) -> i32 {
     return ((sum + 2) >> 2u) + 1;
 }
 
-// chiacraft (terrain-wins): bits 13-17 hold the biome + 1 for the pack's snow, 0 when it is 31 or
-// more (the pack then takes the camera's); readers mask the direction with `& 7u`.
+// chiacraft (terrain-wins): bits 13-20 hold the biome + 1 for the pack's snow, 0 when it is 255 or
+// more (the pack then takes the camera's); readers mask the direction with `& 7u`. (lod-snow, 12-05:
+// 5 bits until 32 biomes left the 32nd unknown, so its far land took the camera's snow.)
 fn far_face(at: u32, x: u32, z: u32, dir: u32, lo: i32, hi: i32, color: u32, biome: u32) {
-    outp[at] = x | (z << 5u) | (dir << 10u) | (select(0u, biome + 1u, biome < 31u) << 13u);
+    outp[at] = x | (z << 5u) | (dir << 10u) | (select(0u, biome + 1u, biome < 255u) << 13u);
     outp[at + 1u] = (u32(lo) & 65535u) | (u32(hi) << 16u);
     outp[at + 2u] = color;
 }

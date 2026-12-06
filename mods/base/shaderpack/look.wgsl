@@ -471,6 +471,17 @@ fn fog_cost() -> u32 {
 // `base:look_fog_skip` (effects-cost 12-05): a step of the one fog's march with no fog and no air (`d`, `ds` and
 // `below` all 0: past the air's cut, above the fog) asks neither shadow, as it adds nothing and dims nothing;
 // 1 (or unset) on, 0.5 every step as before (A/B). The same picture.
+// Measuring pin `base:look_post_cost` (postpass-cost 12-05): the last post pass with one part left out at a time,
+// for the laptop's split: 1-12 the merged pass's k-th effect, 20 the sharpening, 21 the HDR light (exposure and
+// curve's input), 22 the tone curve and grade, 23 the dither, 24 the whole finish, 25 the bloomy fog. 0 as made. Never in a preset.
+const OPT_POST_COST: u32 = 185u;
+// `base:look_bank_skip` (186) and `base:look_finish_hoist` (187), postpass-cost 12-05: the last post pass's
+// exact cuts, 1 or unset on, 0.5 as before (the A/B).
+const OPT_BANK_SKIP: u32 = 186u;
+const OPT_FINISH_HOIST: u32 = 187u;
+// `base:bloomy_fog_res` (188): the bloomy fog's bank march in 8 steps (1, every preset) or 4 (2, opt-in).
+const OPT_BLOOMY_FOG_RES: u32 = 188u;
+fn post_cost() -> u32 { return u32(round(fantasy_opt(OPT_POST_COST))); }
 const OPT_FOG_SKIP: u32 = 183u;
 // `base:look_fog_cloud_ray` (effects-cost 12-05): the cloud shadow's plane points along the march's ray worked
 // out once a ray (`bc_ray`; each plane's map uv is a + b t), as `sun_ray`; 1 (or unset) on, 0.5 once a step (A/B).
@@ -5343,11 +5354,29 @@ fn bank_hidden(rel: vec3<f32>) -> f32 {
     let span = select(dist, sky_march_span(), is_sky);
     let e = 11.0;
     var depth = 0.0;
-    for (var i = 0u; i < rolled_u(8u); i++) {
-        let u = (f32(i) + 0.5) / 8.0;
+    // `base:look_bank_skip` (slot 186, postpass-cost 12-05; 1 or unset on, 0.5 as before for the A/B): the
+    // fog's numbers once a pixel (`fog_k`, as the one fog's march has them), and no march where the
+    // density is 0 at every point (no fog for the hour, no rain, or none asked: at noon in dry weather
+    // both fogs are exactly 0). The same picture: the same sum, each step's terms as before.
+    let hoist = look_opt(OPT_BANK_SKIP, 1.0) > 0.75;
+    let k = fog_k();
+    if hoist && (k.amt == 0.0 || (k.uniform_k == 0.0 && k.cloudy_k == 0.0 && k.rain == 0.0)) {
+        return 0.0;
+    }
+    // `base:bloomy_fog_res` 2 (slot 188, "Bloomy fog detail" fast, opt-in in no preset; bloomy-fog-detail 12-05):
+    // half the steps, the same spacing; 1 (or unset) all 8 as made.
+    let n = select(8u, 4u, look_opt(OPT_BLOOMY_FOG_RES, 1.0) > 1.5);
+    let nf = f32(n);
+    for (var i = 0u; i < rolled_u(n); i++) {
+        let u = (f32(i) + 0.5) / nf;
         let t = span * (pow(e, u) - 1.0) / (e - 1.0);
-        let step = span * pow(e, u) * log(e) / (8.0 * (e - 1.0));
-        depth += bliss_fog_density(scene.eye.xyz + dir * t) * step;
+        let step = span * pow(e, u) * log(e) / (nf * (e - 1.0));
+        let at = scene.eye.xyz + dir * t;
+        if hoist {
+            depth += bliss_fog_density_k(at, k) * step;
+        } else {
+            depth += bliss_fog_density(at) * step;
+        }
     }
     return 1.0 - exp(-depth);
 }
@@ -5907,7 +5936,12 @@ fn mist_bounce(d: f32, lit: f32, sun: vec3<f32>) -> vec3<f32> {
 // cover is `deep` (0..1, its biome's at its height: `snow_cover` in `world.wgsl`): on what faces up
 // under the open sky, in patches that join up as it deepens.
 fn snow_on(n: vec3<f32>, pos: vec3<f32>, sky: f32, deep: f32) -> f32 {
-    if DRY || deep <= 0.0 {
+    // Not left out of the calm-and-dry pipelines (`DRY`): the engine picks them by the snow where the
+    // player is (its air's cover at the sea), but each surface's snow is its own biome's by height
+    // (`snow_cover`, as the snow layers' `snow.rs` `cover_at`). Left out, a snowy height's dusting was
+    // there only while the player's own cover was above 0: after a /tp back from snow it showed for
+    // the 5 s the cover took to ease to 0, then went (lod-snow ld4-ld9, 12-05).
+    if deep <= 0.0 {
         return 0.0;
     }
     let q = vec3<i32>(floor(pos * 16.0));
@@ -6614,6 +6648,53 @@ fn bliss_saturate(t: vec3<f32>) -> vec3<f32> {
 var<private> FINISH_SATURATE: bool = true;
 // The share of the screen sharpening this pixel keeps (`motion_blur_keep`, post.wgsl): 1 but under motion blur.
 var<private> SHARPEN_KEEP: f32 = 1.0;
+// Bliss's chain's finish (`finish_picture` under `bliss_chain`), its numbers that are the same for the whole
+// frame worked out once (`FinishK`): the sharpening finishes nine taps a pixel (`sharpen_display`), each of
+// which worked out the Purkinje's two logs, the curve's white and the blood moon's cast again
+// (postpass-cost 12-05). `finish_k` and `finish_bliss` are the old `finish_picture` branch split in two.
+struct FinishK {
+    expo: f32,
+    purk: f32,
+    fixed_: bool,
+    white: f32,
+    keep: f32,
+    tint: vec3<f32>,
+}
+fn finish_k() -> FinishK {
+    let lb = VIEW_MEAN * BLISS_UNITS;
+    let e = 0.18 / log2(2.5 * max(lb, 1e-6) + 1.045) * 0.62;
+    let rod_e = bliss_rod_exposure();
+    let purk = clamp(e * e, 0.0, 1.0) * clamp(rod_e / (1.0 + rod_e), 0.0, 1.0);
+    // A blood moon's faint red cast over the night (ours, gameplay).
+    let tint = mix(vec3(1.0), vec3(1.1, 0.88, 0.86), blood_moon() * 0.6 * (1.0 - smoothstep(-0.05, 0.15, scene.sun.y)));
+    return FinishK(look_opt(OPT_EXPOSURE, 1.0), purk, fantasy_opt(OPT_EXPOSURE_FIXED) > 0.0, look_opt(OPT_HEJL_WHITE, 3.0),
+        clamp(fantasy_opt(OPT_HUE_KEEP), 0.0, 1.0), tint);
+}
+fn finish_bliss(c_in: vec3<f32>, k: FinishK) -> vec3<f32> {
+    // Bliss's chain: exposed in `hdr_light`, its Purkinje, Hejl 2015, then 0.3 of saturation in
+    // display space (composite11, composite12; Ronald's profile SATURATION 0.3).
+    var x = max(c_in, vec3(0.0)) * k.expo;
+    if !k.fixed_ {
+        // `bliss_purkinje` with its frame's numbers given.
+        let col = x * 0.389;
+        let lum = dot(col, vec3(0.15, 0.3, 0.55));
+        let rod_lum = dot(col, vec3(0.85, 0.7, 0.45)) * 200.0;
+        let rod_curve = clamp(mix(1.0, rod_lum / (2.5 + rod_lum), k.purk), 0.0, 1.0);
+        x = mix(lum * vec3(0.4, 0.7, 1.0) * 5.0, col, rod_curve) / 0.389;
+    }
+    // `hejl_bliss` with its white and hue keep given.
+    var t = hejl_bliss_w(x, k.white);
+    if k.keep > 0.0 {
+        let m = max(max(x.r, x.g), max(x.b, 1e-6));
+        t = mix(t, hejl_bliss_w(vec3(m), k.white).r * x / m, k.keep);
+    }
+    if FINISH_SATURATE {
+        t = bliss_saturate(t);
+    }
+    t *= k.tint;
+    return clamp(t, vec3(0.0), vec3(1.0));
+}
+
 fn finish_picture(c_in: vec3<f32>) -> vec3<f32> {
     // Debug view 6 (`base:look_debug`): the night's rods as Bliss's chain sees this view: r the
     // Purkinje's strength, g the rods' mean / 0.08 (its cap), b the exposure / 2.
@@ -6635,16 +6716,7 @@ fn finish_picture(c_in: vec3<f32>) -> vec3<f32> {
         return aces_fitted(max(c_in, vec3(0.0)) * look_opt(OPT_EXPOSURE, 1.0), false);
     }
     if bliss_chain() {
-        // Bliss's chain: exposed in `hdr_light`, its Purkinje, Hejl 2015, then 0.3 of saturation in
-        // display space (composite11, composite12; Ronald's profile SATURATION 0.3).
-        let x = bliss_purkinje(max(c_in, vec3(0.0)) * look_opt(OPT_EXPOSURE, 1.0), VIEW_MEAN);
-        var t = hejl_bliss(x);
-        if FINISH_SATURATE {
-            t = bliss_saturate(t);
-        }
-        // A blood moon's faint red cast over the night (ours, gameplay).
-        t *= mix(vec3(1.0), vec3(1.1, 0.88, 0.86), blood_moon() * 0.6 * (1.0 - smoothstep(-0.05, 0.15, scene.sun.y)));
-        return clamp(t, vec3(0.0), vec3(1.0));
+        return finish_bliss(c_in, finish_k());
     }
     // The HDR world's morning twilight (the sun 0-7° under, in the east): dim land brought up after
     // the exposure, as Bliss's eye lifts its dim twilight land after its own (up to about 3x), where

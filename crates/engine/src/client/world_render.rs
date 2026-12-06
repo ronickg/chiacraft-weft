@@ -901,10 +901,10 @@ impl WorldRenderer {
 
         let (tex_info, anim, overlays) = Self::texture_info(gpu, textures);
 
-        // chiacraft (terrain-wins): far faces keep a biome in 5 bits (`far_lod::WORDS`); past 30 the
+        // chiacraft (terrain-wins): far faces keep a biome in 8 bits (`far_lod::WORDS`); past 254 the
         // pack's far snow falls back to the camera's for those biomes.
-        if c.biomes.len() > 31 {
-            log::warn!("{} biomes: far tiles carry only the first 31 for snow", c.biomes.len());
+        if c.biomes.len() > 255 {
+            log::warn!("{} biomes: far tiles carry only the first 255 for snow", c.biomes.len());
         }
         // Tint kind colors per biome, then the blended columns (`set_tint_tiles`).
         let biome_data: Vec<u32> = if c.biomes.is_empty() {
@@ -1301,7 +1301,28 @@ impl WorldRenderer {
         crate::gpu_layout::set_rt_prelude(rt);
         crate::gpu_layout::set_ground_prelude(crate::settings::ground_map());
         crate::gpu_layout::set_bake_prelude(crate::packs::bake_wanted());
-        let shader = match world_shader(assets) {
+        // chiacraft (joinclient, 12-05): the shaders below parsed at once, each on a thread of its
+        // own (the preludes they read are set above, process-wide). One after another they were
+        // most of a join's reload on the main thread: jc_e (laptop) ~0.40 s for a pack's and ~0.25 s
+        // for the engine's again when the cold pack was held, in a 1.5 s reload. Fresh threads,
+        // not the shared pools: a pool thread may be inside a server's job (`server::Scope::with`)
+        // and would read that world's settings and content, not the game's.
+        let (world, models, entities, particles, weather, sky, post) = std::thread::scope(|s| {
+            let world = s.spawn(|| world_shader(assets));
+            let models = s.spawn(|| super::entity_render::warm_shader(assets));
+            let entities = s.spawn(|| super::entity_render::warm_entity_shader(assets));
+            let particles = s.spawn(|| super::particles::warm_shader(assets));
+            let weather = s.spawn(|| super::weather::warm_shader(assets));
+            let sky = s.spawn(|| super::sky::warm_shader(assets));
+            let post = crate::post::warm_shader(assets);
+            let join = |h: std::thread::ScopedJoinHandle<'_, Option<Shader>>| h.join().ok().flatten();
+            (world.join(), join(models), join(entities), join(particles), join(weather), join(sky), post)
+        });
+        let Ok(world) = world else {
+            log::warn!("world shader warmed ahead: its parse panicked");
+            return None;
+        };
+        let shader = match world {
             Ok((s, _)) => s,
             Err(e) => {
                 log::warn!("world shader warmed ahead: {}", e.0);
@@ -1314,11 +1335,6 @@ impl WorldRenderer {
         // chiacraft: with it, what the other renderers make from the same pack at the reload
         // (models, particles, weather, the sky and its passes): a held pack's swap made them one
         // at a time on the main thread, 27 s on an M3 Max and ~51 s on the 5090 cold (11-29).
-        let models = super::entity_render::warm_shader(assets);
-        let entities = super::entity_render::warm_entity_shader(assets);
-        let particles = super::particles::warm_shader(assets);
-        let weather = super::weather::warm_shader(assets);
-        let sky = super::sky::warm_shader(assets);
         let mut others = Vec::new();
         others.extend(
             models
@@ -1340,7 +1356,6 @@ impl WorldRenderer {
         );
         others.extend(sky.as_ref().map(super::sky::warm_descs).unwrap_or_default());
         // chiacraft (first-compile-5): and the screen effects' (`Post::reload`).
-        let post = crate::post::warm_shader(assets);
         others.extend(
             post.as_ref()
                 .map(crate::post::warm_descs)
