@@ -757,6 +757,10 @@ struct LodOut {
 
 // A far plant (`flags`, above `COVER_SIZE_SHIFT`'s bits, which only a grass wall reads).
 const LOD_PLANT: u32 = 0x1000000u;
+// chiacraft (farwater-depth, 12-06): a far sea's depth (1-15) in `LodOut::flags` bits 8-11, under LOD_PLANT's bit
+// (at 24 the odd depths read as plants: the cubes' mask was read at the column's middle). Bits 8 up are COVER_SIZE
+// only with COVER_WALL, which no sea has.
+const LOD_SEA_SHIFT: u32 = 8u;
 // `LodOut::tint`'s kinds, in its top 2 bits: none (white), a covered face's rgb565 (times
 // `LOD_FACE_COVER_GAIN`) and a biome colour's 0xRRGGBB (`unpack_rgb`).
 const LOD_TINT_565: u32 = 0x40000000u;
@@ -883,7 +887,7 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     let fade = data & LOD_DRAW_FADE_MASK;
     out.rel = pos.xyz;
     out.flags = (dir << LOD_DIR_SHIFT) | select(0u, LOD_BOX, partial) | select(0u, LOD_CUTOUT, (partial && covered) || cell_leaves);
-    out.flags |= sea_depth << 24u;
+    out.flags |= sea_depth << LOD_SEA_SHIFT;
     let o = origin + g.cam_cube;
     let world = vec3<f32>(o.xyz * 16) + local + vec3(0.0, 0.125, 0.0);
     out.uv = lod_uv(dir, world);
@@ -1192,11 +1196,11 @@ fn fs_lod_surface(v: LodOut) -> @location(0) vec4<f32> {
     }
     let nuv = nearest_uv(in.size, fract(in.uv), du, dv);
     let albedo = sample(in, nuv, du, dv);
-    // chiacraft (farwater-depth, 12-06): a sea whose depth is known (`vs_lod`, flags >> 24) over
+    // chiacraft (farwater-depth, 12-06): a sea whose depth is known (`vs_lod`, flags >> LOD_SEA_SHIFT) over
     // its bed lit as the water above leaves it, a sky level a block, mixed in gamma as near water
     // mixes over the bed it shows (`translucent_color`): before it, one flat blue over a floor lit
     // dry (rvl 12-06, the lakes at poses 15 and 16 a whole band apart from the real chunks).
-    let depth = v.flags >> 24u;
+    let depth = select(0u, (v.flags >> LOD_SEA_SHIFT) & 15u, (v.flags & COVER_WALL) == 0u);
     if depth != 0u {
         let lit = shade_unfogged(in, vec4(albedo.rgb, 1.0)).rgb;
         let left = vec4(f32(15u - min(depth, 15u)) / 15.0, 0.0, 0.0, 0.0);
