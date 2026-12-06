@@ -195,7 +195,8 @@ fn main() {
         })
         .collect();
     let n = all.len();
-    let mut v = vec![[0i32; 16]; n];
+    // noise-speed (12-06): room for every field (base has more than 16 now; 16 panicked).
+    let mut v = vec![[0i32; 32]; n];
     let mut field_ns = vec![0u128; fields.len()];
     for (k, e) in fields.iter().enumerate() {
         let t = Instant::now();

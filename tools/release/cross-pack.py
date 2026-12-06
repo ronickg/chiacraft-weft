@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Makes the folder `weft dist` makes, for a build for another system that can't run here (a
 Windows build cross-compiled on a Mac): the executable, the engine's assets in assets/core, and
-every mod not marked `dist = false` packed into run/mods/<mod>.zip with its library.
+every mod not marked `dist = false` with its library: as the folder run/mods/<mod>/ for Windows and
+Linux (nothing to unpack at the first start), packed into run/mods/<mod>.zip for macOS (its
+signing job signs the library inside the zip).
 
     tools/release/cross-pack.py <build dir> <exe name> <out folder>
     tools/release/cross-pack.py --mod <mod> <build dir> <exe name> <out folder>
@@ -14,7 +16,7 @@ e.g. tools/release/cross-pack.py target/x86_64-pc-windows-gnu/dist weft.exe dist
 
 Run it from the repository root. It mirrors crates/app/src/main.rs `make_dist` (including
 mod-abi.txt, the hash crates/abi computes from its own source) and
-crates/engine/src/modloader.rs `pack`: each zip holds the mod's library at the top (the file name
+crates/engine/src/modloader.rs `pack` and `place`: each zip or folder holds the mod's library at the top (the file name
 the game looks for on that system: <mod>.dll, lib<mod>.so or lib<mod>.dylib), then everything
 under the mod's assets/ at the same paths. Unlike the engine it leaves out .DS_Store files.
 """
@@ -69,6 +71,21 @@ def pack(mod: Path, lib: Path, out: Path) -> Path:
     return path
 
 
+def place(mod: Path, lib: Path, out: Path) -> Path:
+    """`pack`'s files as the folder <out>/<mod>/ (modloader.rs `place`)."""
+    if not lib.is_file():
+        sys.exit(f"cross-pack: {lib} is not built")
+    dest = out / mod.name
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    shutil.copy2(lib, dest / lib.name)
+    assets = mod / "assets"
+    if assets.is_dir():
+        shutil.copytree(assets, dest / "assets", ignore=shutil.ignore_patterns(".DS_Store"))
+    return dest
+
+
 def main() -> None:
     args = sys.argv[1:]
     only = None
@@ -101,7 +118,10 @@ def main() -> None:
     for mod in sorted(p for p in (root / "mods").iterdir() if p.is_dir()):
         if marked_dev(mod):
             continue
-        print(pack(mod, library(build, exe, mod.name), out / "run" / "mods"))
+        lib = library(build, exe, mod.name)
+        # As `weft dist` on that system: zips only for macOS.
+        put = pack if lib.suffix == ".dylib" else place
+        print(put(mod, lib, out / "run" / "mods"))
 
 
 if __name__ == "__main__":

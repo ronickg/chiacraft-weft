@@ -436,6 +436,12 @@ pub fn lod_prepass_kinds() -> u8 {
     crate::config::try_by_name("core:lod_prepass_kinds").map_or(7, |id| crate::config::get(id).round().clamp(0.0, 7.0) as u8)
 }
 
+/// chiacraft (prepass-cost, 12-06, debug): far ground kinds drawn in no pass (`core:lod_skip_kinds`, 0 none), bits as
+/// `lod_prepass_kinds`.
+pub fn lod_skip_kinds() -> u8 {
+    crate::config::try_by_name("core:lod_skip_kinds").map_or(0, |id| crate::config::get(id).round().clamp(0.0, 7.0) as u8)
+}
+
 /// Named GPU timestamps for a finer bench split (`core:gpu_probes`), live.
 pub fn gpu_probes() -> bool {
     number("core:gpu_probes") > 0.5

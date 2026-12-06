@@ -2680,6 +2680,10 @@ pub struct Lod {
     churn_logged: Option<Instant>,
     memory_logged: Option<Instant>,
     asked: FxHashSet<TileKey>,
+    /// When `trim_asked` last ran.
+    trimmed_at: Option<Instant>,
+    /// When the `memory:` line was last logged.
+    pool_logged: Option<Instant>,
     /// What the server said of columns of `columns_dim`.
     columns: Arc<SavedColumns>,
     columns_dim: u32,
@@ -2796,6 +2800,8 @@ impl Lod {
             churn_logged: None,
             memory_logged: None,
             asked: FxHashSet::default(),
+            trimmed_at: None,
+            pool_logged: None,
             columns: Arc::default(),
             columns_dim: u32::MAX,
             columns_seen: false,
@@ -2990,6 +2996,34 @@ impl Lod {
         self.dim = u32::MAX;
     }
 
+    /// chiacraft (memory-leaks, 12-06): `asked` (every key ever asked, for the churn log's new / again
+    /// counts) and `made_cells` (each asked tile's cell form) only grew, a key a tile for the whole
+    /// session (light-memory study); `made_cells` was also scanned whole each time the cubes' reach
+    /// moved. Every 10 s: `asked` keeps the keys within twice the far view of the camera (one further
+    /// out counts as new again if asked), `made_cells` the keys still shown, in flight or arriving
+    /// (the only ones it is read for).
+    fn trim_asked(&mut self) {
+        if self.trimmed_at.is_some_and(|t| t.elapsed().as_secs() < 10) {
+            return;
+        }
+        self.trimmed_at = Some(Instant::now());
+        if let Some(view) = self.wanted_at {
+            let p = glam::DVec2::new(view.pos.x, view.pos.z);
+            let keep = 2.0 * f64::from(view.reach.max(1)) + f64::from(TileKey { level: self.max_level, x: 0, z: 0 }.size());
+            self.asked.retain(|k| k.distance(p).0 <= keep);
+        }
+        let arriving: FxHashSet<TileKey> = self
+            .inbox
+            .iter()
+            .map(|r| match r {
+                Ok(BuiltTile::Meshed(m)) => m.key,
+                Ok(BuiltTile::Dropped(k)) | Ok(BuiltTile::Far(k, _)) | Err(k) => *k,
+            })
+            .collect();
+        self.made_cells
+            .retain(|k, _| self.ready.contains_key(k) || self.pending.contains(k) || arriving.contains(k));
+    }
+
     pub(super) fn save_view(&self) {
         let (Some(terrain), Some(view)) = (&self.terrain, self.wanted_at) else { return };
         if self.dim == u32::MAX {
@@ -3128,6 +3162,8 @@ impl Lod {
             self.stale.clear();
             self.wanted.clear();
             self.alive_seen.clear();
+            self.asked.clear();
+            self.made_cells.clear();
             self.alive.write().clear();
             self.frontier.clear();
             self.transitions.clear();
@@ -3598,6 +3634,19 @@ impl Lod {
             );
         }
         render.release_empty_pages(gpu);
+        // chiacraft (memory-leaks, 12-06): the mesh pool's pages, the process's memory and the far tiles'
+        // bookkeeping every 10 s, to see them level off on a long flight (`release_empty_pages`, `trim_asked`).
+        if self.pool_logged.is_none_or(|t| t.elapsed().as_secs() >= 10) {
+            self.pool_logged = Some(Instant::now());
+            let ((faces, faces_empty), (quads, quads_empty)) = render.mesh_pages();
+            log::info!(
+                "memory: process {}, mesh pool face pages {faces} ({faces_empty} empty), quad pages {quads} ({quads_empty} empty); far tiles asked {}, made_cells {}, ready {}",
+                crate::diag::size(crate::diag::memory()),
+                self.asked.len(),
+                self.made_cells.len(),
+                self.ready.len()
+            );
+        }
     }
 
     fn memory_pressure(&mut self, key: TileKey, mut remove: impl FnMut(TileKey)) {
@@ -4768,6 +4817,7 @@ impl Lod {
         }
         self.stale
             .retain(|k| self.ready.contains_key(k) || self.pending.contains(k));
+        self.trim_asked();
         if self.churn.iter().any(|&n| n > 0)
             && self
                 .churn_logged
@@ -4810,11 +4860,13 @@ impl Lod {
             let (cells, made, spans, bytes) = self.merged.stats();
             let (blocks, saved, saved_spans, saved_bytes, on_disk) = self.columns.stats();
             log::info!(
-                "lod memory: merged cells {cells} slots, {made} with a column, {spans} spans, ~{} MB; saved columns {saved} in {blocks} blocks, {saved_spans} spans, ~{} MB held, ~{} MB on disk; ready quads {}",
+                "lod memory: merged cells {cells} slots, {made} with a column, {spans} spans, ~{} MB; saved columns {saved} in {blocks} blocks, {saved_spans} spans, ~{} MB held, ~{} MB on disk; ready quads {}; process {:.2} GB (peak {:.2})",
                 bytes >> 20,
                 saved_bytes >> 20,
                 on_disk >> 20,
-                self.ready.values().map(|t| t.quads).sum::<usize>()
+                self.ready.values().map(|t| t.quads).sum::<usize>(),
+                crate::diag::memory() as f64 / (1u64 << 30) as f64,
+                crate::diag::memory_peak() as f64 / (1u64 << 30) as f64
             );
             // What the wanted set takes by level (quads as last meshed; GPU-made far tiles and tiles
             // not meshed yet unknown), against the far-tile budget.
