@@ -2981,6 +2981,7 @@ impl VulkanBackend {
                     .src_alpha_blend_factor(vk::BlendFactor::ZERO)
                     .dst_alpha_blend_factor(vk::BlendFactor::ONE)
                     .alpha_blend_op(vk::BlendOp::ADD),
+                Blend::NoColor => a.color_write_mask(vk::ColorComponentFlags::empty()),
             }
         };
         // The motion image (`PipelineDesc::motion`): written, never blended, by a fragment entry

@@ -256,6 +256,9 @@ pub enum Blend {
     /// `Alpha` their alpha read as water where a floor lay behind them, and the reflections
     /// mirrored the ceiling into the smoke (a dark band over a campfire, living fire 12-04).
     AlphaOver,
+    /// chiacraft (phone cutout split, 12-06): the colour attachment left as it is (write mask 0):
+    /// a depth-only draw inside a pass with colour.
+    NoColor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
