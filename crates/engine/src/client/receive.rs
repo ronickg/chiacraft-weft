@@ -576,6 +576,7 @@ impl Client {
     }
 
     fn teleported(&mut self, dim: u32, pos: DVec3, frame: Option<(u64, DVec3)>, fwd: &mut Vec<terrain::In>) {
+        self.landing = Some(Instant::now());
         if dim != self.world.dim {
             self.reset_terrain(dim, fwd);
             self.entities.clear();

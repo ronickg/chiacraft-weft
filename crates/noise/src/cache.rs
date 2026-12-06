@@ -59,6 +59,14 @@ impl<T> ColumnCache<T> {
             .and_then(|c| c.get().cloned())
     }
 
+    /// chiacraft (load-priority, 12-06): another thread is computing the value for cube column
+    /// (`x`, `z`) under `seed` right now: a `get` would wait for it.
+    pub fn busy(&self, seed: u64, x: i32, z: i32) -> bool {
+        self.shard(x, z)
+            .get(&(seed, x, z))
+            .is_some_and(|c| c.get().is_none())
+    }
+
     /// The value for cube column (`x`, `z`) under `seed`, computing it with `make` on a miss.
     /// Threads asking while it is computed wait for it: the cubes of a column come together,
     /// and each computed it again.
