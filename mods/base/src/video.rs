@@ -61,9 +61,12 @@ static SHADOW_WARP: Config<i32> = Config::named("core:shadow_warp");
 /// Pixels each way one soft-cloud trace pixel stands for (`core:cloud_res`): 2 half, 1 full (Bliss's
 /// one ray per pixel, its VL_RENDER_RESOLUTION 1.0).
 static CLOUD_RES: Config<i32> = Config::named("core:cloud_res");
-/// The one fog's march (the pass before TAA) at full size (`core:fog_res` 1, every preset) or half each way (2),
+/// The one fog's march (the pass before TAA) at full size (`core:fog_res` 1, High up) or half each way (2, Low and Medium),
 /// brought up by depth (effects-cost 12-05; Bliss's VL_RENDER_RESOLUTION, Ronald's at 1.0).
 static FOG_RES: Config<i32> = Config::named("core:fog_res");
+/// The bloomy fog's mist-bank march (`bank_hidden`, the last post pass: how much of the glow the mist takes) in 8 steps
+/// (1, High up) or 4 (2, "fast", Low and Medium; bloomy-fog-detail 12-05). Pack option slot 188.
+static BLOOMY_FOG_RES: Config<f32> = Config::named("bloomy_fog_res");
 static VIEW: Config<i32> = Config::named("core:view_distance");
 static LOD: Config<i32> = Config::named("core:lod_distance");
 static VSYNC: Config<bool> = Config::named("core:vsync");
@@ -616,10 +619,12 @@ const FEATURES: [Feature; 7] = [
     // half size softened their edges and grain into a 2 x 2 box after TAA).
     Feature {
         key: "effect_quality",
-        // And the one fog's march at full size in every preset (`fog_res` 1; half, 2, only by hand until Ronald
-        // picks a preset for it, effects-cost 12-05).
-        parts: &["effect_detail", "cloud_res", "fog_res"],
-        steps: [&[1.0, 2.0, 1.0], &[1.0, 2.0, 1.0], &[0.0, 2.0, 1.0], &[0.0, 1.0, 1.0], &[0.0, 1.0, 1.0]],
+        // And the one fog's march at half size each way at Low and Medium (`fog_res` 2), full from High up;
+        // the bloomy fog's march in 4 steps at Low and Medium (`bloomy_fog_res` 2, "fast"), all 8 from High
+        // up (Ronald, 12-05: "Low and Medium"; laptop at Medium -0.6 to -0.7 ms each, pictures within the
+        // noise: effects-cost fx3, fx5, lap4, lap11).
+        parts: &["effect_detail", "cloud_res", "fog_res", "bloomy_fog_res"],
+        steps: [&[1.0, 2.0, 2.0, 2.0], &[1.0, 2.0, 2.0, 2.0], &[0.0, 2.0, 1.0, 1.0], &[0.0, 1.0, 1.0, 1.0], &[0.0, 1.0, 1.0, 1.0]],
     },
     // Material maps (LabPBR `_n`/`_s`; Ronald, 11-27: bumps and roughness "allows for cooler 3d
     // blocks, parallax effect etc"): normal maps and the shine on in every preset; parallax off at
@@ -1242,7 +1247,7 @@ fn row_ui(ui: &mut Ui, t: f32, rows: &'static [Row], i: usize, step: fn(usize, i
 /// The Graphics page's detail rows (new-settings, 12-05): the engine's own, with the pack on or off.
 const DETAIL_ROWS: [&str; 5] = ["entity_distance", "particles", "weather_density", "mip_levels", "anisotropy"];
 
-const PARTS: [Row; 54] = [
+const PARTS: [Row; 55] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -1389,6 +1394,13 @@ const PARTS: [Row; 54] = [
         get: || FOG_RES.get() as f64,
         set: |v| FOG_RES.set(v as i32),
         shown: |v| word(if v > 1.0 { "half" } else { "full" }),
+    },
+    Row {
+        key: "bloomy_fog_res",
+        values: &[2.0, 1.0],
+        get: || BLOOMY_FOG_RES.get() as f64,
+        set: |v| BLOOMY_FOG_RES.set(v as f32),
+        shown: |v| word(if v > 1.0 { "fast" } else { "full" }),
     },
     Row { key: "hdr", values: &[0.0, 1.0], get: || HDR_WORLD.get() as u8 as f64, set: |v| HDR_WORLD.set(v > 0.0), shown: off_on },
     Row {
@@ -1846,6 +1858,7 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 ("effect_detail", 0.4),
                 ("cloud_res", 0.6),
                 ("fog_res", 0.4),
+                ("bloomy_fog_res", 0.4),
             ];
             if GPU_RAY_QUERY.get() {
                 // A new world shader each change, and its scene.
@@ -1990,6 +2003,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::video(r.config(&FX_VIGNETTE).int(0, 0, 2));
     crate::developer::video(r.config(&FX_FILM_GRAIN).int(0, 0, 2));
     crate::developer::video(r.config(&FOG_STRENGTH).float(1.0, 0.25, 2.0));
+    crate::developer::video(r.config(&BLOOMY_FOG_RES).float(1.0, 1.0, 2.0));
     crate::developer::video(r.config(&DEFAULTS).int(0, 0, 9));
     crate::developer::video(r.config(&FX_BLOOM).int(1, 0, 2));
     // Fantasy: Subtle's values by default (Research round 17; the master defaults to Subtle).

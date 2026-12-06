@@ -2233,14 +2233,15 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
 // horizon (Fresnel), a path of sun glitter toward a low sun and a soft line of foam at the shore.
 // The screen's reflections (`post/reflect.wgsl`) then mirror the hills into it.
 // Water before the haze, for `translucent` to haze once: `pre` goes through the haze, `below` (the
-// bottom seen through the surface, already veiled) is added after it.
+// bottom seen through the surface, already veiled) is added after it. `cs`: the clouds' shadow at the
+// pixel (`cloud_shadow(in.rel)`), asked once by `translucent` for this and `glass_remix_lit`.
 struct WaterLit {
     pre: vec3<f32>,
     below: vec3<f32>,
     a: f32,
 }
 
-fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
+fn water(in: VOut, albedo: vec4<f32>, see_through: bool, cs: f32) -> WaterLit {
     let v = -normalize(in.rel);
     let top = in.normal.y > 0.5;
     // The surface from below, the eye in the water: not the texture's navy but the water's own
@@ -2330,7 +2331,7 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
         let traced = vec2(dot(rt_sun_soft(in.rel, up, light_dir(), false, sun_cone(), in.clip.xy, scene.rt.z > 0.5), vec3(1.0 / 3.0)) * models_shadow(in.rel, up), 1.0);
         near_map = mix(traced, near_map, smoothstep(RT_REACH * 0.8, RT_REACH, in.dist));
     }
-    let shadow = mix(1.0, min(near_map.x, smoothstep(0.3, 0.8, in.light.x)), near_map.y) * smoothstep(0.75, 1.0, max(in.light.x, near_map.y)) * cloud_shadow(in.rel);
+    let shadow = mix(1.0, min(near_map.x, smoothstep(0.3, 0.8, in.light.x)), near_map.y) * smoothstep(0.75, 1.0, max(in.light.x, near_map.y)) * cs;
     let lit = light_on(vec3(0.0, 1.0, 0.0), in.light, shadow, 1.0, in.pos, in.rel);
     // What the light in the water sends back up: a muted teal-green, light in the shallows and dark
     // further down so that what it mirrors carries, in a little of the biome's own tint (a swamp's
@@ -2835,7 +2836,7 @@ struct RemixLit {
     behind: vec3<f32>,
     glass_over: bool,
 }
-fn glass_remix_lit(in: VOut, albedo: vec4<f32>) -> RemixLit {
+fn glass_remix_lit(in: VOut, albedo: vec4<f32>, cs: f32) -> RemixLit {
     var n = normalize(in.normal);
     let v = -normalize(in.rel);
     if dot(n, v) < 0.0 {
@@ -2848,7 +2849,7 @@ fn glass_remix_lit(in: VOut, albedo: vec4<f32>) -> RemixLit {
     let refl = water_sky(true, normalize(vec3(r.x, max(r.y, 0.03), r.z))) * water_sky_gate(in.light.x);
     sky_seen = 0.0;
     let sh = shadow_at(in.rel, n);
-    let glint = bliss_water_glint(n, v, mix(1.0, sh.x, sh.y) * cloud_shadow(in.rel));
+    let glint = bliss_water_glint(n, v, mix(1.0, sh.x, sh.y) * cs);
     let t = glass_remix_t(ndv);
     let a = max(1.0 - t, 1e-3);
     // At 2, the pane's colour too, as Remix's 8-nave_day shows it (pink, yellow and orange panes, the
@@ -2886,14 +2887,22 @@ fn translucent(in: VOut) -> vec4<f32> {
     // (One copy of the glass's lighting for glass and `water_plain`'s water: two made the shader
     // much slower to compile.)
     let is_water = in.kind.x == TINT_WATER;
-    if !is_water && glass_remix() {
-        let g = glass_remix_lit(in, albedo);
+    let remix = !is_water && glass_remix();
+    let lit_water = is_water && !water_plain(in);
+    // (pack-translucent, 12-05) The clouds' shadow at the pixel asked here once for the Remix glass
+    // and the water, which each had their own copy of it (22k expressions); only one of them runs.
+    var cs = 1.0;
+    if remix || lit_water {
+        cs = cloud_shadow(in.rel);
+    }
+    if remix {
+        let g = glass_remix_lit(in, albedo, cs);
         pre = g.pre;
         a = g.a;
         behind = g.behind;
         glass_over = g.glass_over;
-    } else if is_water && !water_plain(in) {
-        let wl = water(in, albedo, true);
+    } else if lit_water {
+        let wl = water(in, albedo, true, cs);
         pre = wl.pre;
         below = wl.below;
         a = wl.a;

@@ -18,6 +18,9 @@ use crate::server::area::{self, AreaFill};
 use crate::world::light::{self, CubeMap, Lighter, SkyBelow};
 use crate::world::{Cube, View};
 
+/// chiacraft (light-load): (cube, [(cell index, light)]) the server relit (`ToClient::Blocks::light`).
+pub type CellLight = Vec<(IVec3, Vec<(u16, u32)>)>;
+
 pub enum In {
     Reset {
         dim: u32,
@@ -34,7 +37,8 @@ pub enum In {
         cube: Arc<Cube>,
         edit: bool,
     },
-    Blocks(Vec<(IVec3, u32)>, Vec<(IVec3, crate::world::placement::CellLayout)>),
+    /// chiacraft (light-load): with the server's light of the cells it changed, when it relit them.
+    Blocks(Vec<(IVec3, u32)>, Vec<(IVec3, crate::world::placement::CellLayout)>, Option<CellLight>),
     SpaceLanded(u64),
     Unload(IVec3),
     Saved(Vec<IVec3>),
@@ -70,7 +74,8 @@ pub enum Out {
         cube: Arc<Cube>,
         around: Around,
     },
-    Blocks(Vec<(IVec3, u32)>, Vec<(IVec3, crate::world::placement::CellLayout)>),
+    /// chiacraft (light-load): with the server's light of the cells it changed, when it relit them.
+    Blocks(Vec<(IVec3, u32)>, Vec<(IVec3, crate::world::placement::CellLayout)>, Option<CellLight>),
     Unload(IVec3),
     /// chiacraft (G1): phase B's cells for a cube the client world has (`phase_b`).
     Swap(IVec3, Vec<super::phase_b::SwapCell>),
@@ -822,7 +827,7 @@ impl Terrain {
                 self.arrived(pos);
                 self.emit_all(changed);
             }
-            In::Blocks(changes, extras) => {
+            In::Blocks(changes, extras, light) => {
                 self.whole = true;
                 for &(p, s) in &changes {
                     let cp = crate::world::cube_of(p);
@@ -838,7 +843,17 @@ impl Terrain {
                         Arc::make_mut(cube).set_layout(crate::world::local_index(*p), parts.clone());
                     }
                 }
-                self.out.push(Out::Blocks(changes, extras));
+                // chiacraft (light-load): the server's light of the cells it changed, here too, so
+                // light joined from this copy later is the server's.
+                for (cp, cells) in light.iter().flatten() {
+                    if let Some(cube) = self.cubes.get_mut(cp) {
+                        let cube = Arc::make_mut(cube);
+                        for &(i, l) in cells {
+                            cube.set_light(i as usize, l);
+                        }
+                    }
+                }
+                self.out.push(Out::Blocks(changes, extras, light));
             }
             In::Unload(pos) => {
                 self.server.remove(&pos);

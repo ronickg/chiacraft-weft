@@ -465,6 +465,7 @@ const OPT_FOG_HOIST: u32 = 181u;
 // `base:look_fog_cost`, a measuring pin (changes the picture): which part of the one fog's march to leave
 // out, 0 none (look.rs `LOOK_FOG_COST`).
 const OPT_FOG_COST: u32 = 182u;
+// (7-9 split the cloud shadow: `bc_shadow_ray`; 10 its exact cuts off, the A/B's before.)
 fn fog_cost() -> u32 {
     return u32(round(fantasy_opt(OPT_FOG_COST)));
 }
@@ -479,6 +480,8 @@ const OPT_POST_COST: u32 = 185u;
 // exact cuts, 1 or unset on, 0.5 as before (the A/B).
 const OPT_BANK_SKIP: u32 = 186u;
 const OPT_FINISH_HOIST: u32 = 187u;
+// `base:bloomy_fog_res` (188): the bloomy fog's bank march in 8 steps (1, every preset) or 4 (2, opt-in).
+const OPT_BLOOMY_FOG_RES: u32 = 188u;
 fn post_cost() -> u32 { return u32(round(fantasy_opt(OPT_POST_COST))); }
 const OPT_FOG_SKIP: u32 = 183u;
 // `base:look_fog_cloud_ray` (effects-cost 12-05): the cloud shadow's plane points along the march's ray worked
@@ -3500,6 +3503,12 @@ struct BcRay {
     b2o: vec2<f32>,
     alto_k: f32,
     margin: f32,
+    // The frame's switches, read once a ray (fog-cloud-shadow 12-05): the clouds and their map on (`live`), the
+    // map's planes on (`on`), its texture and the measuring pin `base:look_fog_cost`.
+    live: bool,
+    on: bool,
+    tex: u32,
+    pin: u32,
 }
 fn bc_ray(dir: vec3<f32>) -> BcRay {
     let l = light_dir();
@@ -3524,7 +3533,11 @@ fn bc_ray(dir: vec3<f32>) -> BcRay {
         -c2 / BC_MAP_SPAN.w + 0.5,
         dir.xz / BC_MAP_SPAN.w,
         0.1 * (1.0 - abs(l.y)),
-        0.5 / max(scene.cloud_shadow.y, 1.0));
+        0.5 / max(scene.cloud_shadow.y, 1.0),
+        bc_on() && scene.cloud_shadow.x >= 0.5,
+        bc_map_on(),
+        u32(max(scene.cloud_shadow.x, 1.0)) - 1u,
+        fog_cost());
 }
 // `bc_map_uv`'s bounds on a uv already worked out.
 fn bc_map_in(uv: vec2<f32>, m: f32) -> vec2<f32> {
@@ -3534,14 +3547,14 @@ fn bc_map_in(uv: vec2<f32>, m: f32) -> vec2<f32> {
     return uv;
 }
 fn bc_shadow_ray(r: BcRay, t: f32) -> f32 {
-    if !bc_on() || scene.cloud_shadow.x < 0.5 {
+    if !r.live {
         return 1.0;
     }
     let rel = r.dir * t;
     let w = rel + vec3(scene.eye.x, scene.eye.y, scene.eye.z);
     let along = r.along;
     let h1 = BC_L1 + 30.0;
-    let on = bc_map_on();
+    let on = r.on;
     var u0 = vec2(-1.0);
     var u1 = vec2(-1.0);
     var u2 = vec2(-1.0);
@@ -3559,19 +3572,31 @@ fn bc_shadow_ray(r: BcRay, t: f32) -> f32 {
         }
     }
     var s = 0.0;
+    // Measuring pin `base:look_fog_cost` (182) 7: no noise where a point is off the map; 8: no map taps; 9: no alto
+    // (fog-cloud-shadow 12-05).
+    let pin = r.pin;
     if u0.x >= 0.0 {
-        s += textureSampleLevel(textures[u32(scene.cloud_shadow.x) - 1u], linear_clamp, u0, 0.0).r;
-    } else if !(on && w.y >= BC_L0 + BC_WIDTH) {
+        if pin != 8u {
+            s += textureSampleLevel(textures[r.tex], linear_clamp, u0, 0.0).r;
+        }
+    } else if !(on && w.y >= BC_L0 + BC_WIDTH) && pin != 7u {
         s += bc_cumulus(0u, w + along * max(BC_L0 + 30.0 - w.y, 0.0), 0u) * bc_density(0u);
     }
     if u1.x >= 0.0 {
-        s += textureSampleLevel(textures[u32(scene.cloud_shadow.x) - 1u], linear_clamp, u1, 0.0).b;
-    } else if !(on && w.y >= BC_L1 + BC_WIDTH) {
+        if pin != 8u {
+            s += textureSampleLevel(textures[r.tex], linear_clamp, u1, 0.0).b;
+        }
+    } else if !(on && w.y >= BC_L1 + BC_WIDTH) && pin != 7u {
         s += bc_cumulus(1u, w + along * max(h1 - w.y, 0.0), 0u) * bc_density(1u);
     }
-    if u2.x >= 0.0 {
-        s += textureSampleLevel(textures[u32(scene.cloud_shadow.x) - 1u], linear_clamp, u2, 0.0).a * r.alto_k;
-    } else {
+    // Every layer adds 0 or more and the sum is clamped to 1, so once the low layers fill it the altostratus can't
+    // change it: not looked up (fog-cloud-shadow 12-05; pin 10 looks it up as before). The same picture.
+    if pin == 9u || (s >= 1.0 && pin != 10u) {
+    } else if u2.x >= 0.0 {
+        if pin != 8u {
+            s += textureSampleLevel(textures[r.tex], linear_clamp, u2, 0.0).a * r.alto_k;
+        }
+    } else if pin != 7u {
         s += bc_alto(w + along * max(BC_ALTO - w.y, 0.0)) * r.alto_k;
     }
     s = clamp(s, 0.0, 1.0);
@@ -5364,10 +5389,14 @@ fn bank_hidden(rel: vec3<f32>) -> f32 {
     if hoist && (k.amt == 0.0 || (k.uniform_k == 0.0 && k.cloudy_k == 0.0 && k.rain == 0.0)) {
         return 0.0;
     }
-    for (var i = 0u; i < rolled_u(8u); i++) {
-        let u = (f32(i) + 0.5) / 8.0;
+    // `base:bloomy_fog_res` 2 (slot 188, "Bloomy fog detail" fast, opt-in in no preset; bloomy-fog-detail 12-05):
+    // half the steps, the same spacing; 1 (or unset) all 8 as made.
+    let n = select(8u, 4u, look_opt(OPT_BLOOMY_FOG_RES, 1.0) > 1.5);
+    let nf = f32(n);
+    for (var i = 0u; i < rolled_u(n); i++) {
+        let u = (f32(i) + 0.5) / nf;
         let t = span * (pow(e, u) - 1.0) / (e - 1.0);
-        let step = span * pow(e, u) * log(e) / (8.0 * (e - 1.0));
+        let step = span * pow(e, u) * log(e) / (nf * (e - 1.0));
         let at = scene.eye.xyz + dir * t;
         if hoist {
             depth += bliss_fog_density_k(at, k) * step;
@@ -5631,7 +5660,9 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
             land = mix(s, 1.0, select(0.0, smoothstep(reach * 0.75, reach, t), reach > 0.0));
         }
         var lit = land;
-        if cost == 2u {
+        // A step the land already shades (`land` 0) stays dark whatever the clouds do: their shadow isn't asked
+        // (fog-cloud-shadow 12-05; `base:look_fog_cost` 10 asks it as before). The same picture.
+        if cost == 2u || (land <= 0.0 && cost != 10u) {
         } else if from_sky {
             if cloud_ray {
                 lit *= bc_shadow_ray(cray, t);
@@ -5718,10 +5749,14 @@ fn one_fog_parts(rel: vec3<f32>) -> vec4<f32> {
     return vec4(lit * through + f.rgb, through);
 }
 fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    // (pack-translucent, 12-05) The fog's march asked once, for the picture and the debug views: as
+    // two calls it was two inlined copies of the whole march (45k expressions each) in every shader
+    // that fogs a picture, the pack's fs_translucent among them.
+    let q = one_fog_parts(rel);
     let dbg = look_debug();
     if dbg == 3u || dbg == 4u || dbg == 5u {
         let eye = scene.eye.xyz;
-        let through = one_fog_parts(rel).a;
+        let through = q.a;
         // Debug views (`base:look_debug`): 3 the fog's and the air's opacity (1 - their transmittance)
         // in grey; 4 the hour's fog weights (red morning, green evening, blue night); 5 the
         // cloudy fog's body at the surface, unworn (red) beside the fog's density there x 8 (green).
@@ -5738,7 +5773,6 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
             return vec3(body, bliss_fog_density(eye + rel) * 8.0, 0.0);
         }
     }
-    let q = one_fog_parts(rel);
     return c * q.a + q.rgb;
 }
 
