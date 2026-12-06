@@ -1082,7 +1082,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (a22-fixes, 12-05): every sampler in the form Arm's Mali keeps compact (the
         // same address mode on U, V and W, no anisotropy, max LOD unclamped; Arm's GPU Best
         // Practices, "Buffers and textures"): on on phones, off elsewhere (the desktop's
-        // anisotropy kept); read at start. A debug setting, no menu row.
+        // anisotropy kept); read at start. A debug setting, no menu row. Only where textures are
+        // paged (no descriptor indexing): a bindless phone keeps anisotropy (phone-samplers, 12-06).
         number("core:compact_samplers", ck::BOOL, if cfg!(target_os = "android") { 1.0 } else { 0.0 }, 0.0, 1.0, 1.0),
         // chiacraft (a22-fixes): the block page where textures are paged (no descriptor indexing:
         // the Galaxy A22): block textures in one array, read through one binding. Off, as since

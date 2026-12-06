@@ -918,8 +918,18 @@ impl VulkanBackend {
             // the LOD unclamped too: every read through them passes level 0 (`textureSampleLevel`
             // .., 0), the entity and model shaders included), so they still read the top level.
             // Compact wins over the two settings (no anisotropy, no mip clamp).
-            let compact = desc.compact_samplers;
-            log::info!("samplers: {}", if compact { "compact (no anisotropy)" } else { "anisotropic" });
+            // chiacraft (phone-samplers, 12-06): only where textures are paged (no descriptor indexing,
+            // the Mali-G52 class it was meant for): on a bindless Mali-G57 (Infinix X6725) it won nothing
+            // (p50 48.77 vs 48.88 ms at the horizon) and lost anisotropy on grazing slopes.
+            let compact = desc.compact_samplers && !bindless;
+            log::info!(
+                "samplers: {}",
+                match (compact, desc.compact_samplers) {
+                    (true, _) => "compact (no anisotropy; textures paged)",
+                    (false, true) => "anisotropic (compact asked, but the GPU is bindless)",
+                    (false, false) => "anisotropic",
+                }
+            );
             let aniso_max = desc
                 .anisotropy
                 .clamp(1.0, props.limits.max_sampler_anisotropy.max(1.0));
