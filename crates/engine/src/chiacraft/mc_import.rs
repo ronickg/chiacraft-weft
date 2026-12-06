@@ -554,6 +554,7 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
     // them anywhere in the imported land, the sea included).
     let ground = Mutex::new(None);
     let spent: [AtomicU64; 6] = Default::default();
+    let unknown = storage.lock().unwrap().unknown_id();
     {
         use rayon::prelude::*;
         regions.par_iter().for_each(|(rx, rz, path)| {
@@ -576,14 +577,26 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
                 if (chunk.x, chunk.z) == (SPAWN[0] >> 4, SPAWN[1] >> 4) {
                     *ground.lock().unwrap() = top_solid(c, &cubes, SPAWN[0] & 15, SPAWN[1] & 15);
                 }
+                // chiacraft (batch-unpack): copied, compacted, encoded and its far runs worked out
+                // without the storage lock; under it only the world ids and the writes (all of it
+                // under the lock, the threads waited 370 s for 27 s of saving).
+                let prep = crate::saves::prepare_imported(c, dim as u32, &cubes, unknown);
                 add(1, t);
                 let t = Instant::now();
                 let mut st = storage.lock().unwrap();
                 add(2, t);
                 let t = Instant::now();
-                for (pos, cube) in &cubes {
-                    st.save_imported(c, dim as u32, *pos, cube);
-                }
+                let ids = st.imported_ids(c, dim as u32, &prep);
+                drop(st);
+                add(3, t);
+                let t = Instant::now();
+                let done = prep.encode(ids);
+                add(1, t);
+                let t = Instant::now();
+                let mut st = storage.lock().unwrap();
+                add(2, t);
+                let t = Instant::now();
+                st.save_imported_done(c, dim as u32, done);
                 drop(st);
                 add(3, t);
                 let t = Instant::now();
@@ -603,7 +616,7 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
     }
     let secs = |i: usize| spent[i].load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e9;
     log::info!(
-        "mc import: thread time unpacking {:.0} s, chunks to cubes {:.0} s, waiting for the storage {:.0} s, saving cubes in it {:.0} s, letting chunks go {:.0} s, writing regions in it {:.0} s; {} threads",
+        "mc import: thread time unpacking {:.0} s, chunks to cubes and encoding them {:.0} s, waiting for the storage {:.0} s, saving cubes in it {:.0} s, letting chunks go {:.0} s, writing regions in it {:.0} s; {} threads",
         secs(0),
         secs(1),
         secs(2),
