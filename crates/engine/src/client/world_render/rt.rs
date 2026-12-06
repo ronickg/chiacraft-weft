@@ -930,12 +930,9 @@ impl WorldRenderer {
         debug: u32,
         denoised: bool,
     ) -> bool {
-        let (Some([cs, fs, resolve, _]), true, Some(page), Some((albedo, normal, spec, gb_size))) = (
-            self.pt_pipes,
-            self.rt_traced() || self.rt_reflects() || self.rt.is_some(),
-            self.faces.pages.first().map(|p| p.0),
-            self.gb_images,
-        ) else {
+        let (Some([cs, fs, resolve, _]), true, Some(page), Some((albedo, normal, spec, gb_size))) =
+            (self.pt_pipes, self.rt_traced() || self.rt_reflects() || self.rt.is_some(), self.faces.any_buffer(), self.gb_images)
+        else {
             return false;
         };
         if !self.rt_compiled || self.buffers.is_none() || gb_size != size {
@@ -1092,8 +1089,7 @@ impl WorldRenderer {
     /// traced pixel of the world's image `target` becomes the air's light plus the denoised light,
     /// finished as the world's pass finishes its pixels (the pack's `display`: the night's blue).
     pub fn pt_finish(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, slot: usize, target: Target, size: (u32, u32)) {
-        let (Some([_, _, _, finish]), Some(page), Some((light, lsize))) =
-            (self.pt_pipes, self.faces.pages.first().map(|p| p.0), self.pt_light_image)
+        let (Some([_, _, _, finish]), Some(page), Some((light, lsize))) = (self.pt_pipes, self.faces.any_buffer(), self.pt_light_image)
         else {
             return;
         };
@@ -1163,7 +1159,7 @@ impl WorldRenderer {
         if let Some(o) = self.table.out.as_ref() {
             let (draws, origins, slot) = (o.draws, o.origins, self.gb_draws_slot);
             for &(kind, layer, page, id, base, n) in &self.gb_draws {
-                let buf = if matches!(kind, 1 | 5) { self.quads.pages[page as usize].0 } else { self.faces.pages[page as usize].0 };
+                let buf = if matches!(kind, 1 | 5) { self.quads.buffer(page) } else { self.faces.buffer(page) };
                 self.bind_run(list, pipe(kind, layer), buf, origins);
                 list.push(Cmd::DrawIndexedIndirectCount {
                     buffer: draws,
@@ -1181,7 +1177,7 @@ impl WorldRenderer {
             if layer >= 2 || !matches!(kind, 0 | 1 | 4 | 5) {
                 continue;
             }
-            let buf = if matches!(kind, 1 | 5) { self.quads.pages[page as usize].0 } else { self.faces.pages[page as usize].0 };
+            let buf = if matches!(kind, 1 | 5) { self.quads.buffer(page) } else { self.faces.buffer(page) };
             self.bind_run(list, pipe(kind, layer), buf, obuf);
             list.push(Cmd::DrawIndexedIndirect { buffer: ibuf, offset: start as u64 * 20, count });
         }
@@ -1228,7 +1224,7 @@ impl WorldRenderer {
                 if kind >= 2 {
                     continue;
                 }
-                let buf = if kind == 1 { self.quads.pages[page as usize].0 } else { self.faces.pages[page as usize].0 };
+                let buf = if kind == 1 { self.quads.buffer(page) } else { self.faces.buffer(page) };
                 self.bind_run(list, pipe(kind, layer), buf, origins);
                 list.push(Cmd::DrawIndexedIndirectCount {
                     buffer: draws,
@@ -1243,7 +1239,7 @@ impl WorldRenderer {
             if layer >= 2 || kind >= 2 {
                 continue;
             }
-            let buf = if kind == 1 { self.quads.pages[page as usize].0 } else { self.faces.pages[page as usize].0 };
+            let buf = if kind == 1 { self.quads.buffer(page) } else { self.faces.buffer(page) };
             self.bind_run(list, pipe(kind, layer), buf, obuf);
             list.push(Cmd::DrawIndexedIndirect { buffer: ibuf, offset: start as u64 * 20, count });
         }
@@ -1343,7 +1339,7 @@ impl WorldRenderer {
                 let n = m.face_counts.map(|l| l.iter().sum::<u32>());
                 Some(Plan {
                     item,
-                    page: self.faces.pages[a.page as usize].0,
+                    page: self.faces.buffer(a.page),
                     src: a.offset,
                     kind: KIND_FACES,
                     opaque: n[0],
@@ -1358,7 +1354,7 @@ impl WorldRenderer {
                 let n = m.quad_counts;
                 Some(Plan {
                     item,
-                    page: self.quads.pages[a.page as usize].0,
+                    page: self.quads.buffer(a.page),
                     src: a.offset,
                     kind: KIND_QUADS,
                     opaque: n[0],
@@ -1376,7 +1372,7 @@ impl WorldRenderer {
                 let n = counts[super::super::lod::ALWAYS].iter().sum::<u32>();
                 Some(Plan {
                     item,
-                    page: self.faces.pages[a.page as usize].0,
+                    page: self.faces.buffer(a.page),
                     src: a.offset,
                     kind: KIND_LOD,
                     // All of it see-through to a ray: where cubes stand in its columns the tile
