@@ -957,10 +957,12 @@ impl Backend for WgpuBackend {
             Blend::Premultiplied => Some(blend((B::One, B::OneMinusSrcAlpha), (B::One, B::OneMinusSrcAlpha))),
             Blend::Additive => Some(blend((B::SrcAlpha, B::One), (B::Zero, B::One))),
             Blend::AlphaOver => Some(blend((B::SrcAlpha, B::OneMinusSrcAlpha), (B::Zero, B::One))),
+            Blend::NoColor => None,
         };
+        let write_mask = if desc.blend == Blend::NoColor { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL };
         let targets = [desc
             .color
-            .map(|f| wgpu::ColorTargetState { format: self.format(f), blend, write_mask: wgpu::ColorWrites::ALL })];
+            .map(|f| wgpu::ColorTargetState { format: self.format(f), blend, write_mask })];
         let compare = |c: Compare| match c {
             Compare::Always => wgpu::CompareFunction::Always,
             Compare::Greater => wgpu::CompareFunction::Greater,

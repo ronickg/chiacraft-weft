@@ -1261,6 +1261,12 @@ impl WorldRenderer {
                 let opaque = if vs == "vs_face" { opaque_face_entry(s) } else { "fs_opaque" };
                 descs.push(desc(s, vs, Some(opaque), true, depth_write, Blend::None, true));
                 descs.push(desc(s, vs, Some(cutout), true, depth_write, Blend::None, true));
+                // As `cutout_split_pipelines` makes them (chiacraft, phone cutout split 12-06).
+                if cutout_split_entries(s) {
+                    descs.push(desc(s, vs, Some("fs_cutout_depth"), true, depth_write, Blend::NoColor, true));
+                    let equal = Some(DepthState { write: false, compare: Compare::Equal });
+                    descs.push(desc(s, vs, Some("fs_cutout_shade"), true, equal, Blend::None, true));
+                }
                 descs.push(desc(s, vs, Some("fs_translucent"), true, depth_read, Blend::Alpha, true));
                 descs.push(desc(s, vs, Some(layers), true, layer_depth, Blend::Alpha, true));
             }
@@ -1905,12 +1911,47 @@ impl WorldRenderer {
             .map(|k| p[k])
     }
 
-    /// `cutout_split`: None when `cutout_prepass()` is off, the pack lacks `fs_cutout_depth` or
+    /// `cutout_split`: None when `cutout_prepass()` is off, the shader lacks `fs_cutout_depth` or
     /// `fs_cutout_shade`, or one fails.
-    // chiacraft: the split needs a depth-only blend (`Blend::NoColor`), which went with our
-    // Android backend when upstream's came in (Weft sync 11-22); no split until the backend has it.
-    fn cutout_split_pipelines(_gpu: &mut dyn Backend, _shader: &Shader) -> Option<[PipelineId; 4]> {
-        None
+    // chiacraft (phone cutout split, 12-06): back with `Blend::NoColor` (gone with our Android backend
+    // at the Weft sync 11-22), and the engine's own world shader has the two entries (phones draw
+    // with no pack).
+    fn cutout_split_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[PipelineId; 4]> {
+        if !cutout_split_entries(shader) {
+            return None;
+        }
+        let lay = DepthState { write: true, compare: Compare::GreaterEqual };
+        let equal = DepthState { write: false, compare: Compare::Equal };
+        let mut made = Vec::new();
+        for (label, vs, fs, depth, blend) in [
+            ("faces cutout depth", "vs_face", "fs_cutout_depth", lay, Blend::NoColor),
+            ("faces cutout shade", "vs_face", "fs_cutout_shade", equal, Blend::None),
+            ("quads cutout depth", "vs_quad", "fs_cutout_depth", lay, Blend::NoColor),
+            ("quads cutout shade", "vs_quad", "fs_cutout_shade", equal, Blend::None),
+        ] {
+            match gpu.create_pipeline(&PipelineDesc {
+                label,
+                shader,
+                vertex: vs,
+                fragment: Some(fs),
+                color: Some(crate::post::world_format()),
+                depth: Some(depth),
+                blend,
+                cull_back: true,
+                topology: Topology::Triangles,
+                motion: crate::post::motion(),
+            }) {
+                Ok(p) => made.push(p),
+                Err(e) => {
+                    log::error!("world shader {fs}: {}", e.0);
+                    for p in made {
+                        gpu.destroy_pipeline(p);
+                    }
+                    return None;
+                }
+            }
+        }
+        made.try_into().ok()
     }
 
     /// With this frame's depth prepass (`prepass_now`), the pipeline of a run of `kind` (0 faces, 1
@@ -5243,16 +5284,26 @@ fn lod_depth_slot(kind: u8) -> Option<usize> {
     }
 }
 
+/// chiacraft (phone cutout split, 12-06): whether cutout blocks are split for `shader`
+/// (`cutout_prepass()` and both entries there). The engine's own shader only (phones draw with no
+/// pack): the pack's two entries date from 11-06 and have not been kept beside its `fs_cutout` since.
+fn cutout_split_entries(shader: &Shader) -> bool {
+    cutout_prepass()
+        && crate::packs::pack_source("world.wgsl").is_none()
+        && ["fs_cutout_depth", "fs_cutout_shade"]
+            .iter()
+            .all(|e| shader.module.entry_points.iter().any(|p| p.name == *e))
+}
+
 /// Cutout blocks drawn depth first, then shaded with no discard (`cutout_split`): on Android, where
-/// GPUs are tiled (`WEFT_CUTOUT_PREPASS=0/1` to compare or to try it elsewhere). Unused while
-/// `cutout_split_pipelines` has no depth-only blend.
-#[allow(dead_code)]
+/// GPUs are tiled (`WEFT_CUTOUT_PREPASS=0/1` to compare or to try it elsewhere).
 fn cutout_prepass() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| match std::env::var("WEFT_CUTOUT_PREPASS").as_deref() {
         Ok("0") => false,
         Ok(_) => true,
-        Err(_) => cfg!(target_os = "android"),
+        // chiacraft (12-06): `--no-cutout-split` for a phone A/B.
+        Err(_) => cfg!(target_os = "android") && !crate::app::api::launch_options().contains_key("no-cutout-split"),
     })
 }
 
