@@ -5510,6 +5510,9 @@ impl Client {
         scene.cloud_shadow = self.sky.cloud_shadow.scene;
         scene.cloud_shadow[2] = self.cave;
         scene.cloud_shadow[3] = self.bliss_noise(gpu);
+        // The frame look kept where what it reads has not moved (sky-on-change): judged on the scene
+        // as the GPU gets it.
+        self.sky.frame_look.keep(&scene);
         gpu.mapped(scene_buf)[..size_of::<Scene>()].copy_from_slice(bytemuck::bytes_of(&scene));
         self.render
             .draw_translucent(&mut late, &cam, atmosphere.as_ref());

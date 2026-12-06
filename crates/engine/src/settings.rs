@@ -441,6 +441,11 @@ pub fn gpu_probes() -> bool {
     number("core:gpu_probes") > 0.5
 }
 
+/// The frame look kept while what it reads stands (`core:frame_look_keep`), live.
+pub fn frame_look_keep() -> bool {
+    number("core:frame_look_keep") > 0.5
+}
+
 /// NVIDIA Reflex's low-latency mode (`core:reflex`: 0 off, 1 on, 2 with boost), live.
 pub fn reflex() -> u32 {
     number("core:reflex").clamp(0.0, 2.0) as u32
