@@ -1335,7 +1335,8 @@ impl Storage {
     /// region nearest first (`DimTops::columns_by_region`); none till the index is whole.
     pub fn lod_columns(&mut self, dim: u32, near: IVec2) -> Vec<Vec<crate::server::lod_tops::LodColumn>> {
         let lod = &mut self.lod[dim as usize];
-        if lod.request(crate::content::content(), dim, self.meta.seed) { lod.columns_by_region(near) } else { Vec::new() }
+        // chiacraft (lodstale, 12-06): while the rebuild runs, the old index as it is on disk.
+        if lod.request(crate::content::content(), dim, self.meta.seed) { lod.columns_by_region(near) } else { lod.stale_by_region(near) }
     }
 
     /// The cube and the serialized entities that were in it.

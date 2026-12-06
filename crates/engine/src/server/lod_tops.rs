@@ -55,6 +55,11 @@ pub struct LodColumn {
 /// `LodColumn::plant` for a column known to have no plant on its ground.
 pub const NO_PLANT: u32 = u32::MAX;
 
+/// A column at `p` gone (`top` `u32::MAX`): drawn as the terrain says again.
+fn gone_column(p: IVec2) -> LodColumn {
+    LodColumn { x: p.x, z: p.y, y: 0, top: u32::MAX, under: 0, light: 0, spans: Vec::new(), removed_scatter: Vec::new(), plant: 0 }
+}
+
 impl LodColumn {
     /// chiacraft (far-cover): the column's top as drawn, its highest span's or its ground's: where
     /// its plant stands (`plant`). An imported hill over the terrain formula's ground is spans
@@ -177,6 +182,17 @@ pub struct DimTops {
     index_all: bool,
     /// chiacraft: the regions with an index file on disk.
     index_files: FxHashSet<IVec2>,
+    /// chiacraft (lodstale, 12-06): the regions of an index on disk that was not taken (worked out
+    /// for another index version, content or runs), sent as they are to players joining while the
+    /// rebuild runs (`stale_by_region`); each is swapped for its rebuilt columns as the rebuild
+    /// writes it (`take_swaps`). Before, a rebuild sent no saved far columns till it was whole:
+    /// 788 s of an imported world with no far trees or far land of its own (bdc_ultra, 5090).
+    stale_files: FxHashSet<IVec2>,
+    /// chiacraft (lodstale): the regions the rebuild wrote, each with its columns and a gone marker
+    /// (`top` `u32::MAX`) for every column the old index had there and the new one hasn't; and how
+    /// many came.
+    swaps: Option<Receiver<(IVec2, Vec<LodColumn>)>>,
+    swaps_sent: usize,
     /// chiacraft: run files that were there but could not be read whole: never written over
     /// (upstream's unreadable `lod.bin` came back empty and the next save replaced it, so a
     /// 208,000-chunk world lost all its far data without a word).
@@ -273,6 +289,9 @@ struct Rebuilt {
     edited_scatter: FxHashMap<IVec2, Vec<u32>>,
     /// chiacraft (lodstall, 12-05): the index the rebuild wrote on its own thread, if it did.
     index: Option<IndexWritten>,
+    /// chiacraft (lodstale): every region it wrote went out as a swap (`DimTops::swaps`): the
+    /// players have the rebuilt columns already, so no whole list is sent again.
+    swapped: bool,
 }
 
 /// Solid and opaque, or a liquid: the ground from afar. A window or a stair is not.
@@ -605,8 +624,19 @@ impl DimTops {
         let mut snapshot = DimTops { cubes: self.cubes.clone(), imported: self.imported, ..DimTops::default() };
         let stream = std::mem::take(&mut self.stream_runs);
         // chiacraft (lodstall): for the index the rebuild writes itself.
-        let (world, biome_world, lod_dir, old_files) =
+        let (world, biome_world, lod_dir, mut old_files) =
             (self.world.clone(), self.biome_world.clone(), self.lod_dir.clone(), self.index_files.clone());
+        // chiacraft (lodstale): an old index's files are written over region by region; those it
+        // has and the new one hasn't are removed (`write_index_regions`' emptied).
+        old_files.extend(self.stale_files.iter().copied());
+        let stale = self.stale_files.clone();
+        let swap_tx = (!stale.is_empty()).then(|| {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            self.swaps = Some(rx);
+            self.swaps_sent = 0;
+            tx
+        });
+        let (old_table, old_biomes) = (self.runtime.clone(), self.biome_runtime.clone());
         let centers = self.keep_centers.clone();
         if stream {
             snapshot.on_disk = self.on_disk.clone();
@@ -710,6 +740,43 @@ impl DimTops {
             let by_band = index_ok && stream && snapshot.imported;
             let id = |s: u32| world.get(&s).copied();
             let of = |p: &IVec2| p.div_euclid(IVec2::splat(REGION_BLOCKS));
+            // chiacraft (lodstale): the columns the old index has in the regions about to be written
+            // that `wanted` names, read before their files are written over.
+            let old_of = |wanted: &(dyn Fn(&IVec2) -> bool + Sync)| -> FxHashMap<IVec2, Vec<IVec2>> {
+                if swap_tx.is_none() {
+                    return FxHashMap::default();
+                }
+                let list: Vec<IVec2> = stale.iter().filter(|r| wanted(r)).copied().collect();
+                list.par_iter()
+                    .filter_map(|&r| {
+                        let (cols, _) = read_index_file(&lod_dir, r, &old_table, &old_biomes)?;
+                        Some((r, cols.into_iter().map(|(p, _)| p).collect()))
+                    })
+                    .collect()
+            };
+            // chiacraft (lodstale): each region written (or emptied, or left to the server) sent as
+            // a swap: its columns now, and gone markers for the old index's columns it lost.
+            let send_swaps = |w: &IndexWritten, columns: &FxHashMap<IVec2, LodColumn>, keys: &[IVec2], mut old: FxHashMap<IVec2, Vec<IVec2>>| {
+                let Some(tx) = &swap_tx else { return };
+                let regions: FxHashSet<IVec2> = w.regions.iter().chain(&w.emptied).chain(&w.skipped).copied().collect();
+                let mut by: FxHashMap<IVec2, Vec<LodColumn>> = FxHashMap::default();
+                for p in keys {
+                    let r = of(p);
+                    if regions.contains(&r) {
+                        by.entry(r).or_default().push(columns[p].clone());
+                    }
+                }
+                for r in regions {
+                    let mut cols = by.remove(&r).unwrap_or_default();
+                    if let Some(before) = old.remove(&r) {
+                        let now: FxHashSet<IVec2> = cols.iter().map(|c| IVec2::new(c.x, c.z)).collect();
+                        cols.extend(before.into_iter().filter(|p| !now.contains(p)).map(gone_column));
+                    }
+                    if !cols.is_empty() && tx.send((r, cols)).is_err() {
+                        return;
+                    }
+                }
+            };
             let mut early = IndexWritten::default();
             let mut written: FxHashSet<IVec2> = FxHashSet::default();
             let mut index_time = std::time::Duration::ZERO;
@@ -772,7 +839,12 @@ impl DimTops {
                 if by_band && alive.strong_count() > 0 {
                     let t = std::time::Instant::now();
                     let cols: Vec<IVec2> = snapshot.columns.keys().filter(|p| band.contains(&of(p))).copied().collect();
+                    let old = old_of(&|r| band.contains(r));
+                    let keys = if swap_tx.is_some() { cols.clone() } else { Vec::new() };
                     let w = write_index_regions(&lod_dir, cols, &snapshot.columns, &snapshot.edited_scatter, &old_files, &biome_world, &|r| band.contains(r), &id);
+                    // Skipped and failed regions go with the rest at the end.
+                    let sent = IndexWritten { regions: w.regions.clone(), emptied: w.emptied.clone(), ..IndexWritten::default() };
+                    send_swaps(&sent, &snapshot.columns, &keys, old);
                     let near = near_regions(&centers.lock().map(|c| c.clone()).unwrap_or_default());
                     let gone: FxHashSet<IVec2> = w.regions.iter().filter(|r| !near.contains(r)).copied().collect();
                     snapshot.columns.retain(|p, _| !gone.contains(&of(p)));
@@ -810,7 +882,10 @@ impl DimTops {
             let index = (index_ok && alive.strong_count() > 0).then(|| {
                 let t = std::time::Instant::now();
                 let cols: Vec<IVec2> = snapshot.columns.keys().filter(|p| !written.contains(&of(p))).copied().collect();
+                let old = old_of(&|r| !written.contains(r));
+                let keys = if swap_tx.is_some() { cols.clone() } else { Vec::new() };
                 let mut w = write_index_regions(&lod_dir, cols, &snapshot.columns, &snapshot.edited_scatter, &old_files, &biome_world, &|r| !written.contains(r), &id);
+                send_swaps(&w, &snapshot.columns, &keys, old);
                 w.regions.append(&mut early.regions);
                 w.emptied.append(&mut early.emptied);
                 w.columns += early.columns;
@@ -835,7 +910,9 @@ impl DimTops {
                 );
                 w
             });
-            let _ = done_tx.send(Rebuilt { columns: snapshot.columns, edited_scatter: snapshot.edited_scatter, index });
+            let swapped = swap_tx.is_some() && index.as_ref().is_some_and(|w| w.failed == 0);
+            drop(swap_tx);
+            let _ = done_tx.send(Rebuilt { columns: snapshot.columns, edited_scatter: snapshot.edited_scatter, index, swapped });
             });
         });
         self.rebuild = Rebuild::Running { done, saved: FxHashSet::default(), _keep_running: keep_running };
@@ -887,9 +964,78 @@ impl DimTops {
             }
         }
         self.refresh_saved(c, dim, seed, saved);
+        self.stale_files.clear();
+        if snapshot.swapped {
+            // chiacraft (lodstale): the players have every rebuilt region (the swaps, taken after
+            // this); what saves changed meanwhile goes out as changes.
+            log::info!("rebuilt saved LOD for dimension {dim}: {} columns; the regions went out as they were written", self.columns.len());
+            return false;
+        }
         self.changed.clear();
         log::info!("rebuilt saved LOD for dimension {dim}: {} columns", self.columns.len());
         true
+    }
+
+    /// chiacraft (lodstale): the regions the rebuild wrote since the last call, each its columns
+    /// and gone markers (`swaps`), to send as later parts of the whole list the players have
+    /// (`ToClient::LodColumns` `part`): each region swapped in place, nothing cleared first. A
+    /// player joining after is sent them from their files (`stale_by_region`).
+    pub fn take_swaps(&mut self) -> Vec<(IVec2, Vec<LodColumn>)> {
+        let Some(rx) = &self.swaps else { return Vec::new() };
+        let mut out = Vec::new();
+        loop {
+            match rx.try_recv() {
+                Ok(s) => out.push(s),
+                Err(crossbeam_channel::TryRecvError::Empty) => break,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    log::info!(
+                        "saved LOD rebuild: {} regions swapped in for the old index's as they were written",
+                        self.swaps_sent + out.len()
+                    );
+                    self.swaps = None;
+                    break;
+                }
+            }
+        }
+        self.swaps_sent += out.len();
+        if !matches!(self.rebuild, Rebuild::Ready) {
+            for (r, cols) in &out {
+                if cols.iter().any(|c| c.top != u32::MAX) {
+                    self.stale_files.insert(*r);
+                } else {
+                    self.stale_files.remove(r);
+                }
+            }
+        }
+        out
+    }
+
+    /// chiacraft (lodstale): while a rebuild runs, the old index's regions (and those the rebuild
+    /// wrote since) from their files, nearest `near` (a chunk column) first, as `columns_by_region`
+    /// sends a whole index's. A region that can't be read is left out: the rebuild sends it.
+    pub fn stale_by_region(&self, near: IVec2) -> Vec<Vec<LodColumn>> {
+        if self.stale_files.is_empty() || matches!(self.rebuild, Rebuild::Ready) {
+            return Vec::new();
+        }
+        let t0 = std::time::Instant::now();
+        let list: Vec<IVec2> = self.stale_files.iter().copied().collect();
+        let mut read: Vec<(IVec2, Vec<LodColumn>)> = Vec::new();
+        let mut failed = 0;
+        for (r, part) in self.read_index_regions(&list) {
+            match part {
+                Some((cols, _)) => read.push((r, cols.into_iter().map(|(_, c)| c).collect())),
+                None => failed += 1,
+            }
+        }
+        let at = region(near);
+        read.sort_unstable_by_key(|(r, _)| ((*r - at).length_squared(), r.x, r.y));
+        log::info!(
+            "saved LOD index being rebuilt: {} regions ({} columns) sent as they are on disk, {failed} unreadable, in {:.2} s",
+            read.len(),
+            read.iter().map(|(_, c)| c.len()).sum::<usize>(),
+            t0.elapsed().as_secs_f32()
+        );
+        read.into_iter().map(|(_, cols)| cols).collect()
     }
 
     fn scatter(snap: Snapshot<'_>, col: IVec2) -> impl Iterator<Item = Arc<Start>> {
@@ -1202,17 +1348,10 @@ impl DimTops {
         ps.dedup();
         ps.into_iter()
             .map(|p| {
-                self.columns.get(&p).cloned().unwrap_or(LodColumn {
-                    x: p.x,
-                    z: p.y,
-                    y: 0,
-                    top: u32::MAX,
-                    under: 0,
-                    light: 0,
-                    spans: Vec::new(),
-                    removed_scatter: Vec::new(),
-                    plant: 0,
-                })
+                self.columns
+                    .get(&p)
+                    .cloned()
+                    .unwrap_or_else(|| gone_column(p))
             })
             .collect()
     }
@@ -2073,17 +2212,21 @@ impl DimTops {
         let Ok(m) = std::fs::read(lod.join("index.bin")) else { return false };
         let Some(mut r) = m.strip_prefix(INDEX_MAGIC) else { return false };
         let (Some(key), Some(hash), Some(n)) = (take_u64(&mut r), take_u64(&mut r), take_u64(&mut r)) else { return false };
-        if key != self.index_key || hash != self.runs_hash() {
-            log::info!(
-                "saved LOD index not used: worked out for {}",
-                if key != self.index_key { "another index version, content or seed" } else { "other saved runs" }
-            );
-            return false;
-        }
-        let mut regions = Vec::with_capacity(n as usize);
+        let mut regions = Vec::with_capacity(n.min(1 << 20) as usize);
         for _ in 0..n {
             let (Some(x), Some(z)) = (take_u32(&mut r), take_u32(&mut r)) else { return false };
             regions.push(IVec2::new(x as i32, z as i32));
+        }
+        if key != self.index_key || hash != self.runs_hash() {
+            log::info!(
+                "saved LOD index not used: worked out for {}; its {} regions are sent as they are while the rebuild runs",
+                if key != self.index_key { "another index version, content or seed" } else { "other saved runs" },
+                regions.len()
+            );
+            // chiacraft (lodstale): a region file of another layout fails to read (`INDEX_MAGIC`)
+            // and is left out.
+            self.stale_files = regions.into_iter().collect();
+            return false;
         }
         (self.rebuild, self.recheck, self.index_hash) = (Rebuild::Ready, true, hash);
         self.index_files = regions.into_iter().collect();
@@ -2096,6 +2239,9 @@ impl DimTops {
     }
 }
 
+/// The index files' layout (manifest and regions). chiacraft (lodstale): raise it with any change
+/// to their layout: an old index's regions are sent while a rebuild runs, and a region of another
+/// layout must fail to read, not read as other columns.
 const INDEX_MAGIC: &[u8] = b"LIX3";
 
 /// chiacraft (lodstall, 12-05): what `write_index_regions` did.
@@ -2223,7 +2369,11 @@ fn write_index_regions(
                 b.extend_from_slice(&cols);
                 b.extend_from_slice(&marks);
                 let path = lod.join(format!("i.{}.{}.bin", r.x, r.y));
-                let failed = std::fs::write(&path, lz4_flex::compress_prepend_size(&b))
+                // chiacraft (lodstale): written beside and renamed over, so a join reading the old
+                // index's file while the rebuild writes it (`stale_by_region`) reads one whole.
+                let tmp = lod.join(format!("i.{}.{}.bin.tmp", r.x, r.y));
+                let failed = std::fs::write(&tmp, lz4_flex::compress_prepend_size(&b))
+                    .and_then(|()| std::fs::rename(&tmp, &path))
                     .map_err(|e| log::error!("saving {}: {e}", path.display()))
                     .is_err();
                 (r, failed)
@@ -2713,6 +2863,51 @@ mod tests {
         back.keep_near(&[(IVec2::new(70, 0), 4)], &|s| s);
         assert!(!back.columns.contains_key(&IVec2::new(5, 5)));
         assert!(back.columns.contains_key(&IVec2::new(1130, 4)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// chiacraft (lodstale): an index worked out for another version is not taken, but its
+    /// regions are sent as they are till the rebuild is done, and a swap of a region's columns
+    /// marks the ones it lost as gone.
+    #[test]
+    fn old_index_sent_while_rebuilt() {
+        let dir = temp("stale");
+        let mut t = DimTops::default();
+        put(&mut t, IVec2::new(0, 0), 3, 7);
+        put(&mut t, IVec2::new(70, 0), 1, 9);
+        for c in [column(5, 5, 7), column(1130, 4, 9)] {
+            t.columns.insert(IVec2::new(c.x, c.z), c);
+        }
+        t.index_all = true;
+        t.write(&dir, &mut |s| s);
+        t.write_index(&dir, &mut |s| s);
+
+        let mut back = DimTops::read(&dir);
+        back.index_key = 1;
+        back.set_runtime(Arc::new((0..16).collect()));
+        back.read_index(&dir, &|s| s);
+        assert!(matches!(back.rebuild, Rebuild::Deferred), "another version: rebuilt");
+        assert_eq!(back.stale_files.len(), 2);
+        let sent = back.stale_by_region(IVec2::new(70, 0));
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0][0].x, 1130, "nearest first");
+        // The rebuild's swap of region 0,0 lost its column: sent as gone, the region no longer sent.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        back.swaps = Some(rx);
+        tx.send((IVec2::ZERO, vec![gone_column(IVec2::new(5, 5))]))
+            .unwrap();
+        drop(tx);
+        let swaps = back.take_swaps();
+        assert_eq!(swaps.len(), 1);
+        assert_eq!(swaps[0].1[0].top, u32::MAX);
+        assert!(!back.stale_files.contains(&IVec2::ZERO) && back.swaps.is_none());
+        // Written beside and renamed: no file left over.
+        assert!(
+            std::fs::read_dir(dir.join("lod"))
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().ends_with(".tmp"))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

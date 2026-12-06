@@ -753,6 +753,7 @@ impl App {
             compact_samplers: crate::settings::compact_samplers(),
             block_page: crate::settings::block_page(),
             pre_rotate: crate::settings::pre_rotate(),
+            swapchain_images: crate::settings::swapchain_images(),
             cache: Some(&self.opts.cache_dir),
             anisotropy: crate::settings::anisotropy(),
             mip_levels: crate::settings::mip_levels(),

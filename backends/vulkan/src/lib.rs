@@ -263,6 +263,8 @@ pub struct VulkanBackend {
     /// machine: the picture drawn upside down (180°) into an upright swapchain, a capture turned
     /// back, so it matches one drawn plainly.
     pre_rotate: u32,
+    /// chiacraft: `BackendDesc::swapchain_images` (0 the surface's least + 1).
+    swapchain_images: u32,
     /// Pipelines that draw into the swapchain, for their turned copies, and those copies by
     /// (pipeline, quarter turns, native width, height).
     surface_src: std::collections::HashMap<u32, SurfaceSrc>,
@@ -1101,6 +1103,7 @@ impl VulkanBackend {
                 dirty_swapchain: true,
                 turned: false,
                 pre_rotate: desc.pre_rotate,
+                swapchain_images: desc.swapchain_images,
                 surface_src: Default::default(),
                 src_shaders: Default::default(),
                 turned_pipes: Default::default(),
@@ -1304,7 +1307,8 @@ impl VulkanBackend {
                 .into_iter()
                 .find(|&a| caps.supported_composite_alpha.contains(a))
                 .unwrap_or(vk::CompositeAlphaFlagsKHR::OPAQUE);
-            let mut count = caps.min_image_count + 1;
+            let mut count =
+                if self.swapchain_images > 0 { self.swapchain_images.max(caps.min_image_count) } else { caps.min_image_count + 1 };
             if caps.max_image_count > 0 {
                 count = count.min(caps.max_image_count);
             }
@@ -1369,11 +1373,14 @@ impl VulkanBackend {
                 );
             }
             log::info!(
-                "swapchain {}x{} {:?} {:?}, {:?} on a {:?} screen, drawn turned {} quarter(s)",
+                "swapchain {}x{} {:?} {:?} ({} images asked, {} made, the surface's least {}), {:?} on a {:?} screen, drawn turned {} quarter(s)",
                 extent.width,
                 extent.height,
                 format.format,
                 mode,
+                count,
+                images.len(),
+                caps.min_image_count,
                 transform,
                 caps.current_transform,
                 quarter
@@ -2974,6 +2981,7 @@ impl VulkanBackend {
                     .src_alpha_blend_factor(vk::BlendFactor::ZERO)
                     .dst_alpha_blend_factor(vk::BlendFactor::ONE)
                     .alpha_blend_op(vk::BlendOp::ADD),
+                Blend::NoColor => a.color_write_mask(vk::ColorComponentFlags::empty()),
             }
         };
         // The motion image (`PipelineDesc::motion`): written, never blended, by a fragment entry

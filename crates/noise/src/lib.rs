@@ -74,3 +74,6 @@ pub fn unit(h: u64) -> f64 {
 }
 
 pub mod fixed;
+
+/// chiacraft (cpu-terrain): terrain expressions compiled for the CPU.
+pub mod expr;

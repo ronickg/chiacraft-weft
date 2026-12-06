@@ -928,7 +928,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // Taken at the next start; the others are tried if it can't run.
         number("core:renderer", ck::CHOICE, 0.0, 0.0, 1.0, 0.0).set(c::CHOICES, ["vulkan", "wgpu"].map(String::from).to_vec()),
         number("core:fullscreen", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
-        number("core:terrain_gpu", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (phone-cpu-terrain 12-06): off on Android. On the Infinix X6725 (Mali-G57 MP1)
+        // the GPU's cube batches were ~42 ms compute passes every ~0.6 s in flight, on a GPU already
+        // full: with the CPU making them, a 20 blocks/s flight's p95 went ~90 -> 66 ms, p99 ~124 ->
+        // 94-103 ms, the static poses' p50 the same, the ground there as soon (IDEAS 74).
+        number("core:terrain_gpu", ck::BOOL, if cfg!(target_os = "android") { 0.0 } else { 1.0 }, 0.0, 1.0, 0.0),
         number("core:terrain_check", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (far-g4a): CPU landforms' heights (`Landform::custom_batch`) asked a near cube
         // column's or a distant tile's points in one call (on), or one call a point (off): the same
@@ -1097,6 +1101,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // upright window, captures turned back: a shot must match one with 0). Off until the
         // Galaxy A22 has shown it; read at start; a debug setting, no menu row.
         number("core:pre_rotate", ck::INT, 0.0, 0.0, 3.0, 1.0),
+        // chiacraft (phone-passes 12-06): the swapchain's images, 0 the surface's least + 1 (as
+        // before), else that many where the surface allows; for frame pacing on phones. Read at
+        // start; a debug setting, no menu row.
+        number("core:swapchain_images", ck::INT, 0.0, 0.0, 5.0, 1.0),
         // A check of the path tracer's denoiser on today's frame, before the path tracer exists
         // (`denoise::test_on`; checks only, no menu row): today's picture as the albedo, a noisy light.
         number("core:pt_denoise_test", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
@@ -1268,6 +1276,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // and ridge fields were ~1.6 of a column's ~5.6 us (`column_time`). Read once. On since
         // nc94/nc97 (the engine's part of a column worked out in the game 7-35 % less).
         number("core:lazy_fields", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (cpu-terrain, no page): a whole cube column of terrain worked out on the CPU
+        // (`server::terrain::Terrain::columns`) with its expressions compiled (`weft_noise::expr`)
+        // and run for its 256 columns at once, noise of the position on the cube column's grid
+        // (`fixed::fbm_grid`); the same columns (`core:terrain_check` compares). Read once.
+        number("core:terrain_cpu_compiled", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (U3, no page): while a cube column's starts are worked out, a terrain column
         // not yet known worked out alone instead of with its whole cube column
         // (`server::terrain::warm_single`); the same columns. On since U4 (nc57: with the memo and

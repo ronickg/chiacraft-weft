@@ -1216,6 +1216,9 @@ pub fn register(r: &mut Registry) {
         // Its flame is drawn (`torch_flame`): vanilla's flame particles over the head only doubled it.
         .ambient_particles(&["core:smoke"])
         .facing(TORCH_FACINGS, Toward::Face)
+        // A bare `torch` (commands, scripts, code) stands, as in MC: the first facing value in
+        // Dir order was west, a wall torch that dropped with no block east of it (12-06).
+        .default_facing(Dir::Up)
         .states(|p, s| torch_flame(p.facing(), torch_state(p.facing(), s, "torch")))
         .shader(&FLAME_SHADER)
         .item_texture("torch")
