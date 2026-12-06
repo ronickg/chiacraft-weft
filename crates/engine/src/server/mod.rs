@@ -143,6 +143,15 @@ pub struct Player {
     pub dim: u32,
     pub entity: u64,
     sent: FxHashSet<IVec3>,
+    /// chiacraft (fast-flight-server): of `sent`, the cubes not sent because the client generates
+    /// the same (`sync::send_cubes`): its own copy stands until one changes here, then it is sent.
+    own: FxHashSet<IVec3>,
+    /// chiacraft (fast-flight-server): where it was last tick and its smoothed speed (blocks a
+    /// second, sideways and up alike), and whether it flies fast enough for the small view
+    /// (`Server::note_pace`), with the ticks it has been slow since.
+    pace: Option<(DVec3, f64)>,
+    fast: bool,
+    slow_ticks: u32,
     /// Sent cubes whose light was not final when they went (`load::send_far` sends cubes from
     /// storage, or loaded ones not settled yet): `send_cubes` sends each again once it settles here.
     provisional: FxHashSet<IVec3>,
@@ -229,6 +238,8 @@ pub struct Generated {
     conn: u16,
     /// chiacraft (light-load): how it was lit on its worker.
     lit: dim::Lit,
+    /// chiacraft (fast-flight-server): generated, not read from storage.
+    fresh: bool,
 }
 
 /// Cubes around a player that are loaded whether visible or not, so digging and walking into
@@ -777,6 +788,10 @@ impl Server {
                 dim: 0,
                 entity: 0,
                 sent: FxHashSet::default(),
+                own: FxHashSet::default(),
+                pace: None,
+                fast: false,
+                slow_ticks: 0,
                 provisional: FxHashSet::default(),
                 announced: FxHashSet::default(),
                 announced_view: None,
@@ -1713,6 +1728,8 @@ impl Server {
             p.dim = to;
             p.glow_sent = false;
             p.sent.clear();
+            p.own.clear();
+            (p.pace, p.fast) = (None, false);
             p.provisional.clear();
             p.announced.clear();
             p.announced_view = None;
@@ -2046,8 +2063,47 @@ impl Server {
     /// simulation distance. Beyond it clients generate the world themselves and get only what
     /// differs from generation (`send_far`).
     fn view(&self, p: &Player) -> View {
-        self.full_view(p)
-            .cut(crate::config::get(content().game.simulation_distance) as i32)
+        // chiacraft (fast-flight-server): flying fast in creative or spectator, only what is
+        // right round it (`note_pace`): nothing to simulate at that speed, and generating the
+        // whole simulation distance on the way took the workers the far land and the client need.
+        let n = if p.fast { NEAR } else { crate::config::get(content().game.simulation_distance) as i32 };
+        self.full_view(p).cut(n)
+    }
+
+    /// chiacraft (fast-flight-server): each player's speed, smoothed over about half a second,
+    /// once a tick. Above `core:fast_flight_speed` blocks a second (0: never) in creative or
+    /// spectator its view shrinks to `NEAR` (`view`); under half that for a second it grows back.
+    /// A jump of more than 64 blocks in a tick is a teleport, not speed.
+    pub(super) fn note_pace(&mut self) {
+        let limit = crate::config::try_by_name("core:fast_flight_speed").map_or(40.0, crate::config::get);
+        for i in 0..self.players.len() {
+            let p = &self.players[i];
+            let Some((pos, mode)) = self.dims[p.dim as usize]
+                .entity(p.entity)
+                .map(|e| (e.pos, e.mode))
+            else {
+                continue;
+            };
+            let p = &mut self.players[i];
+            let speed = match p.pace {
+                Some((last, speed)) if last.distance(pos) <= 64.0 => speed * 0.9 + last.distance(pos) * TPS as f64 * 0.1,
+                _ => 0.0,
+            };
+            p.pace = Some((pos, speed));
+            let free = mode == GameMode::CREATIVE || mode == GameMode::SPECTATOR;
+            if limit > 0.0 && free && speed > limit {
+                if !p.fast {
+                    log::info!(target: "load", "player {} flies {speed:.0} b/s: simulation view {NEAR} cubes round it", p.entity);
+                }
+                (p.fast, p.slow_ticks) = (true, 0);
+            } else if p.fast {
+                p.slow_ticks = if free && speed > limit * 0.5 { 0 } else { p.slow_ticks + 1 };
+                if p.slow_ticks >= TPS || !free || limit <= 0.0 {
+                    p.fast = false;
+                    log::info!(target: "load", "player {} slowed to {speed:.0} b/s: full simulation view again", p.entity);
+                }
+            }
+        }
     }
 }
 

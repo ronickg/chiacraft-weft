@@ -36,6 +36,7 @@ fn move_due(phase: u64, every: u64, moved_at: u64, tick: u64) -> bool {
 
 impl Server {
     pub(super) fn sync_players(&mut self, c: &'static Content) {
+        self.note_pace();
         let mining_now = self.mining_now();
         let settled: Vec<Vec<IVec3>> = self.dims.iter_mut().map(|d| d.take_settled()).collect();
         let moved = self.collect_moves(c);
@@ -82,6 +83,7 @@ impl Server {
             unsent += send_cubes(p, dim, &c.dims[d], view, full, &settled[d]);
         }
         self.shared.unsent.store(unsent, Ordering::Relaxed);
+        log_cubes(self.tick);
         let pending = self.backlog.len() + self.dims.iter().map(|d| d.generating.len()).sum::<usize>();
         self.shared.pending.store(pending as u64, Ordering::Relaxed);
         self.clear_tick_changes();
@@ -226,6 +228,68 @@ fn send_block_changes(p: &mut Player, dim: &DimSet) {
         send_space_changes(&mut p.conn, p.dim, 0, &reg.space, |cube| p.sent.contains(&cube));
     }
     p.glow_sent = true;
+    send_changed_own(p, dim);
+}
+
+/// chiacraft (fast-flight-server): what `send_cubes` sent as made by the client and was then
+/// changed here goes whole now, after its changes: the client may not have made its own yet
+/// (changes to a cube it lacks are lost there), and from now on the cube is the server's. A cube
+/// sent whole for its light (`Space::resend`) is the server's already.
+fn send_changed_own(p: &mut Player, dim: &DimSet) {
+    if p.own.is_empty() {
+        return;
+    }
+    let mut changed = Vec::new();
+    for reg in &dim.regions {
+        let s = &reg.space;
+        for (pos, _) in &s.resend {
+            p.own.remove(pos);
+        }
+        changed.extend(s.changes.iter().map(|(q, _)| cube_of(*q)));
+        changed.extend(s.extra_changes.iter().map(|(q, _)| cube_of(*q)));
+        changed.extend(
+            s.signals
+                .level_changes
+                .iter()
+                .map(|(q, ..)| cube_of(q.cell)),
+        );
+    }
+    changed.sort_unstable_by_key(|q| q.to_array());
+    changed.dedup();
+    for pos in changed {
+        if p.own.remove(&pos)
+            && let Some(cube) = dim.snapshot(pos)
+        {
+            p.send_terrain_cube(dim, pos, cube);
+            CUBES[2].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// chiacraft (fast-flight-server): `core:skip_generated_cubes` (on): cubes a client generates the
+/// same are not sent to it; off sends every simulated cube, as before (A/B).
+fn skip_generated() -> bool {
+    crate::config::try_by_name("core:skip_generated_cubes").map_or(true, |id| crate::config::get(id) > 0.5)
+}
+
+/// chiacraft (fast-flight-server): simulated cubes sent, not sent (the client's own), and sent later
+/// once changed; logged every 10 s (`log_cubes`).
+static CUBES: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+
+pub(super) fn log_cubes(tick: u64) {
+    if tick % (10 * TPS as u64) != 0 {
+        return;
+    }
+    let n: Vec<u64> = CUBES.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+    if n.iter().any(|&v| v > 0) {
+        log::info!(
+            target: "load",
+            "simulated cubes in 10 s: {} sent, {} not sent (the client generates the same), {} of those sent once changed",
+            n[0],
+            n[1],
+            n[2]
+        );
+    }
 }
 
 fn send_space_changes(conn: &mut crate::net::ServerConn, dim: u32, frame: u64, space: &super::space::Space, sent: impl Fn(IVec3) -> bool) {
@@ -746,9 +810,23 @@ fn send_cubes(p: &mut Player, dim: &DimSet, def: &crate::content::DimensionDef, 
         .collect();
     to_send.sort_by_key(|t| t.0);
     let unsent = to_send.len().saturating_sub(SEND_PER_TICK) as u64;
+    let skip = skip_generated();
     for &(_, pos) in to_send.iter().take(SEND_PER_TICK) {
         if let Some(cube) = dim.snapshot(pos) {
-            p.send_terrain_cube(dim, pos, cube);
+            // chiacraft (fast-flight-server): a cube the client generates the same is not sent:
+            // its own copy stays, not replaced, relit nor meshed again (`Player::own`).
+            if skip
+                && full.loaded(def, pos)
+                && !p.announced.contains(&pos)
+                && !p.provisional.contains(&pos)
+                && dim.as_generated(crate::content::content(), pos)
+            {
+                p.own.insert(pos);
+                CUBES[1].fetch_add(1, Ordering::Relaxed);
+            } else {
+                p.send_terrain_cube(dim, pos, cube);
+                CUBES[0].fetch_add(1, Ordering::Relaxed);
+            }
             p.sent.insert(pos);
             p.provisional.remove(&pos);
             p.unsent.remove(&pos);
@@ -765,6 +843,7 @@ fn send_cubes(p: &mut Player, dim: &DimSet, def: &crate::content::DimensionDef, 
     let far: Vec<IVec3> = p.sent.iter().copied().filter(|&q| gone(q)).collect();
     for pos in far {
         p.sent.remove(&pos);
+        p.own.remove(&pos);
         p.provisional.remove(&pos);
         p.conn.send(ToClient::Unload { dim: p.dim, pos });
     }
