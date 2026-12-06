@@ -174,6 +174,8 @@ const NO_DIR: u8 = 6;
 
 /// chiacraft (light-speed): `/lightbench`'s choice for every lighter made while it runs: 1 the
 /// reference spread, 2 the fast one, 0 the usual (`light_fast_on`).
+/// chiacraft (light-load): cubes copied to be written because another holder kept them (server).
+pub static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static FORCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// chiacraft (light-speed): `Lighter::fast` unless `WEFT_LIGHT_FAST=0`.

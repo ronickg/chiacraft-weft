@@ -273,7 +273,12 @@ impl CubeMap for Cubes<'_> {
         self.0.get(&c).map(|a| &**a)
     }
     fn cube_mut(&mut self, c: IVec3) -> Option<&mut Cube> {
-        self.0.get_mut(&c).map(Arc::make_mut)
+        let a = self.0.get_mut(&c)?;
+        // chiacraft (light-load): a cube someone else still holds is copied whole to be written.
+        if Arc::strong_count(a) > 1 || Arc::weak_count(a) > 0 {
+            crate::world::light::COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        Some(Arc::make_mut(a))
     }
 }
 

@@ -428,9 +428,16 @@ impl Space {
         let sky = Sky::local(self.finite, sky_light);
         let delta = light_delta_on();
         let t = std::time::Instant::now();
+        let copies = light::COPIES.load(std::sync::atomic::Ordering::Relaxed);
         let relit = light::relight_tracked(&mut Cubes(&mut self.cubes), c, sky, &self.body_light, pos, old, delta);
         if !relit.changed.is_empty() {
-            log::debug!(target: "light", "server relit an edit at {pos}: {} us, {} cubes", t.elapsed().as_micros(), relit.changed.len());
+            log::debug!(
+                target: "light",
+                "server relit an edit at {pos}: {} us, {} cubes, {} copied (held elsewhere)",
+                t.elapsed().as_micros(),
+                relit.changed.len(),
+                light::COPIES.load(std::sync::atomic::Ordering::Relaxed) - copies
+            );
         }
         // A body's space is never saved by cube, nor read back: nothing to mark there.
         if !self.finite {
