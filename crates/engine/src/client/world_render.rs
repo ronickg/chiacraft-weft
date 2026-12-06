@@ -1148,7 +1148,8 @@ impl WorldRenderer {
             if lod_split() {
                 let equal = Some(DepthState { write: false, compare: Compare::Equal });
                 for entry in ["fs_lod", "fs_lod_open", "fs_lod_end"] {
-                    descs.push(desc(s, "vs_lod", Some(entry), true, equal, Blend::None, true));
+                    let vs = if entry == "fs_lod" { fade_entry(s, "vs_lod_cut", "vs_lod") } else { "vs_lod" };
+                    descs.push(desc(s, vs, Some(entry), true, equal, Blend::None, true));
                 }
             }
             // As `fade_pipelines` makes them: from the pack's shader or the engine's own (shaders
@@ -1722,11 +1723,14 @@ impl WorldRenderer {
             )
         };
         let mut made = Vec::with_capacity(3);
-        for fragment in fragments {
+        // chiacraft (prepass-cost, 12-05): the tiles in the cubes' mask (slot 0) with the pack's
+        // `vs_lod_cut` where it has one: their faces the cubes stand in for whole get no triangle.
+        let cut = fade_entry(shader, "vs_lod_cut", "vs_lod");
+        for (slot, fragment) in fragments.into_iter().enumerate() {
             let desc = PipelineDesc {
                 label,
                 shader,
-                vertex: "vs_lod",
+                vertex: if slot == 0 { cut } else { "vs_lod" },
                 fragment,
                 color: on_depth.then(crate::post::world_format),
                 depth: Some(depth),

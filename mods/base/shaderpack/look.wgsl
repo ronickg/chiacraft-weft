@@ -578,6 +578,9 @@ fn sun_cone() -> f32 {
 // `base:look_pt_cutout_drawn` (option 157, 1 as made): the path tracer's test of a drawn surface takes a
 // cutout (leaves, plants) where the world drew it (the prelude's `RT_CUTOUT_AT`); 0 the ray's own texel.
 const OPT_PT_CUTOUT_DRAWN: u32 = 157u;
+// `base:look_lod_cut` (option 158, 1 as made): far faces the cubes stand in for get no triangle
+// (`world.wgsl` `vs_lod_cut`); 0 draws them and leaves their pixels out as before. Same picture.
+const OPT_LOD_CUT: u32 = 158u;
 fn cutout_drawn() -> bool { return fantasy_opt(OPT_PT_CUTOUT_DRAWN) > 0.5; }
 // The sky's march (`atm_sky`), Bliss's (ROBOBO_sky.glsl, method only; rebuilt from its source
 // 11-25, Ronald's "nearly one-to-one"): Rayleigh, Mie and Bliss's ozone (its cross-section x number
