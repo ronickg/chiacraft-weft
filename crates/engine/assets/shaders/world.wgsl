@@ -1202,7 +1202,7 @@ fn fs_lod_surface(v: LodOut) -> @location(0) vec4<f32> {
         let left = vec4(f32(15u - min(depth, 15u)) / 15.0, 0.0, 0.0, 0.0);
         let bed = FAR_BED_ALBEDO * lightmap(left, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
         let water = pow(mix(bed, to_gamma(lit), albedo.a), vec3(2.2));
-        let c = vec4(fogged(water, plain_fog(in.dist, in.rel)), 1.0);
+        let c = vec4(fogged(water, plain_fog(eye_dist(in), in.rel)), 1.0);
         return pass_tint(through_world_atmosphere(c, in.rel, in.clip.xy), vec3(0.1, 1.0, 1.0), false);
     }
     return pass_tint(through_world_atmosphere(shade(in, albedo), in.rel, in.clip.xy), vec3(0.1, 1.0, 1.0), false);
