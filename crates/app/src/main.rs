@@ -43,7 +43,7 @@ commands:
   client               play (what runs with no command)
   server               a world with no window or GPU (--world, --port)
   pack-mod <dir>...    zip each mod folder into the run folder's mods
-  dist <dir>           a folder to hand to someone: the game and every mod packed
+  dist <dir>           a folder to hand to someone: the game and every mod (zips on macOS)
   submit-mod <dir>     send a mod's pushed commit to the mod index (--owner <login>)
   test-all             every test, several processes at once (--jobs N)
   export-models <dir>  entity models made in code, any mod's, as Blockbench .geo.json files
@@ -481,7 +481,8 @@ fn marked(dir: &std::path::Path, line: &str) -> bool {
         .any(|l| l.replace(' ', "") == line)
 }
 
-/// A folder to hand to someone: the executable, the engine's assets and every mod packed.
+/// A folder to hand to someone: the executable, the engine's assets and every mod (as a folder,
+/// or packed on macOS).
 fn make_dist(root: &std::path::Path, out: &std::path::Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
@@ -494,7 +495,16 @@ fn make_dist(root: &std::path::Path, out: &std::path::Path) -> Result<(), String
         if marked(&dir, "dist=false") {
             continue;
         }
-        weft_engine::modloader::pack(&dir, &out.join("run").join("mods"))?;
+        let mods = out.join("run").join("mods");
+        // chiacraft (start-stall, 12-06): Windows and Linux players get each mod as a folder, so
+        // the first start unpacks nothing; macOS keeps the zips its signing job signs inside
+        // (tools/release/macos-sign.sh), since a loose library in the app's Resources is not
+        // allowed there.
+        if cfg!(target_os = "macos") {
+            weft_engine::modloader::pack(&dir, &mods)?;
+        } else {
+            weft_engine::modloader::place(&dir, &mods)?;
+        }
     }
     Ok(())
 }
