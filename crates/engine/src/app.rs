@@ -4266,6 +4266,22 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
             p[4]
         ));
     }
+    // chiacraft (turn-stutter, 12-06): in a world too, so a freeze in a run names its part
+    // ("begin" is the wait for the GPU's next drawable). Ultra pack-on turns froze 100-583 ms on
+    // the Mac with no line saying where.
+    if dt > 0.08 && r.game.is_some() && r.opening_world.is_none() {
+        let p = r.prof_last;
+        log::info!(
+            target: "frame",
+            "long frame {:.0} ms (client update {:.0}, main {:.0}, begin {:.0}, record {:.0}, present {:.0} ms)",
+            dt * 1e3,
+            p[0],
+            p[1],
+            p[2],
+            p[3],
+            p[4]
+        );
+    }
     update_game(r, dt, now);
     // chiacraft (lod-ab): the steps after the client's update, each timed: a frame whose "ui"
     // part (the time from the client's update to the frame's start) took long names the step
