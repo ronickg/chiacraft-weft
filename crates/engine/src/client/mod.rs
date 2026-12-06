@@ -5246,8 +5246,12 @@ impl Client {
             self.render
                 .draw_shadow(gpu, list, frame, cam, light, buf, 0, &leaning, false, (0, 1));
         }
+        // With `core:gpu_probes` (12-05): the terrain's share, the models' (`sh_models`), then the
+        // tint maps' (`sh_near`).
+        crate::diag::probe(list, "sh_terrain");
         self.entity_render.draw_shadow(gpu, list, frame, buf);
         list.push(weft_render::Cmd::EndPass);
+        crate::diag::probe(list, "sh_models");
         // The see-through blocks into the tint maps, with the same light: white and the far end
         // where none stands (gap table #20).
         if let Some(([color, depth], _)) = self.shadow_tint.filter(|_| self.render.has_shadow_tint()) {
