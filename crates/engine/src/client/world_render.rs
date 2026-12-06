@@ -777,6 +777,10 @@ pub struct WorldRenderer {
     pub lod_drawn_level: [u64; 8],
     /// chiacraft (farcost): of them, the ground's by kind: in the cubes' mask (3), open (6), toward the end (7).
     pub lod_drawn_kind: [u64; 3],
+    /// chiacraft (prepass-cost, 12-05, a probe): of `lod_drawn_kind`, the quads in records whose box the
+    /// occlusion test can't judge (`occlusion.wgsl`'s `hidden`: a corner behind the last frame's camera,
+    /// or off its screen), so never culled however hidden: the room finer boxes would have.
+    pub lod_giveup_kind: [u64; 3],
 }
 
 /// Block shaders: `fn shade(p: BlockPixel) -> vec4<f32>` in `shaders/block/<name>.wgsl`, for
@@ -1058,6 +1062,7 @@ impl WorldRenderer {
             lod_drawn: 0,
             lod_drawn_level: [0; 8],
             lod_drawn_kind: [0; 3],
+            lod_giveup_kind: [0; 3],
         };
         // The calm sets only speed a calm scene up (the plain ones draw it the same meanwhile):
         // compiled behind, the world opens without them (the 3060 laptop: 34 of the 56
@@ -3463,6 +3468,29 @@ impl WorldRenderer {
         self.lod_drawn = 0;
         self.lod_drawn_level = [0; 8];
         self.lod_drawn_kind = [0; 3];
+        self.lod_giveup_kind = [0; 3];
+        // As `occlusion.wgsl`'s `hidden` (the box grown by how far the camera moved, its corners through
+        // the last frame's matrix): whether it gives up on a box, judged here for the probe.
+        let giveup_of = last_frame.map(|l| {
+            let moved = (cam.pos - l.1).as_vec3();
+            let grow = Vec3::splat(moved.length() + 0.5);
+            move |b: &[i32; 6]| {
+                let lo = Vec3::new(b[0] as f32, b[1] as f32, b[2] as f32) - cam_frac + moved - grow;
+                let hi = Vec3::new(b[3] as f32, b[4] as f32, b[5] as f32) - cam_frac + moved + grow;
+                (0..8).any(|c| {
+                    let p = Vec3::new(
+                        if c & 1 != 0 { hi.x } else { lo.x },
+                        if c & 2 != 0 { hi.y } else { lo.y },
+                        if c & 4 != 0 { hi.z } else { lo.z },
+                    );
+                    let clip = l.0 * p.extend(1.0);
+                    clip.w < 0.05 || {
+                        let ndc = clip.truncate() / clip.w;
+                        ndc.x.abs() > 1.0 || ndc.y.abs() > 1.0
+                    }
+                })
+            }
+        });
         let masked = [-(self.lod_half as i32) * 16, (self.lod_half as i32 + 1) * 16];
         for &(key, fade) in &self.lod_draw {
             let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
@@ -3510,6 +3538,9 @@ impl WorldRenderer {
                 let kind = if layer == 0 && !plants { ground_kind } else { 3 };
                 if let Some(k) = lod_depth_slot(kind).filter(|_| layer == 0) {
                     self.lod_drawn_kind[k] += len as u64;
+                    if giveup_of.as_ref().is_none_or(|g| g(&bounds)) {
+                        self.lod_giveup_kind[k] += len as u64;
+                    }
                 }
                 lod.push(((kind, layer, a.page, args, origin, center, super::mesher::WHOLE_CUBE), bounds));
             };
