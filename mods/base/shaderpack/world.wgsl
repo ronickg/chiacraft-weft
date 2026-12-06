@@ -3949,12 +3949,25 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
     var pre: vec3<f32>;
     if in.kind.x == TINT_WATER {
         pre = far_water_lit(in);
-    } else {
+    } else if METAL {
+        // Apple's GPU compiler (`METAL`) keeps the two calls: with the one below it inlines the
+        // land's whole light once and aborts (pack-lod-metal, 12-05: MTLCompilerService in LLVM's
+        // `MCObjectStreamer::emitInstruction`, on fs_lod, fs_lod_end and fs_lod_surface).
         if cell_blend {
             pre = far_land_pre(in, albedo, avg, false, true, cell_crown_share());
         } else {
             pre = far_land_pre(in, albedo, avg, leaf_cell, cell_crown, 1.0);
         }
+    } else {
+        // (pack-lod-metal, 12-05) One call for the blend and the rest: two calls were two inlined
+        // copies of the land's whole light (107k expressions each; fs_lod 301k -> 195k). The same
+        // arguments: a blend (w 6) is never a marked cell (w 4), and lights as a crown with its
+        // share.
+        var share = 1.0;
+        if cell_blend {
+            share = cell_crown_share();
+        }
+        pre = far_land_pre(in, albedo, avg, leaf_cell, cell_crown || cell_blend, share);
     }
     return vec4(display(haze_lit(pre, in.rel, in.light.x)), SOLID_ALPHA);
 }
