@@ -30,7 +30,9 @@ const FRAMES: usize = 2;
 /// Set 0 has the textures, 1 each draw's buffers, this one the samplers.
 const SAMPLER_SET: u32 = 2;
 /// Timestamp queries per frame: start, after uploads, marks, end.
-const MAX_MARKS: u32 = 32;
+// chiacraft (prepass-cost, 12-05): 64, was 32: a bench with `core:gpu_probes` already wrote ~32
+// (pw1b) and the ones past it were dropped.
+const MAX_MARKS: u32 = 64;
 const DEPTH_FORMAT: vk::Format = vk::Format::D32_SFLOAT;
 /// chiacraft (no-bindless-phones): the low slots a varying page read switches over on Arm.
 const ARM_SWITCHED: u32 = 32;
