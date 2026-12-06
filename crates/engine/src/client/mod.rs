@@ -1453,12 +1453,16 @@ impl Client {
         let mark = |what: &str| crate::chiacraft::join_timeline::mark(what);
         let render = WorldRenderer::new(gpu, c, textures, assets)?;
         mark("client: world renderer");
+        // chiacraft (joinclient, 12-05): each marked (together 0.6-1.1 s of the laptop's join).
         let entity_render = EntityRenderer::new(gpu, assets)?;
+        mark("client: entities");
         let particles = particles::Particles::new(gpu, assets);
+        mark("client: particles");
         let wires = wires::Wires::new(gpu, assets);
         let weather_render = weather::Weather::new(gpu, assets);
+        mark("client: wires, weather");
         let sky = sky::Sky::new(gpu, assets);
-        mark("client: entities, particles, wires, weather, sky");
+        mark("client: sky");
         let (gpu_tx, gpu_rx) = crossbeam_channel::unbounded();
         let gpu_on = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let gpu_terrain = terrain_gpu::GpuTerrain::new(gpu, assets, gpu_rx, gpu_on.clone());
@@ -1933,6 +1937,7 @@ impl Client {
         self.take_messages(dt);
         self.tell_entry_progress();
         drop(p);
+        self.world.log_light_census();
         // The frame that receives the welcome may include time spent loading.
         let dt = if !was_joined && self.joined { 0.0 } else { dt };
         self.read_look(input);
@@ -5180,7 +5185,11 @@ impl Client {
         if let (light, true) = self.shadow {
             self.render_near_shadows(gpu, list, frame, &cam, light, map, scene);
         }
+        // With `core:gpu_probes`: the near map's time, the far map's share, then the app's
+        // `shadow_map` is the mid cascade's.
+        crate::diag::probe(list, "sh_near");
         self.render_far_shadows(gpu, list, frame, &cam, scene);
+        crate::diag::probe(list, "sh_far");
         self.render_mid_shadows(gpu, list, frame, &cam, scene);
     }
 
@@ -5248,8 +5257,12 @@ impl Client {
             self.render
                 .draw_shadow(gpu, list, frame, cam, light, buf, 0, &leaning, false, (0, 1));
         }
+        // With `core:gpu_probes` (12-05): the terrain's share, the models' (`sh_models`), then the
+        // tint maps' (`sh_near`).
+        crate::diag::probe(list, "sh_terrain");
         self.entity_render.draw_shadow(gpu, list, frame, buf);
         list.push(weft_render::Cmd::EndPass);
+        crate::diag::probe(list, "sh_models");
         // The see-through blocks into the tint maps, with the same light: white and the far end
         // where none stands (gap table #20).
         if let Some(([color, depth], _)) = self.shadow_tint.filter(|_| self.render.has_shadow_tint()) {
@@ -5768,12 +5781,17 @@ const SHADOW_REACH: f32 = 80.0;
 const SHADOW_REACH_BENT: f32 = 128.0;
 /// The near map's reach (blocks to each side) and -1 where it is drawn bent toward the player
 /// (`core:shadow_warp` with a pack that asks, `packs::shadow_warp`), else 1.
+/// chiacraft (ultra-look): widened to `core:shadow_reach` where that is further. A pack trusting
+/// its near shadows to 192 blocks (Ultra's) had asked the 128-block map past its edge, and the far
+/// map's block-wide texels shaded a whole sunlit slope between (Ultra bisect, ub4 pose 01) and
+/// streaked the light shafts (pose 07).
 fn near_shadow_reach() -> (f32, f32) {
-    if crate::packs::shadow_warp() && shadow_setting("core:shadow_warp", 1.0) > 0.5 {
+    let (reach, bend) = if crate::packs::shadow_warp() && shadow_setting("core:shadow_warp", 1.0) > 0.5 {
         (SHADOW_REACH_BENT, -1.0)
     } else {
         (SHADOW_REACH, 1.0)
-    }
+    };
+    (reach.max(shadow_setting("core:shadow_reach", 0.0) as f32), bend)
 }
 const SHADOW_DEPTH: f32 = 400.0;
 

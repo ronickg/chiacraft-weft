@@ -259,6 +259,45 @@ pub fn pack(dir: &Path, out: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// chiacraft (start-stall, 12-06): what `pack` puts in `<out>/<name>.zip`, as the folder
+/// `<out>/<name>/` instead: the libraries at its top and `assets/` at the same paths. A shipped
+/// game's mods then load without a first-start unpack (2-4 s on the laptop, 11-40 s with the
+/// disk busy). `discover` takes a folder as it takes a zip.
+pub fn place(dir: &Path, out: &Path) -> Result<PathBuf, String> {
+    let name = dir
+        .file_name()
+        .ok_or("not a mod folder")?
+        .to_string_lossy()
+        .into_owned();
+    let libs = libraries(dir, &name);
+    if libs.is_empty() {
+        return Err(format!("{} is not built", libloading::library_filename(&name).to_string_lossy()));
+    }
+    let dest = out.join(&name);
+    if dest.exists() {
+        std::fs::remove_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    }
+    let mut entries: Vec<(String, PathBuf)> = libs;
+    let mut files = Vec::new();
+    collect(&dir.join("assets"), &mut files);
+    for f in files {
+        let rel = f
+            .strip_prefix(dir)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        entries.push((rel, f));
+    }
+    for (rel, src) in entries {
+        let to = dest.join(&rel);
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::copy(&src, &to).map_err(|e| format!("{}: {e}", src.display()))?;
+    }
+    Ok(dest)
+}
+
 /// What a mod folder packs, as a text the archive keeps (its comment): every file's path, size
 /// and time. A file added, taken away or renamed changes it, also one copied in with an older
 /// time than the archive's.

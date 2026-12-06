@@ -106,16 +106,19 @@ impl Server {
             .unwrap_or(0);
         self.players[pi].lifted = crate::kv::get(&file, "probation") == Some("lifted");
         self.players[pi].since = Some(Instant::now());
-        let saved = self
-            .storage
-            .as_ref()
-            .and_then(|s| load_player(c, &s.lock(), &key, |dim| self.dims[dim as usize].time));
+        let saved = self.storage.as_ref().and_then(|s| {
+            load_player(c, &super::storage_lock::lock(s, super::storage_lock::Site::Join), &key, |dim| self.dims[dim as usize].time)
+        });
         // chiacraft, test only: an imported Minecraft world says where players start
         // (`chiacraft::mc_import::spawn`).
-        let imported = self
-            .storage
-            .as_ref()
-            .and_then(|s| crate::chiacraft::mc_import::spawn(c, &s.lock().meta.dir));
+        let imported = self.storage.as_ref().and_then(|s| {
+            crate::chiacraft::mc_import::spawn(
+                c,
+                &super::storage_lock::lock(s, super::storage_lock::Site::Join)
+                    .meta
+                    .dir,
+            )
+        });
         let spawn = || imported.unwrap_or_else(|| (c.spawn_dim, self.dims[c.spawn_dim as usize].spawn_point(c)));
         let mut data = saved.unwrap_or_else(|| {
             let (dim, pos) = spawn();

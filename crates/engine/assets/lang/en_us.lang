@@ -681,6 +681,7 @@ command.tick.not_frozen = only a frozen world steps (/tick freeze)
 command.tick.stepping = stepping {0} ticks
 command.tick.sprinting = sprinting {0} ticks
 command.tick.sprinted = sprinted {0} ticks in {1} ms
+command.lightbench.done = light bench: {0}
 command.regions.done = regions {0}
 command.seed.done = seed: {0}
 command.structure.bad = not a box /structure save can take, or {0} is not a plain name

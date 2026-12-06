@@ -45,7 +45,7 @@ signing job). Inside, one folder `chiacraft/`:
 |---|---|
 | `weft` / `Chiacraft.exe` | the game (on Windows renamed Chiacraft.exe; the engine finds its files beside it whatever it is called) |
 | `assets/core/` | the engine's assets (shaders, textures, fonts, sounds, languages) |
-| `run/mods/*.zip` | our mods, each with its library and assets: base (which carries the chiacraft shader pack and writes it to `shaderpacks/chiacraft/` on the first start), animals, portals, packages. The test kit and testmod are left out (`dist = false`). |
+| `run/mods/<mod>/` (macOS: `run/mods/<mod>.zip`) | our mods, each with its library and assets (Windows and Linux get folders, so the first start unpacks nothing; macOS keeps zips for its signing, below): base (which carries the chiacraft shader pack and writes it to `shaderpacks/chiacraft/` on the first start), animals, portals, packages. The test kit and testmod are left out (`dist = false`). |
 | `libMoltenVK.dylib`, `MoltenVK-LICENSE` | macOS only: Vulkan on Metal, so players need no Vulkan SDK |
 | `README.txt`, `BUILD.txt`, `LICENSE` | how to run it, which commit (and on macOS, whether it is signed) |
 

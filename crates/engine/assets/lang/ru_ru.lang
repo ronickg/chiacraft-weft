@@ -546,6 +546,7 @@ command.tick.not_frozen = по шагам идёт только замороже
 command.tick.stepping = шагов: {0}
 command.tick.sprinting = ускорение на {0} тиков
 command.tick.sprinted = {0} тиков пройдено за {1} мс
+command.lightbench.done = замер света: {0}
 command.regions.done = регионы {0}
 command.seed.done = сид: {0}
 command.structure.bad = такую область /structure save не сохранит, или {0} не простое имя

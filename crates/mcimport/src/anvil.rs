@@ -213,50 +213,78 @@ pub fn chunk(root: &Tag) -> Option<Chunk> {
 
 /// Every fully generated chunk of a region file. Broken chunks are logged and left out.
 pub fn read_region(path: &Path) -> Vec<Chunk> {
-    let Ok(f) = std::fs::read(path) else {
-        log::warn!("mc import: cannot read {}", path.display());
-        return Vec::new();
+    region_chunks(path).collect()
+}
+
+/// The fully generated chunks of a region file, each unpacked as it is asked for (memory-cuts:
+/// the whole region unpacked at once held about 250 MB a thread). Broken chunks are logged and
+/// left out.
+pub fn region_chunks(path: &Path) -> RegionChunks {
+    let f = match std::fs::read(path) {
+        Ok(f) => f,
+        Err(_) => {
+            log::warn!("mc import: cannot read {}", path.display());
+            Vec::new()
+        }
     };
-    if f.len() < 8192 {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for k in 0..1024 {
-        let e = &f[k * 4..k * 4 + 4];
-        let off = u32::from_be_bytes([0, e[0], e[1], e[2]]) as usize * 4096;
-        if off == 0 {
-            continue;
-        }
-        let Some(head) = f.get(off..off + 5) else { continue };
-        let len = u32::from_be_bytes(head[..4].try_into().unwrap()) as usize;
-        let kind = head[4];
-        let raw = if kind & 0x80 != 0 {
-            // Too big for the region: in its own file beside it.
-            let (rx, rz) = (k as i32 % 32, k as i32 / 32);
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let mut p = name.split('.').skip(1);
-            let (Some(Ok(x)), Some(Ok(z))) = (p.next().map(str::parse::<i32>), p.next().map(str::parse::<i32>)) else { continue };
-            match std::fs::read(path.with_file_name(format!("c.{}.{}.mcc", x * 32 + rx, z * 32 + rz))) {
-                Ok(b) => b,
-                Err(_) => continue,
+    let k = if f.len() < 8192 { 1024 } else { 0 };
+    RegionChunks { path: path.to_path_buf(), f, k }
+}
+
+pub struct RegionChunks {
+    path: std::path::PathBuf,
+    f: Vec<u8>,
+    k: usize,
+}
+
+impl Iterator for RegionChunks {
+    type Item = Chunk;
+
+    fn next(&mut self) -> Option<Chunk> {
+        let (path, f) = (&self.path, &self.f);
+        while self.k < 1024 {
+            let k = self.k;
+            self.k += 1;
+            let e = &f[k * 4..k * 4 + 4];
+            let off = u32::from_be_bytes([0, e[0], e[1], e[2]]) as usize * 4096;
+            if off == 0 {
+                continue;
             }
-        } else {
-            match f.get(off + 5..off + 4 + len) {
-                Some(b) => b.to_vec(),
-                None => continue,
+            let Some(head) = f.get(off..off + 5) else { continue };
+            let len = u32::from_be_bytes(head[..4].try_into().unwrap()) as usize;
+            let kind = head[4];
+            let raw = if kind & 0x80 != 0 {
+                // Too big for the region: in its own file beside it.
+                let (rx, rz) = (k as i32 % 32, k as i32 / 32);
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let mut p = name.split('.').skip(1);
+                let (Some(Ok(x)), Some(Ok(z))) = (p.next().map(str::parse::<i32>), p.next().map(str::parse::<i32>)) else { continue };
+                match std::fs::read(path.with_file_name(format!("c.{}.{}.mcc", x * 32 + rx, z * 32 + rz))) {
+                    Ok(b) => b,
+                    Err(_) => continue,
+                }
+            } else {
+                match f.get(off + 5..off + 4 + len) {
+                    Some(b) => b.to_vec(),
+                    None => continue,
+                }
+            };
+            let Some(data) = inflate(kind & 0x7F, &raw) else {
+                log::warn!("mc import: {} chunk {k}: compression {kind} not read", path.display());
+                continue;
+            };
+            match nbt::parse(&data) {
+                Some(root) => {
+                    if let Some(c) = chunk(&root) {
+                        return Some(c);
+                    }
+                }
+                None => log::warn!("mc import: {} chunk {k}: broken NBT", path.display()),
             }
-        };
-        let Some(data) = inflate(kind & 0x7F, &raw) else {
-            log::warn!("mc import: {} chunk {k}: compression {kind} not read", path.display());
-            continue;
-        };
-        match nbt::parse(&data) {
-            Some(root) => out.extend(chunk(&root)),
-            None => log::warn!("mc import: {} chunk {k}: broken NBT", path.display()),
         }
+        None
     }
-    out
 }
