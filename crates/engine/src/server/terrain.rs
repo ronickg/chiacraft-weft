@@ -1622,13 +1622,20 @@ impl Terrain {
             // way's kept (as `compute_from_jobs`), so it can never change the world.
             let batch = cpu_compiled().then(|| self.columns_batch(seed, cx, cz, words.as_deref().map(|w| &w[..])));
             if batch.is_none() || check_on() {
-                for i in 0..256 {
-                    let (x, z) = (cx * 16 + (i % 16) as i32, cz * 16 + (i / 16) as i32);
-                    (c.cols[i], c.rules[i]) = match &words {
-                        Some(w) => self.compute_from_jobs(seed, x, z, w, i).0,
-                        None => self.compute(seed, x, z),
-                    };
-                }
+                // chiacraft (noise-speed, 12-06): the 256 columns' noise worked out a grid at a time
+                // (`fixed::with_grid`: an fbm asked at every column's own point is read from one
+                // `fbm_grid` of the cube column; any other point as before). The same integers.
+                let (xs, zs): (Vec<i32>, Vec<i32>) =
+                    (0..256).map(|i| ((cx * 16 + i % 16) * 16, (cz * 16 + i / 16) * 16)).unzip();
+                weft_noise::fixed::with_grid(&xs, &zs, || {
+                    for i in 0..256 {
+                        let (x, z) = (cx * 16 + (i % 16) as i32, cz * 16 + (i / 16) as i32);
+                        (c.cols[i], c.rules[i]) = match &words {
+                            Some(w) => self.compute_from_jobs(seed, x, z, w, i).0,
+                            None => self.compute(seed, x, z),
+                        };
+                    }
+                });
             }
             match batch {
                 Some(b) if check_on() => {

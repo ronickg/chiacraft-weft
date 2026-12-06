@@ -426,7 +426,7 @@ fn many(n: Node) -> Many {
                     // (`fbm_grid` shares the lattice work between its points).
                     if let Some((x0, z0, step)) = b.grid.filter(|_| out.len() * 4 >= LANES) {
                         let mut g = [0i32; LANES];
-                        fbm_grid(s, x0, z0, step, sc, o, &mut g);
+                        fbm_grid(s, x0, z0, step, 16, 16, sc, o, &mut g);
                         for (v, &i) in out.iter_mut().zip(b.idx) {
                             *v = g[i as usize];
                         }
