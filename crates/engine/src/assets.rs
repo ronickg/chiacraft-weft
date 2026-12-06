@@ -34,14 +34,28 @@ impl Assets {
     }
 
     /// Re-lists files after they changed on disk (hot reload).
+    /// chiacraft (joinclient, 12-05): each root walked on a thread of its own. One after another
+    /// they were 0.2-0.4 s of every reload on the 3060 laptop (jc_c, jc_e, jc_f "rescan"), and a
+    /// join's first start has two or more.
     pub fn rescan(&mut self) {
-        let mut files = FxHashSet::default();
-        for root in self.mods.values().chain(&self.packs) {
-            walk(root, &mut |p| {
-                files.insert(p.to_path_buf());
-            });
-        }
-        self.files = files;
+        let roots: Vec<&PathBuf> = self.mods.values().chain(&self.packs).collect();
+        let found: Vec<Vec<PathBuf>> = std::thread::scope(|s| {
+            let walks: Vec<_> = roots
+                .iter()
+                .map(|&root| {
+                    s.spawn(move || {
+                        let mut out = Vec::new();
+                        walk(root, &mut |p| out.push(p.to_path_buf()));
+                        out
+                    })
+                })
+                .collect();
+            walks
+                .into_iter()
+                .map(|w| w.join().unwrap_or_default())
+                .collect()
+        });
+        self.files = found.into_iter().flatten().collect();
     }
 
     /// `kind` is the top folder ("textures", "lang", "ui", "shaders").
@@ -224,7 +238,14 @@ fn walk(dir: &Path, f: &mut impl FnMut(&Path)) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
         let p = e.path();
-        if p.is_dir() {
+        // chiacraft (joinclient, 12-05): the entry's own type (no call per file on Windows, where
+        // `is_dir` asked the file system for each); a link is followed as before.
+        let dir = match e.file_type() {
+            Ok(t) if t.is_symlink() => p.is_dir(),
+            Ok(t) => t.is_dir(),
+            Err(_) => p.is_dir(),
+        };
+        if dir {
             walk(&p, f);
         } else {
             f(&p);
