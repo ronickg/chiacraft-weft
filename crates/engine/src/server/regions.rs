@@ -249,6 +249,16 @@ impl DimSet {
             .is_some_and(|&r| self.regions[r].settled.contains(&pos))
     }
 
+    /// chiacraft (fast-flight-server): a loaded cube that still has the blocks it was generated
+    /// with (`Space::generated_as`), nothing of a landing shown in place of its own and no power
+    /// levels to show: what a client generating it has too.
+    pub fn as_generated(&self, c: &Content, pos: IVec3) -> bool {
+        let Some(r) = self.region_index(pos * 16) else { return false };
+        let space = &self.regions[r].space;
+        let (Some(copy), Some(cube)) = (space.generated_as.get(&pos), space.cubes.get(&pos)) else { return false };
+        cube.same_as(copy) && !space.not_shown.keys().any(|&q| cube_of(q) == pos) && space.signals.levels_in(c, pos, cube).is_empty()
+    }
+
     pub fn snapshot(&self, pos: IVec3) -> Option<Arc<Cube>> {
         let r = *self.owner.get(&section_of_cube(pos))?;
         self.regions[r].snapshot(pos)
@@ -269,7 +279,17 @@ impl DimSet {
         self.regions[r].get(0, p)
     }
 
-    pub fn insert(&mut self, c: &'static Content, pos: IVec3, mut cube: Cube, entities: &[u8], mut conn: u16, mut lit: super::dim::Lit) {
+    /// `fresh`: generated just now, not read from storage (chiacraft, fast-flight-server).
+    pub fn insert(
+        &mut self,
+        c: &'static Content,
+        pos: IVec3,
+        mut cube: Cube,
+        entities: &[u8],
+        mut conn: u16,
+        mut lit: super::dim::Lit,
+        fresh: bool,
+    ) {
         self.generating.remove(&pos);
         // Loaded meanwhile (an area edit loads what it opens up at once).
         if self.has(pos) {
@@ -292,9 +312,14 @@ impl DimSet {
             lit = super::dim::Lit::No;
             conn = super::dim::see_through(c, &cube);
         }
+        // chiacraft (fast-flight-server): what a client generating it makes too.
+        let copy = (fresh && !edited).then(|| cube.block_copy());
         let r = self.region_for(c, section_of_cube(pos));
         let d = &mut self.regions[r];
         d.insert(c, pos, cube, lit);
+        if let Some(copy) = copy {
+            d.space.generated_as.insert(pos, copy);
+        }
         d.space.conn.insert(pos, conn);
         if edited || afresh {
             d.space.modified.insert(pos);

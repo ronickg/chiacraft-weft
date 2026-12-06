@@ -73,6 +73,13 @@ enum Blocks {
     Packed { palette: Vec<u32>, bits: u32, words: Box<[u64]> },
 }
 
+/// chiacraft (fast-flight-server): a cube's blocks as they were, without its light (`Cube::block_copy`).
+#[derive(Clone)]
+pub struct BlockCopy {
+    blocks: Blocks,
+    extras: std::collections::BTreeMap<u16, CellLayout>,
+}
+
 /// A cube's light, in the narrowest form that holds every value exactly (chiacraft, light-compact:
 /// a mixed cube took 16 KiB, four times Minecraft's 4). Writes widen it only when a value does not
 /// fit (`set_light`); `set_light_all`, `mask_light` and `read` narrow it again (`Light::of`).
@@ -175,27 +182,68 @@ fn set_nibble(sky: &mut [u8; VOLUME / 2], i: usize, v: u32) {
 }
 
 impl Light {
-    /// The narrowest form of these values.
+    /// The narrowest form of these values. One pass decides the form (folds the compiler
+    /// vectorises), a second fills it: light-compact-speed, the three `all` passes and the
+    /// nibble-at-a-time sky cost prelight ~4 us a cube.
     fn of(l: &[u32; VOLUME]) -> Light {
         let first = l[0];
-        if l.iter().all(|&v| v == first) {
+        let (mut diff, mut over_sky, mut wide) = (0u32, 0u32, 0u32);
+        for &v in l.iter() {
+            diff |= v ^ first;
+            over_sky |= (v ^ first) & !0xFF | v & 0xF0;
+            wide |= v & 0xF0F0_F0F0;
+        }
+        if diff == 0 {
             return Light::Uniform(first);
         }
         if !compact_on() {
             return Light::Full(Box::new(*l));
         }
-        let rest = first & !0xFF;
-        if l.iter().all(|&v| v & !0xFF == rest && v & 0xF0 == 0) {
-            let mut sky = Box::new([0u8; VOLUME / 2]);
-            for (i, &v) in l.iter().enumerate() {
-                set_nibble(&mut sky, i, v);
-            }
-            return Light::Sky { rest, sky };
+        if over_sky == 0 {
+            let sky = Box::new(std::array::from_fn(|k| (l[2 * k] & 0xF | (l[2 * k + 1] & 0xF) << 4) as u8));
+            return Light::Sky { rest: first & !0xFF, sky };
         }
-        if l.iter().all(|&v| pack16(v).is_some()) {
-            return Light::Nibbles(Box::new(std::array::from_fn(|i| pack16(l[i]).unwrap())));
+        if wide == 0 {
+            return Light::Nibbles(Box::new(std::array::from_fn(|i| {
+                let v = l[i];
+                (v & 0xF | (v >> 4) & 0xF0 | (v >> 8) & 0xF00 | (v >> 12) & 0xF000) as u16
+            })));
         }
         Light::Full(Box::new(*l))
+    }
+
+    /// As `of`, from one byte array per channel (sky, then R, G, B: `prelight`'s own arrays),
+    /// with no 32-bit words in between.
+    fn of_channels(l: &[[u8; VOLUME]; 4]) -> Light {
+        let mut same = [true; 4];
+        let mut over = [0u8; 4];
+        for c in 0..4 {
+            let first = l[c][0];
+            let (mut d, mut o) = (0u8, 0u8);
+            for &v in l[c].iter() {
+                d |= v ^ first;
+                o |= v;
+            }
+            same[c] = d == 0;
+            over[c] = o & 0xF0;
+        }
+        let word = |i: usize| l[0][i] as u32 | (l[1][i] as u32) << 8 | (l[2][i] as u32) << 16 | (l[3][i] as u32) << 24;
+        if same.iter().all(|&s| s) {
+            return Light::Uniform(word(0));
+        }
+        if !compact_on() {
+            return Light::Full(Box::new(std::array::from_fn(word)));
+        }
+        if same[1] && same[2] && same[3] && over[0] == 0 {
+            let sky = Box::new(std::array::from_fn(|k| l[0][2 * k] | l[0][2 * k + 1] << 4));
+            return Light::Sky { rest: word(0) & !0xFF, sky };
+        }
+        if over.iter().all(|&o| o == 0) {
+            return Light::Nibbles(Box::new(std::array::from_fn(|i| {
+                l[0][i] as u16 | (l[1][i] as u16) << 4 | (l[2][i] as u16) << 8 | (l[3][i] as u16) << 12
+            })));
+        }
+        Light::Full(Box::new(std::array::from_fn(word)))
     }
 
     #[inline]
@@ -283,6 +331,17 @@ impl Cube {
     /// Same blocks in the same encoding (light and the rest aside).
     pub fn same_blocks(&self, other: &Cube) -> bool {
         self.blocks == other.blocks && self.extras == other.extras
+    }
+
+    /// chiacraft (fast-flight-server): its blocks alone (no light), to tell later whether it still
+    /// has them (`same_as`).
+    pub fn block_copy(&self) -> BlockCopy {
+        BlockCopy { blocks: self.blocks.clone(), extras: self.extras.clone() }
+    }
+
+    /// chiacraft (fast-flight-server): the same blocks as `copy`, in the same encoding.
+    pub fn same_as(&self, copy: &BlockCopy) -> bool {
+        self.blocks == copy.blocks && self.extras == copy.extras
     }
 
     pub fn uniform(state: u32, light: u32) -> Cube {
@@ -641,6 +700,27 @@ impl Cube {
     /// Sets every light value, kept in the narrowest form that holds them.
     pub fn set_light_all(&mut self, l: Box<[u32; VOLUME]>) {
         self.light = Light::of(&l);
+    }
+
+    /// As `set_light_all`, from one byte array per channel (sky, R, G, B).
+    pub fn set_light_channels(&mut self, l: &[[u8; VOLUME]; 4]) {
+        self.light = Light::of_channels(l);
+    }
+
+    /// Light in 32-bit words, for a light pass writing cell by cell: every write then a store,
+    /// no form changes in between. `narrow_light` when the pass is done (`Lighter`'s drop).
+    pub fn widen_light(&mut self) {
+        if !matches!(self.light, Light::Full(_)) && compact_on() {
+            self.light = Light::Full(self.light.all());
+        }
+    }
+
+    /// The narrowest form again after `widen_light`.
+    pub fn narrow_light(&mut self) {
+        // Off, upstream's storage: a pass leaves its cubes as they were written.
+        if let (Light::Full(l), true) = (&self.light, compact_on()) {
+            self.light = Light::of(l);
+        }
     }
 
     /// Light values `start..start + out.len()` (a row), into `out`.
@@ -1038,6 +1118,54 @@ mod tests {
 
     /// light-compact: every write reads back exactly, the form widening only as far as needed,
     /// and a write/read round trip keeps form and values.
+    #[test]
+    fn light_from_channels() {
+        let form = |l: &Light| match l {
+            Light::Uniform(_) => 0,
+            Light::Sky { .. } => 1,
+            Light::Nibbles(_) => 2,
+            Light::Full(_) => 3,
+        };
+        // Uniform; sky only; sky with a uniform block light; nibbles; one channel past 15.
+        let cases: [fn(usize) -> [u8; 4]; 5] = [
+            |_| [15, 0, 0, 0],
+            |i| [(i % 16) as u8, 0, 0, 0],
+            |i| [(i * 7 % 16) as u8, 3, 3, 3],
+            |i| [(i % 16) as u8, (i / 16 % 16) as u8, 0, (i / 256) as u8],
+            |i| [(i % 16) as u8, if i == 99 { 35 } else { 2 }, 0, 0],
+        ];
+        for (k, f) in cases.iter().enumerate() {
+            let mut ch = [[0u8; VOLUME]; 4];
+            for i in 0..VOLUME {
+                let v = f(i);
+                for c in 0..4 {
+                    ch[c][i] = v[c];
+                }
+            }
+            let words: Box<[u32; VOLUME]> = Box::new(std::array::from_fn(|i| {
+                ch[0][i] as u32 | (ch[1][i] as u32) << 8 | (ch[2][i] as u32) << 16 | (ch[3][i] as u32) << 24
+            }));
+            let (a, b) = (Light::of_channels(&ch), Light::of(&words));
+            assert_eq!(form(&a), [0, 1, 1, 2, 3][k], "case {k}");
+            assert_eq!(form(&a), form(&b), "case {k}");
+            assert!((0..VOLUME).all(|i| a.get(i) == words[i] && b.get(i) == words[i]), "case {k}");
+        }
+        // Widened for a pass and narrowed after: the same values, the narrow form again.
+        let mut c = Cube::uniform(0, 15);
+        c.set_light(5, 3);
+        c.widen_light();
+        assert_eq!(form(&c.light), 3);
+        c.set_light(6, 0x0000_0700);
+        c.narrow_light();
+        assert_eq!(form(&c.light), 2);
+        assert!((0..VOLUME).all(|i| c.light(i)
+            == match i {
+                5 => 3,
+                6 => 0x700,
+                _ => 15,
+            }));
+    }
+
     #[test]
     fn light_forms() {
         for v in [0u32, 0xF, 0x0F0F_0F0F, 0x0A0B_0C0D, 0x0000_0F00] {

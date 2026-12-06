@@ -1742,7 +1742,28 @@ fn pop_unpacking() -> Option<Unpacking> {
 fn pop_finishing() -> Option<Finishing> {
     let mut heap = FINISHING.lock().unwrap();
     rescore(&mut heap, &FINISH_SCORED, |f| f.job.pos, |f| &mut f.score);
-    heap.pop()
+    if !crate::features::skip_busy() {
+        return heap.pop();
+    }
+    // chiacraft (load-priority, 12-06, `core:load_skip_busy`): a cube whose column's starts the warm
+    // pool (or another finish task) is working out would wait for them inside `finish`: of the best
+    // few, the first whose column is free goes; the ones passed over go back. All busy: the best.
+    let mut passed = Vec::new();
+    let mut taken = None;
+    while passed.len() < crate::features::SKIP_LOOK
+        && let Some(f) = heap.pop()
+    {
+        if crate::features::starts_busy(content(), f.job.dim, f.job.seed, f.job.pos.x, f.job.pos.z) {
+            passed.push(f);
+        } else {
+            taken = Some(f);
+            break;
+        }
+    }
+    let mut passed = passed.into_iter();
+    let taken = taken.or_else(|| passed.next());
+    heap.extend(passed);
+    taken
 }
 
 /// chiacraft (U1): `core:queue_rescore` and `core:readback_copy`, read once.

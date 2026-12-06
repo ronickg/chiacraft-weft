@@ -993,6 +993,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:anchor_achievements", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         rule("core:mob_spawn_limit", ck::INT, 0.0, 0.0, 1_000_000.0),
         number("core:simulation_distance", ck::INT, 8.0, 2.0, 64.0, 1.0).set(c::SCOPE, scope::WORLD),
+        // chiacraft (fast-flight-server): simulated cubes a client generates the same are not sent
+        // to it (its own copy stays); off sends them all, as upstream (A/B).
+        number("core:skip_generated_cubes", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (fast-flight-server): flying faster than this (blocks a second) in creative or
+        // spectator, the server simulates only the cubes right round the player; 0: never (A/B).
+        number("core:fast_flight_speed", ck::INT, 40.0, 0.0, 1000.0, 1.0),
         // Entities are sent to players within this many blocks (at most the simulation
         // distance); their moves every tick within a third of it, every 2nd within two
         // thirds, every 4th beyond.
@@ -1139,6 +1145,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // `core:lod_prepass_kinds`: perfect culling of them, the ceiling finer Hi-Z boxes could reach where they are
         // hidden (only a pose whose shot stays the same tells that).
         number("core:lod_skip_kinds", ck::INT, 0.0, 0.0, 7.0, 1.0),
+        // chiacraft (far ground cull, 12-06): leave out the in-mask far ground whose every pixel the cubes
+        // hide (`WorldRenderer::draw`'s `covered`), live; the picture is the same, 0 only to compare.
+        number("core:lod_cull_covered", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 12-01): a far tile split now stays split up to this share over the split budget
         // (`client::lod` `select`); 0: no gap, as before.
         number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),
@@ -1162,6 +1171,16 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-ab, 11-29): a merged-cell far tile come into the cubes' reach stays until its
         // remake lands, unless the cubes show all its ground (`client::lod::keep_crossing`), live.
         number("core:lod_keep_crossing", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (load-priority, 12-06): a coarse far tile within the cubes' reach whose ground the
+        // cubes don't show yet (after a teleport) is made in whole cells, not one-block posts, and
+        // made again one-column once they show it (`client::lod::stand_in`), live.
+        number("core:lod_stand_in", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (load-priority, 12-06): the generation queue ranks, re-ranks and drops (`server::load_queue`);
+        // off, cubes go to workers in the order they were asked, as before, live.
+        number("core:load_queue", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (load-priority, 12-06): a worker passes over a queued cube whose column's starts another
+        // worker is working out and takes the next best (`features::skip_busy`: the server's generation queue and the client's finish queue), read once.
+        number("core:load_skip_busy", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 11-29): how long a cube just meshed skips the GPU cull's test against the
         // last frame's depth (`client::world_render::fresh_for`; 0: tested at once), live.
         number("core:cube_fresh_ms", ck::INT, 500.0, 0.0, 2000.0, 100.0),
