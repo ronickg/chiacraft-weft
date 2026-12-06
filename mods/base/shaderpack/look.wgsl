@@ -608,6 +608,9 @@ const ATM_FLOOR: vec3<f32> = vec3(0.5, 0.75, 1.0) * 3.05e-5;
 // transmittance), and its moonlight (200 x 15000 K, likewise).
 const LAND_SUN: f32 = 2.86;
 const LAND_MOON: f32 = 0.00229;
+// The land's moonlight as a multiple (`base:look_land_moon`, slot 174, 1 as made): a probe for bdc 12's night, where
+// Bliss's moon lights the leaf tops and ours leaves them flat under the navy air.
+const OPT_LAND_MOON_K: u32 = 174u;
 // The chain's night (`base:look_chain_night`, 0.08 as made; 0.25 left the night land a lit blue,
 // lkmxG1: the log curve lifts a dark scene, so its light must come down far more than its picture): our night's light and sky to this share,
 // with the chain. Ours were set for the per-hour exposures; under Bliss's one log curve the night
@@ -1272,7 +1275,7 @@ fn land_sun(sun: vec3<f32>, moon_k: f32) -> vec3<f32> {
         return select(c, vec3(luma(c)), remix_sun() > 0.5) * LAND_SUN * sun_vis;
     }
     let moon_vis = pow(clamp(-e, 0.0, 0.05) / 0.05, 2.0);
-    return moon_kelvin_linear() * LAND_MOON * moon_k * moon_vis;
+    return moon_kelvin_linear() * LAND_MOON * moon_k * moon_vis * look_opt(OPT_LAND_MOON_K, 1.0);
 }
 fn land_ambient(mean: vec3<f32>) -> vec3<f32> {
     // `base:look_remix_sun` 6: the Remix mod's sky's mean (`remix_sky_on`).
