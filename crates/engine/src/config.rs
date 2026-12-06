@@ -1229,6 +1229,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // and ridge fields were ~1.6 of a column's ~5.6 us (`column_time`). Read once. On since
         // nc94/nc97 (the engine's part of a column worked out in the game 7-35 % less).
         number("core:lazy_fields", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (cpu-terrain, no page): a whole cube column of terrain worked out on the CPU
+        // (`server::terrain::Terrain::columns`) with its expressions compiled (`weft_noise::expr`)
+        // and run for its 256 columns at once, noise of the position on the cube column's grid
+        // (`fixed::fbm_grid`); the same columns (`core:terrain_check` compares). Read once.
+        number("core:terrain_cpu_compiled", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (U3, no page): while a cube column's starts are worked out, a terrain column
         // not yet known worked out alone instead of with its whole cube column
         // (`server::terrain::warm_single`); the same columns. On since U4 (nc57: with the memo and

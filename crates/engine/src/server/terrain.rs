@@ -171,6 +171,33 @@ impl Expr {
         if sp == 0 { 0 } else { st[0] }
     }
 
+    /// chiacraft (cpu-terrain): its steps as the CPU compiler's (`weft_noise::expr::Op`).
+    fn ops(&self) -> Vec<weft_noise::expr::Op> {
+        use weft_noise::expr::Op;
+        self.0
+            .iter()
+            .map(|s| match s.kind {
+                ek::CONST => Op::Const(s.a),
+                ek::X => Op::X,
+                ek::Z => Op::Z,
+                ek::FIELD => Op::Field(s.a as usize),
+                ek::ADD => Op::Add,
+                ek::SUB => Op::Sub,
+                ek::MUL => Op::Mul,
+                ek::DIV => Op::Div,
+                ek::REM => Op::Rem,
+                ek::MIN => Op::Min,
+                ek::ABS => Op::Abs,
+                ek::RAMP => Op::Ramp(s.a, s.b),
+                ek::NOISE => Op::Noise { salt: s.salt, scale: s.a, octaves: s.b as u32 },
+                ek::SITE => Op::Site { salt: s.salt, spacing: s.a, chance: s.b, radius: s.c },
+                ek::ERODE => Op::Erode { salt: s.salt, scale: s.a, strength: s.b, gully: s.c },
+                // `resolve` let no other kind through; MAX is what `eval` does with the rest.
+                _ => Op::Max,
+            })
+            .collect()
+    }
+
     /// Whether it uses the field with index `field`.
     fn uses(&self, field: usize) -> bool {
         self.0
@@ -451,6 +478,24 @@ pub struct Terrain {
     /// features read, and each rule (`rules` order) — each with the fields those read in turn.
     feature_fields: u32,
     rule_fields: Vec<u32>,
+    /// chiacraft (cpu-terrain, `core:terrain_cpu_compiled`): the expressions compiled for the last
+    /// seed asked (`Terrain::cpu`).
+    cpu: std::sync::Mutex<Option<Arc<CpuTerrain>>>,
+}
+
+/// chiacraft (cpu-terrain): `core:terrain_cpu_compiled`, on by default. Read once.
+fn cpu_compiled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::try_by_name("core:terrain_cpu_compiled").is_some_and(|id| crate::config::get(id) != 0.0))
+}
+
+/// chiacraft (cpu-terrain): a terrain's expressions compiled for one seed (`weft_noise::expr`):
+/// the fields in order, each feature's mask, and the heights of those made of steps.
+struct CpuTerrain {
+    seed: u64,
+    fields: Vec<weft_noise::expr::Compiled>,
+    masks: Vec<Option<weft_noise::expr::Compiled>>,
+    heights: Vec<Option<weft_noise::expr::Compiled>>,
 }
 
 /// chiacraft (column-cheap): `core:lazy_fields`, on by default since nc94/nc97. Read once.
@@ -507,6 +552,8 @@ pub(crate) fn check_on() -> bool {
 }
 static CUSTOMS_CHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static CUSTOMS_DIFFER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static BATCH_CHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static BATCH_DIFFER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// chiacraft: a clone (a content switch keeps a dimension's definition) is the same terrain with
 /// empty caches: what they held is computed again on demand.
@@ -1084,6 +1131,7 @@ impl Terrain {
             given: ColumnCache::new(32768),
             memo: ColumnCache::new(8192),
             corners: ColumnCache::new(32768),
+            cpu: std::sync::Mutex::new(None),
         }
     }
 
@@ -1444,6 +1492,124 @@ impl Terrain {
         best
     }
 
+    /// chiacraft (cpu-terrain): the expressions compiled for `seed`, kept for the last seed asked.
+    fn cpu(&self, seed: u64) -> Arc<CpuTerrain> {
+        let mut g = self.cpu.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = g.as_ref().filter(|c| c.seed == seed) {
+            return c.clone();
+        }
+        use weft_noise::expr::Compiled;
+        let c = Arc::new(CpuTerrain {
+            seed,
+            fields: self
+                .fields
+                .iter()
+                .map(|f| Compiled::new(&f.expr.ops(), seed))
+                .collect(),
+            masks: self
+                .features
+                .iter()
+                .map(|f| f.mask.as_ref().map(|m| Compiled::new(&m.ops(), seed)))
+                .collect(),
+            heights: self
+                .features
+                .iter()
+                .map(|f| {
+                    f.custom
+                        .is_none()
+                        .then(|| Compiled::new(&f.height.ops(), seed))
+                })
+                .collect(),
+        });
+        *g = Some(c.clone());
+        c
+    }
+
+    /// chiacraft (cpu-terrain, `core:terrain_cpu_compiled`): cube column (`cx`, `cz`)'s columns
+    /// as `compute` (or with the CPU-made heights of its job's `words`, `compute_with`) works each
+    /// out, the 256 at once: every field, then feature by feature its mask and, where that is
+    /// above 0, its height, each a compiled batch (`weft_noise::expr`); then each column's rule
+    /// from all its fields (`rule_for`, the rule `rule_lazy` finds too).
+    fn columns_batch(&self, seed: u64, cx: i32, cz: i32, words: Option<&[i32]>) -> Columns {
+        use weft_noise::expr::{ALL, Batch, LANES};
+        let cpu = self.cpu(seed);
+        let (mut xs, mut zs) = ([0i32; LANES], [0i32; LANES]);
+        for i in 0..LANES {
+            xs[i] = (cx * 16 + (i % 16) as i32) * 16;
+            zs[i] = (cz * 16 + (i / 16) as i32) * 16;
+        }
+        let grid = Some((cx * 256, cz * 256, 16));
+        let mut fv = vec![[0i32; LANES]; cpu.fields.len()];
+        for k in 0..fv.len() {
+            let (done, rest) = fv.split_at_mut(k);
+            cpu.fields[k].batch(&Batch { xs: &xs, zs: &zs, fields: done, idx: &ALL, grid }, &mut rest[0]);
+        }
+        let b = Batch { xs: &xs, zs: &zs, fields: &fv, idx: &ALL, grid };
+        let f = self.fields(seed);
+        let counting = crate::features::warm_stats::COUNTING.with(|k| k.get());
+        let mut h = [self.base; LANES];
+        let (mut w, mut fh, mut idx) = ([0i32; LANES], [0i32; LANES], [0u8; LANES]);
+        let mut slot = 0usize;
+        for (k, feat) in self.features.iter().enumerate() {
+            let s = slot;
+            slot += feat.custom.is_some() as usize;
+            match &cpu.masks[k] {
+                Some(m) => {
+                    m.batch(&b, &mut w);
+                    for v in w.iter_mut() {
+                        *v = (*v).min(ONE);
+                    }
+                }
+                None => w.fill(ONE),
+            }
+            let mut n = 0;
+            for (i, &v) in w.iter().enumerate() {
+                if v > 0 {
+                    idx[n] = i as u8;
+                    n += 1;
+                }
+            }
+            if n == 0 {
+                continue;
+            }
+            match (&cpu.heights[k], words) {
+                (Some(c), _) => c.batch(&Batch { idx: &idx[..n], ..b }, &mut fh[..n]),
+                (None, Some(words)) => {
+                    for j in 0..n {
+                        fh[j] = words[s * CUSTOM_WORDS + idx[j] as usize];
+                    }
+                }
+                (None, None) => {
+                    let t = counting.then(std::time::Instant::now);
+                    for j in 0..n {
+                        let i = idx[j] as usize;
+                        fh[j] = feat.height_at(&f, xs[i], zs[i]);
+                    }
+                    if let Some(t) = t {
+                        crate::features::warm_stats::COLUMN_CUSTOM_NS
+                            .fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }
+            for j in 0..n {
+                let i = idx[j] as usize;
+                h[i] = h[i].wrapping_add((w[i] * fh[j].clamp(-HEIGHT_LIMIT, HEIGHT_LIMIT)) >> 12);
+            }
+        }
+        let mut c = Columns { cols: [TerrainColumn::default(); 256], rules: [0; 256] };
+        let mut v = [0i32; limit::FIELDS as usize];
+        for i in 0..LANES {
+            for (k, f) in fv.iter().enumerate() {
+                v[k] = f[i];
+            }
+            let height = h[i] >> 4;
+            let rule = self.rule_for(&v, height);
+            c.cols[i] = TerrainColumn { height, biome: self.rules.get(rule).map_or(0, |r| r.biome) };
+            c.rules[i] = rule as u32;
+        }
+        c
+    }
+
     /// The columns of cube column (`cx`, `cz`).
     pub fn columns(&self, seed: u64, cx: i32, cz: i32) -> Arc<Columns> {
         self.cache.get(seed, cx, cz, || {
@@ -1451,12 +1617,32 @@ impl Terrain {
             // chiacraft (near cubes X4): in a `warm` (`surface_block` reads the cube column whole),
             // the CPU-made features' heights from the cube's GPU job when it had one.
             let words = self.job_words(seed, cx, cz);
-            for i in 0..256 {
-                let (x, z) = (cx * 16 + (i % 16) as i32, cz * 16 + (i / 16) as i32);
-                (c.cols[i], c.rules[i]) = match &words {
-                    Some(w) => self.compute_from_jobs(seed, x, z, w, i).0,
-                    None => self.compute(seed, x, z),
-                };
+            // chiacraft (cpu-terrain): the 256 at once with the compiled expressions; with
+            // `core:terrain_check` on, also one by one the old way, a difference logged and the old
+            // way's kept (as `compute_from_jobs`), so it can never change the world.
+            let batch = cpu_compiled().then(|| self.columns_batch(seed, cx, cz, words.as_deref().map(|w| &w[..])));
+            if batch.is_none() || check_on() {
+                for i in 0..256 {
+                    let (x, z) = (cx * 16 + (i % 16) as i32, cz * 16 + (i / 16) as i32);
+                    (c.cols[i], c.rules[i]) = match &words {
+                        Some(w) => self.compute_from_jobs(seed, x, z, w, i).0,
+                        None => self.compute(seed, x, z),
+                    };
+                }
+            }
+            match batch {
+                Some(b) if check_on() => {
+                    let n = (0..256)
+                        .filter(|&i| b.cols[i] != c.cols[i] || b.rules[i] != c.rules[i])
+                        .count() as u64;
+                    let all = BATCH_CHECKED.fetch_add(256, std::sync::atomic::Ordering::Relaxed) + 256;
+                    let bad = BATCH_DIFFER.fetch_add(n, std::sync::atomic::Ordering::Relaxed) + n;
+                    if n > 0 || all.is_power_of_two() {
+                        log::info!("terrain check: compiled cube columns, {bad} of {all} columns differ (cube column {cx} {cz}: {n})");
+                    }
+                }
+                Some(b) => c = b,
+                None => {}
             }
             use crate::features::warm_stats as ws;
             if words.is_some() {
