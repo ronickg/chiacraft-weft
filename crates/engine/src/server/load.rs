@@ -170,7 +170,7 @@ impl Server {
             pending.remove(&(g.dim, g.pos));
             self.wanted.remove(&(g.dim, g.pos));
             let t = Instant::now();
-            self.dims[g.dim as usize].insert(c, g.pos, g.cube.unwrap(), &g.entities, g.conn, g.lit);
+            self.dims[g.dim as usize].insert(c, g.pos, g.cube.unwrap(), &g.entities, g.conn, g.lit, g.fresh);
             self.shared
                 .insert_ns
                 .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -332,12 +332,13 @@ impl Server {
                     .iter()
                     .any(|&(d, lo, hi)| d == dim && pos.cmpge(lo).all() && pos.cmple(hi).all());
                 if !wanted {
-                    let _ = tx.send(Generated { dim, pos, cube: None, entities: Vec::new(), conn: 0, lit: dim::Lit::No });
+                    let _ = tx.send(Generated { dim, pos, cube: None, entities: Vec::new(), conn: 0, lit: dim::Lit::No, fresh: false });
                     return;
                 }
                 let t = Instant::now();
                 let mut st = t;
                 let loaded = storage.and_then(|s| load_unlocked(&s, dim, pos));
+                let fresh = loaded.is_none();
                 dim::gen_stage(4, &mut st);
                 let (cube, entities, lit) = make_ready(content(), dim, seed, &edits, pos, loaded, &mut st);
                 dim::gen_stage(5, &mut st);
@@ -347,7 +348,7 @@ impl Server {
                     .gen_ns
                     .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 shared.generated.fetch_add(1, Ordering::Relaxed);
-                let _ = tx.send(Generated { dim, pos, cube: Some(cube), entities, conn, lit });
+                let _ = tx.send(Generated { dim, pos, cube: Some(cube), entities, conn, lit, fresh });
             })
         });
     }
@@ -492,19 +493,20 @@ impl Server {
             }
         }
         let (seed, storage, edits) = (self.cfg.seed, self.storage.clone(), &self.dims[dim as usize].edits);
-        let mut made: Vec<(IVec3, Cube, Vec<u8>, u16, dim::Lit)> = load
+        let mut made: Vec<(IVec3, Cube, Vec<u8>, u16, dim::Lit, bool)> = load
             .par_iter()
             .map(|&pos| {
                 let loaded = storage.as_ref().and_then(|s| load_unlocked(s, dim, pos));
+                let fresh = loaded.is_none();
                 let (cube, entities, lit) = make_ready(c, dim, seed, edits, pos, loaded, &mut Instant::now());
                 let conn = dim::see_through(c, &cube);
-                (pos, cube, entities, conn, lit)
+                (pos, cube, entities, conn, lit, fresh)
             })
             .collect();
         made.sort_unstable_by_key(|m| (-m.0.y, m.0.x, m.0.z));
         let loaded = made.len();
-        for (pos, cube, entities, conn, lit) in made {
-            self.dims[dim as usize].insert(c, pos, cube, &entities, conn, lit);
+        for (pos, cube, entities, conn, lit, fresh) in made {
+            self.dims[dim as usize].insert(c, pos, cube, &entities, conn, lit, fresh);
         }
         let size = hi - lo + 1;
         log::info!(
