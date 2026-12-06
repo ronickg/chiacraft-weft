@@ -749,28 +749,34 @@ pub static TARN_TOUCH: Config<bool> = Config::named("tarn_touch");
 /// Kept for every worker (a cube column's cubes are finished on any of them), keyed by (seed,
 /// dimension, x, z), in 16 shards of up to 1024 cube columns each.
 type ColumnKey = (u64, u32, i32, i32);
-type ColumnKept<T> = std::sync::LazyLock<[std::sync::Mutex<std::collections::HashMap<ColumnKey, T>>; 16]>;
+type ColumnKept<T> = std::sync::LazyLock<[std::sync::Mutex<std::collections::HashMap<ColumnKey, ColumnSlot<T>>>; 16]>;
+type ColumnSlot<T> = std::sync::Arc<std::sync::OnceLock<T>>;
 
 const fn column_kept<T>() -> ColumnKept<T> {
     std::sync::LazyLock::new(|| std::array::from_fn(|_| Default::default()))
 }
 
-/// The value kept for `key`, made with `make` the first time (two workers asking at once may
-/// both make it: the same value).
+/// The value kept for `key`, made with `make` the first time.
+///
+/// chiacraft (landmarks-column, 12-06): made once: a worker asking while another makes it waits
+/// for that one's (a cube column's cubes are generated on several workers at once, which all
+/// missed and all made it).
 fn kept<T: Clone>(m: &ColumnKept<T>, key: ColumnKey, make: impl FnOnce() -> T) -> T {
     // By the cube column's index, not its block coordinates: those are multiples of 16, which put
     // every key in shard 0 (nc62: all 14 workers on one lock, wiped every 1024 cube columns).
     let shard = &m[((key.2 >> 4).wrapping_mul(31).wrapping_add(key.3 >> 4) & 15) as usize];
-    if let Some(v) = shard.lock().unwrap().get(&key).cloned() {
-        return v;
-    }
-    let v = make();
-    let mut map = shard.lock().unwrap();
-    if map.len() >= 1024 {
-        map.clear();
-    }
-    map.insert(key, v.clone());
-    v
+    let slot = {
+        let mut map = shard.lock().unwrap();
+        if let Some(s) = map.get(&key) {
+            s.clone()
+        } else {
+            if map.len() >= 1024 {
+                map.clear();
+            }
+            map.entry(key).or_default().clone()
+        }
+    };
+    slot.get_or_init(make).clone()
 }
 
 /// Each column's `fall` in cube column (`ox`, `oz`), from its height in `cols`: it depends on the
