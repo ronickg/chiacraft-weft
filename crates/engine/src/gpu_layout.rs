@@ -168,6 +168,9 @@ shared! {
         SCALE_SHIFT = 16,
         SCALE_MASK = 31,
         COVERED_SHIFT = 21,
+        /// chiacraft (worldpass, 12-05, `core:lod_cells_l1`): a level-1 tile, so the pack shades its
+        /// merged leaf cells as the leaf blocks' boxes they stand in for (`vs_lod` w 4).
+        FINE_SHIFT = 22,
         FADE_MASK = 65535,
         /// Largest tile stored in block units before horizontal scaling is needed.
         PACKED_LEVEL = 5,
@@ -549,7 +552,7 @@ pub fn lod_record(dir: u32, pos: [i32; 3], size: [i32; 3], tex: u32, tint: u32, 
 /// Fade (-1..1, or 2 for solid) and the horizontal scale exponent of a LOD draw.
 pub fn lod_draw_data(level: u32, fade: f32) -> i32 {
     let fade = (((fade.clamp(-1.0, 2.0) + 1.0) / 3.0) * lod_draw::FADE_MASK as f32).round() as u32;
-    ((level.saturating_sub(lod_draw::PACKED_LEVEL) << lod_draw::SCALE_SHIFT) | fade) as i32
+    ((level.saturating_sub(lod_draw::PACKED_LEVEL) << lod_draw::SCALE_SHIFT) | ((level == 1) as u32) << lod_draw::FINE_SHIFT | fade) as i32
 }
 
 pub fn lod_set_cover_pattern(r: &mut [u32; 4], tex: u16) {
@@ -1917,11 +1920,37 @@ pub fn bake_in_use() -> Option<Bake> {
     BAKE_IN_USE.read().unwrap().clone()
 }
 
+/// chiacraft (post-spill): what the screen effects' shader (`post.wgsl`) is composed with next
+/// (`post::Post::reload`): the bake the world's pipelines in use have (`bake_in_use`), or none
+/// before any (then it reads the uniforms, `BAKED` false), and whether the effects' half-size
+/// parts are on (`core:post_low`), so an effect's full-size march they stand in for is not in it
+/// (`POST_LOW_ONLY`). Uniform branches as they were, a Mali-G52 spilled 3424 bytes of stack in
+/// `fs`; baked, 1376 (malioc, 12-05).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PostBake {
+    pub bake: Option<Bake>,
+    pub low_only: bool,
+}
+
+static POST_BAKE: std::sync::RwLock<Option<PostBake>> = std::sync::RwLock::new(None);
+
+pub fn set_post_bake(bake: PostBake) {
+    *POST_BAKE.write().unwrap() = Some(bake);
+}
+
 fn bake_consts(shader: &str) -> String {
-    let baked = shader == "world.wgsl";
-    let bake = if baked { BAKE_PRELUDE.read().unwrap().clone().unwrap_or_default() } else { Bake::default() };
-    let mut s =
-        format!("const BAKED: bool = {baked};\nconst BAKE_HDR: bool = {};\nconst BAKE_FRAME_LOOK: bool = {};\n", bake.hdr, bake.frame_look);
+    let post = (shader == "post.wgsl").then(|| POST_BAKE.read().unwrap().clone().unwrap_or_default());
+    let (baked, bake) = match &post {
+        Some(PostBake { bake: Some(b), .. }) => (true, b.clone()),
+        Some(_) => (false, Bake::default()),
+        None if shader == "world.wgsl" => (true, BAKE_PRELUDE.read().unwrap().clone().unwrap_or_default()),
+        None => (false, Bake::default()),
+    };
+    let low_only = post.is_some_and(|p| p.low_only);
+    let mut s = format!(
+        "const BAKED: bool = {baked};\nconst BAKE_HDR: bool = {};\nconst BAKE_FRAME_LOOK: bool = {};\nconst POST_LOW_ONLY: bool = {low_only};\n",
+        bake.hdr, bake.frame_look
+    );
     // The names from the pack's list itself, so a shader composed before any world (the sky at
     // the title) has them too.
     for slot in crate::packs::bake_slots() {

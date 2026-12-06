@@ -563,6 +563,16 @@ pub struct WorldRenderer {
     lod_on_depth: Option<[PipelineId; 3]>,
     /// This frame's `draw` drew distant terrain on its laid depth (`lod_on_depth`).
     lod_pre_now: bool,
+    /// chiacraft (cavecost): the ground kinds laid first this frame (`core:lod_prepass_kinds`, less
+    /// the tiles in the cubes' mask while `lod_pre_enclosed`).
+    lod_pre_kinds: u8,
+    /// chiacraft (cavecost, 12-05): no sky light at the camera (`Client::enclosed`: a cave, under
+    /// a roof), set before each `draw`. Laid first there, the far tiles in the cubes' mask (the
+    /// ground over and around the camera, mostly left out by their discard) cost the laptop's
+    /// world pass 3.3 ms at the cave pose (7.4 against 4.1 ms without the prepass, lfc2) with
+    /// nothing in front of them yet; drawn after the cubes they are hidden before they shade.
+    /// Outdoors those tiles are most of the prepass's gain (vista 10.8 -> 6.2 ms).
+    pub lod_pre_enclosed: bool,
     /// `core:lod_prepass` 2: which way is the faster, by the world pass's GPU time.
     pub lod_pre_auto: LodPrepassAuto,
     /// Cutout blocks (leaves) in two passes, when the pack has `fs_cutout_depth` and
@@ -891,10 +901,10 @@ impl WorldRenderer {
 
         let (tex_info, anim, overlays) = Self::texture_info(gpu, textures);
 
-        // chiacraft (terrain-wins): far faces keep a biome in 5 bits (`far_lod::WORDS`); past 30 the
+        // chiacraft (terrain-wins): far faces keep a biome in 8 bits (`far_lod::WORDS`); past 254 the
         // pack's far snow falls back to the camera's for those biomes.
-        if c.biomes.len() > 31 {
-            log::warn!("{} biomes: far tiles carry only the first 31 for snow", c.biomes.len());
+        if c.biomes.len() > 255 {
+            log::warn!("{} biomes: far tiles carry only the first 255 for snow", c.biomes.len());
         }
         // Tint kind colors per biome, then the blended columns (`set_tint_tiles`).
         let biome_data: Vec<u32> = if c.biomes.is_empty() {
@@ -939,6 +949,8 @@ impl WorldRenderer {
             lod_depth_pipes,
             lod_on_depth,
             lod_pre_now: false,
+            lod_pre_kinds: 7,
+            lod_pre_enclosed: false,
             lod_pre_auto: LodPrepassAuto::default(),
             cutout_split,
             fade_pipes,
@@ -1144,22 +1156,21 @@ impl WorldRenderer {
             // and the translucent two were made on the main thread at the join, ~14 s each on a
             // Mali-G57 (12-04); first-compile-5 found the same on a 3060 laptop (its 6 made cold
             // in `new`, 3.9 s of the join).
-            if ["fs_opaque_fade", "fs_cutout_fade", "fs_translucent_fade"]
-                .iter()
-                .all(|e| s.module.entry_points.iter().any(|p| p.name == *e))
-            {
+            // chiacraft (pack-swap-warm, 12-05): asked as `fade_pipelines` asks, by `fs_opaque_fade`
+            // alone. Asking for all three left our pack's out (it has `fs_opaque_fade` only), and
+            // "faces opaque fading" was made cold on the main thread at every swap: 4-5 s frozen on
+            // the 3060 laptop, at the pack's swap and twice more for the calm sets. Without their
+            // fade entries the cutout and translucent ones are the plain ones, already listed above.
+            let has = |e: &str| s.module.entry_points.iter().any(|p| p.name == e);
+            if has("fs_opaque_fade") {
                 for vs in ["vs_face", "vs_quad"] {
                     descs.push(desc(s, vs, Some("fs_opaque_fade"), true, depth_write, Blend::None, true));
-                    descs.push(desc(s, vs, Some(fade_entry(s, "fs_cutout_fade", "fs_cutout")), true, depth_write, Blend::None, true));
-                    descs.push(desc(
-                        s,
-                        vs,
-                        Some(fade_entry(s, "fs_translucent_fade", "fs_translucent")),
-                        true,
-                        depth_read,
-                        Blend::Alpha,
-                        true,
-                    ));
+                    if has("fs_cutout_fade") {
+                        descs.push(desc(s, vs, Some("fs_cutout_fade"), true, depth_write, Blend::None, true));
+                    }
+                    if has("fs_translucent_fade") {
+                        descs.push(desc(s, vs, Some("fs_translucent_fade"), true, depth_read, Blend::Alpha, true));
+                    }
                 }
             }
         }
@@ -1290,7 +1301,28 @@ impl WorldRenderer {
         crate::gpu_layout::set_rt_prelude(rt);
         crate::gpu_layout::set_ground_prelude(crate::settings::ground_map());
         crate::gpu_layout::set_bake_prelude(crate::packs::bake_wanted());
-        let shader = match world_shader(assets) {
+        // chiacraft (joinclient, 12-05): the shaders below parsed at once, each on a thread of its
+        // own (the preludes they read are set above, process-wide). One after another they were
+        // most of a join's reload on the main thread: jc_e (laptop) ~0.40 s for a pack's and ~0.25 s
+        // for the engine's again when the cold pack was held, in a 1.5 s reload. Fresh threads,
+        // not the shared pools: a pool thread may be inside a server's job (`server::Scope::with`)
+        // and would read that world's settings and content, not the game's.
+        let (world, models, entities, particles, weather, sky, post) = std::thread::scope(|s| {
+            let world = s.spawn(|| world_shader(assets));
+            let models = s.spawn(|| super::entity_render::warm_shader(assets));
+            let entities = s.spawn(|| super::entity_render::warm_entity_shader(assets));
+            let particles = s.spawn(|| super::particles::warm_shader(assets));
+            let weather = s.spawn(|| super::weather::warm_shader(assets));
+            let sky = s.spawn(|| super::sky::warm_shader(assets));
+            let post = crate::post::warm_shader(assets);
+            let join = |h: std::thread::ScopedJoinHandle<'_, Option<Shader>>| h.join().ok().flatten();
+            (world.join(), join(models), join(entities), join(particles), join(weather), join(sky), post)
+        });
+        let Ok(world) = world else {
+            log::warn!("world shader warmed ahead: its parse panicked");
+            return None;
+        };
+        let shader = match world {
             Ok((s, _)) => s,
             Err(e) => {
                 log::warn!("world shader warmed ahead: {}", e.0);
@@ -1303,11 +1335,6 @@ impl WorldRenderer {
         // chiacraft: with it, what the other renderers make from the same pack at the reload
         // (models, particles, weather, the sky and its passes): a held pack's swap made them one
         // at a time on the main thread, 27 s on an M3 Max and ~51 s on the 5090 cold (11-29).
-        let models = super::entity_render::warm_shader(assets);
-        let entities = super::entity_render::warm_entity_shader(assets);
-        let particles = super::particles::warm_shader(assets);
-        let weather = super::weather::warm_shader(assets);
-        let sky = super::sky::warm_shader(assets);
         let mut others = Vec::new();
         others.extend(
             models
@@ -1329,7 +1356,6 @@ impl WorldRenderer {
         );
         others.extend(sky.as_ref().map(super::sky::warm_descs).unwrap_or_default());
         // chiacraft (first-compile-5): and the screen effects' (`Post::reload`).
-        let post = crate::post::warm_shader(assets);
         others.extend(
             post.as_ref()
                 .map(crate::post::warm_descs)
@@ -1744,7 +1770,9 @@ impl WorldRenderer {
         let p = self
             .lod_on_depth
             .filter(|_| self.lod_pre_now && layer == 0)?;
-        lod_depth_slot(kind).map(|k| p[k])
+        lod_depth_slot(kind)
+            .filter(|&k| self.lod_pre_kinds & (1 << k) != 0)
+            .map(|k| p[k])
     }
 
     /// `cutout_split`: None when `cutout_prepass()` is off, the pack lacks `fs_cutout_depth` or
@@ -3761,6 +3789,7 @@ impl WorldRenderer {
                 1 => true,
                 _ => self.lod_pre_auto.next(),
             };
+        self.lod_pre_kinds = crate::settings::lod_prepass_kinds() & if self.lod_pre_enclosed { !1 } else { !0 };
         for (i, &(kind, layer, page, ..)) in groups.iter().enumerate() {
             let (pipe, buf) = self.pipe_of(kind, layer, page);
             let pipe = self.equal_pipe(kind, layer).unwrap_or(pipe);

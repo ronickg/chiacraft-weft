@@ -16,6 +16,9 @@ fn apply(p: PostPixel) -> vec4<f32> {
     var keep: f32;
     if p.low != 0u {
         keep = far_ao_filtered(p, select(4, 2, p.strength < 0.75));
+    } else if POST_LOW_ONLY {
+        // Composed for the half-size parts (`POST_LOW_ONLY`): the full-size work is left out.
+        keep = 1.0;
     } else {
         // At full size (the half-size parts off, as the Max preset has them) no block to average
         // over: four rings evenly turned, 28 samples, so no pattern is left either.

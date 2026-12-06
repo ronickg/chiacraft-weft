@@ -710,11 +710,20 @@ impl GpuTerrain {
     }
 
     fn make(&mut self, gpu: &mut dyn Backend, assets: &crate::assets::Assets) {
+        // chiacraft (joinclient, 12-05): the shader's making and each pipeline timed (the join's 2.5 s
+        // in here on the laptop, lfs_b8).
+        let t0 = std::time::Instant::now();
         let (shader, land) = Self::shader(assets, true);
+        let took_shader = t0.elapsed();
+        let mut took = Vec::new();
         let pipelines = shader.and_then(|s| {
-            let mut create = |(label, entry)| {
-                gpu.create_compute(&ComputeDesc { label, shader: &s, entry })
-                    .map_err(|e| e.0)
+            let mut create = |(label, entry): (&'static str, &'static str)| {
+                let t = std::time::Instant::now();
+                let made = gpu
+                    .create_compute(&ComputeDesc { label, shader: &s, entry })
+                    .map_err(|e| e.0);
+                took.push((entry, t.elapsed()));
+                made
             };
             let terrain = create(PIPELINES[0])?;
             let lod = match create(PIPELINES[1]) {
@@ -760,6 +769,15 @@ impl GpuTerrain {
                 .flatten();
             Ok((terrain, lod, openings, far, s.hash, columns))
         });
+        log::info!(
+            "GPU terrain made in {} ms: shader {} ms, {}",
+            t0.elapsed().as_millis(),
+            took_shader.as_millis(),
+            took.iter()
+                .map(|(e, t)| format!("{e} {} ms", t.as_millis()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         let (pipeline, lod_pipeline, lod_openings, far_lod_pipeline, lod_shader, columns) = match pipelines {
             Ok((p, l, openings, far, hash, columns)) => (Some(p), Some(l), openings, far, Some(hash), Some(columns)),
             Err(e) => {

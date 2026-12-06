@@ -285,6 +285,13 @@ fn main() {
     let bake_at = |v: f32| -> String { bake_slots.iter().map(|i| format!("const BAKE_OPT_{i}: f32 = {v:?};\n")).collect() };
     // As made (every switch on): the world shader's; the others read the uniforms (`BAKED` false).
     g::set_bake_prelude(g::Bake { hdr: true, frame_look: true, opts: Vec::new() });
+    // The effects' shader baked the same, for the half-size parts (Low, Medium, Phone), as the
+    // game composes it (post-spill); `SHADERCHECK_POST_BAKE=0` reads the uniforms, as before.
+    if std::env::var("SHADERCHECK_POST_BAKE").as_deref() == Ok("0") {
+        g::set_post_bake(g::PostBake { bake: None, low_only: false });
+    } else {
+        g::set_post_bake(g::PostBake { bake: Some(g::Bake { hdr: true, frame_look: true, opts: Vec::new() }), low_only: true });
+    }
     let bake_on = bake_at(1.0);
     let pack = |f: &str| format!("// From vitals::air\nconst MIST_TOP: f32 = 18.0;\nconst TINT_SNOW: u32 = 4u;\n{bake_on}{look}\n{}", rd(&format!("mods/base/shaderpack/{f}")));
     let read_effects = |kind: &str| -> Vec<(String, String)> {
@@ -457,6 +464,13 @@ fn main() {
         }
         if !msl {
             println!("ok   {label}");
+            return;
+        }
+        // Ray queries never run on a Mac (MoltenVK has no ray tracing, so the game never composes
+        // the traced variants there), and SPIRV-Cross can't write their `BindingTableRecordOffset`
+        // as MSL: their naga and SPIR-V passes above still run, the Metal pass is left out (12-05).
+        if label.contains("(traced") {
+            println!("ok   {label} (naga; no Metal pass: ray queries never run on a Mac)");
             return;
         }
         let mut errors = Vec::new();

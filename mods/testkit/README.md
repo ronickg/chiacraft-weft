@@ -22,6 +22,12 @@ Each turns a trap the crew hit into something the run catches itself:
   use, nothing about it waiting), `until warmed within 900` (nothing compiling behind for 2 s in a
   row: pack, calm variants, a switched setting, the traced prewarm, a reload), `until compiling <
   2`. Each `until` line logs what it saw when met (`0 compiling behind, pack ready`).
+- **`--shader-pack <id>` comes in as a player's pick (12-05).** Base turns the pack on after the
+  join as the Shader Packs screen does (`client.shader_pack_picked()`): its shaders compile behind
+  while the world goes on with the engine's own, and it goes in once compiled. So a run times what
+  players get (join, frames, the swap), and a look script waits for it with `until pack_ready` (or
+  `until warmed`) before its first shot. Before, base reloaded at once and a scripted run compiled
+  the pack on the main thread: 131 s frozen cold on the laptop (jc_c).
 - **Launch-held settings are refused.** A `set_config`, `view`, `vsync`, `clouds` or `occlusion`
   line that would change a setting given at launch (`--config`, `--view`, `--no-vsync`,
   `--renderer`) to another value fails the script before it starts, with the key, the launch's

@@ -15,6 +15,9 @@ fn apply(p: PostPixel) -> vec4<f32> {
     }
     if p.low != 0u {
         s = post_low_at(p, p.uv);
+    } else if POST_LOW_ONLY {
+        // Composed for the half-size parts (`POST_LOW_ONLY`): the full-size march is left out.
+        s = vec4(0.0);
     } else {
         s = shaft_glow(p);
     }

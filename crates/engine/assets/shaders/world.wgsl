@@ -581,15 +581,26 @@ fn clip_dry_liquid(in: VOut) {
 }
 
 fn through_world_atmosphere(color: vec4<f32>, rel: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
-    if scene.atmosphere_extent.x != 0u {
-        let dist = length(rel);
-        let dir = rel / max(dist, 0.000001);
-        let s = scene.cloud;
-        let exact_cloud = trace_cloud(s, dir, dist, scene);
-        let resolved = resolve_rain(s, dir, dist, exact_cloud, scene, pixel);
+    // chiacraft (first-compile, 12-05): one `trace_cloud` call site for both ways (NVIDIA inlines
+    // every call site); the second is `through_cloud` written out, the same steps.
+    let exact = scene.atmosphere_extent.x != 0u;
+    let s = scene.cloud;
+    if !exact && s.color.a <= 0.0 {
+        return color;
+    }
+    let dist = length(rel);
+    let dir = rel / max(dist, 0.000001);
+    let cloud = trace_cloud(s, dir, dist, scene);
+    if exact {
+        let resolved = resolve_rain(s, dir, dist, cloud, scene, pixel);
         return vec4(resolved.rgb + color.rgb * (1.0 - resolved.a), color.a);
     }
-    return through_cloud(color, rel, scene);
+    // `trace_atmosphere`'s rain veil, then `through_cloud`'s mix.
+    var veil = cloud.color;
+    if s.ids.x == 0xffffffffu {
+        veil = composite_rain_veil(s, dir, dist, cloud, scene);
+    }
+    return vec4(mix(color.rgb, veil.rgb, veil.a), color.a);
 }
 
 // The water's tint kind (`content`: core:grass, core:foliage, core:water come first). Its faces
@@ -621,6 +632,10 @@ fn translucent_color(in: VOut) -> vec4<f32> {
     // light the deep bed added next to nothing and the lakes stood flat and bright, (45, 86, 168)
     // where vanilla's are (47, 72, 122) with the bed and its seagrass showing. Written whole, so a
     // second water face behind it (a fall before a lake) is lost under it; glass blends as before.
+    // chiacraft (first-compile, 12-05): one `through_world_atmosphere` call for the three cases,
+    // the colour picked first: NVIDIA inlines every call site, and its cloud tracing three times
+    // made this entry 59k expressions (11.8 s to compile on a 3060 laptop, the join's wait).
+    var color = lit;
     if (in.backed & 2u) != 0u && scene.behind.z > 0.5 {
         let px = vec2<i32>(in.clip.xy);
         // Nothing drawn under it (the sky's depth): over the dark sea floor far water lies on, as
@@ -628,13 +643,14 @@ fn translucent_color(in: VOut) -> vec4<f32> {
         // water was drawn but no bed under it, and the far tile was left out: a pale ring of near
         // water over the sky's colour across every lake (stage 1, the bay at 400-530 blocks).
         if textureLoad(textures[u32(scene.behind.y)], px, 0).r <= 0.0 {
-            return through_world_atmosphere(vec4(far_water(in, albedo), 1.0), in.rel, in.clip.xy);
+            color = vec4(far_water(in, albedo), 1.0);
+        } else {
+            let under = textureLoad(textures[u32(scene.behind.x)], px, 0).rgb;
+            let mixed = mix(to_gamma(under), to_gamma(lit.rgb), lit.a);
+            color = vec4(pow(mixed, vec3(2.2)), 1.0);
         }
-        let under = textureLoad(textures[u32(scene.behind.x)], px, 0).rgb;
-        let mixed = mix(to_gamma(under), to_gamma(lit.rgb), lit.a);
-        return through_world_atmosphere(vec4(pow(mixed, vec3(2.2)), 1.0), in.rel, in.clip.xy);
     }
-    return through_world_atmosphere(lit, in.rel, in.clip.xy);
+    return through_world_atmosphere(color, in.rel, in.clip.xy);
 }
 
 @fragment

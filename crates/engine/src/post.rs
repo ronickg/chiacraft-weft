@@ -287,6 +287,11 @@ pub struct Post {
     low_targets: Vec<(String, TextureId, u32, (u32, u32))>,
     /// Whether the half-size parts run (`core:post_low`); off, the effects do their full work.
     pub use_low: bool,
+    /// chiacraft (post-spill): what the effects' shader in use was composed with
+    /// (`gpu_layout::PostBake`); `rebake` composes it again when that changes.
+    bake_compiled: Option<crate::gpu_layout::PostBake>,
+    /// The bake whose pipelines are compiling behind (`rebake`), its warm ticket and since when.
+    bake_pending: Option<(crate::gpu_layout::PostBake, u64, std::time::Instant)>,
     /// Effects on, in the order they were turned on: (name, strength).
     pub active: Vec<(String, f32)>,
     /// Two images the size of the screen (scene and the one after each pass), with their
@@ -304,6 +309,12 @@ pub struct Post {
     /// size), which TAA, the upscaler and the effects then read as the world's.
     pre_pipe: Option<PipelineId>,
     pre_target: Option<(TextureId, u32, (u32, u32))>,
+    /// (chiacraft, effects-cost 12-05) The pack's half-size part of that pass (`fs_pre_taa_half`), drawn
+    /// first into its own image at half the world's size each way while `core:fog_res` is 2 (half); the
+    /// pass before TAA then reads it (its entry's `low`: bindless index + 1) in place of its own work:
+    /// chiacraft's one fog marched for a quarter of the pixels and brought up by depth.
+    pre_half_pipe: Option<PipelineId>,
+    pre_half_target: Option<(TextureId, u32, (u32, u32))>,
     behind: Option<([TextureId; 2], [u32; 2], (u32, u32))>,
     copy_params: Vec<BufferId>,
     /// The HDR world's bloom pyramid and exposure: the pack's three passes (down, up, exposure),
@@ -372,6 +383,8 @@ impl Post {
             low_slots: Slots::default(),
             low_targets: Vec::new(),
             use_low: true,
+            bake_compiled: None,
+            bake_pending: None,
             active: Vec::new(),
             targets: None,
             params: Vec::new(),
@@ -379,6 +392,8 @@ impl Post {
             copy_pipe: None,
             pre_pipe: None,
             pre_target: None,
+            pre_half_pipe: None,
+            pre_half_target: None,
             behind: None,
             copy_params: Vec::new(),
             bloom_pipes: None,
@@ -547,8 +562,69 @@ impl Post {
     pub fn reload(&mut self, gpu: &mut dyn Backend, assets: &Assets) {
         self.reload_taa(gpu, assets);
         self.denoiser.reload(gpu, assets);
+        self.reload_effects(gpu, assets);
+    }
+
+    /// chiacraft (post-spill): what the effects' shader would be composed with now
+    /// (`post_bake_now`).
+    fn bake_wanted(&self) -> crate::gpu_layout::PostBake {
+        post_bake_now()
+    }
+
+    /// chiacraft (post-spill): the effects' shader composed again when the world's pipelines in
+    /// use were baked otherwise, or `core:post_low` changed. Its pipelines compile behind first
+    /// (`warm_pipelines_behind`), the ones in use drawing on meanwhile, and are put in once
+    /// compiled, before the frame records anything: made on the main thread, a switch stalled
+    /// the 5090 2-3 s (and the A22's post took 18 s at its first start). Until then an effect may
+    /// draw as the old switches had it (a half-size one left out for a moment).
+    pub fn rebake(&mut self, gpu: &mut dyn Backend, assets: &Assets) {
+        let Some(compiled) = &self.bake_compiled else { return };
+        let wanted = self.bake_wanted();
+        if *compiled == wanted {
+            if let Some((_, ticket, _)) = self.bake_pending.take() {
+                gpu.cancel_warm(ticket);
+            }
+            return;
+        }
+        match &self.bake_pending {
+            Some((w, ticket, _)) if *w == wanted => {
+                if gpu.warming(*ticket) {
+                    return;
+                }
+                let since = self.bake_pending.take().map(|p| p.2);
+                let started = std::time::Instant::now();
+                self.reload_effects(gpu, assets);
+                log::info!(
+                    "post shader baked again ({:?}): compiled behind in {:.2} s, put in in {:.3} s",
+                    self.bake_compiled,
+                    since.map_or(0.0, |t| t.elapsed().as_secs_f32()),
+                    started.elapsed().as_secs_f32()
+                );
+            }
+            _ => {
+                if let Some((_, ticket, _)) = self.bake_pending.take() {
+                    gpu.cancel_warm(ticket);
+                }
+                // `warm_shader` composes it baked as `reload_effects` will.
+                match warm_shader(assets) {
+                    Some(shader) => {
+                        let ticket = gpu.warm_pipelines_behind(&warm_descs(&shader));
+                        self.bake_pending = Some((wanted, ticket, std::time::Instant::now()));
+                    }
+                    // Its errors are logged when it is made.
+                    None => self.reload_effects(gpu, assets),
+                }
+            }
+        }
+    }
+
+    fn reload_effects(&mut self, gpu: &mut dyn Backend, assets: &Assets) {
         let snippets = crate::shaders::snippets(assets, &HOOK);
         let low_snippets = crate::shaders::snippets(assets, &HOOK_LOW);
+        // Only with half-size parts to stand in: else the effects keep their full-size work.
+        let wanted = self.bake_wanted();
+        let bake = crate::gpu_layout::PostBake { low_only: wanted.low_only && !low_snippets.is_empty(), ..wanted.clone() };
+        crate::gpu_layout::set_post_bake(bake.clone());
         let made = crate::packs::compose(assets, "post.wgsl", &[(&HOOK, &snippets), (&HOOK_LOW, &low_snippets)])
             .map_err(|e| e.0)
             .and_then(|(s, mut slots)| {
@@ -617,6 +693,30 @@ impl Post {
                         motion: false,
                     })
                     .ok();
+                // Its half-size part (`fs_pre_taa_half`, chiacraft); most packs have none.
+                let pre_half = if s
+                    .module
+                    .entry_points
+                    .iter()
+                    .any(|e| e.name == "fs_pre_taa_half")
+                {
+                    gpu.create_pipeline(&PipelineDesc {
+                        label: "post pre taa half",
+                        shader: &s,
+                        vertex: "vs",
+                        fragment: Some("fs_pre_taa_half"),
+                        color: Some(Format::Rgba16Float),
+                        depth: None,
+                        blend: Blend::None,
+                        cull_back: false,
+                        topology: Topology::Triangles,
+                        motion: false,
+                    })
+                    .ok()
+                } else {
+                    None
+                };
+                let pre = (pre, pre_half);
                 // The last pass onto the screen, from the HDR world.
                 let last = if hdr() {
                     Some(
@@ -679,7 +779,10 @@ impl Post {
             });
         match made {
             Ok((p, copy, slots, low, low_slots, last, bloom, pre)) => {
-                if let Some(old) = std::mem::replace(&mut self.pre_pipe, pre) {
+                if let Some(old) = std::mem::replace(&mut self.pre_pipe, pre.0) {
+                    gpu.destroy_pipeline(old);
+                }
+                if let Some(old) = std::mem::replace(&mut self.pre_half_pipe, pre.1) {
                     gpu.destroy_pipeline(old);
                 }
                 if let Some(old) = std::mem::replace(&mut self.bloom_pipes, bloom) {
@@ -699,6 +802,10 @@ impl Post {
                     gpu.destroy_pipeline(old);
                 }
                 self.slots = slots;
+                if bake.low_only && self.low_pipe.is_none() {
+                    log::error!("post shader: baked for half-size parts, but without their pipeline");
+                }
+                self.bake_compiled = Some(wanted);
             }
             Err(e) => log::error!("post shader: {e}"),
         }
@@ -1006,6 +1113,7 @@ impl Post {
         // The pack's pass before TAA (`fs_pre_taa`), while the ground map is on: its image is this
         // frame's world from here on, for TAA, the upscaler and the effects.
         let mut pre_entry: Option<(Pass, TextureId)> = None;
+        let mut pre_half_entry: Option<(Pass, TextureId)> = None;
         if let (Some(_), true) = (self.pre_pipe, crate::settings::ground_map()) {
             let (w, h) = (frame.width.max(1), frame.height.max(1));
             if self.pre_target.is_none_or(|t| t.2 != (w, h)) {
@@ -1019,10 +1127,36 @@ impl Post {
                 self.pre_target = Some((t, gpu.texture_index(t), (w, h)));
             }
             let (t, ti, _) = self.pre_target.unwrap();
-            pre_entry = Some((Pass { scene: world_idx, slot: 0, time, size: [w as f32, h as f32], depth, ..Pass::default() }, t));
+            // Its half-size part first, while `core:fog_res` asks for it (chiacraft).
+            let mut low = 0;
+            if let (Some(_), true) = (self.pre_half_pipe, crate::settings::fog_half()) {
+                let (hw, hh) = (w.div_ceil(2), h.div_ceil(2));
+                if self.pre_half_target.is_none_or(|t| t.2 != (hw, hh)) {
+                    if let Some((old, ..)) = self.pre_half_target.take() {
+                        gpu.destroy_texture(old);
+                    }
+                    let t = gpu.create_texture(
+                        &TextureDesc { width: hw, height: hh, mips: 1, format: Format::Rgba16Float, render_target: true },
+                        "post pre taa half",
+                    );
+                    self.pre_half_target = Some((t, gpu.texture_index(t), (hw, hh)));
+                }
+                let (ht, hti, _) = self.pre_half_target.unwrap();
+                pre_half_entry =
+                    Some((Pass { scene: world_idx, slot: 0, time, size: [hw as f32, hh as f32], depth, ..Pass::default() }, ht));
+                low = hti + 1;
+            } else if let Some((old, ..)) = self.pre_half_target.take() {
+                gpu.destroy_texture(old);
+            }
+            pre_entry = Some((Pass { scene: world_idx, slot: 0, time, size: [w as f32, h as f32], depth, low, ..Pass::default() }, t));
             (world_tex, world_idx) = (t, ti);
-        } else if let Some((old, ..)) = self.pre_target.take() {
-            gpu.destroy_texture(old);
+        } else {
+            if let Some((old, ..)) = self.pre_target.take() {
+                gpu.destroy_texture(old);
+            }
+            if let Some((old, ..)) = self.pre_half_target.take() {
+                gpu.destroy_texture(old);
+            }
         }
         // Temporal anti-aliasing first: this frame's world gathered into the picture so far, which
         // all after it read in the world's place (`src`): the bloom, the half-size parts and the
@@ -1447,14 +1581,27 @@ impl Post {
             }
         }
         // Temporal anti-aliasing's entries last, kept whatever else is cut, and the pass before it.
-        passes.truncate(MAX_PASSES - taa_entries.len() - pre_entry.is_some() as usize);
+        passes.truncate(MAX_PASSES - taa_entries.len() - pre_entry.is_some() as usize - pre_half_entry.is_some() as usize);
         let first_taa = passes.len();
         passes.extend(taa_entries);
+        let pre_half_draw = pre_half_entry.map(|(entry, target)| {
+            passes.push(entry);
+            (target, (passes.len() - 1) as u32)
+        });
         let pre_draw = pre_entry.map(|(entry, target)| {
             passes.push(entry);
             (target, (passes.len() - 1) as u32)
         });
         gpu.mapped(buf)[..passes.len() * size_of::<Pass>()].copy_from_slice(bytemuck::cast_slice(&passes));
+        if let (Some((target, entry)), Some(half)) = (pre_half_draw, self.pre_half_pipe) {
+            list.push(Cmd::BeginPass { motion: None, color: Some((Target::Texture(target), None)), depth: None });
+            list.pipeline(half);
+            list.bind(crate::gpu_layout::bind::post::PASSES, buf);
+            list.bind(crate::gpu_layout::bind::post::SCENE, scene);
+            list.push(Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: entry });
+            list.push(Cmd::EndPass);
+            crate::diag::probe(list, "pre_taa_half");
+        }
         if let (Some((target, entry)), Some(pre)) = (pre_draw, self.pre_pipe) {
             list.push(Cmd::BeginPass { motion: None, color: Some((Target::Texture(target), None)), depth: None });
             list.pipeline(pre);
@@ -1544,9 +1691,23 @@ impl Post {
 pub(crate) fn warm_shader(assets: &Assets) -> Option<(Shader, bool)> {
     let snippets = crate::shaders::snippets(assets, &HOOK);
     let low_snippets = crate::shaders::snippets(assets, &HOOK_LOW);
+    // Baked as `Post::reload_effects` will bake it, so the reload finds this compiled.
+    let wanted = post_bake_now();
+    crate::gpu_layout::set_post_bake(crate::gpu_layout::PostBake { low_only: wanted.low_only && !low_snippets.is_empty(), ..wanted });
     let (s, mut slots) = crate::packs::compose(assets, "post.wgsl", &[(&HOOK, &snippets), (&HOOK_LOW, &low_snippets)]).ok()?;
     let low = slots.pop().is_some_and(|l| !l.names.is_empty());
     Some((s, low))
+}
+
+/// chiacraft (post-spill): what the effects' shader is composed with now: the bake of the world's
+/// pipelines in use (`gpu_layout::bake_in_use`; before any, the one the world shader is composed
+/// with next, `packs::bake_wanted`, which they will have), and whether the half-size parts run
+/// (`core:post_low`, as `Post::use_low` follows it).
+pub(crate) fn post_bake_now() -> crate::gpu_layout::PostBake {
+    crate::gpu_layout::PostBake {
+        bake: Some(crate::gpu_layout::bake_in_use().unwrap_or_else(crate::packs::bake_wanted)),
+        low_only: crate::settings::post_low(),
+    }
 }
 
 /// The pipelines `Post::reload` makes from `warm_shader`'s shader, as it makes them; those its
@@ -1577,6 +1738,9 @@ pub(crate) fn warm_descs((s, low): &(Shader, bool)) -> Vec<PipelineDesc<'_>> {
     }
     if has("fs_pre_taa") {
         out.push(desc("post pre taa", "fs_pre_taa", world_format(), None));
+    }
+    if has("fs_pre_taa_half") {
+        out.push(desc("post pre taa half", "fs_pre_taa_half", Format::Rgba16Float, None));
     }
     if hdr()
         && ["fs_bloom_down", "fs_bloom_up", "fs_exposure"]

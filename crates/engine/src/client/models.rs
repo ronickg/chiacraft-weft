@@ -535,7 +535,8 @@ fn geo_file(assets: &Assets, name: &str) -> Option<model::Geo> {
 
 /// A file somebody named on purpose, not there.
 fn warn_no_clips(assets: &Assets, of: &str, file: &str) {
-    if read(assets, file, "animations", "animation.json").is_none() {
+    // chiacraft (joinclient, 12-05): whether it is there, not read (a wyvern's is 1.4 MB).
+    if assets.path(file, "animations", "animation.json").is_none() {
         log::warn!("{of}: no animations {file}");
     }
 }
@@ -544,6 +545,44 @@ fn read(assets: &Assets, name: &str, kind: &str, ext: &str) -> Option<String> {
     assets
         .read(name, kind, ext)
         .map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// chiacraft (joinclient, 12-05): `f` over `names` on threads of their own, in their order: the
+/// kinds' model and animation files parsed at once (~19 MB of JSON, one after another 0.9 s of the
+/// laptop's join). Scoped threads, not rayon's: a pool thread may be inside a server's scope
+/// and read its content. One that panics is done again here.
+fn par_map<T: Send>(names: &[&str], f: impl Fn(&str) -> T + Sync) -> Vec<T> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .clamp(1, 8)
+        .min(names.len());
+    let mut out: Vec<Option<T>> = (0..names.len()).map(|_| None).collect();
+    std::thread::scope(|s| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut got = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(name) = names.get(i) else { break };
+                        got.push((i, f(name)));
+                    }
+                    got
+                })
+            })
+            .collect();
+        for w in workers {
+            for (i, v) in w.join().unwrap_or_default() {
+                out[i] = Some(v);
+            }
+        }
+    });
+    out.into_iter()
+        .zip(names)
+        .map(|(v, n)| v.unwrap_or_else(|| f(n)))
+        .collect()
 }
 
 fn animations(assets: &Assets, name: &str) -> Vec<Animation> {
@@ -1107,6 +1146,7 @@ impl Models {
 
     /// Reads every kind's model and animations again (files may have changed).
     pub fn reload(&mut self, gpu: &mut dyn Backend, assets: &Assets) {
+        let start = std::time::Instant::now();
         // Buffers may not be empty: there is always this one of each, unused.
         self.tables = (vec![GpuCuboid::default()], vec![GpuCorner::default()]);
         self.kinds.clear();
@@ -1140,10 +1180,38 @@ impl Models {
         // same for animation files (chiacraft). The player's kind is its own: its parts get the
         // skin's layers.
         let mut shared: FxHashMap<String, u32> = FxHashMap::default();
-        let mut anim_files: FxHashMap<String, Vec<Arc<Animation>>> = FxHashMap::default();
+        // chiacraft (joinclient, 12-05): every kind's files parsed at once first (`par_map`).
+        let t = std::time::Instant::now();
+        let files: Vec<(String, String)> = (0..c.game.entities.len() as u32)
+            .map(|k| kind_files(assets, k))
+            .collect();
+        let unique = |pick: fn(&(String, String)) -> &str| {
+            let mut v: Vec<&str> = files.iter().map(pick).collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+        let anim_names = unique(|f| f.1.as_str());
+        let mut anim_files: FxHashMap<String, Vec<Arc<Animation>>> = anim_names
+            .iter()
+            .zip(par_map(&anim_names, |n| animations(assets, n)))
+            .map(|(n, a)| (n.to_string(), a.into_iter().map(Arc::new).collect()))
+            .collect();
+        let geo_names = unique(|f| f.0.as_str());
+        let mut geos: FxHashMap<&str, Option<model::Geo>> = geo_names
+            .iter()
+            .copied()
+            .zip(par_map(&geo_names, |n| geo_file(assets, n)))
+            .collect();
+        log::info!(
+            "models: {} animation files and {} model files read in {} ms",
+            anim_names.len(),
+            geo_names.len(),
+            t.elapsed().as_millis()
+        );
         let mut player = None;
-        for k in 0..c.game.entities.len() as u32 {
-            let (file, anim_name) = kind_files(assets, k);
+        for (k, (file, anim_name)) in files.iter().cloned().enumerate() {
+            let k = k as u32;
             let own = anim_files
                 .entry(anim_name.clone())
                 .or_insert_with(|| {
@@ -1160,7 +1228,11 @@ impl Models {
                 self.kinds[at as usize].live = self.kinds[first as usize].live.clone();
                 continue;
             }
-            let geo = geo_file(assets, &file);
+            // Taken once; a kind needing it again (the player's own, a file that failed) reads it.
+            let geo = geos
+                .get_mut(file.as_str())
+                .and_then(Option::take)
+                .or_else(|| geo_file(assets, &file));
             let from_file = geo.is_some();
             let (mut parts, texture) = geo.map_or_else(|| (c.game.entities[k as usize].parts.clone(), None), |g| (g.parts, g.texture));
             if is_player {
@@ -1234,6 +1306,7 @@ impl Models {
         }
         self.stale = true;
         self.sync(gpu);
+        log::info!("models made in {} ms", start.elapsed().as_millis());
     }
 
     /// `shared`: a kind of the same model file, whose boxes and triangles it draws.

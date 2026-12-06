@@ -1914,7 +1914,14 @@ fn mat_through(in: VOut, m: Mat, albedo: vec3<f32>) -> vec3<f32> {
     let day = smoothstep(-0.05, 0.25, scene.sun.w);
     let outside = sky_color(vec3(0.0, 1.0, 0.0)) * 0.6 + palette().sun * light_strength() * 0.25 * day;
     let hidden = 1.0 - 0.75 * smoothstep(0.3, 1.0, in.light.x);
-    return albedo * albedo * m.sss * outside * hidden;
+    // In the face's own colour, its tint with it (a biome's leaf colour, `in.color`): untinted, a
+    // leaf texture's grey came through beige. And a leaf cube only where the sky reaches it, as
+    // `leaf_sss`: leaves have no thickness to hide light in, and in a room the sky never reached
+    // (sky light 0) they glowed as untinted tan blots on black walls, the nave's stained-glass bays
+    // (gap row 47 in raster, ptr42-44, 12-05). Ice keeps its glow where it hides the sky.
+    let col = albedo * in.color;
+    let open = select(1.0, smoothstep(0.4, 0.9, in.light.x), LEAF_CUBE);
+    return col * col * m.sss * outside * hidden * open;
 }
 
 // The world image's alpha for an opaque pixel: SOLID_ALPHA, or for a smooth material (a polished
@@ -2226,14 +2233,15 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
 // horizon (Fresnel), a path of sun glitter toward a low sun and a soft line of foam at the shore.
 // The screen's reflections (`post/reflect.wgsl`) then mirror the hills into it.
 // Water before the haze, for `translucent` to haze once: `pre` goes through the haze, `below` (the
-// bottom seen through the surface, already veiled) is added after it.
+// bottom seen through the surface, already veiled) is added after it. `cs`: the clouds' shadow at the
+// pixel (`cloud_shadow(in.rel)`), asked once by `translucent` for this and `glass_remix_lit`.
 struct WaterLit {
     pre: vec3<f32>,
     below: vec3<f32>,
     a: f32,
 }
 
-fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
+fn water(in: VOut, albedo: vec4<f32>, see_through: bool, cs: f32) -> WaterLit {
     let v = -normalize(in.rel);
     let top = in.normal.y > 0.5;
     // The surface from below, the eye in the water: not the texture's navy but the water's own
@@ -2323,7 +2331,7 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool) -> WaterLit {
         let traced = vec2(dot(rt_sun_soft(in.rel, up, light_dir(), false, sun_cone(), in.clip.xy, scene.rt.z > 0.5), vec3(1.0 / 3.0)) * models_shadow(in.rel, up), 1.0);
         near_map = mix(traced, near_map, smoothstep(RT_REACH * 0.8, RT_REACH, in.dist));
     }
-    let shadow = mix(1.0, min(near_map.x, smoothstep(0.3, 0.8, in.light.x)), near_map.y) * smoothstep(0.75, 1.0, max(in.light.x, near_map.y)) * cloud_shadow(in.rel);
+    let shadow = mix(1.0, min(near_map.x, smoothstep(0.3, 0.8, in.light.x)), near_map.y) * smoothstep(0.75, 1.0, max(in.light.x, near_map.y)) * cs;
     let lit = light_on(vec3(0.0, 1.0, 0.0), in.light, shadow, 1.0, in.pos, in.rel);
     // What the light in the water sends back up: a muted teal-green, light in the shallows and dark
     // further down so that what it mirrors carries, in a little of the biome's own tint (a swamp's
@@ -2828,7 +2836,7 @@ struct RemixLit {
     behind: vec3<f32>,
     glass_over: bool,
 }
-fn glass_remix_lit(in: VOut, albedo: vec4<f32>) -> RemixLit {
+fn glass_remix_lit(in: VOut, albedo: vec4<f32>, cs: f32) -> RemixLit {
     var n = normalize(in.normal);
     let v = -normalize(in.rel);
     if dot(n, v) < 0.0 {
@@ -2841,7 +2849,7 @@ fn glass_remix_lit(in: VOut, albedo: vec4<f32>) -> RemixLit {
     let refl = water_sky(true, normalize(vec3(r.x, max(r.y, 0.03), r.z))) * water_sky_gate(in.light.x);
     sky_seen = 0.0;
     let sh = shadow_at(in.rel, n);
-    let glint = bliss_water_glint(n, v, mix(1.0, sh.x, sh.y) * cloud_shadow(in.rel));
+    let glint = bliss_water_glint(n, v, mix(1.0, sh.x, sh.y) * cs);
     let t = glass_remix_t(ndv);
     let a = max(1.0 - t, 1e-3);
     // At 2, the pane's colour too, as Remix's 8-nave_day shows it (pink, yellow and orange panes, the
@@ -2879,14 +2887,22 @@ fn translucent(in: VOut) -> vec4<f32> {
     // (One copy of the glass's lighting for glass and `water_plain`'s water: two made the shader
     // much slower to compile.)
     let is_water = in.kind.x == TINT_WATER;
-    if !is_water && glass_remix() {
-        let g = glass_remix_lit(in, albedo);
+    let remix = !is_water && glass_remix();
+    let lit_water = is_water && !water_plain(in);
+    // (pack-translucent, 12-05) The clouds' shadow at the pixel asked here once for the Remix glass
+    // and the water, which each had their own copy of it (22k expressions); only one of them runs.
+    var cs = 1.0;
+    if remix || lit_water {
+        cs = cloud_shadow(in.rel);
+    }
+    if remix {
+        let g = glass_remix_lit(in, albedo, cs);
         pre = g.pre;
         a = g.a;
         behind = g.behind;
         glass_over = g.glass_over;
-    } else if is_water && !water_plain(in) {
-        let wl = water(in, albedo, true);
+    } else if lit_water {
+        let wl = water(in, albedo, true, cs);
         pre = wl.pre;
         below = wl.below;
         a = wl.a;
@@ -3011,6 +3027,10 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // past the view of 8 stayed flat blue-grey boxes ("other covered", hv1202 r39 M80).
     let box_leaves = covered && partial && kind == LOD_FACE_FILLED_LEAVES;
     let far_leaves = cell_leaves || box_leaves;
+    // chiacraft (worldpass, 12-05, `core:lod_cells_l1`): a level-1 tile's merged leaf cell stands in
+    // for the leaf blocks' boxes the finer tiles draw, so it is shaded as they are (w 4). Crown-lit
+    // (w 6) its lone trees came out lime beside the finer tiles' (lwc_5).
+    let fine_cell = cell_leaves && ((data >> LOD_DRAW_FINE_SHIFT) & 1u) != 0u;
     // Vanilla's corner shade on the ground's box faces (`lod_ao`; after upstream Weft f69243fd),
     // the quad split along its lighter diagonal, as the cubes'.
     let a = select(lod_ao(w3), vec4(3u), grass_wall || cover);
@@ -3096,7 +3116,7 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     if far_leaves && (ct & 128u) == 0u {
         if (ct & 32u) != 0u {
             w = 1u;
-        } else if (ct & 64u) != 0u || box_leaves {
+        } else if (ct & 64u) != 0u || box_leaves || fine_cell {
             // A leaf block's box: its leaves' texel colour only, no crown light. Lit as a crown, the
             // spruce stands at Medium's view edge came out lime and lit alike on every side where
             // Bliss's are dark green with dark undersides (hv1202 r44 M80: crown 94, texels 86,
@@ -3554,8 +3574,8 @@ fn vs_lod_far(@builtin(vertex_index) vi: u32) -> VOut {
     // z: the tile's fade + 1 as `vs_lod`'s (`lod_faded`), 0 when it is not fading.
     let fade = select(u32(clamp((far_draw.fade + 1.0) / 3.0, 0.0, 1.0) * f32(LOD_DRAW_FADE_MASK)) + 1u, 0u, far_draw.fade > 1.0);
     out.kind = vec4(0u, 1u, fade, 0u);
-    // Its biome + 1 (the engine's face bits 13-17, 0 unknown) for `snow_cover`, as `slot_biome` puts it.
-    out.slot = ((face >> 13u) & 31u) << 16u;
+    // Its biome + 1 (the engine's face bits 13-20, 0 unknown) for `snow_cover`, as `slot_biome` puts it.
+    out.slot = ((face >> 13u) & 255u) << 16u;
     return out;
 }
 

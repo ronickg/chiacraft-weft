@@ -452,6 +452,9 @@ pub(crate) struct Running {
     pack_warm: Option<(u64, PathBuf, Instant)>,
     /// chiacraft: the chosen shader pack is not in use yet (`hold_pack_if_warming`).
     pack_held: bool,
+    /// chiacraft: the shader pack setting a mod changed goes in as the player's pick: compiled
+    /// behind, scripted runs too (`client_op::PICK_SHADER_PACK`, base's `--shader-pack`).
+    pub(crate) script_pick: bool,
     /// chiacraft: the traced world shader's crash marker (`rt_marker`): since when the traced
     /// shader draws, once it does.
     rt_marker: RtMarker,
@@ -954,6 +957,7 @@ impl App {
             world_warm: None,
             pack_warm: None,
             pack_held: false,
+            script_pick: false,
             rt_marker: RtMarker::None,
             pack_marker: RtMarker::None,
             pack_skipped: None,
@@ -1328,9 +1332,13 @@ impl Running {
         // chiacraft (first-compile, 12-04): no world client yet: the pack's world shader starts
         // compiling behind now, not after this reload has made the pack's screen pipelines on the
         // main thread (a 3060 laptop's first start: its post took 10 s, the world set waiting).
+        // chiacraft (joinclient, 12-05): each timed on its own; together they were "hud 1008" of
+        // jc_e's 1.5 s join reload (laptop), the HUD's layout itself a small part.
         if self.game.is_none() {
             self.warm_world_ahead();
+            part("warm ahead");
             self.hold_cold_pack();
+            part("cold pack held");
         }
         self.hud.load_layout(&run_dir);
         part("hud");
@@ -1514,7 +1522,9 @@ impl Running {
         // the swap's reload; what is drawn now stays meanwhile (a reload here made them on the
         // main thread: ~1 s per toggle on an RTX 3060 laptop, lc2 11-29). Resource packs changed
         // with it still reload at once.
-        if shader && (self.warm_pack_behind() || self.warm_plain_behind()) {
+        let warmed = shader && (self.warm_pack_behind() || self.warm_plain_behind());
+        self.script_pick = false;
+        if warmed {
             if resources {
                 self.swap_reload = false;
                 self.reload_requested = true;
@@ -1625,9 +1635,9 @@ impl Running {
     /// with the engine's own shaders and the note, and `swap_held_pack` puts the pack in once
     /// compiled. The reload asked for with the change then makes no pack pipeline on the main
     /// thread (it froze minutes cold). Scripted runs without `WEFT_COMPILE_BEHIND` still compile
-    /// in the reload, as they wait for it.
+    /// in the reload, as they wait for it, unless a mod asked for a player's pick (`script_pick`).
     fn warm_pack_behind(&mut self) -> bool {
-        let behind = !crate::config::automated() || std::env::var_os("WEFT_COMPILE_BEHIND").is_some();
+        let behind = !crate::config::automated() || self.script_pick || std::env::var_os("WEFT_COMPILE_BEHIND").is_some();
         if self.game.is_none() || !behind {
             return false;
         }
@@ -1681,8 +1691,9 @@ impl Running {
         self.pack_warm = Some((t, pack, Instant::now()));
         self.set_pack_held(true);
         crate::packs::set_shader_pack(None);
-        self.assets.rescan();
-        crate::assets::set_current(&self.assets);
+        // chiacraft (joinclient, 12-05): no rescan here. Its one caller, `reload_assets`, has just
+        // rescanned, and the files scanned (mods and resource packs) don't depend on the shader
+        // pack; done again it was 0.3-0.4 s of jc_f's join reload ("cold pack held 423").
         // The engine's own world set warmed for the world to open on.
         self.warm_world_ahead();
     }
@@ -4202,6 +4213,21 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     r.pack_marker();
     r.warm_trouble();
     r.look_progress();
+    // chiacraft (joinclient, 12-05): a long frame while joining is a step of the join of its own
+    // (dropped outside the join, `join_timeline::mark`), with that frame's parts (`prof_last`:
+    // the client's update, the rest of main, begin_frame, recording, end_frame).
+    if dt > 0.25 {
+        let p = r.prof_last;
+        crate::chiacraft::join_timeline::mark(format!(
+            "a frame of {:.0} ms (client update {:.0}, main {:.0}, begin {:.0}, record {:.0}, present {:.0} ms)",
+            dt * 1e3,
+            p[0],
+            p[1],
+            p[2],
+            p[3],
+            p[4]
+        ));
+    }
     update_game(r, dt, now);
     // chiacraft (lod-ab): the steps after the client's update, each timed: a frame whose "ui"
     // part (the time from the client's update to the frame's start) took long names the step
@@ -4534,6 +4560,11 @@ fn update_game(r: &mut Running, dt: f64, frame_start: Instant) {
         // chiacraft: our soft clouds, until the A/B against upstream's volumetric clouds.
         g.client.sky.soft_wanted = crate::settings::soft_clouds();
         r.post.use_low = crate::settings::post_low();
+        // chiacraft (post-spill): the effects' shader baked as the world's pipelines in use are,
+        // before this frame records anything: its old pipelines go at once, and a pass recorded
+        // with them (the copy behind the water, early in the frame) panicked at the frame's end.
+        // A world shader swapped in mid-frame (`finish_reload`) is followed here the next frame.
+        r.post.rebake(&mut *r.gpu, &r.assets);
         r.post.use_taa = crate::settings::aa();
         r.post.taa_blend = crate::settings::taa_blend();
         // The path tracer's denoiser: ours, unless Ray Reconstruction denoises the frame.
@@ -5701,6 +5732,13 @@ fn enter_world(r: &mut Running) {
         return;
     }
     let Some(preparing) = g.client.preparing_since else { return };
+    // chiacraft (joinclient, 12-05): when the entry is first looked at. jc_a2 (laptop) took 2.9 s
+    // from prepare-join to "distant terrain ready" with no "entry time limit" (1.5 s) mark between,
+    // so this was not being called each frame of that wait.
+    if !g.client.join_marks[3] {
+        g.client.join_marks[3] = true;
+        crate::chiacraft::join_timeline::mark("entry: first frame that looks at it");
+    }
     let near = g.client.near_shown(NEAR);
     let lod = g.client.lod_ready_for_entry();
     let scene_ready = near && lod || now - preparing >= ENTER_LOAD_LIMIT;

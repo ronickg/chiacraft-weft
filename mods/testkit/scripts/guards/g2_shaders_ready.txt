@@ -1,5 +1,5 @@
 # Guard 2: wait for the shader pack, not a guessed time. Launch with --shader-pack chiacraft
-# (and WEFT_COMPILE_BEHIND=1 to see the pack held back and put in as a player would).
+# (since 12-05 the pack is held back and put in as a player's pick, no WEFT_COMPILE_BEHIND needed).
 # Expect "until pack_ready: met after X s (...; N compiling behind, pack ready)", then
 # "until warmed: met after Y s (...; 0 compiling behind, pack ready)", and the expects ok.
 loaded

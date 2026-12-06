@@ -32,8 +32,13 @@ pub static FX_FAR_AO: Config<i32> = Config::named("fx_far_ao");
 /// the engine logs "no such effect" and the row changes nothing.
 pub static FX_VOLUME: Config<i32> = Config::named("fx_volume");
 pub static FX_SHAFTS: Config<i32> = Config::named("fx_shafts");
-/// Depth of field (the pack's `dof` effect, Bliss's method): 0 off, 1 low (fewer taps), 2 on.
+/// Depth of field (the pack's `dof` effect, Bliss's method): 0 off, 1 low (fewer taps), 2 on. Off in
+/// every preset (Ronald, 12-05: "lets keep off default but allow people to enable it and a i guess
+/// set strength"): once the sharpening stopped undoing it, it blurred the Max view clearly.
 pub static FX_DOF: Config<i32> = Config::named("fx_dof");
+/// Depth of field's strength (`base:dof_strength`, pack slot 172, which `dof.wgsl` and the
+/// sharpening's back-off read): its circle of confusion as a multiple, 1 (100 %) as made.
+static DOF_STRENGTH: Config<f32> = Config::named("dof_strength");
 pub static FX_BLOOM: Config<i32> = Config::named("fx_bloom");
 /// The lens rows (Shader settings, new-settings 12-05; Ronald: "Lets ad 1 to 7"): the pack's
 /// `motion_blur`, `chromatic`, `vignette` and `film_grain` effects, 0 off (the default: today's look
@@ -56,6 +61,12 @@ static SHADOW_WARP: Config<i32> = Config::named("core:shadow_warp");
 /// Pixels each way one soft-cloud trace pixel stands for (`core:cloud_res`): 2 half, 1 full (Bliss's
 /// one ray per pixel, its VL_RENDER_RESOLUTION 1.0).
 static CLOUD_RES: Config<i32> = Config::named("core:cloud_res");
+/// The one fog's march (the pass before TAA) at full size (`core:fog_res` 1, High up) or half each way (2, Low and Medium),
+/// brought up by depth (effects-cost 12-05; Bliss's VL_RENDER_RESOLUTION, Ronald's at 1.0).
+static FOG_RES: Config<i32> = Config::named("core:fog_res");
+/// The bloomy fog's mist-bank march (`bank_hidden`, the last post pass: how much of the glow the mist takes) in 8 steps
+/// (1, High up) or 4 (2, "fast", Low and Medium; bloomy-fog-detail 12-05). Pack option slot 188.
+static BLOOMY_FOG_RES: Config<f32> = Config::named("bloomy_fog_res");
 static VIEW: Config<i32> = Config::named("core:view_distance");
 static LOD: Config<i32> = Config::named("core:lod_distance");
 static VSYNC: Config<bool> = Config::named("core:vsync");
@@ -598,21 +609,22 @@ const FEATURES: [Feature; 7] = [
     },
     // The far shade from the sky between far crowns and at the foot of far steps.
     Feature { key: "shade_quality", parts: &["far_ao"], steps: [&[1.0], &[1.0], &[2.0], &[2.0], &[2.0]] },
-    // Bloom: its glow's levels, four (1) or eight (2) (Look, 11-24; eight as Bliss's reach, 11-26),
-    // and the depth of field, low or on.
-    Feature {
-        key: "bloom_quality",
-        parts: &["bloom_levels", "dof"],
-        steps: [&[1.0, 1.0], &[1.0, 1.0], &[1.0, 2.0], &[2.0, 2.0], &[2.0, 2.0]],
-    },
+    // Bloom: its glow's levels, four (1) or eight (2) (Look, 11-24; eight as Bliss's reach, 11-26).
+    // The depth of field was its second part until 12-05: now off in every preset, the player's own
+    // Lens row.
+    Feature { key: "bloom_quality", parts: &["bloom_levels"], steps: [&[1.0], &[1.0], &[1.0], &[2.0], &[2.0]] },
     // The screen effects' half-size parts (1) or every effect at full size (0): a cost row, which
     // the benches may move (Look, 11-24). With them the soft clouds' trace, half size each way (2)
     // or one ray per pixel (1) at Max and Ultra, as Bliss's (gap table "March resolution", 11-26:
     // half size softened their edges and grain into a 2 x 2 box after TAA).
     Feature {
         key: "effect_quality",
-        parts: &["effect_detail", "cloud_res"],
-        steps: [&[1.0, 2.0], &[1.0, 2.0], &[0.0, 2.0], &[0.0, 1.0], &[0.0, 1.0]],
+        // And the one fog's march at half size each way at Low and Medium (`fog_res` 2), full from High up;
+        // the bloomy fog's march in 4 steps at Low and Medium (`bloomy_fog_res` 2, "fast"), all 8 from High
+        // up (Ronald, 12-05: "Low and Medium"; laptop at Medium -0.6 to -0.7 ms each, pictures within the
+        // noise: effects-cost fx3, fx5, lap4, lap11).
+        parts: &["effect_detail", "cloud_res", "fog_res", "bloomy_fog_res"],
+        steps: [&[1.0, 2.0, 2.0, 2.0], &[1.0, 2.0, 2.0, 2.0], &[0.0, 2.0, 1.0, 1.0], &[0.0, 1.0, 1.0, 1.0], &[0.0, 1.0, 1.0, 1.0]],
     },
     // Material maps (LabPBR `_n`/`_s`; Ronald, 11-27: bumps and roughness "allows for cooler 3d
     // blocks, parallax effect etc"): normal maps and the shine on in every preset; parallax off at
@@ -776,9 +788,9 @@ const SHADER_PARTS: [(&str, &[&str], Option<&str>); 7] = [
     ("water", &["wet_mirror"], Some("reflect_quality")),
     ("picture", &["hdr"], Some("bloom_quality")),
     ("materials", &[], Some("material_quality")),
-    // The camera's lens: each its own row (new-settings, 12-05), the depth of field as the bloom
-    // step sets it, the rest off as today's look.
-    ("lens", &["dof", "motion_blur", "chromatic", "vignette", "film_grain"], None),
+    // The camera's lens: each its own row (new-settings, 12-05), all off in every preset (the depth
+    // of field too since 12-05, with its strength).
+    ("lens", &["dof", "dof_strength", "motion_blur", "chromatic", "vignette", "film_grain"], None),
 ];
 
 /// The fantasy rows the pack draws (the rest, World life on Graphics, are the game's own:
@@ -1235,7 +1247,7 @@ fn row_ui(ui: &mut Ui, t: f32, rows: &'static [Row], i: usize, step: fn(usize, i
 /// The Graphics page's detail rows (new-settings, 12-05): the engine's own, with the pack on or off.
 const DETAIL_ROWS: [&str; 5] = ["entity_distance", "particles", "weather_density", "mip_levels", "anisotropy"];
 
-const PARTS: [Row; 52] = [
+const PARTS: [Row; 55] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -1298,6 +1310,14 @@ const PARTS: [Row; 52] = [
     Row { key: "shafts", values: &[0.0, 1.0, 2.0], get: || FX_SHAFTS.get() as f64, set: |v| FX_SHAFTS.set(v as i32), shown: off_low_on },
     // Depth of field as Bliss's (Ronald's profile has it on): focused on the middle of the view.
     Row { key: "dof", values: &[0.0, 1.0, 2.0], get: || FX_DOF.get() as f64, set: |v| FX_DOF.set(v as i32), shown: off_low_on },
+    // Its strength: the circle of confusion 25 % to 200 % of the lens's (12-05), 100 % as made.
+    Row {
+        key: "dof_strength",
+        values: &[0.25, 0.5, 0.75, 1.0, 1.5, 2.0],
+        get: || DOF_STRENGTH.get() as f64,
+        set: |v| DOF_STRENGTH.set(v as f32),
+        shown: percent,
+    },
     // The lens rows (new-settings, 12-05): off unless the player turns them on.
     Row {
         key: "motion_blur",
@@ -1367,6 +1387,20 @@ const PARTS: [Row; 52] = [
         get: || CLOUD_RES.get() as f64,
         set: |v| CLOUD_RES.set(v as i32),
         shown: |v| word(if v > 1.0 { "half" } else { "full" }),
+    },
+    Row {
+        key: "fog_res",
+        values: &[2.0, 1.0],
+        get: || FOG_RES.get() as f64,
+        set: |v| FOG_RES.set(v as i32),
+        shown: |v| word(if v > 1.0 { "half" } else { "full" }),
+    },
+    Row {
+        key: "bloomy_fog_res",
+        values: &[2.0, 1.0],
+        get: || BLOOMY_FOG_RES.get() as f64,
+        set: |v| BLOOMY_FOG_RES.set(v as f32),
+        shown: |v| word(if v > 1.0 { "fast" } else { "full" }),
     },
     Row { key: "hdr", values: &[0.0, 1.0], get: || HDR_WORLD.get() as u8 as f64, set: |v| HDR_WORLD.set(v > 0.0), shown: off_on },
     Row {
@@ -1813,6 +1847,7 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 ("weather_density", 0.6),
                 ("bloom_levels", 0.4),
                 ("dof", 0.4),
+                ("dof_strength", 0.6),
                 // The lens rows and the fog's strength (new-settings, 12-05). Motion blur measured
                 // standing still gathers nothing (its pass returns early); in flight it costs more.
                 ("motion_blur", 0.4),
@@ -1822,6 +1857,8 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
                 ("fog_strength", 0.6),
                 ("effect_detail", 0.4),
                 ("cloud_res", 0.6),
+                ("fog_res", 0.4),
+                ("bloomy_fog_res", 0.4),
             ];
             if GPU_RAY_QUERY.get() {
                 // A new world shader each change, and its scene.
@@ -1959,12 +1996,14 @@ pub fn register(r: &mut Registry) {
     // says otherwise; off on the Low preset until the Mac's Retina numbers are in.
     crate::developer::video(r.config(&FX_VOLUME).int(1, 0, 2));
     crate::developer::video(r.config(&FX_SHAFTS).int(1, 0, 2));
-    crate::developer::video(r.config(&FX_DOF).int(2, 0, 2));
+    crate::developer::video(r.config(&FX_DOF).int(0, 0, 2));
+    crate::developer::video(r.config(&DOF_STRENGTH).float(1.0, 0.25, 2.0));
     crate::developer::video(r.config(&FX_MOTION_BLUR).int(0, 0, 2));
     crate::developer::video(r.config(&FX_CHROMATIC).int(0, 0, 2));
     crate::developer::video(r.config(&FX_VIGNETTE).int(0, 0, 2));
     crate::developer::video(r.config(&FX_FILM_GRAIN).int(0, 0, 2));
     crate::developer::video(r.config(&FOG_STRENGTH).float(1.0, 0.25, 2.0));
+    crate::developer::video(r.config(&BLOOMY_FOG_RES).float(1.0, 1.0, 2.0));
     crate::developer::video(r.config(&DEFAULTS).int(0, 0, 9));
     crate::developer::video(r.config(&FX_BLOOM).int(1, 0, 2));
     // Fantasy: Subtle's values by default (Research round 17; the master defaults to Subtle).

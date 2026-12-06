@@ -82,6 +82,30 @@ fn motion_blur_keep(p: PostPixel) -> f32 {
     return 1.0 - smoothstep(0.5, 3.0, min(px, 32.0 * p.size.y / 1080.0));
 }
 
+// The same for the depth of field (dof-sharpen, 12-05): the sharpening read the picture from before
+// it too and put back what it blurred (the lens sheet: strong against off, no difference). Its circle
+// of confusion as `post/dof.wgsl` works it out (focal 1.9, f-stop 2.8, focus on the view's middle,
+// at most 15 px of the width); the sharpening gone where it spreads over 3 px.
+fn dof_sharpen_keep(p: PostPixel) -> f32 {
+    if fantasy_opt(OPT_DOF) <= 0.0 || scene.rt.x > 2.5 {
+        return 1.0;
+    }
+    let f = 1.9 / 100.0;
+    let aperture = 1.9 / 2.8;
+    var focus = 100000.0;
+    if post_depth(p, vec2(0.5)) > 0.0 {
+        focus = max(length(post_position(p, vec2(0.5))), 0.05);
+    }
+    focus = max(focus, f * 2.0);
+    var z = 100000.0;
+    if post_depth(p, p.uv) > 0.0 {
+        z = max(length(post_position(p, p.uv)), 0.05);
+    }
+    let k = clamp(look_opt(OPT_DOF_STRENGTH, 1.0), 0.25, 2.0);
+    let coc = min(abs(aperture * f * (z - focus)) / (z * (focus - f)) * k, 15.0 * k / p.size.x) * p.size.x;
+    return 1.0 - smoothstep(0.5, 3.0, coc);
+}
+
 struct VOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -112,19 +136,34 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let px = PostPixel(in.uv, color, pass_.strength, pass_.time, pass_.size, first.scene, pass_.depth, pass_.low);
         // The world image's alpha (the water's mask) passed on, so the contact shadows run behind the
         // reflections too; opaque out of the last effect (`last`), as the engine's `fs`.
-        color = vec4(post_apply(pass_.slot, px).rgb, select(color.a, 1.0, pass_.last != 0u));
+        // Measuring pin `base:look_post_cost` (slot 185) 1-12: this pass's k-th effect left out.
+        if post_cost() != k + 1u {
+            color = vec4(post_apply(pass_.slot, px).rgb, select(color.a, 1.0, pass_.last != 0u));
+        } else {
+            color = vec4(color.rgb, select(color.a, 1.0, pass_.last != 0u));
+        }
         // The HDR world's last effect finishes the picture (chiacraft's tone curve and grade,
         // `finish_picture` in look.wgsl): the surfaces left it in linear light. Checked on each
         // entry, as merged (`pad`) the last effect is not the first entry, which alone was read
         // before, so a merged pass never finished the picture.
         // (Not path traced plain, `scene.rt.x` 3: the world and the sky left the picture finished as
         // the engine's own shaders do, so it goes to the screen as it is, as with no pack.)
-        if (pass_.spare & 1u) == 1u && scene.frame.x > 0.5 && scene.rt.x < 2.5 {
-            SHARPEN_KEEP = motion_blur_keep(px);
+        if (pass_.spare & 1u) == 1u && scene.frame.x > 0.5 && scene.rt.x < 2.5 && post_cost() == 24u {
+            // Pin 24: the picture left unfinished (the pass's least: its effects alone).
+            color = vec4(clamp(color.rgb, vec3(0.0), vec3(1.0)), 1.0);
+        } else if (pass_.spare & 1u) == 1u && scene.frame.x > 0.5 && scene.rt.x < 2.5 {
+            SHARPEN_KEEP = min(motion_blur_keep(px), dof_sharpen_keep(px));
             if bliss_chain() && !remix_grade() {
                 // Bliss's order: the curve first, then the sharpening on display values.
-                let lit = hdr_light(color.rgb, in.uv, pass_);
-                if look_opt(OPT_SHARPEN_FIRST, 1.0) < 1.5 {
+                var lit = color.rgb;
+                if post_cost() != 21u {
+                    lit = hdr_light(color.rgb, in.uv, pass_);
+                }
+                if post_cost() == 20u {
+                    color = vec4(clamp(finish_picture(lit), vec3(0.0), vec3(1.0)), 1.0);
+                } else if post_cost() == 22u {
+                    color = vec4(clamp(lit, vec3(0.0), vec3(1.0)), 1.0);
+                } else if look_opt(OPT_SHARPEN_FIRST, 1.0) < 1.5 {
                     // Bliss's order: sharpened on the curve's output, saturated after.
                     FINISH_SATURATE = false;
                     let sharp = sharpen_display(first.scene, in.uv, lit, finish_picture(lit));
@@ -136,7 +175,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
             } else {
                 color = vec4(finish_picture(hdr_light(color.rgb + sharpen_delta(first.scene, in.uv), in.uv, pass_)), 1.0);
             }
-            color = vec4(output_dither(color.rgb, in.clip.xy), 1.0);
+            if post_cost() != 23u {
+                color = vec4(output_dither(color.rgb, in.clip.xy), 1.0);
+            }
             // Debug view 10: the clouds' shadow map itself (r through, as grey) on the screen's left
             // square, north up; red where the ground below the camera reads it.
             if look_debug() == 10u && scene.cloud_shadow.x > 0.5 {
@@ -241,14 +282,65 @@ fn fs_pre_taa(in: VOut) -> @location(0) vec4<f32> {
     let px = vec2<i32>(in.clip.xy);
     let color = textureLoad(textures[render_target(pass_.scene)], px, 0);
     // (None path traced plain, `scene.rt.x` 3: the engine's frame has no mist banks.)
-    if scene.frame.x < 0.5 || in_liquid() || !open_sky() || scene.rt.x > 2.5 {
+    if scene.frame.x < 0.5 || in_liquid() || !open_sky() || scene.rt.x > 2.5 || fog_cost() == 6u {
         return color;
     }
     // Debug views 7, 11 and 12 without the fog (11: is a deck under it; 12: the clouds' layers).
     if one_fog_on() && !in_liquid() && look_debug() != 7u && look_debug() != 11u && look_debug() != 12u {
+        // `core:fog_res` 2: the fog marched at half size each way (`fs_pre_taa_half`), brought up by depth.
+        let dbg = look_debug();
+        if pass_.low != 0u && dbg != 3u && dbg != 4u && dbg != 5u {
+            let f = fog_from_half(px, pass_);
+            return vec4(color.rgb * f.a + f.rgb, color.a);
+        }
         return vec4(one_fog(color.rgb, cloud_fog_span(in.uv, view_rel(in.uv, pass_))), color.a);
     }
     return color;
+}
+
+// The one fog at half size each way (`core:fog_res` 2, effects-cost 12-05; Bliss's VL_RENDER_RESOLUTION 0.5,
+// its default, method only): each half-size pixel marched for the top-left pixel of its 2 x 2, rgb what the
+// fog adds and a what it lets through (`one_fog_parts`), for `fs_pre_taa` to bring up by depth. A quarter of
+// the marches; the fog's edges against near things a little softer.
+@fragment
+fn fs_pre_taa_half(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
+    let pass_ = passes[in.pass_index];
+    if scene.frame.x < 0.5 || in_liquid() || !open_sky() || scene.rt.x > 2.5 || fog_cost() == 6u || !one_fog_on() {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    let full = vec2<i32>(textureDimensions(textures[render_target(pass_.depth)]));
+    let at = min(vec2<i32>(in.clip.xy) * 2, full - vec2(1));
+    let uv = (vec2<f32>(at) + 0.5) / vec2<f32>(full);
+    return one_fog_parts(cloud_fog_span(uv, view_rel(uv, pass_)));
+}
+
+// The half-size fog at full pixel `px` (Bliss's BilateralUpscale, method only): its own half pixel and the
+// four diagonal to it, each weighed 1 where the world's depth it was marched for is within a tenth of this
+// pixel's (the sky's with the sky's), else 1e-5, so the fog over a near trunk is not the far land's beside it.
+fn fog_from_half(px: vec2<i32>, pass_: Pass) -> vec4<f32> {
+    let half = textures[render_target(pass_.low - 1u)];
+    let hs = vec2<i32>(textureDimensions(half));
+    let dt = textures[render_target(pass_.depth)];
+    let full = vec2<i32>(textureDimensions(dt));
+    let d = textureLoad(dt, px, 0).r;
+    let c = px / 2;
+    var sum = vec4(0.0);
+    var w_sum = 0.0;
+    for (var k = 0; k < 5; k++) {
+        var o = vec2(0, 0);
+        if k == 1 { o = vec2(-1, -1); }
+        if k == 2 { o = vec2(1, -1); }
+        if k == 3 { o = vec2(-1, 1); }
+        if k == 4 { o = vec2(1, 1); }
+        let q = clamp(c + o, vec2(0), hs - vec2(1));
+        let dq = textureLoad(dt, min(q * 2, full - vec2(1)), 0).r;
+        let same = select(abs(dq - d) < 0.1 * d, dq <= 1e-7, d <= 1e-7);
+        let w = select(1e-5, 1.0, same);
+        sum += textureLoad(half, q, 0) * w;
+        w_sum += w;
+    }
+    return sum / w_sum;
 }
 
 // Where the front is only a cloud, the fog marched to what stands behind it (Bliss: its clouds have
@@ -261,7 +353,7 @@ fn cloud_fog_span(uv: vec2<f32>, rel: vec3<f32>) -> vec3<f32> {
     if look_opt(OPT_FOG_CLOUD_SPAN, 1.0) > 1.5 || scene.soft_clouds.x < 0.5 || scene.behind.z < 0.5 {
         return rel;
     }
-    if textureSampleLevel(textures[u32(scene.soft_clouds.x - 1.0)], linear_clamp, uv, 0.0).a <= 0.0 {
+    if cloud_drawn_at(uv) <= 0.0 {
         return rel;
     }
     let size = vec2<i32>(textureDimensions(textures[render_target(u32(scene.behind.y))]));
@@ -274,6 +366,28 @@ fn cloud_fog_span(uv: vec2<f32>, rel: vec3<f32>) -> vec3<f32> {
     let behind = w.xyz / w.w;
     // Only farther: water and anything drawn after the copy stand nearer and keep their own depth.
     return select(rel, behind, length(behind) > length(rel) + 1.0);
+}
+
+// Whether the clouds' pass drew at `uv` (any cloud there): Bliss's gather (`bliss_cloud_gather`,
+// `sky.wgsl`) reads the trace's texel under the pixel and its four diagonal neighbours, so it
+// draws (and writes its depth) one texel past where a bilinear read still finds none. Tested by one
+// bilinear read, that ring round every cloud was marched only to the cloud's depth, not the sky's
+// far end, and stood darker than the sky beside it: thin dark lines along the cover's edges, plainest
+// in the night's blue air (the moon row, lc2/lc3, 12-05).
+fn cloud_drawn_at(uv: vec2<f32>) -> f32 {
+    let ti = u32(scene.soft_clouds.x - 1.0);
+    let bilinear = textureSampleLevel(textures[ti], linear_clamp, uv, 0.0).a;
+    if !land_from_sky() {
+        return bilinear;
+    }
+    let tsize = vec2<i32>(textureDimensions(textures[ti]));
+    let home = vec2<i32>(uv * vec2<f32>(tsize));
+    let taps = array<vec2<i32>, 5>(vec2(0, 0), vec2(-1, -1), vec2(1, 1), vec2(-1, 1), vec2(1, -1));
+    var most = bilinear;
+    for (var i = 0; i < 5; i++) {
+        most = max(most, textureLoad(textures[ti], clamp(home + taps[i], vec2(0), tsize - 1), 0).a);
+    }
+    return most;
 }
 
 // A copy of the world before what is seen through is drawn (`Post::copy_behind`): its color and
@@ -785,11 +899,21 @@ fn sharpen_display(scene_tex: u32, uv: vec2<f32>, lit: vec3<f32>, fin: vec3<f32>
     let px = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2(1), size - vec2(2));
     let c = textureLoad(t, px, 0).rgb;
     let ex = bliss_exposure(VIEW_MEAN);
+    // `base:look_finish_hoist` (187): the finish's frame numbers once a pixel, not once a tap (`finish_k`);
+    // only on Bliss's chain without the Remix grade, the one `sharpen_display` runs under. The same picture.
+    let hoist = look_opt(OPT_FINISH_HOIST, 1.0) > 0.75 && bliss_chain() && !remix_grade() && !remix_grade_old() && look_debug() != 6u;
+    let fk = finish_k();
     var d: array<vec3<f32>, 9>;
     for (var j = 0; j < 3; j++) {
         for (var i = 0; i < 3; i++) {
             let x = textureLoad(t, px + vec2(i - 1, j - 1), 0).rgb;
-            d[j * 3 + i] = srgb_enc(select(finish_picture(max(lit + (x - c) * ex, vec3(0.0))), fin, i == 1 && j == 1));
+            if i == 1 && j == 1 {
+                d[4] = srgb_enc(fin);
+            } else if hoist {
+                d[j * 3 + i] = srgb_enc(finish_bliss(max(lit + (x - c) * ex, vec3(0.0)), fk));
+            } else {
+                d[j * 3 + i] = srgb_enc(finish_picture(max(lit + (x - c) * ex, vec3(0.0))));
+            }
         }
     }
     // The four diagonal taps: each the mean of a 2x2 block holding the centre.
@@ -835,6 +959,9 @@ fn taa_motion_px(px: vec2<i32>, size: vec2<i32>) -> f32 {
 // not built: our Purkinje shift has no 0..1 strength to read.)
 fn bloomy_fog(uv: vec2<f32>, pass_: Pass) -> f32 {
     let rain = rain_amount();
+    if post_cost() == 25u {
+        return 0.0;
+    }
     var hidden = bank_hidden(view_rel(uv, pass_)) * (1.0 - 0.5 * rain);
     // As the fog's own dimming (`fog_march_parts`' `seen`): only as much as the eye's sky light
     // (cubed) lets it dim, as Bliss mixes its fog's absorbance by it; in a cave at night about 0.6 of

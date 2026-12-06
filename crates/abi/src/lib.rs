@@ -6742,6 +6742,10 @@ pub mod client_op {
     /// running), `stop` ends it; how it is written comes from the `--capture-*` launch options.
     /// Returns 0 if a clip couldn't start.
     pub const CAPTURE: u32 = 19;
+    /// chiacraft: the shader pack setting a mod just changed counts as the player's pick in Shader
+    /// Packs: in a world its shaders compile behind and go in once ready, in a scripted run too
+    /// (otherwise scripted runs compile in the reload, on the main thread).
+    pub const PICK_SHADER_PACK: u32 = 20;
 }
 
 /// `Host::client_text` sources.

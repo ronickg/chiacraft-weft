@@ -387,6 +387,12 @@ impl IdTable {
         std::sync::Arc::new(self.to_runtime.clone())
     }
 
+    /// chiacraft (lodstall, 12-05): this run's ids to world ids as they are now
+    /// (`DimTops::set_world`).
+    pub fn world_table(&self) -> std::sync::Arc<FxHashMap<u32, u32>> {
+        std::sync::Arc::new(self.to_world.clone())
+    }
+
     pub fn runtime_id(&self, world: u32) -> u32 {
         self.to_runtime.get(world as usize).copied().unwrap_or(AIR)
     }
@@ -776,16 +782,35 @@ impl Storage {
             t_list.elapsed().as_secs_f32()
         );
         crate::chiacraft::join_timeline::mark(format_args!("storage: {} region files listed", on_disk.len()));
+        // chiacraft (lodjoin, 12-05): a dimension's index key only where it has a saved index to
+        // check, those worked out side by side; the others' at their first index write (`flush`).
+        // All of them one after another held the join 4.05 s on the laptop (lfs_b8: 2 s each for the
+        // imported hv7imp's generated dimensions 0 and 2, which had no index).
+        let keys: Vec<Option<u64>> = {
+            use rayon::prelude::*;
+            dim_dirs
+                .par_iter()
+                .enumerate()
+                .map(|(dim, dir)| {
+                    dir.join("lod")
+                        .join("index.bin")
+                        .is_file()
+                        .then(|| crate::server::lod_tops::index_key(c, dim as u32, meta.seed))
+                })
+                .collect()
+        };
         let lod = dim_dirs
             .iter()
-            .enumerate()
-            .map(|(dim, dir)| {
+            .zip(keys)
+            .map(|(dir, key)| {
                 // chiacraft: one file per region under `lod/` (`DimTops::write`), not one `lod.bin`.
                 let mut tops = crate::server::lod_tops::DimTops::read(dir);
                 tops.set_runtime(ids.runtime_table());
+                tops.set_world(ids.world_table());
                 tops.set_biomes(biomes.runtime_table(), biomes.world_table());
                 // chiacraft: the far columns as last saved, when they still fit (`read_index`).
-                tops.index_key = crate::server::lod_tops::index_key(c, dim as u32, meta.seed);
+                tops.index_key = key.unwrap_or(0);
+                tops.index_key_pending = key.is_none();
                 tops.read_index(dir, &|w| ids.runtime_id(w));
                 tops
             })
@@ -920,6 +945,7 @@ impl Storage {
         if let Some(tops) = self.lod.get_mut(dim as usize) {
             // Every id a region written so far names, before any is let go and read again.
             tops.set_runtime(ids.runtime_table());
+            tops.set_world(ids.world_table());
             tops.keep_near(centers, &|w| ids.runtime_id(w));
         }
     }
@@ -1096,6 +1122,10 @@ impl Storage {
         for (dim, tops) in self.lod.iter_mut().enumerate() {
             let ids = &mut self.ids;
             tops.write(&self.dim_dirs[dim], &mut |s| ids.world_id(c, s));
+            if tops.key_wanted() {
+                tops.index_key = crate::server::lod_tops::index_key(c, dim as u32, self.meta.seed);
+                tops.index_key_pending = false;
+            }
             tops.write_index(&self.dim_dirs[dim], &mut |s| ids.world_id(c, s));
         }
         self.ids.save(&self.meta.dir);
