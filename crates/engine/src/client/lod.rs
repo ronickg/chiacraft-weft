@@ -2458,14 +2458,14 @@ fn wants_cells(key: TileKey, near: (IVec2, i32)) -> bool {
     gap(near.0.x, lo.x).max(gap(near.0.y, lo.y)) > near.1
 }
 
-/// chiacraft (load-priority, 12-06): `core:lod_stand_in`, on unless set off. Within the cubes'
+/// chiacraft (load-priority, 12-06): `core:lod_stand_in`, off unless set on (12-06: lp_tp_on2 still showed a pale water cell over the lake at 11 s and other land at 3-6 s). Within the cubes'
 /// reach a coarse tile is drawn one column a cell (`wants_cells`), each cell's one saved sample a
 /// block wide: right after a teleport, before the cubes show that ground, an imported hill stood
 /// as a bed of nails for 1-3 s (bdc tp, 5090 Ultra; Bliss + DH whole from 1 s). Now such a tile
 /// is made in whole cells while the cubes don't show its ground (`Lod::cells_for`), and made
 /// again one-column once they do (`Lod::swap_stand_ins`), as a crossing tile is.
 fn stand_in() -> bool {
-    config::try_by_name("core:lod_stand_in").is_none_or(|id| config::get(id) != 0.0)
+    config::try_by_name("core:lod_stand_in").is_some_and(|id| config::get(id) != 0.0)
 }
 
 /// chiacraft (lod-ab, 11-29): `core:lod_keep_crossing`: a merged-cell tile come into the cubes' reach
