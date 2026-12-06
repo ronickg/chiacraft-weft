@@ -18,6 +18,7 @@ pub mod forced;
 mod gaze;
 mod guard;
 pub mod holder;
+mod light_bench;
 mod lightning;
 mod liquid;
 mod load;

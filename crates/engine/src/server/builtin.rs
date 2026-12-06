@@ -79,6 +79,8 @@ pub const COMMANDS: &[(&str, &str, Handler, u32)] = &[
     ),
     ("tick", "query | rate <tps:int> | freeze | unfreeze | step [ticks:int] | sprint <ticks:int>", tick, p::ADMIN),
     ("regions", "", regions, p::GAME_MASTER),
+    // chiacraft (light-speed, 12-06): the light spread timed, reference against fast (`light_bench`).
+    ("lightbench", "[radius:int]", light_bench, p::ADMIN),
     ("seed", "", seed, p::GAME_MASTER),
     ("locate", "biome <biome_name:word(#core:biomes)> [radius:int] | structure <name:word> [radius:int]", locate, p::GAME_MASTER),
     ("weather", "vary | default | <weather:word(#core:weathers)> [ticks:int]", weather, p::GAME_MASTER),
@@ -678,6 +680,21 @@ fn tick(s: &mut Server, x: &Ctx) -> Vec<Msg> {
         return say("tick.sprinting", vec![int(n)]);
     }
     say(if s.frozen { "tick.query_frozen" } else { "tick.rate" }, vec![int(s.tick_rate)])
+}
+
+fn light_bench(s: &mut Server, x: &Ctx) -> Vec<Msg> {
+    let r = x.a.int("radius").unwrap_or(6).clamp(1, 16) as i32;
+    let at: IVec3 = x.here.floor().as_ivec3() >> 4i32;
+    let (dim, _) = x.me;
+    let Some(d) = s.dims.get(dim as usize) else { return Vec::new() };
+    let cubes = d
+        .regions
+        .iter()
+        .flat_map(|reg| reg.space.cubes.iter())
+        .filter(|(p, _)| (**p - at).abs().max_element() <= r)
+        .map(|(p, cube)| (*p, (**cube).clone()))
+        .collect();
+    say("lightbench.done", vec![text(&super::light_bench::run(x.c, dim, cubes))])
 }
 
 fn regions(s: &mut Server, x: &Ctx) -> Vec<Msg> {
