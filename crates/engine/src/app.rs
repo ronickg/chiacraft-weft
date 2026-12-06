@@ -1290,6 +1290,11 @@ impl Running {
             }
             self.window.set_cursor_visible(true);
         }
+        // chiacraft (mouse-look, 12-06): taken again, the first move is the cursor's jump back to
+        // the middle on macOS, not the hand's (`Input::motion_skip`).
+        if on && !self.input.captured {
+            self.input.motion_skip = 1;
+        }
         self.input.captured = on;
     }
 
@@ -3889,9 +3894,7 @@ impl ApplicationHandler for App {
 
     fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
         if let (Some(r), DeviceEvent::MouseMotion { delta }) = (&mut self.run, event) {
-            if r.input.captured {
-                r.input.mouse_delta += Vec2::new(delta.0 as f32, delta.1 as f32);
-            }
+            r.input.motion(Vec2::new(delta.0 as f32, delta.1 as f32));
         }
     }
 
@@ -3911,6 +3914,8 @@ impl ApplicationHandler for App {
                 if r.input.captured && !r.settings.read_only {
                     r.center_cursor();
                     r.grab_cursor();
+                    // chiacraft (mouse-look): the jump to the middle is no look (`Input::motion_skip`).
+                    r.input.motion_skip = 1;
                 }
             }
             WindowEvent::Focused(false) if !self.opts.automated => {
