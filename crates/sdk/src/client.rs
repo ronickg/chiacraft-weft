@@ -437,6 +437,12 @@ impl Client {
         self.op(abi::client_op::RELOAD_ASSETS, "", 0.0);
     }
 
+    /// chiacraft: the shader pack just set (`settings::SHADER_PACK`) goes in as a player's pick
+    /// does: compiled behind in a world, scripted runs too (`client_op::PICK_SHADER_PACK`).
+    pub fn shader_pack_picked(&self) {
+        self.op(abi::client_op::PICK_SHADER_PACK, "", 0.0);
+    }
+
     /// Statistics over `secs`, logged as a `BENCH` line; numbers in `state().bench_*` once
     /// `state().benches` goes up.
     pub fn bench(&self, secs: f32, label: &str) {
