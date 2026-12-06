@@ -304,6 +304,17 @@ impl ClientWorld {
             c.biome_arrays.len(),
             mib(c.biome_cubes as usize * 512),
         );
+        use std::sync::atomic::Ordering::Relaxed;
+        let marks: Vec<String> = (0..10)
+            .filter(|&k| MARKS[k].load(Relaxed) > 0)
+            .map(|k| format!("{} {}", BUMP_CAUSES[k], MARKS[k].load(Relaxed)))
+            .collect();
+        log::info!(
+            "mesh marks since the start: {}; resent with only light changed {} cubes, asking {} marks",
+            marks.join(", "),
+            LIGHT_ONLY[0].load(Relaxed),
+            LIGHT_ONLY[1].load(Relaxed),
+        );
     }
 
     pub fn new(dim: u32) -> Self {
@@ -720,7 +731,7 @@ impl ClientWorld {
             .filter_map(|(p, old)| {
                 cubes
                     .get(p)
-                    .and_then(|now| now.cube.changed_around(old))
+                    .and_then(|now| now.cube.changed_around(old).inspect(|&m| note_light_only(&now.cube, old, m)))
                     .map(|m| (*p, m))
             })
             .collect();
@@ -772,6 +783,7 @@ impl ClientWorld {
     fn bump(&mut self, pos: IVec3) {
         if let Some(s) = self.cubes.get_mut(&pos) {
             let k = BUMP_CAUSE.with(|c| c.get());
+            MARKS[k].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             BUMPS.with(|b| {
                 let mut b = b.borrow_mut();
                 b.0[k] += 1;
@@ -853,6 +865,7 @@ impl ClientWorld {
                     b.update = true;
                     b.resent.push((pos, old));
                 } else if let Some(mask) = self.cubes[&pos].cube.changed_around(&old) {
+                    note_light_only(&self.cubes[&pos].cube, &old, mask);
                     cause(3, || self.touch(pos, mask));
                 }
             }
@@ -1572,6 +1585,20 @@ pub const BUMP_CAUSES: [&str; 13] = [
     "server sent a block",
     "server unloaded a cube",
 ];
+
+/// chiacraft (light-apart, measure): cube marks per cause since the start, never cleared, and in
+/// `LIGHT_ONLY` cubes sent again with only their light changed and the marks they asked for (an
+/// upper bound in a batch, where marks are merged), for the `mesh marks` line.
+pub static MARKS: [std::sync::atomic::AtomicU64; 13] = [const { std::sync::atomic::AtomicU64::new(0) }; 13];
+pub static LIGHT_ONLY: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+fn note_light_only(now: &Cube, old: &Cube, mask: u32) {
+    if now.same_blocks(old) {
+        use std::sync::atomic::Ordering::Relaxed;
+        LIGHT_ONLY[0].fetch_add(1, Relaxed);
+        LIGHT_ONLY[1].fetch_add(mask.count_ones() as u64, Relaxed);
+    }
+}
 
 thread_local! {
     static BUMP_CAUSE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
