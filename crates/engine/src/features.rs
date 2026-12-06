@@ -1980,8 +1980,9 @@ pub fn buried(c: &Content, dim: u32) -> &Buried {
 /// chiacraft (G2, GPU ores): how many of dimension `dim`'s first features the GPU puts into the
 /// cubes it makes (`terrain.wgsl` `ores`), right after their blocks: buried ore veins
 /// (`buried_prefix`) placed per cube as random walks, in every biome, with one block and no
-/// variants, in a dimension with no generator of a mod's (it runs between the blocks and the
-/// features). The CPU goes on from the next one. Placing one again changes nothing (its cells are
+/// variants, none taking a block one before it puts, at most `GPU_ORES_MAX`, in a dimension with
+/// no generator of a mod's (it runs between the blocks and the features). The CPU goes on from the
+/// next one. Placing one again changes nothing (its cells are
 /// its block already, or another's that it does not take, or left out by the same hash), so a cube
 /// placed whole on the CPU comes out the same.
 pub fn gpu_ores(c: &Content, dim: u32) -> usize {
@@ -1993,14 +1994,23 @@ pub fn gpu_ores(c: &Content, dim: u32) -> usize {
                 if def.generator.is_some() || def.builtin.is_some() {
                     return 0;
                 }
+                // The GPU marks every one's cells against the blocks as generated and a cell takes
+                // the first one's block: exact while none takes a block one before it puts.
+                let mut puts: Vec<u32> = Vec::new();
                 let n = def.features[..buried_prefix(c, d)]
                     .iter()
+                    .take(GPU_ORES_MAX)
                     .take_while(|f| {
-                        f.biome.is_none()
+                        let ok = f.biome.is_none()
                             && f.write.variants.is_empty()
                             && matches!(f.spread, Spread::PerCube { .. })
                             && matches!(f.shape, Shape::Vein { kind: abi::vein_shape::WALK, .. })
                             && ore_weights(f).is_some()
+                            && puts
+                                .iter()
+                                .all(|&s| f.write.state_in(&c.matchers, s).is_none());
+                        puts.push(f.write.block);
+                        ok
                     })
                     .count();
                 if n > 0 {
@@ -2023,6 +2033,9 @@ pub fn gpu_ores(c: &Content, dim: u32) -> usize {
     .copied()
     .unwrap_or(0)
 }
+
+/// At most this many ores on the GPU (`terrain.wgsl` `ore_marks`, a bit per cell each).
+const GPU_ORES_MAX: usize = 8;
 
 /// The least integer over `w` * 2^53: `weft_noise::unit(h) < w` exactly when `h >> 11` is under it.
 fn unit_threshold(w: f64) -> u64 {

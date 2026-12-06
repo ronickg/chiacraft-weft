@@ -1149,28 +1149,68 @@ fn in_cube(l: vec3<i32>) -> bool {
     return all(l >= vec3<i32>(0)) && all(l < vec3<i32>(16));
 }
 
-// The cells an ore puts its block in this pass, a bit each.
-var<workgroup> ore_marks: array<atomic<u32>, 128>;
+// The cells each ore (up to 8) puts its block in, a bit each, ore after ore.
+var<workgroup> ore_marks: array<atomic<u32>, 1024>;
+// The ores that may take a cell of the cube, a bit each.
+var<workgroup> ore_any: atomic<u32>;
 // Whether the cube may take ores (not all air), the same for the whole workgroup.
 var<workgroup> ore_go: u32;
 
 // chiacraft (G2): the dimension's first ore veins (`features::gpu_ores`) put into the cube made at
-// `out`, as `features::CubeGen::per_cube` and `write_cell` put them: one feature after another;
-// within one, every start round the cube at once, a cell taking the block if any start puts it
-// there (they all put the same block, and the state before the feature decides). Ores never make
-// or take air, so the air beside a cell is the cube's own, as on the CPU.
+// `out`, as `features::CubeGen::per_cube` and `write_cell` put them one after another. None takes a
+// block one before it puts (`gpu_ores`), so each one's cells are marked against the blocks as
+// generated, every start of every ore at once, and a cell takes the block of the first ore that
+// marked it: what placing them in order leaves. Within one ore a cell takes its block if any start
+// puts it there (they all put the same block). Ores never make or take air, so the air beside a
+// cell is the cube's own, as on the CPU.
 fn ores(out: u32, o: vec3<i32>, t: u32) {
     let n = u32(desc[D_ORES]);
+    let base = u32(desc[D_ORE_OFF]);
+    if (t == 0u) {
+        atomicStore(&ore_any, 0u);
+    }
+    for (var w = t; w < n * 128u; w += 256u) {
+        atomicStore(&ore_marks[w], 0u);
+    }
+    workgroupBarrier();
+    // Which ores could take any cell here (a cube with none of their stone is left alone).
+    var any = 0u;
+    for (var i = t * 16u; i < t * 16u + 16u; i++) {
+        let here = cube_block(out, i);
+        for (var fi = 0u; fi < n; fi++) {
+            let takes = u32(desc[base + fi * WORDS_ORE + 12u]);
+            any |= ((bitcast<u32>(desc[takes + here / 32u]) >> (here % 32u)) & 1u) << fi;
+        }
+    }
+    if (any != 0u) {
+        atomicOr(&ore_any, any);
+    }
+    let live = workgroupUniformLoad(&ore_any);
+    if (live == 0u) {
+        return;
+    }
+    // Every ore's starts round the cube, one list.
+    let pos = o / 16;
+    var total = 0u;
     for (var fi = 0u; fi < n; fi++) {
-        let r = u32(desc[D_ORE_OFF]) + fi * WORDS_ORE;
-        // Out of its heights' reach (uniform: the whole workgroup skips it).
-        if (o.y > desc[r + 4u] || o.y + 15 < desc[r + 3u]) {
+        total += 27u * u32(desc[base + fi * WORDS_ORE]);
+    }
+    for (var k = t; k < total; k += 256u) {
+        var fi = 0u;
+        var kk = k;
+        loop {
+            let c = 27u * u32(desc[base + fi * WORDS_ORE]);
+            if (kk < c) {
+                break;
+            }
+            kk -= c;
+            fi += 1u;
+        }
+        let r = base + fi * WORDS_ORE;
+        // Out of its heights' reach, or nothing of its here.
+        if (((live >> fi) & 1u) == 0u || o.y > desc[r + 4u] || o.y + 15 < desc[r + 3u]) {
             continue;
         }
-        if (t < 128u) {
-            atomicStore(&ore_marks[t], 0u);
-        }
-        workgroupBarrier();
         let tries = u32(desc[r]);
         let y0 = desc[r + 1u];
         let y1 = desc[r + 2u];
@@ -1180,79 +1220,78 @@ fn ores(out: u32, o: vec3<i32>, t: u32) {
         let exposed = desc2(r + 9u);
         let takes = u32(desc[r + 12u]);
         let weights = desc[r + 13u];
-        let pos = o / 16;
-        for (var k = t; k < 27u * tries; k += 256u) {
-            let v = i32(k % tries);
-            let nb = k / tries;
-            let nx = pos.x + i32(nb % 3u) - 1;
-            let ny = pos.y + i32((nb / 3u) % 3u) - 1;
-            let nz = pos.z + i32(nb / 9u) - 1;
-            let h = hash64(seed, nx, ny * 31 + v, nz);
-            let start = vec3<i32>(nx * 16 + i32(h.x % 16u), ny * 16 + i32((h.x >> 4u) % 16u), nz * 16 + i32((h.x >> 8u) % 16u));
-            let d = max(o - start, start - o - vec3<i32>(15));
-            let far = max(d.x, max(d.y, d.z));
-            if (start.y > y1 || start.y < y0 || far > reach) {
+        let v = i32(kk % tries);
+        let nb = kk / tries;
+        let nx = pos.x + i32(nb % 3u) - 1;
+        let ny = pos.y + i32((nb / 3u) % 3u) - 1;
+        let nz = pos.z + i32(nb / 9u) - 1;
+        let h = hash64(seed, nx, ny * 31 + v, nz);
+        let start = vec3<i32>(nx * 16 + i32(h.x % 16u), ny * 16 + i32((h.x >> 4u) % 16u), nz * 16 + i32((h.x >> 8u) % 16u));
+        let d = max(o - start, start - o - vec3<i32>(15));
+        let far = max(d.x, max(d.y, d.z));
+        if (start.y > y1 || start.y < y0 || far > reach) {
+            continue;
+        }
+        if (weights >= 0) {
+            let w = u32(weights) + u32(start.y - y0) * 2u;
+            if (!unit_under(hash64(h, 7, 7, 7), desc2(w))) {
                 continue;
             }
-            if (weights >= 0) {
-                let w = u32(weights) + u32(start.y - y0) * 2u;
-                if (!unit_under(hash64(h, 7, 7, 7), desc2(w))) {
-                    continue;
-                }
+        }
+        var p = start;
+        for (var s = 0; s < size; s++) {
+            let hk = hash64(h, s, 0, 0);
+            p += vec3<i32>(mod3(hk) - 1, mod3(shr64(hk, 2u)) - 1, mod3(shr64(hk, 4u)) - 1);
+            let dp = abs(p - start);
+            if (max(dp.x, max(dp.y, dp.z)) > reach) {
+                continue;
             }
-            var p = start;
-            for (var s = 0; s < size; s++) {
-                let hk = hash64(h, s, 0, 0);
-                p += vec3<i32>(mod3(hk) - 1, mod3(shr64(hk, 2u)) - 1, mod3(shr64(hk, 4u)) - 1);
-                let dp = abs(p - start);
-                if (max(dp.x, max(dp.y, dp.z)) > reach) {
-                    continue;
-                }
-                let l = p - o;
-                if (!in_cube(l)) {
-                    continue;
-                }
-                let i = cube_cell(l);
-                let here = cube_block(out, i);
-                if (((bitcast<u32>(desc[takes + here / 32u]) >> (here % 32u)) & 1u) == 0u) {
-                    continue;
-                }
-                if (exposed.x != 0u || exposed.y != 0u) {
-                    var air = false;
-                    for (var a = 0u; a < 6u; a++) {
-                        var e = vec3<i32>(0);
-                        e[a / 2u] = select(1, -1, (a & 1u) == 0u);
-                        let la = l + e;
-                        if (in_cube(la) && cube_block(out, cube_cell(la)) == 0u) {
-                            air = true;
-                        }
-                    }
-                    if (air && unit_under(hash64(h, p.x, p.y, p.z), exposed)) {
-                        continue;
+            let l = p - o;
+            if (!in_cube(l)) {
+                continue;
+            }
+            let i = cube_cell(l);
+            let here = cube_block(out, i);
+            if (((bitcast<u32>(desc[takes + here / 32u]) >> (here % 32u)) & 1u) == 0u) {
+                continue;
+            }
+            if (exposed.x != 0u || exposed.y != 0u) {
+                var air = false;
+                for (var a = 0u; a < 6u; a++) {
+                    var e = vec3<i32>(0);
+                    e[a / 2u] = select(1, -1, (a & 1u) == 0u);
+                    let la = l + e;
+                    if (in_cube(la) && cube_block(out, cube_cell(la)) == 0u) {
+                        air = true;
                     }
                 }
-                atomicOr(&ore_marks[i / 32u], 1u << (i % 32u));
+                if (air && unit_under(hash64(h, p.x, p.y, p.z), exposed)) {
+                    continue;
+                }
+            }
+            atomicOr(&ore_marks[fi * 128u + i / 32u], 1u << (i % 32u));
+        }
+    }
+    workgroupBarrier();
+    // Each thread its 8 words (16 cells) of the cube: the first ore that marked a cell.
+    for (var j = 0u; j < 8u; j++) {
+        let wi = t * 8u + j;
+        var word = outp[out + wi];
+        var changed = false;
+        for (var h = 0u; h < 2u; h++) {
+            let i = wi * 2u + h;
+            for (var fi = 0u; fi < n; fi++) {
+                if (((atomicLoad(&ore_marks[fi * 128u + i / 32u]) >> (i % 32u)) & 1u) != 0u) {
+                    let block = u32(desc[base + fi * WORDS_ORE + 11u]) & 0xffffu;
+                    word = (word & ~(0xffffu << (h * 16u))) | (block << (h * 16u));
+                    changed = true;
+                    break;
+                }
             }
         }
-        workgroupBarrier();
-        // Each thread its 8 words (16 cells) of the cube.
-        let block = u32(desc[r + 11u]) & 0xffffu;
-        for (var j = 0u; j < 8u; j++) {
-            let wi = t * 8u + j;
-            let m = (atomicLoad(&ore_marks[wi / 16u]) >> ((wi % 16u) * 2u)) & 3u;
-            if (m != 0u) {
-                var word = outp[out + wi];
-                if ((m & 1u) != 0u) {
-                    word = (word & 0xffff0000u) | block;
-                }
-                if ((m & 2u) != 0u) {
-                    word = (word & 0x0000ffffu) | (block << 16u);
-                }
-                outp[out + wi] = word;
-            }
+        if (changed) {
+            outp[out + wi] = word;
         }
-        storageBarrier();
-        workgroupBarrier();
     }
 }
 
