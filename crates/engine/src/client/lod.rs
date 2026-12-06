@@ -4307,6 +4307,28 @@ impl Lod {
                 .floor()
                 .max(0.0) as i32
         };
+        // chiacraft (coarsepatch, 12-06, debug): `core:hole_log`, the nearest columns still missing.
+        if nearest_missing != i32::MAX && super::world::ClientWorld::hole_log() {
+            static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+            let mut last = LAST.lock().unwrap();
+            if last.is_none_or(|t| t.elapsed().as_secs() >= 5) {
+                *last = Some(Instant::now());
+                let mut missing: Vec<(i32, IVec2)> = Vec::new();
+                for z in -r..=r {
+                    for x in -r..=r {
+                        let i = slot(center + IVec2::new(x, z));
+                        if x * x + z * z <= r * r && self.mask[i / 32] >> (i % 32) & 1 == 0 {
+                            missing.push((x * x + z * z, center + IVec2::new(x, z)));
+                        }
+                    }
+                }
+                missing.sort_unstable_by_key(|m| m.0);
+                log::info!("lod holes: {} of {inside_disc} disc columns not shown, centre {center}", missing.len());
+                for (_, col) in missing.iter().take(8) {
+                    log::info!("lod hole: col {} {}{}", col.x, col.y, world.hole_report(*col));
+                }
+            }
+        }
         let share = shown as f32 / inside_disc.max(1) as f32;
         if self.hide_covered && share < 0.6 || !self.hide_covered && share >= 0.9 {
             self.hide_covered = !self.hide_covered;

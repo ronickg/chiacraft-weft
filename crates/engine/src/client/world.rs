@@ -553,6 +553,50 @@ impl ClientWorld {
         crate::config::try_by_name("core:pit_log").is_some_and(|id| crate::config::get(id) != 0.0)
     }
 
+    /// chiacraft (coarsepatch, 12-06): `core:hole_log` on.
+    pub fn hole_log() -> bool {
+        crate::config::try_by_name("core:hole_log").is_some_and(|id| crate::config::get(id) != 0.0)
+    }
+
+    /// chiacraft (coarsepatch, 12-06, `core:hole_log`): column `col` from the top of the view down to
+    /// its first drawn ground, each cube `y:` `-` missing, else `S` drawn / `s` not, `d` dirty, `r`
+    /// ready to mesh, `f` meshing, `a` air, then `wN@x,y,z` when it waits on N cubes around it that
+    /// are neither here nor never coming (the first of them named).
+    pub fn hole_report(&self, col: IVec2) -> String {
+        let (lo, hi) = self.range;
+        let def = &content().dims[self.dim as usize];
+        let mut out = String::new();
+        for y in (lo..=hi).rev() {
+            let p = IVec3::new(col.x, y, col.y);
+            let Some(s) = self.cubes.get(&p) else {
+                out.push_str(&format!(" {y}:-"));
+                continue;
+            };
+            let air = s.cube.uniform_state() == Some(AIR);
+            let skip = s.hidden | s.sky;
+            let waits: Vec<IVec3> = (0..27)
+                .filter(|&i| i != 13 && skip & (1 << i) == 0)
+                .map(|i| p + crate::world::cube::around(i))
+                .filter(|n| n.y >= def.min_cube_y && n.y <= def.max_cube_y && !self.cubes.contains_key(n))
+                .collect();
+            out.push_str(&format!(
+                " {y}:{}{}{}{}{}",
+                if s.shown { 'S' } else { 's' },
+                if s.dirty { "d" } else { "" },
+                if self.ready.contains(&p) { "r" } else { "" },
+                if self.in_flight.contains(&p) { "f" } else { "" },
+                if air { "a" } else { "" },
+            ));
+            if let Some(n) = waits.first() {
+                out.push_str(&format!("w{}@{},{},{}", waits.len(), n.x, n.y, n.z));
+            }
+            if s.shown && !air {
+                break;
+            }
+        }
+        format!("eye {}:{out}", self.eye)
+    }
+
     pub(super) fn lod_range(&self) -> (i32, i32) {
         self.range
     }
