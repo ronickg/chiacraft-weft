@@ -85,7 +85,7 @@ macro_rules! numbers {
         }
     )*};
 }
-numbers!(u8, u32, i32, u64, i64, f32, f64);
+numbers!(u8, u16, u32, i32, u64, i64, f32, f64);
 
 impl Wire for bool {
     fn put(&self, w: &mut W) {

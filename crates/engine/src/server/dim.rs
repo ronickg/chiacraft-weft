@@ -273,7 +273,12 @@ impl CubeMap for Cubes<'_> {
         self.0.get(&c).map(|a| &**a)
     }
     fn cube_mut(&mut self, c: IVec3) -> Option<&mut Cube> {
-        self.0.get_mut(&c).map(Arc::make_mut)
+        let a = self.0.get_mut(&c)?;
+        // chiacraft (light-load): a cube someone else still holds is copied whole to be written.
+        if Arc::strong_count(a) > 1 || Arc::weak_count(a) > 0 {
+            crate::world::light::COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        Some(Arc::make_mut(a))
     }
 }
 
@@ -283,6 +288,36 @@ impl CubeMap for Cubes<'_> {
 pub fn prepare(c: &Content, dim: u32, edits: &[super::area::AreaFill], pos: IVec3, cube: &mut Cube) {
     super::area::catch_up(edits, pos, cube);
     light::prelight(c, cube, c.dims[dim as usize].sky_light);
+}
+
+/// chiacraft (light-load, 12-05): `prepare` for a cube read from storage. Its light is kept as
+/// saved (the server's, joined with its neighbors when it was saved) unless `stale` (light being
+/// taken back reached it while it was away, `Lighter::missed`) or an area edit made since it was
+/// saved reaches it or the cubes around (what they lost may have lit it): then it is lit afresh.
+/// Whether the saved light was kept (`Lit::Saved`).
+pub fn prepare_saved(c: &Content, dim: u32, edits: &[super::area::AreaFill], pos: IVec3, cube: &mut Cube, stale: bool) -> bool {
+    // An edit's parts and the light it changes reach a cube further: 32 blocks round it.
+    let near_edit = edits.iter().any(|e| e.id > cube.edits && e.near(pos, 32.0));
+    let edited = super::area::catch_up(edits, pos, cube);
+    if !stale && !near_edit && !edited {
+        return true;
+    }
+    light::prelight(c, cube, c.dims[dim as usize].sky_light);
+    false
+}
+
+/// chiacraft (light-load): how a cube coming into a `Dim` was lit on its worker.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lit {
+    /// Not at all: lit whole when inserted (`Lighter::light_new`).
+    No,
+    /// On its own, as if under open sky (`light::prelight`).
+    Prelit,
+    /// As saved: kept (`prepare_saved`), joined with what is round it (`Lighter::light_saved`).
+    Saved,
+    /// `Prelit`, for a cube whose saved light was doubted (`Storage::light_stale`): it is saved
+    /// again (`DimSet::insert` marks it modified).
+    Afresh,
 }
 
 pub fn generate(c: &Content, dim: u32, seed: u64, pos: IVec3) -> Cube {
@@ -393,7 +428,7 @@ pub fn finish_split(
         Cube::from_states(blocks.as_slice().try_into().unwrap())
     };
     if biomes.iter().any(|&b| b != 0) {
-        cube.biomes = Some(Box::new(biomes));
+        cube.biomes = Some(crate::world::cube::share_biomes(&biomes));
     }
     for (i, layout) in generated.layouts.drain() {
         cube.set_layout(i, layout);
@@ -983,8 +1018,8 @@ impl Dim {
         }
     }
 
-    /// `prelit`: the cube carries light from `light::prelight`.
-    pub fn insert(&mut self, c: &'static Content, pos: IVec3, mut cube: Cube, prelit: bool) {
+    /// `lit`: how the cube's light was made on its worker.
+    pub fn insert(&mut self, c: &'static Content, pos: IVec3, mut cube: Cube, lit: Lit) {
         if self.space.cubes.contains_key(&pos) {
             return;
         }
@@ -998,8 +1033,9 @@ impl Dim {
             .palette()
             .iter()
             .all(|&s| c.tight[s as usize].opacity == 0);
+        let as_saved = lit == Lit::Saved;
         // The worker's light assumed open sky above.
-        let prelit = prelit
+        let prelit = lit == Lit::Prelit
             && cube.layouts().next().is_none()
             && !clear
             && (!def.sky_light
@@ -1038,12 +1074,17 @@ impl Dim {
         }
         let mut map = Cubes(&mut self.space.cubes);
         let mut lighter = Lighter::new(&mut map, c, def.sky_light);
-        if prelit {
+        if as_saved {
+            lighter.light_saved(pos);
+        } else if prelit {
             lighter.light_prelit(pos);
         } else {
             lighter.light_new(pos, open_above);
         }
         let changed = std::mem::take(&mut lighter.changed);
+        self.space
+            .light_missed
+            .extend(std::mem::take(&mut lighter.missed));
         changed.into_iter().filter(|&p| p != pos).for_each(|p| {
             self.space.light_dirty.insert(p);
         });
@@ -3937,7 +3978,7 @@ impl Dim {
     }
 
     pub(super) fn publish_spaces(&mut self) {
-        if !self.bodies.is_empty() && !self.space.light_dirty.is_empty() {
+        if !self.bodies.is_empty() && self.space.light_changed().next().is_some() {
             self.bodies_see_light();
         }
         for space in std::iter::once(&mut *self.space).chain(self.bodies.values_mut().map(Box::as_mut)) {
@@ -4784,6 +4825,18 @@ impl Dim {
             .partition(|q| take(section_of_cube(cube_of(*q))));
         p.edge_updates = moved;
         self.space.edge_updates.extend(kept);
+        // chiacraft (light-load): cells an edit relit go whole with a handed-over part.
+        let relit: Vec<IVec3> = self
+            .space
+            .light_cells
+            .keys()
+            .copied()
+            .filter(|q| take(section_of_cube(*q)))
+            .collect();
+        for q in relit {
+            self.space.light_cells.remove(&q);
+            self.space.light_dirty.insert(q);
+        }
         p.light_dirty = self
             .space
             .light_dirty

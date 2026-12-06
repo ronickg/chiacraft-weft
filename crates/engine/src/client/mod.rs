@@ -1937,6 +1937,7 @@ impl Client {
         self.take_messages(dt);
         self.tell_entry_progress();
         drop(p);
+        self.world.log_light_census();
         // The frame that receives the welcome may include time spent loading.
         let dt = if !was_joined && self.joined { 0.0 } else { dt };
         self.read_look(input);
@@ -5780,12 +5781,17 @@ const SHADOW_REACH: f32 = 80.0;
 const SHADOW_REACH_BENT: f32 = 128.0;
 /// The near map's reach (blocks to each side) and -1 where it is drawn bent toward the player
 /// (`core:shadow_warp` with a pack that asks, `packs::shadow_warp`), else 1.
+/// chiacraft (ultra-look): widened to `core:shadow_reach` where that is further. A pack trusting
+/// its near shadows to 192 blocks (Ultra's) had asked the 128-block map past its edge, and the far
+/// map's block-wide texels shaded a whole sunlit slope between (Ultra bisect, ub4 pose 01) and
+/// streaked the light shafts (pose 07).
 fn near_shadow_reach() -> (f32, f32) {
-    if crate::packs::shadow_warp() && shadow_setting("core:shadow_warp", 1.0) > 0.5 {
+    let (reach, bend) = if crate::packs::shadow_warp() && shadow_setting("core:shadow_warp", 1.0) > 0.5 {
         (SHADOW_REACH_BENT, -1.0)
     } else {
         (SHADOW_REACH, 1.0)
-    }
+    };
+    (reach.max(shadow_setting("core:shadow_reach", 0.0) as f32), bend)
 }
 const SHADOW_DEPTH: f32 = 400.0;
 

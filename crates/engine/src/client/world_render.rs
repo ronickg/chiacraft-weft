@@ -44,7 +44,9 @@ struct Alloc {
 
 struct Pool {
     words: u32,
-    pages: Vec<(BufferId, FreeList)>,
+    /// chiacraft (memory-leaks, 12-06): a page given back (`release_empty`) leaves a hole (`None`)
+    /// the next new page fills, so live allocations keep their page numbers.
+    pages: Vec<Option<(BufferId, FreeList)>>,
     label: &'static str,
 }
 
@@ -80,13 +82,68 @@ impl Pool {
     }
 
     fn buffer(&self, page: u32) -> BufferId {
-        self.pages[page as usize].0
+        self.pages[page as usize]
+            .as_ref()
+            .expect("a live allocation's page")
+            .0
+    }
+
+    /// Any page's buffer (a placeholder binding), none before the first.
+    fn any_buffer(&self) -> Option<BufferId> {
+        self.pages.iter().flatten().next().map(|p| p.0)
+    }
+
+    /// Pages held and how many hold nothing (the memory lines).
+    fn page_counts(&self) -> (usize, usize) {
+        let per = self.records_per_page();
+        let held = self.pages.iter().flatten().count();
+        let empty = self
+            .pages
+            .iter()
+            .flatten()
+            .filter(|(_, free)| free.by_start.get(&0) == Some(&per))
+            .count();
+        (held, empty)
+    }
+
+    /// chiacraft (memory-leaks, 12-06): upstream Weft gives every empty page back each update; ours kept
+    /// them all, so after a long flight or teleports the pool stayed at its high-water mark (64 MB a
+    /// page, light-memory study). Here the empty pages past `spare` are given back, at most one a call
+    /// (one buffer freed a frame, no hitch), the highest first; `spare` empty ones stay for the next
+    /// burst so a page isn't freed and made again over and over.
+    fn release_empty(&mut self, gpu: &mut dyn Backend, spare: usize) -> bool {
+        let per = self.records_per_page();
+        let empty: Vec<usize> = self
+            .pages
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                p.as_ref()
+                    .is_some_and(|(_, free)| free.by_start.get(&0) == Some(&per))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if empty.len() <= spare {
+            return false;
+        }
+        let i = *empty.last().unwrap();
+        let (buffer, _) = self.pages[i].take().unwrap();
+        gpu.destroy_buffer(buffer);
+        while self.pages.last().is_some_and(Option::is_none) {
+            self.pages.pop();
+        }
+        true
     }
 
     fn alloc(&mut self, gpu: &mut dyn Backend, n: u32) -> Alloc {
         let per = self.records_per_page();
         assert!(n <= per, "mesh larger than a page");
-        for (pi, (_, free)) in self.pages.iter_mut().enumerate() {
+        for (pi, (_, free)) in self
+            .pages
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(i, p)| Some((i, p.as_mut()?)))
+        {
             if let Some(&(len, start)) = free.by_len.range((n, 0)..).next() {
                 free.take(start, len);
                 if len > n {
@@ -100,12 +157,21 @@ impl Pool {
         if per > n {
             free.add(n, per - n);
         }
-        self.pages.push((buf, free));
-        Alloc { page: self.pages.len() as u32 - 1, offset: 0, len: n }
+        let page = if let Some(i) = self.pages.iter().position(Option::is_none) {
+            self.pages[i] = Some((buf, free));
+            i
+        } else {
+            self.pages.push(Some((buf, free)));
+            self.pages.len() - 1
+        };
+        Alloc { page: page as u32, offset: 0, len: n }
     }
 
     fn free(&mut self, a: Alloc) {
-        let free = &mut self.pages[a.page as usize].1;
+        let free = &mut self.pages[a.page as usize]
+            .as_mut()
+            .expect("a live allocation's page")
+            .1;
         let (mut start, mut len) = (a.offset, a.len);
         if let Some((&s, &l)) = free
             .by_start
@@ -777,6 +843,10 @@ pub struct WorldRenderer {
     pub lod_drawn_level: [u64; 8],
     /// chiacraft (farcost): of them, the ground's by kind: in the cubes' mask (3), open (6), toward the end (7).
     pub lod_drawn_kind: [u64; 3],
+    /// chiacraft (prepass-cost, 12-05, a probe): of `lod_drawn_kind`, the quads in records whose box the
+    /// occlusion test can't judge (`occlusion.wgsl`'s `hidden`: a corner behind the last frame's camera,
+    /// or off its screen), so never culled however hidden: the room finer boxes would have.
+    pub lod_giveup_kind: [u64; 3],
 }
 
 /// Block shaders: `fn shade(p: BlockPixel) -> vec4<f32>` in `shaders/block/<name>.wgsl`, for
@@ -1058,6 +1128,7 @@ impl WorldRenderer {
             lod_drawn: 0,
             lod_drawn_level: [0; 8],
             lod_drawn_kind: [0; 3],
+            lod_giveup_kind: [0; 3],
         };
         // The calm sets only speed a calm scene up (the plain ones draw it the same meanwhile):
         // compiled behind, the world opens without them (the 3060 laptop: 34 of the 56
@@ -1148,7 +1219,8 @@ impl WorldRenderer {
             if lod_split() {
                 let equal = Some(DepthState { write: false, compare: Compare::Equal });
                 for entry in ["fs_lod", "fs_lod_open", "fs_lod_end"] {
-                    descs.push(desc(s, "vs_lod", Some(entry), true, equal, Blend::None, true));
+                    let vs = if entry == "fs_lod" { fade_entry(s, "vs_lod_cut", "vs_lod") } else { "vs_lod" };
+                    descs.push(desc(s, vs, Some(entry), true, equal, Blend::None, true));
                 }
             }
             // As `fade_pipelines` makes them: from the pack's shader or the engine's own (shaders
@@ -1737,11 +1809,14 @@ impl WorldRenderer {
             )
         };
         let mut made = Vec::with_capacity(3);
-        for fragment in fragments {
+        // chiacraft (prepass-cost, 12-05): the tiles in the cubes' mask (slot 0) with the pack's
+        // `vs_lod_cut` where it has one: their faces the cubes stand in for whole get no triangle.
+        let cut = fade_entry(shader, "vs_lod_cut", "vs_lod");
+        for (slot, fragment) in fragments.into_iter().enumerate() {
             let desc = PipelineDesc {
                 label,
                 shader,
-                vertex: "vs_lod",
+                vertex: if slot == 0 { cut } else { "vs_lod" },
                 fragment,
                 color: on_depth.then(crate::post::world_format),
                 depth: Some(depth),
@@ -2207,17 +2282,17 @@ impl WorldRenderer {
             }
             let cutout = layer as usize;
             let (pipe, buf) = if let (true, Some(t)) = (tint, tint_pipes) {
-                if kind == 0 { (t[0], self.faces.pages[page as usize].0) } else { (t[1], self.quads.pages[page as usize].0) }
+                if kind == 0 { (t[0], self.faces.buffer(page)) } else { (t[1], self.quads.buffer(page)) }
             } else if kind == 3 {
                 // Only pushed with the pipeline there (above).
-                (self.lod_shadow_pipe.unwrap_or(pipes[0]), self.faces.pages[page as usize].0)
+                (self.lod_shadow_pipe.unwrap_or(pipes[0]), self.faces.buffer(page))
             } else if kind == 8 {
                 // The distant trees (above): only pushed with their pipeline.
-                (self.forest_shadow_pipe.unwrap_or(pipes[0]), self.faces.pages[page as usize].0)
+                (self.forest_shadow_pipe.unwrap_or(pipes[0]), self.faces.buffer(page))
             } else if kind == 0 {
-                (pipes[cutout], self.faces.pages[page as usize].0)
+                (pipes[cutout], self.faces.buffer(page))
             } else {
-                (pipes[2 + cutout], self.quads.pages[page as usize].0)
+                (pipes[2 + cutout], self.quads.buffer(page))
             };
             list.pipeline(pipe);
             use crate::gpu_layout::bind::world as b;
@@ -2752,7 +2827,13 @@ impl WorldRenderer {
         for p in self.lod_extra.take().into_iter().flatten() {
             gpu.destroy_pipeline(p);
         }
-        for (b, _) in self.faces.pages.drain(..).chain(self.quads.pages.drain(..)) {
+        for (b, _) in self
+            .faces
+            .pages
+            .drain(..)
+            .chain(self.quads.pages.drain(..))
+            .flatten()
+        {
             gpu.destroy_buffer(b);
         }
         let shadow_globals: Vec<BufferId> = self.shadow_globals.drain(..).collect();
@@ -2965,8 +3046,24 @@ impl WorldRenderer {
         true
     }
 
-    /// upstream Weft frees empty pages here; our pool keeps them.
-    pub(super) fn release_empty_pages(&mut self, _gpu: &mut dyn Backend) {}
+    /// upstream Weft frees empty pages here. chiacraft (memory-leaks, 12-06): ours gives back empty
+    /// pages past `core:mesh_spare_pages` (2) a pool, one a call (`Pool::release_empty`); -1 keeps
+    /// every page, as before (A/B).
+    pub(super) fn release_empty_pages(&mut self, gpu: &mut dyn Backend) {
+        let spare = crate::config::try_by_name("core:mesh_spare_pages").map_or(2.0, crate::config::get);
+        if spare < 0.0 {
+            return;
+        }
+        let spare = spare as usize;
+        if !self.faces.release_empty(gpu, spare) {
+            self.quads.release_empty(gpu, spare);
+        }
+    }
+
+    /// Mesh pool pages held (faces, quads) and how many of them are empty, for the memory lines.
+    pub fn mesh_pages(&self) -> ((usize, usize), (usize, usize)) {
+        (self.faces.page_counts(), self.quads.page_counts())
+    }
 
     /// upstream Weft's cached sun map; our packs' cascades redraw on `terrain_epoch`.
     pub(super) fn invalidate_lod_sun(&mut self) {
@@ -3098,7 +3195,7 @@ impl WorldRenderer {
         for key in &redone {
             let s = &self.sorted[key];
             quads += s.quads.len();
-            gpu.write_buffer(self.quads.pages[s.page as usize].0, s.offset as u64 * 32, bytemuck::cast_slice(&s.quads));
+            gpu.write_buffer(self.quads.buffer(s.page), s.offset as u64 * 32, bytemuck::cast_slice(&s.quads));
         }
         if !redone.is_empty() {
             log::debug!(target: "frame", "translucent: {} cubes, {quads} quads sorted in {:.2} ms", redone.len(), began.elapsed().as_secs_f64() * 1000.0);
@@ -3197,7 +3294,7 @@ impl WorldRenderer {
         let faces = (total_f > 0).then(|| {
             let a = self.faces.alloc(gpu, total_f);
             // Each layer in its place, one after the other: no joined copy first (staging copies anyway).
-            let page = self.faces.pages[a.page as usize].0;
+            let page = self.faces.buffer(a.page);
             let mut at = a.offset as u64;
             for layer in &mesh.faces {
                 gpu.write_buffer(page, at * 16, bytemuck::cast_slice(layer));
@@ -3207,7 +3304,7 @@ impl WorldRenderer {
         });
         let quads = (total_q > 0).then(|| {
             let a = self.quads.alloc(gpu, total_q);
-            let page = self.quads.pages[a.page as usize].0;
+            let page = self.quads.buffer(a.page);
             let mut at = a.offset as u64;
             for layer in &mesh.quads {
                 gpu.write_buffer(page, at * 32, bytemuck::cast_slice(layer));
@@ -3474,6 +3571,30 @@ impl WorldRenderer {
         self.lod_drawn = 0;
         self.lod_drawn_level = [0; 8];
         self.lod_drawn_kind = [0; 3];
+        self.lod_giveup_kind = [0; 3];
+        let skip_kinds = crate::settings::lod_skip_kinds();
+        // As `occlusion.wgsl`'s `hidden` (the box grown by how far the camera moved, its corners through
+        // the last frame's matrix): whether it gives up on a box, judged here for the probe.
+        let giveup_of = last_frame.map(|l| {
+            let moved = (cam.pos - l.1).as_vec3();
+            let grow = Vec3::splat(moved.length() + 0.5);
+            move |b: &[i32; 6]| {
+                let lo = Vec3::new(b[0] as f32, b[1] as f32, b[2] as f32) - cam_frac + moved - grow;
+                let hi = Vec3::new(b[3] as f32, b[4] as f32, b[5] as f32) - cam_frac + moved + grow;
+                (0..8).any(|c| {
+                    let p = Vec3::new(
+                        if c & 1 != 0 { hi.x } else { lo.x },
+                        if c & 2 != 0 { hi.y } else { lo.y },
+                        if c & 4 != 0 { hi.z } else { lo.z },
+                    );
+                    let clip = l.0 * p.extend(1.0);
+                    clip.w < 0.05 || {
+                        let ndc = clip.truncate() / clip.w;
+                        ndc.x.abs() > 1.0 || ndc.y.abs() > 1.0
+                    }
+                })
+            }
+        });
         let masked = [-(self.lod_half as i32) * 16, (self.lod_half as i32 + 1) * 16];
         for &(key, fade) in &self.lod_draw {
             let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
@@ -3521,6 +3642,12 @@ impl WorldRenderer {
                 let kind = if layer == 0 && !plants { ground_kind } else { 3 };
                 if let Some(k) = lod_depth_slot(kind).filter(|_| layer == 0) {
                     self.lod_drawn_kind[k] += len as u64;
+                    if giveup_of.as_ref().is_none_or(|g| g(&bounds)) {
+                        self.lod_giveup_kind[k] += len as u64;
+                    }
+                    if skip_kinds & (1 << k) != 0 {
+                        return;
+                    }
                 }
                 lod.push(((kind, layer, a.page, args, origin, center, super::mesher::WHOLE_CUBE), bounds));
             };
@@ -3782,14 +3909,14 @@ impl WorldRenderer {
         // depth is already laid: each pixel once.
         self.prepass_now = self.pre_pipes.is_some() && self.rt_traced() && crate::settings::depth_prepass();
         // chiacraft (farcost): distant terrain on its own depth, laid before the pass.
-        self.lod_pre_now = self.lod_depth_pipes.is_some()
-            && self.lod_on_depth.is_some()
-            && match crate::settings::lod_prepass() {
-                0 => false,
-                1 => true,
-                _ => self.lod_pre_auto.next(),
-            };
-        self.lod_pre_kinds = crate::settings::lod_prepass_kinds() & if self.lod_pre_enclosed { !1 } else { !0 };
+        // chiacraft (prepass-cost, 12-05): `core:lod_prepass` 2 lays the open and end tiles always and
+        // tries only the tiles in the cubes' mask both ways (`LodPrepassAuto`): on the 5090 at Medium
+        // (pp1) those were the one kind that lost (the spawn behind a wall: laid 0.26 ms, saved 0.11)
+        // or won (the coast: 0.36 ms net) by the view; the open tiles always won (vista 0.86 ms).
+        let mode = crate::settings::lod_prepass();
+        self.lod_pre_now = self.lod_depth_pipes.is_some() && self.lod_on_depth.is_some() && mode != 0;
+        let mask = !self.lod_pre_now || mode != 2 || self.lod_pre_auto.next();
+        self.lod_pre_kinds = crate::settings::lod_prepass_kinds() & if self.lod_pre_enclosed || !mask { !1 } else { !0 };
         for (i, &(kind, layer, page, ..)) in groups.iter().enumerate() {
             let (pipe, buf) = self.pipe_of(kind, layer, page);
             let pipe = self.equal_pipe(kind, layer).unwrap_or(pipe);
@@ -3879,7 +4006,18 @@ impl WorldRenderer {
     /// Runs `range` of the last `draw`.
     fn emit(&self, list: &mut CommandList, range: std::ops::Range<usize>) {
         let Some((_, obuf, ibuf, _, _, _, _)) = self.buffers else { return };
+        // chiacraft (prepass-cost, 12-05): with `core:gpu_probes`, distant terrain's ground runs
+        // timed by kind (`WORLD_LOD_PROBES`); what is drawn before the first of them, "world_cubes".
+        let probes = crate::settings::gpu_probes();
+        let mut at: Option<Option<usize>> = None;
         for &(kind, layer, page, start, count) in &self.runs[range] {
+            if probes {
+                let class = lod_depth_slot(kind).filter(|_| layer == 0);
+                if at != Some(class) && (class.is_some() || at.flatten().is_some()) {
+                    crate::diag::probe(list, at.flatten().map_or("world_cubes", |k| WORLD_LOD_PROBES[k]));
+                }
+                at = Some(class);
+            }
             let (pipe, buf) = self.pipe_of(kind, layer, page);
             if let Some((depth, _)) = self.split_of(kind, layer) {
                 self.bind_run(list, depth, buf, obuf);
@@ -3891,33 +4029,36 @@ impl WorldRenderer {
             self.bind_run(list, pipe, buf, obuf);
             list.push(Cmd::DrawIndexedIndirect { buffer: ibuf, offset: start as u64 * 20, count });
         }
+        if let Some(Some(k)) = at {
+            crate::diag::probe(list, WORLD_LOD_PROBES[k]);
+        }
     }
 
     /// The pipeline and records of a run: kind 0 faces, 1 quads, 3 distant terrain; chiacraft's 4 and
     /// 5 faces and quads fading where the cubes end (`fade_pipes`, the plain ones without them).
     fn pipe_of(&self, kind: u8, layer: u8, page: u32) -> (PipelineId, BufferId) {
         match (kind, self.fade_pipes) {
-            (0, _) => (self.face_pipes[layer as usize], self.faces.pages[page as usize].0),
+            (0, _) => (self.face_pipes[layer as usize], self.faces.buffer(page)),
             // upstream Weft's distant forest (1) and see-through surfaces (2).
             (3 | 6 | 7, _) if layer > 0 => (
                 self.lod_extra
                     .map_or(self.lod_pipe, |e| e[layer as usize - 1]),
-                self.faces.pages[page as usize].0,
+                self.faces.buffer(page),
             ),
-            (3, _) => (self.lod_pipe, self.faces.pages[page as usize].0),
-            (6, _) => (self.lod_open_pipe.unwrap_or(self.lod_pipe), self.faces.pages[page as usize].0),
+            (3, _) => (self.lod_pipe, self.faces.buffer(page)),
+            (6, _) => (self.lod_open_pipe.unwrap_or(self.lod_pipe), self.faces.buffer(page)),
             (7, _) => (
                 self.lod_end_pipe
                     .or(self.lod_open_pipe)
                     .unwrap_or(self.lod_pipe),
-                self.faces.pages[page as usize].0,
+                self.faces.buffer(page),
             ),
             // Upper layers (3) have no fading pipelines: the plain ones.
             // SYNC: upstream's upper face layers (grass sides) don't fade into distant terrain yet.
-            (4, Some(f)) if layer < 3 => (f[layer as usize], self.faces.pages[page as usize].0),
-            (5, Some(f)) if layer < 3 => (f[3 + layer as usize], self.quads.pages[page as usize].0),
-            (4, _) => (self.face_pipes[layer as usize], self.faces.pages[page as usize].0),
-            _ => (self.quad_pipes[layer as usize], self.quads.pages[page as usize].0),
+            (4, Some(f)) if layer < 3 => (f[layer as usize], self.faces.buffer(page)),
+            (5, Some(f)) if layer < 3 => (f[3 + layer as usize], self.quads.buffer(page)),
+            (4, _) => (self.face_pipes[layer as usize], self.faces.buffer(page)),
+            _ => (self.quad_pipes[layer as usize], self.quads.buffer(page)),
         }
     }
 
@@ -4878,7 +5019,8 @@ impl Occlusion {
 const INDIRECT_COUNT: bool = true;
 
 /// chiacraft (farcost, 12-04): `core:lod_prepass` 2, the far land's depth prepass on while it makes the
-/// world pass faster. The picture is the same either way, so it may switch at any frame: it draws
+/// world pass faster (since prepass-cost 12-05 only for the tiles in the cubes' mask; the others are
+/// always laid). The picture is the same either way, so it may switch at any frame: it draws
 /// `TRY` frames the other way and keeps whichever way's world pass took less (by `MARGIN`), the
 /// first `SETTLE` of each run left out (the GPU's times come a few frames late). It tries `FIRST`
 /// frames in, and after that only when the scene has changed: the world pass's recent time
@@ -4968,6 +5110,10 @@ fn lod_split() -> bool {
 }
 
 /// chiacraft (farcost): a distant terrain ground kind's place in `lod_depth_pipes` and `lod_on_depth`.
+/// chiacraft (prepass-cost, 12-05): the world pass's probes for distant terrain's ground kinds
+/// (`lod_depth_slot`), as `rt.rs`'s `PRE_LOD_PROBES` for the depth prepass.
+const WORLD_LOD_PROBES: [&str; 3] = ["world_lod_mask", "world_lod_open", "world_lod_end"];
+
 fn lod_depth_slot(kind: u8) -> Option<usize> {
     match kind {
         3 => Some(0),

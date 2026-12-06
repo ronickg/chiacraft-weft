@@ -145,6 +145,9 @@ pub static LOOK_BANK_SHADE: Config<f32> = Config::named("look_bank_shade");
 /// made, the shadows out to the view's end. From the vista Bliss's land is all sunlit, ours mostly
 /// in its own crowns' shade (the condition matrix, 11-24).
 pub static LOOK_SHADOW_REACH: Config<f32> = Config::named("look_shadow_reach");
+/// The engine's near shadow map's reach (`core:shadow_reach`), kept at `LOOK_SHADOW_REACH` while our
+/// pack draws: the shader takes the near map's shadows to that reach, so the map must cover it.
+static NEAR_MAP_REACH: Config<i32> = Config::named("core:shadow_reach");
 /// The mist banks' shape, for tuning against Bliss's soft mist (Ronald, 11-24: ours "blocky"):
 /// how fast a bank thins above its top (times, 0 as made = 1), how soft its edges are (0 as made to
 /// 1), and the height it lies full to (times, 0 as made = 1; 0.01 no flat full layer).
@@ -428,6 +431,10 @@ pub static LOOK_PT_LAMP_SPHERE: Config<f32> = Config::named("look_pt_lamp_sphere
 /// the raster's alpha test, flickering with the jitter, and 6 % of the nave's leaf pixels each frame
 /// kept the world's own leaf light, undenoised: a white speckle (RT parity d158).
 pub static LOOK_PT_CUTOUT_DRAWN: Config<f32> = Config::named("look_pt_cutout_drawn");
+/// Far faces in the cubes' mask whose every pixel the cubes stand in for get no triangle in the far
+/// depth prepass and its shading (`world.wgsl` `vs_lod_cut`, prepass-cost 12-05). 1 as made; 0
+/// draws them and leaves their pixels out in the fragment, as before. Same picture.
+pub static LOOK_LOD_CUT: Config<f32> = Config::named("look_lod_cut");
 /// In the path tracer, the share of a metal's diffuse light it keeps (LabPBR metals: gold, iron,
 /// copper blocks). 0.5 as made, the world's pass's own (`lit * (1 - 0.5 * metal)`: with none the
 /// storeroom's iron and gold traced near black, pt1_rtxd_m2). 0 is physical and Remix's: a metal
@@ -583,7 +590,9 @@ pub static LOOK_CLOUD_COVER_MAP: Config<f32> = Config::named("look_cloud_cover_m
 pub static LOOK_FOG_HOIST: Config<f32> = Config::named("look_fog_hoist");
 /// A measuring pin for the one fog's pass before TAA (effects-cost 12-05; changes the picture, never a setting):
 /// 0 (unset) as made; 1 no shadow-map taps, 2 no cloud shadow, 3 no air (Rayleigh, Mie), 4 no fog density,
-/// 5 four steps for eight, 6 the pass returns the scene unfogged. Look.wgsl `fog_cost`.
+/// 5 four steps for eight, 6 the pass returns the scene unfogged; the cloud shadow's split (fog-cloud-shadow 12-05):
+/// 7 no noise off its map, 8 no map taps, 9 no altostratus; 10 the cloud shadow's exact cuts off (asked on steps
+/// the land shades, the altostratus looked up over a full shadow: the A/B's before). Look.wgsl `fog_cost`.
 pub static LOOK_FOG_COST: Config<f32> = Config::named("look_fog_cost");
 /// The one fog's march asks no shadow on a step with no fog and no air (past the air's cut, above the fog: it adds
 /// nothing and dims nothing; effects-cost 12-05); 1 (or unset) on, 0.5 every step as before, for the A/B. The same
@@ -715,7 +724,7 @@ pub const OPTIONS: &str = "base:look_exposure, base:look_sun, base:look_sun_warm
 base:look_contrast, base:look_saturation, base:look_shade, base:look_haze, base:look_fog, base:night_light, base:night_moon, \
 base:look_canopy, base:look_shafts, core:view_distance, base:look_storybook, base:fx_night_sky, base:fx_shooting_stars, \
 base:moon_size, base:fx_glow, base:fx_biome_air, base:fx_sparkle, base:look_curve, base:look_bloom, base:look_auto_exposure, base:look_sky_light, base:look_foliage_test, base:look_white, base:look_ao_test, base:look_sharpen, base:look_leaf_sun, base:look_leaf_holes, base:look_leaf_light, base:look_debug, base:look_sky_hue, base:look_exposure_abs, base:look_split_warm, base:look_evening_mist, base:look_bloom_add, base:look_cirrus_off, base:look_glare, base:look_ao_power, base:look_water_absorb, base:look_water_foam, base:look_water_mirror, base:look_twilight, base:look_water_body, base:look_low_air, base:look_haze_sun, base:look_sun_glow, base:look_evening_away, base:look_mist_tint, base:look_low_sun_keep, base:look_evening_shade, base:look_air_fade, base:look_glow_fill, base:look_mist_dawn_tint, base:look_mist_domes, base:look_horizon_lift, base:look_sun_disc, base:look_dawn_sky, base:look_bank_dense, base:look_bank_sun, base:look_bank_shade, base:look_shadow_reach, base:look_bank_fall, base:look_bank_edge, base:look_bank_top, base:look_mist_steps, base:look_sky_lobe, base:look_chain, base:look_sky_phys, base:look_fog_one, base:look_chain_night, base:look_weather, base:look_rain_dark, base:look_rain_mirror, base:look_cave_fog, base:look_remix_grade, base:look_pcss, base:look_contact_sun, base:look_ssao, base:look_remix_units, base:look_pt_glow, base:look_pt_lamp_hue, base:look_pt_glow_remix, base:look_pt_glow_sat, base:look_pt_metal_diffuse, base:look_pt_lamp_air, base:look_remix_sun, base:mat_normals, base:mat_specular, base:mat_pom, base:mat_pom_depth, base:mat_pt_maps, base:mat_sss, base:mat_pom_sharp, base:look_exposure_fixed, base:look_air_sky, base:look_cloud_l1, base:look_cloud_l0, base:look_cloud_l1_density, base:look_air_haze, base:look_fog_amt, base:look_fog_sky, base:look_atm_multi, base:look_atm_bg, base:look_ground_sky, base:look_cloud_fbm, base:look_atm_bliss, base:look_land_sun_at, base:look_pt_glow_level, base:look_pt_cache_frames, base:look_pt_bounces, base:look_remix_local_px, base:look_pt_glow_cell, base:look_pt_sky_seen, base:look_pt_firefly, base:look_remix_exposure, base:look_pt_lamp_remix, \
-base:look_fog_px, base:look_cloud_cut, base:look_fog_cloud_span, base:mat_sky_bliss, base:look_cloud_clock, base:look_cloud_day, base:look_fog_still, base:look_sharpen_first, base:look_bliss_noise, base:mat_sun_bliss, base:look_cloud_small, base:mat_pom_deep, base:look_hejl_white, base:look_exposure_lift, base:look_hue_keep, base:look_sun_white, base:look_crown_test, base:mat_shadow_flat, base:mat_seam_uv, base:look_grass_reach, base:look_pt_glass_remix, base:look_pt_sky_dome, base:look_remix_meter, base:look_pt_open_traced, base:look_pt_rough_remix, base:look_remix_clouds, base:look_remix_fade, base:look_pt_amethyst_remix, base:look_remix_rain, base:look_pt_sss_remix, base:look_pt_emit_remix, base:look_remix_air, base:look_rt_alpha_exact, base:look_sun_cone, base:look_pt_lamp_hot, base:reserved_155, base:look_pt_lamp_sphere, base:look_pt_cutout_drawn, base:reserved_158, base:reserved_159, base:fx_fire, base:look_dark_rooms, base:look_dark_nights, base:look_rain_cloud_sun, base:look_rain_air_sun, base:look_cloud_shadow_map, base:look_frame_look_parts, base:look_pt_glow_dbg, base:look_glow_core, base:fog_strength, base:fx_motion_blur, base:fx_dof, base:dof_strength, base:reserved_173, base:reserved_174, base:reserved_175, base:look_glow_flame, base:reserved_177, base:look_pt_cache_bounces, base:look_pt_cache_lamps, base:look_cloud_cover_map, base:look_fog_hoist, base:look_fog_cost, base:look_fog_skip, base:look_fog_cloud_ray, base:look_post_cost, base:look_bank_skip, base:look_finish_hoist, base:bloomy_fog_res";
+base:look_fog_px, base:look_cloud_cut, base:look_fog_cloud_span, base:mat_sky_bliss, base:look_cloud_clock, base:look_cloud_day, base:look_fog_still, base:look_sharpen_first, base:look_bliss_noise, base:mat_sun_bliss, base:look_cloud_small, base:mat_pom_deep, base:look_hejl_white, base:look_exposure_lift, base:look_hue_keep, base:look_sun_white, base:look_crown_test, base:mat_shadow_flat, base:mat_seam_uv, base:look_grass_reach, base:look_pt_glass_remix, base:look_pt_sky_dome, base:look_remix_meter, base:look_pt_open_traced, base:look_pt_rough_remix, base:look_remix_clouds, base:look_remix_fade, base:look_pt_amethyst_remix, base:look_remix_rain, base:look_pt_sss_remix, base:look_pt_emit_remix, base:look_remix_air, base:look_rt_alpha_exact, base:look_sun_cone, base:look_pt_lamp_hot, base:reserved_155, base:look_pt_lamp_sphere, base:look_pt_cutout_drawn, base:look_lod_cut, base:reserved_159, base:fx_fire, base:look_dark_rooms, base:look_dark_nights, base:look_rain_cloud_sun, base:look_rain_air_sun, base:look_cloud_shadow_map, base:look_frame_look_parts, base:look_pt_glow_dbg, base:look_glow_core, base:fog_strength, base:fx_motion_blur, base:fx_dof, base:dof_strength, base:reserved_173, base:reserved_174, base:reserved_175, base:look_glow_flame, base:reserved_177, base:look_pt_cache_bounces, base:look_pt_cache_lamps, base:look_cloud_cover_map, base:look_fog_hoist, base:look_fog_cost, base:look_fog_skip, base:look_fog_cloud_ray, base:look_post_cost, base:look_bank_skip, base:look_finish_hoist, base:bloomy_fog_res";
 
 /// The settings of `OPTIONS` baked into the world shader (`bake` in `pack.cfg`, the engine's
 /// `packs::bake_slots`): composed with their values as constants (`BAKE_OPT_<slot>` in
@@ -949,6 +958,7 @@ pub fn register(r: &mut Registry) {
             .float(1.0, 0.0, 1.0)
             .step(1.0),
     );
+    crate::developer::page(r.config(&LOOK_LOD_CUT).float(1.0, 0.0, 1.0).step(1.0));
     crate::developer::page(r.config(&LOOK_PT_METAL_DIFFUSE).float(0.5, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PT_LAMP_AIR).float(0.002, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_PCSS).float(1.0, 0.0, 1.0));
@@ -991,7 +1001,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_FRAME_LOOK_PARTS).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_CLOUD_COVER_MAP).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_FOG_HOIST).float(0.0, 0.0, 1.0));
-    crate::developer::page(r.config(&LOOK_FOG_COST).float(0.0, 0.0, 6.0));
+    crate::developer::page(r.config(&LOOK_FOG_COST).float(0.0, 0.0, 10.0));
     crate::developer::page(r.config(&LOOK_FOG_SKIP).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_FOG_CLOUD_RAY).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_POST_COST).float(0.0, 0.0, 25.0));
@@ -1013,6 +1023,14 @@ pub fn register(r: &mut Registry) {
         let want = LOOK_MIST_DOMES.get() > 0.0;
         if GROUND_MAP.get() != want {
             GROUND_MAP.set(want);
+        }
+        // The near map as far as the shader trusts it (Ultra's 192: the engine's 128 left the band
+        // past it to the far map's block-wide texels, a whole sunlit slope in shade; ub4). Another
+        // pack keeps the engine's own.
+        let reach =
+            if crate::shaderpack::is_ours(&weft_sdk::settings::SHADER_PACK.get()) { LOOK_SHADOW_REACH.get().round() as i32 } else { 0 };
+        if NEAR_MAP_REACH.get() != reach {
+            NEAR_MAP_REACH.set(reach);
         }
     });
 }

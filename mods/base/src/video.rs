@@ -421,6 +421,13 @@ fn look_on() {
 
 /// What Ultra adds past the features' top steps, as far as this GPU goes: anti-aliasing, the far
 /// shadows' auto reach, the path tracer's denoiser, wind life at ultra, DLAA.
+/// Ray Reconstruction on while the path tracer lights the frame and DLSS runs, off otherwise: it
+/// denoises traced light, and with nothing traced it only reworks the raster picture from guessed
+/// guides (`ultra_extras`). The DLSS tab can still turn it on by hand.
+fn rr_with_path_tracing() {
+    DLSS_RR.set(PATH_TRACED.get() && DLSS.get() > 0 && GPU_DLSS_RR.get());
+}
+
 fn ultra_extras() {
     // Temporal anti-aliasing with the motion image; from the camera alone on a phone, whose tiled
     // GPU the motion image cost a third of its world pass (Android, Pixel 10, 11-06).
@@ -433,8 +440,11 @@ fn ultra_extras() {
     PT_DENOISER.set(1);
     FX_WIND_LIFE.set(3);
     // DLAA (DLSS at the screen's own size) where the renderer has it, with its newest model (M,
-    // 13) and Ray Reconstruction where that runs (windows-dlss5, 11-06): the engine then skips its
-    // own gathering for the frame. Elsewhere TAA as above.
+    // 13). Elsewhere TAA as above. Ray Reconstruction only with the path tracer's light
+    // (`rr_with_path_tracing`): a preset never path traces, and over the raster picture it works
+    // from guides estimated from the picture, which crushed the shade to navy and drew black
+    // dashes on every step edge (Ultra bisect, 5090, ub2 pose 01: DLAA alone as Medium, DLAA
+    // with RR the dashes; bdc-scorecard rows 01, 05, 07, 09, 16).
     // On an RTX 20 or 30 (`older_rtx`) Performance with M instead: there M costs about 10.6 ms at
     // DLAA (E 1.4, K 2.3) and DLAA with Ray Reconstruction 45 ms, Performance M 12.5 in all, and in
     // motion E and K drew stripes beside the pool where M stayed clean (3060 Laptop, w4 and w8,
@@ -443,12 +453,11 @@ fn ultra_extras() {
     if older_rtx() && modes & (1 << 4) != 0 {
         DLSS.set(4);
         DLSS_MODEL_PERFORMANCE.set(13);
-        DLSS_RR.set(GPU_DLSS_RR.get());
     } else if modes & (1 << 1) != 0 {
         DLSS.set(1);
         DLSS_MODEL_DLAA.set(13);
-        DLSS_RR.set(GPU_DLSS_RR.get());
     }
+    rr_with_path_tracing();
     weft_sdk::info!("video: Ultra's DLSS mode {} (modes {modes:#b}, RTX 20/30: {})", DLSS.get(), older_rtx());
 }
 
@@ -867,7 +876,7 @@ fn apply(p: usize) {
     weft_sdk::info!("video: the {} preset, every feature at {}", preset_name(p as i32).unwrap_or("?"), STEP_NAMES[at]);
     // Path-traced lighting is opt-in (Ronald, 12-02: "experimental, should not go on by
     // default"): no preset turns it on, and choosing one turns it off; the player switches it on
-    // on the Video screen (best at Ultra on an RTX card, with Ray Reconstruction: `ultra_extras`).
+    // on the Video screen (best at Ultra on an RTX card, where turning it on turns on Ray Reconstruction: `rr_with_path_tracing`).
     PATH_TRACED.set(false);
     RT_SHADOWS.set(0);
     RT_REFLECTIONS.set(false);
@@ -1296,7 +1305,10 @@ const PARTS: [Row; 55] = [
         key: "rt_path_traced",
         values: &[0.0, 1.0],
         get: || PATH_TRACED.get() as u8 as f64,
-        set: |v| PATH_TRACED.set(v > 0.0),
+        set: |v| {
+            PATH_TRACED.set(v > 0.0);
+            rr_with_path_tracing();
+        },
         shown: off_on,
     },
     Row { key: "volume", values: &[0.0, 1.0, 2.0], get: || FX_VOLUME.get() as f64, set: |v| FX_VOLUME.set(v as i32), shown: off_low_on },
