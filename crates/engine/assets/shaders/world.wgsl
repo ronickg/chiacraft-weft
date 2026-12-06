@@ -15,7 +15,9 @@ const LOD_LEAVES: u32 = 128u;
 const COVER_SIZE_SHIFT: u32 = 8u;
 
 struct VOut {
-    @builtin(position) clip: vec4<f32>,
+    // Invariant: cutout blocks' shading (`fs_cutout_shade`) draws where the depth equals what their
+    // depth pass (`fs_cutout_depth`) laid with the same vertex shader: bit-identical positions.
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     // Textures (bindless indices) of this frame and the next.
     @location(1) @interpolate(flat) layer: u32,
@@ -193,7 +195,12 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     var out: VOut;
     // chiacraft (`core:mc_leaves`, near only): a face into the same leaf block past
     // `MC_LEAVES_NEAR` is left out; the faces behind fill their holes there.
-    let near_leaf = mc_leaves_near(face_pos(w0) + vec3(0.5), origins[ii]);
+    // chiacraft (phone vs_face, 12-06): only a face it can change asks (a leaf face into the same
+    // leaf block, or a backed one with `core:mc_leaves`): the rest skip its distance (5 loads).
+    var near_leaf = false;
+    if (w0 & FACE_SAME_LEAF) != 0u || ((w0 & FACE_BACKED) != 0u && mc_leaves_on()) {
+        near_leaf = mc_leaves_near(face_pos(w0) + vec3(0.5), origins[ii]);
+    }
     if (w0 & FACE_SAME_LEAF) != 0u && !near_leaf {
         out.clip = vec4(0.0, 0.0, -1.0, 1.0);
         return out;
@@ -527,6 +534,33 @@ fn backed_hole(in: VOut, nuv: vec2<f32>) -> vec4<f32> {
 @fragment
 fn fs_cutout(in: VOut) -> @location(0) vec4<f32> {
     return pass_tint(cutout_color(in), vec3(1.0, 0.15, 0.15), false);
+}
+
+// chiacraft (phone cutout split, 12-06): cutout blocks in two passes (the engine's `cutout_split`,
+// on tiled GPUs): `fs_cutout`'s depth with its discards alone and no colour, then `fs_cutout_shade`
+// where the depth is theirs (tested Equal), with no discard, so the GPU keeps hidden-surface removal
+// for the shading and shades each leaf pixel once. The same picture as `fs_cutout`.
+@fragment
+fn fs_cutout_depth(in: VOut) {
+    let du = dpdx(in.uv);
+    let dv = dpdy(in.uv);
+    let nuv = nearest_uv(in.size, in.uv, du, dv);
+    clip_dry_liquid(in);
+    if sample_cutout(in, nuv, du, dv).a <= 0.1 && (in.backed & 1u) == 0u {
+        discard;
+    }
+}
+
+@fragment
+fn fs_cutout_shade(in: VOut) -> @location(0) vec4<f32> {
+    let du = dpdx(in.uv);
+    let dv = dpdy(in.uv);
+    let nuv = nearest_uv(in.size, in.uv, du, dv);
+    var albedo = sample_cutout(in, nuv, du, dv);
+    if albedo.a <= 0.1 {
+        albedo = backed_hole(in, nuv);
+    }
+    return pass_tint(vec4(shade(in, albedo).rgb, 1.0), vec3(1.0, 0.15, 0.15), false);
 }
 
 fn cutout_color(in: VOut) -> vec4<f32> {

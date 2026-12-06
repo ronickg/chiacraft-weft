@@ -111,15 +111,27 @@ fn profile_cover(c: u32, up: f32) -> f32 {
 // The snow lying on a surface at `pos` (world) of biome `biome1` - 1: its biome's profile at its
 // height (the weather's, `seasons.rs` tells it as the tint kind `TINT_SNOW`), so a far desert is not
 // dusted with the player's snow and winter's snow lies lower on far hills. Where the surface doesn't
-// say (a merged far cell, a far tile), the profile of the camera's column; the player's own cover
-// where there is none yet.
+// say (a near LOD cube, a merged far cell), its own column's profile while that column is in the
+// loaded tint area, else the camera's column; the player's own cover where there is none yet.
+// (bliss-medium 12-06, forest-speckle 2b: all of them took the camera's column, so beside the spawn
+// glacier near LOD cubes over green taiga drew white until their chunk's mesh came.)
 fn snow_cover(biome1: u32, pos: vec3<f32>) -> f32 {
     var c = 0u;
     if biome1 != 0u {
         c = biomes[(biome1 - 1u) * g.extra.z + TINT_SNOW - 1u];
     } else {
         let cam = g.cam_cube.xyz * 16 + vec3<i32>(floor(g.cam_frac.xyz));
-        c = column_tint(cam.x, cam.z, TINT_SNOW) & 0xffffffu;
+        // The tint area is `g.ids.w` chunks wide round the player's chunk, addressed modulo its
+        // width: a column a chunk short of its edge is its own, not one that wrapped.
+        let at = vec2<i32>(floor(pos.xz));
+        let half = (i32(g.ids.w) - 1) / 2 - 1;
+        let d = abs((at >> vec2(4u)) - (cam.xz >> vec2(4u)));
+        if half > 0 && max(d.x, d.y) <= half {
+            c = column_tint(at.x, at.y, TINT_SNOW) & 0xffffffu;
+        }
+        if c == 0u {
+            c = column_tint(cam.x, cam.z, TINT_SNOW) & 0xffffffu;
+        }
     }
     if c == 0u {
         return scene.ground.x;
@@ -2126,10 +2138,55 @@ fn caustics(p: vec2<f32>) -> f32 {
 // summed in closed form. Its colour is the dirt's and the water's: a cyan-teal, bright toward the sun.
 // Replaced on this path: the shallow teal, the navy deep, the biome tint, the texture's pattern, the
 // grey mix and `water_body`.
-fn water_body_bliss(rel: vec3<f32>, way: f32, shadow: f32, sky_light: f32, px: vec2<f32>) -> vec3<f32> {
+// Water's colour (`base:look_water_style`, water-look 12-05; Ronald: today's water read dark
+// grey-green and murky, he wants the clear, bright blue of Minecraft shader packs' water): the body
+// (`water_body_bliss`) and the floor seen through it (`water_under`) take their medium here, per
+// block: `eps`, how much of each colour is taken away (the water's own and its dirt's), `scatter`,
+// how much light the water sends back. Style 0 is Bliss's, whose dirt (0.24 over every colour, a
+// grey) is the murk. The others keep a little dirt only, so red goes first, the shallows show their
+// floor and what the water sends back is blue (packs' clear water: absorption mostly red, little grey
+// scatter; the method only, our numbers). 1 a clear sky blue, 2 a deep saturated blue, 3 turquoise
+// shallows (`way`, blocks of water) into deep blue. `tint`: the biome's (`water_biome_tint`).
+struct WaterMedium {
+    eps: vec3<f32>,
+    scatter: vec3<f32>,
+}
+
+fn water_medium(way: f32, tint: vec3<f32>) -> WaterMedium {
+    let dirt = vec3(0.65, 0.85, 1.05);
+    let s = water_style();
+    if s == 1u {
+        return WaterMedium(vec3(0.36, 0.075, 0.028) + 0.04 * dirt, 0.06 * vec3(0.5, 0.82, 1.0) * tint);
+    }
+    if s == 2u {
+        return WaterMedium(vec3(0.45, 0.15, 0.04) + 0.03 * dirt, 0.05 * vec3(0.22, 0.5, 1.0) * tint);
+    }
+    if s == 3u {
+        let k = smoothstep(1.0, 8.0, way);
+        let eps = mix(vec3(0.42, 0.045, 0.07), vec3(0.42, 0.12, 0.035), k) + 0.03 * dirt;
+        return WaterMedium(eps, 0.06 * mix(vec3(0.25, 1.0, 0.85), vec3(0.22, 0.55, 1.0), k) * tint);
+    }
+    return WaterMedium(vec3(0.2629, 0.0565, 0.01011) + 0.24 * dirt, vec3(0.24 * 0.7 / 3.14));
+}
+
+// The biome's share of the water's colour (styles 1-3): its tint (`in.color`, linear) against base's
+// usual water (`WATER_TINT`, 0x607ca0), so most biomes keep the style's blue and a swamp, a lagoon or
+// a cold sea shift it, by 0.6 of their difference, at most about twice a colour. An untinted grey
+// (no biome's colour) shifts nothing.
+fn water_biome_tint(c: vec3<f32>) -> vec3<f32> {
+    if water_style() == 0u || max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)) < 0.01 {
+        return vec3(1.0);
+    }
+    let usual = pow(vec3(96.0, 124.0, 160.0) / 255.0, vec3(2.2));
+    let t = (c / max(luma(c), 1e-3)) / (usual / luma(usual));
+    return clamp(mix(vec3(1.0), t, 0.6), vec3(0.4), vec3(2.0));
+}
+
+fn water_body_bliss(rel: vec3<f32>, way: f32, shadow: f32, sky_light: f32, px: vec2<f32>, tint: vec3<f32>) -> vec3<f32> {
     let p = palette();
-    let eps = vec3(0.2629, 0.0565, 0.01011) + 0.24 * vec3(0.65, 0.85, 1.05);
-    let scatter = 0.24 * 0.7 / 3.14;
+    let medium = water_medium(way, tint);
+    let eps = medium.eps;
+    let scatter = medium.scatter;
     let look = normalize(rel);
     let len = min(2.0 * way, 12.0);
     let end_depth = len * abs(look.y);
@@ -2164,7 +2221,7 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
     let straight = behind_at(uv, size);
     var deep = display(scatter);
     if land_from_sky() {
-        deep = display(water_body_bliss(in.rel, 12.0, shadow, in.light.x, in.clip.xy));
+        deep = display(water_body_bliss(in.rel, 12.0, shadow, in.light.x, in.clip.xy, water_biome_tint(in.color)));
     }
     if straight.w < 0.0 {
         return vec4(deep, 8.0);
@@ -2187,16 +2244,18 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
     var fill = deep;
     // Bliss's: the floor absorbed (below) and the body's own light added (`water_body_bliss`).
     if land_from_sky() {
-        let coef = vec3(0.263, 0.0565, 0.0101) + 0.15 * vec3(0.65, 0.85, 1.05);
+        // (A style's own medium, `water_medium`, for both: its clearer water shows more floor.)
+        let medium = water_medium(through, water_biome_tint(in.color));
+        let coef = select(vec3(0.263, 0.0565, 0.0101) + 0.15 * vec3(0.65, 0.85, 1.05), medium.eps, water_style() > 0u);
         let d = 2.0 * through * max(abs(v.y), 0.05);
         // The body's own pass then dims what lies behind it once more, by the grey mean of its
         // transmittance over the same ray it lights (min(2 x way, 12) blocks: Bliss's
         // fogBehindTranslucent alpha, dot(exp(-len x eps), 0.335), applied at composite1.fsh:1333).
         // Without it our shallows were 2-4x brighter than Bliss's navy lakes (gap table #2, 11-26).
-        let body_eps = vec3(0.2629, 0.0565, 0.01011) + 0.24 * vec3(0.65, 0.85, 1.05);
+        let body_eps = medium.eps;
         let body_t = dot(exp(-body_eps * min(2.0 * through, 12.0)), vec3(0.335));
         let floor_t = mix(exp(-2.0 * coef * d), exp(-8.0 * coef), 1.0 - exp(-0.1 * d)) * body_t;
-        var seen_b = bottom * floor_t + display(water_body_bliss(in.rel, through, shadow, in.light.x, in.clip.xy));
+        var seen_b = bottom * floor_t + display(water_body_bliss(in.rel, through, shadow, in.light.x, in.clip.xy, water_biome_tint(in.color)));
         // Bliss's caustics scale only the floor's direct light, by mix(1, C + 0.25, depth) with its
         // depth estimate (2 x through x |v.y| outdoors, the `d` above). The floor here is the screen's
         // copy, light already in, so its direct share is told from the palette: sun x n.y x shadow
@@ -2437,7 +2496,7 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool, cs: f32) -> WaterLit {
     }
     var body = scatter * (1.0 - through);
     if land_from_sky() {
-        body = water_body_bliss(in.rel, depth, shadow, in.light.x, in.clip.xy);
+        body = water_body_bliss(in.rel, depth, shadow, in.light.x, in.clip.xy, water_biome_tint(in.color));
     }
     let lost = (1.0 - fresnel) * through;
     let a = clamp(max(1.0 - lost, max(luma(glint), foam)), 0.02, 1.0);
@@ -2986,8 +3045,7 @@ const LOD_DETAIL: vec2<f32> = vec2(220.0, 520.0);
 // (lod-ab, 11-28: the pack still read the old far-grid records after the lod-paging merge, and
 // world.wgsl did not build). Far plants (cross planes) are left out: this shader textures by
 // world position and has no plane coordinates for them, the look it had before they existed.
-@vertex
-fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
     let origin = origins[ii];
     let data = u32(origin.w);
     var out: VOut;
@@ -3063,6 +3121,13 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
         // barely reaches it, so at noon it stands dark against its lit ground as Bliss's do (hv69:
         // lit as the ground's top, a tuft came out as bright as the grass around it).
         tuft_normal = normalize(vec3(-eye.x, 0.0, -eye.z) * inverseSqrt(max(dot(eye.xz, eye.xz), 1e-6)) + vec3(0.0, FAR_TUFT_TIP, 0.0));
+    }
+    // chiacraft (prepass-cost, 12-05): `vs_lod_cut`'s faces whose every pixel `fs_lod` and
+    // `fs_lod_depth` would leave out (`lod_hidden`, not `faded`): no triangle at all, in the far depth
+    // prepass nor in its shading on that depth.
+    if cut && !cover && (partial || abs(FACE_DIRS[dir].y) > 0.5) && lod_face_cut(w0, w2, w3, dir, scale, origin) {
+        out.clip = vec4(0.0, 0.0, -1.0, 1.0);
+        return out;
     }
     let pos = finish(local, vec4<i32>(origin.xyz, 0));
     out.clip = scene.view_proj * pos;
@@ -3177,6 +3242,63 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     return out;
 }
 
+@vertex
+fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+    return lod_vertex(vi, ii, false);
+}
+
+// chiacraft (prepass-cost, 12-05): `vs_lod` for the far tiles in the cubes' mask laid first and
+// then shaded on their depth (the engine's `lod_depth_pipes` and `lod_on_depth`, slot 0), with
+// `base:look_lod_cut` (option 158, 1 as made): a top face or a box part's face lying wholly in
+// one column and 16-block layer the cubes show, fully faded in, nearer than the band where the
+// cubes end, has every pixel left out by `lod_hidden` (none `faded`), so it gets no triangle. Its
+// vertices were the far prepass's and the far shading's cost: at Medium on the 3060 those tiles
+// were 619k of the spawn's 1098k far quads (pw1b).
+@vertex
+fn vs_lod_cut(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+    return lod_vertex(vi, ii, fantasy_opt(OPT_LOD_CUT) > 0.5);
+}
+
+// Whether every pixel of a far face (the record `w0`, `w2`, `w3` facing `dir`, cells `scale` wide,
+// in the tile at `origin`) is one `fs_lod` leaves to the cubes: `lod_taken` true there (its column
+// shown in part 0 at its layer, its fade done, out of the band) and `faded` false. Its four
+// corners as `in.pos` (pushed back a quarter block, as `lod_vertex`'s) all in one column and one
+// layer; each corner's distance from the camera, plus a block for the push, short of the band.
+fn lod_face_cut(w0: u32, w2: u32, w3: u32, dir: u32, scale: f32, origin: vec4<i32>) -> bool {
+    let o = vec3<f32>((origin + g.cam_cube).xyz * 16);
+    let end = f32(g.extra.y & 65535u);
+    let near = end - max(f32(g.extra.y >> 16u), 1.0) - 1.0;
+    var lo = vec3(1e9);
+    var hi = vec3(-1e9);
+    for (var c = 0u; c < 4u; c++) {
+        let local = (lod_pos(w0, w2) + lod_corner(w0, w2, w3, CORNERS[dir * 4u + c])) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
+        let rel = finish(local, vec4<i32>(origin.xyz, 0)).xyz;
+        if end > 0.0 && length(rel.xz) > near {
+            return false;
+        }
+        let p = o + local - FACE_DIRS[dir] * 0.25;
+        lo = min(lo, p);
+        hi = max(hi, p);
+    }
+    // One column and layer: the corners' cells, the far edge's own (a corner on the line ends there).
+    let a = floor(lo / 16.0);
+    let b = ceil(hi / 16.0) - 1.0;
+    if any(a != b) {
+        return false;
+    }
+    let mid = (lo + hi) * 0.5;
+    if !lod_shown(mid, 0u) {
+        return false;
+    }
+    let half = i32(g.extra.w & 0x7FFFFFu);
+    let w = 2 * half + 1;
+    let col = vec2<i32>(floor(mid.xz / 16.0));
+    let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
+    let header = 2u * ((u32(w * w) + 31u) / 32u);
+    let fades = header + 2u + u32(w * w) * lod_mask[header + 1u];
+    return ((lod_mask[fades + i / 4u] >> ((i % 4u) * 8u)) & 255u) == 255u;
+}
+
 // A pixel's place in the far tiles' fades (the engine's `lod_threshold`): a 4x4 ordered dither moved
 // 7 of its 16 steps a frame (`scene.taa_frame.w`, 0 with `core:lod_fade_moving` off), so a temporal
 // blend averages a fade into a cross-fade; both sides of a fade read the same one (lod-ab N3, 11-29).
@@ -3273,7 +3395,7 @@ fn far_water_lit(in: VOut) -> vec3<f32> {
         sky_seen = 1.0;
         let refl = water_sky(true, normalize(vec3(r.x, max(r.y * water_sky_lift(), 0.03), r.z))) * water_sky_gate(in.light.x);
         sky_seen = 0.0;
-        let body = water_body_bliss(in.rel, 12.0, clouds, in.light.x, in.clip.xy);
+        let body = water_body_bliss(in.rel, 12.0, clouds, in.light.x, in.clip.xy, water_biome_tint(in.color));
         return refl * fresnel + body * (1.0 - fresnel) + bliss_water_glint(n, v, clouds);
     }
     let lit = light_on(vec3(0.0, 1.0, 0.0), in.light, clouds, 1.0, in.pos, in.rel);
@@ -3379,6 +3501,12 @@ fn lod_taken(pos: vec3<f32>, part: u32, pixel: vec2<f32>) -> bool {
 // `fs_lod`). A wall between two columns stays until the column beside it draws cubes too, as a near
 // column may leave out its side against it.
 fn lod_hidden(in: VOut) -> bool {
+    // chiacraft (load-priority, 12-06): a far water face where the cubes show the column's sea top
+    // is theirs, though its ground is below their reach: a whole water cell standing in near a
+    // teleport (`core:lod_stand_in`) stood over the cubes' lake as a pale slab.
+    if in.kind.x == TINT_WATER && lod_taken(in.pos, 1u, in.clip.xy) {
+        return true;
+    }
     if !lod_taken(in.pos, 0u, in.clip.xy) {
         return false;
     }
@@ -3949,12 +4077,25 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
     var pre: vec3<f32>;
     if in.kind.x == TINT_WATER {
         pre = far_water_lit(in);
-    } else {
+    } else if METAL {
+        // Apple's GPU compiler (`METAL`) keeps the two calls: with the one below it inlines the
+        // land's whole light once and aborts (pack-lod-metal, 12-05: MTLCompilerService in LLVM's
+        // `MCObjectStreamer::emitInstruction`, on fs_lod, fs_lod_end and fs_lod_surface).
         if cell_blend {
             pre = far_land_pre(in, albedo, avg, false, true, cell_crown_share());
         } else {
             pre = far_land_pre(in, albedo, avg, leaf_cell, cell_crown, 1.0);
         }
+    } else {
+        // (pack-lod-metal, 12-05) One call for the blend and the rest: two calls were two inlined
+        // copies of the land's whole light (107k expressions each; fs_lod 301k -> 195k). The same
+        // arguments: a blend (w 6) is never a marked cell (w 4), and lights as a crown with its
+        // share.
+        var share = 1.0;
+        if cell_blend {
+            share = cell_crown_share();
+        }
+        pre = far_land_pre(in, albedo, avg, leaf_cell, cell_crown || cell_blend, share);
     }
     return vec4(display(haze_lit(pre, in.rel, in.light.x)), SOLID_ALPHA);
 }

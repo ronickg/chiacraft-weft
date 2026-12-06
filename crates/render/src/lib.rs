@@ -256,6 +256,9 @@ pub enum Blend {
     /// `Alpha` their alpha read as water where a floor lay behind them, and the reflections
     /// mirrored the ceiling into the smoke (a dark band over a campfire, living fire 12-04).
     AlphaOver,
+    /// chiacraft (phone cutout split, 12-06): the colour attachment left as it is (write mask 0):
+    /// a depth-only draw inside a pass with colour.
+    NoColor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -801,6 +804,9 @@ pub struct BackendDesc<'a> {
     /// on with 90° and 270° swapped, 3 a check on any machine (drawn upside down, captures turned
     /// back). The Vulkan backend only.
     pub pre_rotate: u32,
+    /// chiacraft (phone-passes 12-06): the swapchain's images (`core:swapchain_images`): 0 the
+    /// surface's least + 1, else that many within what the surface allows. The Vulkan backend only.
+    pub swapchain_images: u32,
 }
 
 /// chiacraft (first-compile-4): `Backend::warm_prep`'s handle.

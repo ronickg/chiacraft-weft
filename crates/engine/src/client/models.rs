@@ -509,6 +509,7 @@ pub fn icon_done(stack: ItemStack, icon: Option<(u32, [f32; 4])>) {
         .unwrap()
         .ready
         .insert(crate::stack::visual_key(stack), icon);
+    crate::ui::render::ui_changed();
 }
 
 /// The text of a component of an item or an entity, with `{name}` as the entry's path.
@@ -1306,6 +1307,7 @@ impl Models {
             i.items.extend(self.item_kinds.keys());
             i.items.extend(c.game.item_model_for_stack.keys());
         }
+        crate::ui::render::ui_changed();
         self.stale = true;
         self.sync(gpu);
         log::info!("models made in {} ms", start.elapsed().as_millis());

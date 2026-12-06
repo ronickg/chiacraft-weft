@@ -936,6 +936,9 @@ pub struct Client {
     ready_sent: bool,
     /// chiacraft (ci-entry-1202): the entry progress last told the server, and when.
     entry_told: (u32, Option<Instant>),
+    /// chiacraft (load-priority, diagnostics): when the last teleport arrived, until the 5x5
+    /// columns around the player show their ground (`load` log line).
+    landing: Option<Instant>,
     pub player_id: u64,
     /// The local player as an entity: what the server says of it (health, actions, look) and
     /// what its own animation works out, brought up to date each frame (`sync_me`).
@@ -1528,6 +1531,7 @@ impl Client {
             lod_inbox: Default::default(),
             ready_sent: false,
             entry_told: (0, None),
+            landing: None,
             player_id: 0,
             sprint_stopped: false,
             me: ClientEntity::new(content().game.player_kind, DVec3::ZERO, 0.0, 0.0),
@@ -1762,6 +1766,22 @@ impl Client {
     }
 
     /// While preparing to enter, tells the server the entry still grows, at most every 2 s.
+    /// chiacraft (load-priority, diagnostics): logs how long after a teleport the ground around
+    /// the player shows (the 5x5 columns `entry_progress` counts at a join).
+    fn watch_landing(&mut self) {
+        let Some(t) = self.landing else { return };
+        let at = crate::world::cube_of(self.player.pos.floor().as_ivec3());
+        let shown = (-2..=2)
+            .flat_map(|x| (-2..=2).map(move |z| glam::IVec2::new(at.x + x, at.z + z)))
+            .all(|c| self.world.column_shown(c, self.seed, false));
+        if shown {
+            log::info!(target: "load", "teleport: ground shows after {:.2} s", t.elapsed().as_secs_f32());
+            self.landing = None;
+        } else if t.elapsed().as_secs() >= 600 {
+            self.landing = None;
+        }
+    }
+
     fn tell_entry_progress(&mut self) {
         if self.joined || self.ready_sent || self.preparing_since.is_none() {
             return;
@@ -1936,7 +1956,9 @@ impl Client {
         let was_joined = self.joined;
         self.take_messages(dt);
         self.tell_entry_progress();
+        self.watch_landing();
         drop(p);
+        self.world.log_light_census();
         // The frame that receives the welcome may include time spent loading.
         let dt = if !was_joined && self.joined { 0.0 } else { dt };
         self.read_look(input);
@@ -5783,12 +5805,17 @@ const SHADOW_REACH: f32 = 80.0;
 const SHADOW_REACH_BENT: f32 = 128.0;
 /// The near map's reach (blocks to each side) and -1 where it is drawn bent toward the player
 /// (`core:shadow_warp` with a pack that asks, `packs::shadow_warp`), else 1.
+/// chiacraft (ultra-look): widened to `core:shadow_reach` where that is further. A pack trusting
+/// its near shadows to 192 blocks (Ultra's) had asked the 128-block map past its edge, and the far
+/// map's block-wide texels shaded a whole sunlit slope between (Ultra bisect, ub4 pose 01) and
+/// streaked the light shafts (pose 07).
 fn near_shadow_reach() -> (f32, f32) {
-    if crate::packs::shadow_warp() && shadow_setting("core:shadow_warp", 1.0) > 0.5 {
+    let (reach, bend) = if crate::packs::shadow_warp() && shadow_setting("core:shadow_warp", 1.0) > 0.5 {
         (SHADOW_REACH_BENT, -1.0)
     } else {
         (SHADOW_REACH, 1.0)
-    }
+    };
+    (reach.max(shadow_setting("core:shadow_reach", 0.0) as f32), bend)
 }
 const SHADOW_DEPTH: f32 = 400.0;
 

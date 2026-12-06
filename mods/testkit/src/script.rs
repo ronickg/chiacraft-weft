@@ -24,6 +24,7 @@
 //! host ticket.txt     # host, write the join ticket there
 //! join ticket.txt     # join with the ticket from that file (waits for it)
 //! open name           # leave this world and open (or make) the saved world called name
+//! open_shots name ls 4 20  # the same, with a shot (ls_1.png ..) every 20 frames, 4 of them, while it loads
 //! leave               # leave the world for the title screen
 //! tap screen query    # once `screen` is open, clicks the element `query` (`id:x`, `text:x`) until it closes or the element goes
 //! tap_once screen query  # the same, one click (a text field, a button that stays)
@@ -157,6 +158,8 @@ const COMMANDS: &[&str] = &[
     "hold",
     "click",
     "cursor",
+    "motion",
+    "facing",
     "scroll",
     "type",
     "key",
@@ -211,6 +214,7 @@ const COMMANDS: &[&str] = &[
     "vsync",
     "occlusion",
     "capture",
+    "open_shots",
 ];
 /// Commands that mean nothing without an argument.
 const NEED_ARGS: &[&str] = &[
@@ -240,6 +244,7 @@ const NEED_ARGS: &[&str] = &[
     "live",
     "peek",
     "capture",
+    "open_shots",
 ];
 
 /// Every problem the script has before it runs: unknown commands, missing arguments, conditions
@@ -768,6 +773,12 @@ async fn run_lines(t: T, src: String) -> R {
             }
             "click" => t.c().input_click(num(0, 0.0) as u32, num(1, 0.0)),
             "cursor" => t.c().input_cursor(num(0, 0.5), num(1, 0.5)),
+            // chiacraft (mouse-look 12-06): a raw mouse move in device counts; `facing` logs the look.
+            "motion" => t.c().input_motion(num(0, 0.0), num(1, 0.0)),
+            "facing" => {
+                let s = t.state();
+                weft_sdk::info!("script: facing yaw {:.3} pitch {:.3} {rest}", s.yaw.to_degrees(), s.pitch.to_degrees());
+            }
             "scroll" => t.c().input_scroll(num(0, -1.0)),
             "type" => t.c().input_type(rest),
             "key" => {
@@ -905,6 +916,28 @@ async fn run_lines(t: T, src: String) -> R {
                 t.until("hosting", Duration::from_secs(60), |t| t.flag(cf::HOSTING))
                     .await?;
                 let _ = std::fs::write(rest, t.c().ticket());
+            }
+            // chiacraft (ui-speed): `open_shots <world> <name> <n> <frames>`: `open`, with n shots
+            // of the loading screens (<name>_1.png ..), one each <frames> frames, while the world opens.
+            "open_shots" => {
+                let parts: Vec<&str> = rest.split_whitespace().collect();
+                let [world, name, count, every] = parts[..] else {
+                    return Err(format!("line {}: open_shots <world> <name> <n> <frames>", n + 1));
+                };
+                let (count, every): (u32, u64) = (count.parse().unwrap_or(4), every.parse().unwrap_or(20));
+                t.c().world_open(world, 1);
+                for i in 1..=count {
+                    t.frames(every.max(1)).await?;
+                    let path = match launch_option("shot-dir") {
+                        Some(d) => format!("{d}/{name}_{i}.png"),
+                        None => format!("{name}_{i}.png"),
+                    };
+                    t.note(format!("open_shots {name}_{i}: screen {}", t.c().screen()));
+                    t.c().screenshot(&path);
+                }
+                t.until("the world open", Duration::from_secs(60), |t| t.flag(cf::JOINED))
+                    .await?;
+                t.loaded().await?;
             }
             "open" => {
                 t.c().world_open(rest, 1);

@@ -626,6 +626,7 @@ impl EntityRenderer {
         );
         gpu.write_texture(t, 0, &img.rgba);
         let skin = PlayerSkin { texture: t, index: gpu.texture_index(t), size: [img.width, img.height], slim: skin.slim };
+        crate::ui::render::ui_changed();
         if let Some(old) = self.player_skins.insert(entity, skin) {
             gpu.destroy_texture(old.texture);
         }
@@ -1292,6 +1293,7 @@ impl EntityRenderer {
             self.glows
                 .insert(name.to_string(), (t, gpu.texture_index(t)));
         }
+        crate::ui::render::ui_changed();
         self.skins.insert(name.to_string(), loaded);
     }
 

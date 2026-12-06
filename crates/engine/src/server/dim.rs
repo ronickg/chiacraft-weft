@@ -428,7 +428,7 @@ pub fn finish_split(
         Cube::from_states(blocks.as_slice().try_into().unwrap())
     };
     if biomes.iter().any(|&b| b != 0) {
-        cube.biomes = Some(Box::new(biomes));
+        cube.biomes = Some(crate::world::cube::share_biomes(&biomes));
     }
     for (i, layout) in generated.layouts.drain() {
         cube.set_layout(i, layout);
@@ -1081,10 +1081,8 @@ impl Dim {
         } else {
             lighter.light_new(pos, open_above);
         }
-        let changed = std::mem::take(&mut lighter.changed);
-        self.space
-            .light_missed
-            .extend(std::mem::take(&mut lighter.missed));
+        let (changed, missed) = lighter.finish();
+        self.space.light_missed.extend(missed);
         changed.into_iter().filter(|&p| p != pos).for_each(|p| {
             self.space.light_dirty.insert(p);
         });
@@ -1155,6 +1153,7 @@ impl Dim {
             let grows = cube.palette().iter().any(|&s| c.lives(s));
             grew |= grows;
             let modified = self.space.modified.remove(&pos);
+            self.space.generated_as.remove(&pos);
             let on_disk = self.on_disk.remove(&pos);
             if modified
                 || on_disk
@@ -4807,6 +4806,7 @@ impl Dim {
                 .signals
                 .cube_unloaded(crate::content::content(), pos);
             self.space.conn.remove(&pos);
+            self.space.generated_as.remove(&pos);
             p.cubes
                 .push((pos, cube, self.space.modified.remove(&pos), self.settled.remove(&pos)));
             if self.on_disk.remove(&pos) {

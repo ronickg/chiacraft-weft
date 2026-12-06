@@ -143,7 +143,11 @@ impl FrameLook {
                 .any(|g| g == "sky"),
         });
         match &self.reads {
-            Some(r) => log::debug!("frame look reads {} scene bytes{}", r.ranges.iter().map(|m| m.bytes.len()).sum::<usize>(), if r.objects { " and the sky's objects" } else { "" }),
+            Some(r) => log::debug!(
+                "frame look reads {} scene bytes{}",
+                r.ranges.iter().map(|m| m.bytes.len()).sum::<usize>(),
+                if r.objects { " and the sky's objects" } else { "" }
+            ),
             None => log::debug!("frame look reads all of the scene"),
         }
         self.fresh = true;
@@ -248,14 +252,18 @@ impl FrameLook {
             } else if probes {
                 // With `core:gpu_probes` (12-05): each kind of part its own pass and time, scissored to
                 // its rows (`fs_frame_look_parts`: the air's march 4-6, the clouds 1, the fog 2-3).
-                for (i, (y, h, name)) in [(4, 3, "flp_air"), (1, 1, "flp_clouds"), (2, 2, "flp_fog")].into_iter().enumerate() {
+                for (i, (y, h, name)) in [(4, 3, "flp_air"), (1, 1, "flp_clouds"), (2, 2, "flp_fog")]
+                    .into_iter()
+                    .enumerate()
+                {
                     let clear = (i == 0).then_some([0.0; 4]);
                     self.passes
                         .push(Cmd::BeginPass { motion: None, color: Some((Target::Texture(pt), clear)), depth: None });
                     self.passes.pipeline(parts_pipe);
                     self.passes.bind(bind::sky::OBJECTS, objects);
                     self.passes.bind(bind::sky::SCENE, scene);
-                    self.passes.push(Cmd::Scissor { x: 0, y, w: PART_TEXELS, h });
+                    self.passes
+                        .push(Cmd::Scissor { x: 0, y, w: PART_TEXELS, h });
                     self.passes.push(draw);
                     self.passes.push(Cmd::EndPass);
                     crate::diag::probe(&mut self.passes, name);
@@ -286,7 +294,8 @@ impl FrameLook {
             self.passes.pipeline(pipe);
             self.passes.bind(bind::sky::OBJECTS, objects);
             self.passes.bind(bind::sky::SCENE, scene);
-            self.passes.push(Cmd::Scissor { x: 0, y: 1, w: TEXELS, h: ROWS - 1 });
+            self.passes
+                .push(Cmd::Scissor { x: 0, y: 1, w: TEXELS, h: ROWS - 1 });
             self.passes.push(draw);
             self.passes.push(Cmd::EndPass);
             return;
@@ -320,7 +329,8 @@ impl FrameLook {
             self.passes.pipeline(pipe);
             self.passes.bind(bind::sky::OBJECTS, objects);
             self.passes.bind(bind::sky::SCENE, scene);
-            self.passes.push(Cmd::Scissor { x: 12, y: 0, w: TEXELS - 12, h: 1 });
+            self.passes
+                .push(Cmd::Scissor { x: 12, y: 0, w: TEXELS - 12, h: 1 });
         }
         self.passes.push(draw);
         self.passes.push(Cmd::EndPass);
@@ -331,7 +341,8 @@ impl FrameLook {
             self.passes.pipeline(pipe);
             self.passes.bind(bind::sky::OBJECTS, objects);
             self.passes.bind(bind::sky::SCENE, scene);
-            self.passes.push(Cmd::Scissor { x: 0, y: 1, w: TEXELS, h: ROWS - 1 });
+            self.passes
+                .push(Cmd::Scissor { x: 0, y: 1, w: TEXELS, h: ROWS - 1 });
             self.passes.push(draw);
             self.passes.push(Cmd::EndPass);
         }
@@ -349,7 +360,15 @@ impl FrameLook {
         }
         let bytes = bytemuck::bytes_of(scene);
         let now: Vec<u32> = match &self.reads {
-            Some(r) => r.ranges.iter().flat_map(|m| bytemuck::cast_slice::<u8, u32>(&bytes[m.bytes.clone()]).iter().copied()).collect(),
+            Some(r) => r
+                .ranges
+                .iter()
+                .flat_map(|m| {
+                    bytemuck::cast_slice::<u8, u32>(&bytes[m.bytes.clone()])
+                        .iter()
+                        .copied()
+                })
+                .collect(),
             None => bytemuck::cast_slice::<u8, u32>(bytes).to_vec(),
         };
         let moving = now != self.prev.0 || self.extra != self.prev.1;
@@ -430,7 +449,11 @@ fn reached(module: &naga::Module, entries: &[&str]) -> Vec<naga::Handle<naga::Fu
     }
     let mut seen = Vec::new();
     let mut todo = Vec::new();
-    for ep in module.entry_points.iter().filter(|e| entries.contains(&e.name.as_str())) {
+    for ep in module
+        .entry_points
+        .iter()
+        .filter(|e| entries.contains(&e.name.as_str()))
+    {
         calls(&ep.function.body, &mut todo);
     }
     while let Some(f) = todo.pop() {
@@ -481,7 +504,13 @@ pub fn struct_reads(module: &naga::Module, entries: &[&str], global: &str) -> Op
     let functions = reached(module, entries)
         .into_iter()
         .map(|h| &module.functions[h])
-        .chain(module.entry_points.iter().filter(|e| entries.contains(&e.name.as_str())).map(|e| &e.function));
+        .chain(
+            module
+                .entry_points
+                .iter()
+                .filter(|e| entries.contains(&e.name.as_str()))
+                .map(|e| &e.function),
+        );
     for f in functions {
         let is_global = |h: naga::Handle<naga::Expression>| matches!(f.expressions[h], naga::Expression::GlobalVariable(x) if x == g);
         // The member each expression points at, when it is `scene.<member>`.
@@ -573,7 +602,13 @@ pub fn globals_used(module: &naga::Module, entries: &[&str]) -> Vec<String> {
     let functions = reached(module, entries)
         .into_iter()
         .map(|h| &module.functions[h])
-        .chain(module.entry_points.iter().filter(|e| entries.contains(&e.name.as_str())).map(|e| &e.function));
+        .chain(
+            module
+                .entry_points
+                .iter()
+                .filter(|e| entries.contains(&e.name.as_str()))
+                .map(|e| &e.function),
+        );
     for f in functions {
         for (_, e) in f.expressions.iter() {
             if let naga::Expression::GlobalVariable(g) = *e {
@@ -594,7 +629,13 @@ pub fn texture_readers(module: &naga::Module, entries: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = reached(module, entries)
         .into_iter()
         .map(|h| &module.functions[h])
-        .chain(module.entry_points.iter().filter(|e| entries.contains(&e.name.as_str())).map(|e| &e.function))
+        .chain(
+            module
+                .entry_points
+                .iter()
+                .filter(|e| entries.contains(&e.name.as_str()))
+                .map(|e| &e.function),
+        )
         .filter(|f| {
             f.expressions
                 .iter()

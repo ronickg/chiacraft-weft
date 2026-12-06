@@ -162,10 +162,11 @@ pub fn relight_tracked<M: CubeMap>(
             }
         }
     }
+    lighter.narrow();
     Relit {
-        changed: lighter.changed.into_iter().collect(),
-        missed: lighter.missed.into_iter().collect(),
-        cells: lighter.cells.unwrap_or_default(),
+        changed: std::mem::take(&mut lighter.changed).into_iter().collect(),
+        missed: std::mem::take(&mut lighter.missed).into_iter().collect(),
+        cells: lighter.cells.take().unwrap_or_default(),
     }
 }
 
@@ -229,6 +230,13 @@ pub struct Lighter<'a, M: CubeMap> {
     extra: Option<&'a rustc_hash::FxHashMap<IVec3, [u8; 3]>>,
 }
 
+impl<M: CubeMap> Drop for Lighter<'_, M> {
+    /// The cubes this pass widened (`put`) go back to their narrowest light form.
+    fn drop(&mut self) {
+        self.narrow();
+    }
+}
+
 #[inline]
 fn split(p: IVec3) -> (IVec3, usize) {
     (p >> 4, index((p.x & 15) as usize, (p.y & 15) as usize, (p.z & 15) as usize))
@@ -252,6 +260,25 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
             last_changed: IVec3::MAX,
             extra: None,
         }
+    }
+
+    /// Narrows the light of every cube this pass wrote (`Cube::narrow_light`); also on drop.
+    /// Call it before taking `changed` out.
+    pub fn narrow(&mut self) {
+        for &cp in &self.changed {
+            if let Some(cube) = self.map.cube_mut(cp) {
+                cube.narrow_light();
+            }
+        }
+        self.wcache = (IVec3::MAX, std::ptr::null_mut());
+        self.cache.set((IVec3::MAX, std::ptr::null()));
+    }
+
+    /// Ends the pass: its cubes narrowed (`narrow`), the cubes whose light changed and the ones
+    /// it missed handed back, and the map free again.
+    pub fn finish(mut self) -> (FxHashSet<IVec3>, FxHashSet<IVec3>) {
+        self.narrow();
+        (std::mem::take(&mut self.changed), std::mem::take(&mut self.missed))
     }
 
     pub fn with_extra(mut self, extra: &'a rustc_hash::FxHashMap<IVec3, [u8; 3]>) -> Self {
@@ -299,6 +326,9 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
                 unsafe { &mut *self.wcache.1 }
             } else {
                 let Some(cube) = self.map.cube_mut(cp) else { return false };
+                // chiacraft (light-compact-speed): 32-bit words while this pass writes it, narrowed
+                // once at the end (`Drop`), instead of a form check and widening on every write.
+                cube.widen_light();
                 self.wcache = (cp, cube as *mut Cube);
                 cube
             };
@@ -461,6 +491,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
     /// `open_above`: the cube above is unloaded but known to be open sky.
     pub fn light_new(&mut self, cp: IVec3, open_above: bool) {
         crate::diag::LIGHT_CUBES.add(1);
+        let _t = crate::diag::timed(&crate::diag::LIGHT_NS);
         let base = cp * 16;
         let Some(cube) = self.map.cube(cp) else { return };
         let states = &self.c.tight;
@@ -516,6 +547,8 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
                             }
                         }
                     }
+                } else if self.fast {
+                    self.sky_down(cp, &src);
                 } else {
                     for x in 0..16 {
                         for z in 0..16 {
@@ -560,6 +593,64 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
         }
     }
 
+    /// chiacraft (light-runs, 12-06): sky from above into a cube cleared to dark, Starlight's way:
+    /// each column filled straight down first (as the flood fill would: `passed_from` going down),
+    /// then only cells whose light can still go somewhere queued: a side neighbor darker than them,
+    /// or the cube below. Nothing above or straight below can gain from them (a column's light only
+    /// falls going down), so the flood fill ends where it would from the 256 top cells, with a
+    /// fraction of the queue (`light_new`'s ~430 us a mixed cube was mostly this, 12-06).
+    fn sky_down(&mut self, cp: IVec3, src: &[u8; 256]) {
+        let base = cp * 16;
+        let mut lv = [0u8; 4096];
+        for z in 0..16 {
+            for x in 0..16 {
+                let mut v = src[z * 16 + x];
+                let mut from = base + IVec3::new(x as i32, 16, z as i32);
+                for y in (0..16).rev() {
+                    if v == 0 {
+                        break;
+                    }
+                    let p = base + IVec3::new(x as i32, y as i32, z as i32);
+                    let (state, _) = self.read(p).unwrap();
+                    let nv = self.passed_from(from, state, 2, v, SKY);
+                    if nv == 0 {
+                        break;
+                    }
+                    self.put(p, SKY, nv);
+                    lv[index(x, y, z)] = nv;
+                    v = nv;
+                    from = p;
+                }
+            }
+        }
+        for (i, &v) in lv.iter().enumerate() {
+            if v == 0 {
+                continue;
+            }
+            let l = crate::world::cube::offset(i);
+            let p = base + l;
+            let mut seed = false;
+            for d in [0usize, 1, 4, 5, 2] {
+                if d == 2 && l.y > 0 {
+                    continue;
+                }
+                let n = l + DIRS[d];
+                if n.cmpge(IVec3::ZERO).all() && n.cmplt(IVec3::splat(16)).all() && lv[index(n.x as usize, n.y as usize, n.z as usize)] >= v
+                {
+                    continue;
+                }
+                let Some((state, light)) = self.read(p + DIRS[d]) else { continue };
+                if self.passed_from(p, state, d, v, SKY) > ch(light, SKY) {
+                    seed = true;
+                    break;
+                }
+            }
+            if seed {
+                self.add.push_back((p, v, NO_DIR));
+            }
+        }
+    }
+
     /// Finishes a cube lit on its own by `prelight` (open sky above, its own emitters): pulls
     /// light in from loaded neighbors and pushes its own out to them. The caller checked that
     /// the cube above gives full sky (or is open), so the inside light needs no redo.
@@ -578,6 +669,7 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
 
     fn join(&mut self, cp: IVec3, saved: bool) {
         crate::diag::LIGHT_CUBES.add(1);
+        let _t = crate::diag::timed(&crate::diag::LIGHT_NS);
         self.forget();
         self.changed.insert(cp);
         let base = cp * 16;
@@ -674,6 +766,14 @@ impl<'a, M: CubeMap> Lighter<'a, M> {
                     let p = base + local;
                     if let Some(v) = self.get(p, c) {
                         if v > 1 {
+                            // chiacraft (light-runs): only where the cell across can still get
+                            // brighter (Starlight's way; the flood fill would stop there anyway).
+                            if self.fast
+                                && let Some((state, light)) = self.read(p - DIRS[d])
+                                && self.passed_from(p, state, d ^ 1, v, c) <= ch(light, c)
+                            {
+                                continue;
+                            }
                             self.add.push_back((p, v, NO_DIR));
                         }
                     }
@@ -819,6 +919,8 @@ fn parts_glow(t: &[Tight], parts: &[u32]) -> [u8; 3] {
 /// Lights a cube alone, as if open sky were above it and nothing beside it: the expensive
 /// inside part of `light_new`, done on a generation worker.
 pub fn prelight(c: &Content, cube: &mut Cube, sky: bool) {
+    crate::diag::PRELIT.add(1);
+    let _t = crate::diag::timed(&crate::diag::PRELIT_NS);
     if cube.layouts().next().is_some() {
         return prelight_reference(c, cube, sky);
     }
@@ -913,10 +1015,7 @@ pub fn prelight(c: &Content, cube: &mut Cube, sky: bool) {
             flood(&mut light[ch + 1], &mut queue, ch + 1);
         }
     }
-    let packed: Box<[u32; 4096]> = Box::new(std::array::from_fn(|i| {
-        light[0][i] as u32 | (light[1][i] as u32) << 8 | (light[2][i] as u32) << 16 | (light[3][i] as u32) << 24
-    }));
-    cube.set_light_all(packed);
+    cube.set_light_channels(&light);
 }
 
 /// The way `prelight` did it before its flat arrays, for `core:terrain_check` to compare with.

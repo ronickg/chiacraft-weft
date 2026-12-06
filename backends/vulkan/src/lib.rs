@@ -29,8 +29,9 @@ pub mod prerotate;
 const FRAMES: usize = 2;
 /// Set 0 has the textures, 1 each draw's buffers, this one the samplers.
 const SAMPLER_SET: u32 = 2;
-/// Timestamp queries per frame: start, after uploads, marks, end. chiacraft (12-05): 64, was 32;
-/// a bench with `core:gpu_probes` writes more than 32 and its split came back empty.
+/// Timestamp queries per frame: start, after uploads, marks, end.
+// chiacraft (prepass-cost, 12-05): 64, was 32: a bench with `core:gpu_probes` already wrote ~32
+// (pw1b) and the ones past it were dropped.
 const MAX_MARKS: u32 = 64;
 const DEPTH_FORMAT: vk::Format = vk::Format::D32_SFLOAT;
 /// chiacraft (no-bindless-phones): the low slots a varying page read switches over on Arm.
@@ -262,6 +263,8 @@ pub struct VulkanBackend {
     /// machine: the picture drawn upside down (180°) into an upright swapchain, a capture turned
     /// back, so it matches one drawn plainly.
     pre_rotate: u32,
+    /// chiacraft: `BackendDesc::swapchain_images` (0 the surface's least + 1).
+    swapchain_images: u32,
     /// Pipelines that draw into the swapchain, for their turned copies, and those copies by
     /// (pipeline, quarter turns, native width, height).
     surface_src: std::collections::HashMap<u32, SurfaceSrc>,
@@ -917,8 +920,18 @@ impl VulkanBackend {
             // the LOD unclamped too: every read through them passes level 0 (`textureSampleLevel`
             // .., 0), the entity and model shaders included), so they still read the top level.
             // Compact wins over the two settings (no anisotropy, no mip clamp).
-            let compact = desc.compact_samplers;
-            log::info!("samplers: {}", if compact { "compact (no anisotropy)" } else { "anisotropic" });
+            // chiacraft (phone-samplers, 12-06): only where textures are paged (no descriptor indexing,
+            // the Mali-G52 class it was meant for): on a bindless Mali-G57 (Infinix X6725) it won nothing
+            // (p50 48.77 vs 48.88 ms at the horizon) and lost anisotropy on grazing slopes.
+            let compact = desc.compact_samplers && !bindless;
+            log::info!(
+                "samplers: {}",
+                match (compact, desc.compact_samplers) {
+                    (true, _) => "compact (no anisotropy; textures paged)",
+                    (false, true) => "anisotropic (compact asked, but the GPU is bindless)",
+                    (false, false) => "anisotropic",
+                }
+            );
             let aniso_max = desc
                 .anisotropy
                 .clamp(1.0, props.limits.max_sampler_anisotropy.max(1.0));
@@ -1090,6 +1103,7 @@ impl VulkanBackend {
                 dirty_swapchain: true,
                 turned: false,
                 pre_rotate: desc.pre_rotate,
+                swapchain_images: desc.swapchain_images,
                 surface_src: Default::default(),
                 src_shaders: Default::default(),
                 turned_pipes: Default::default(),
@@ -1293,7 +1307,8 @@ impl VulkanBackend {
                 .into_iter()
                 .find(|&a| caps.supported_composite_alpha.contains(a))
                 .unwrap_or(vk::CompositeAlphaFlagsKHR::OPAQUE);
-            let mut count = caps.min_image_count + 1;
+            let mut count =
+                if self.swapchain_images > 0 { self.swapchain_images.max(caps.min_image_count) } else { caps.min_image_count + 1 };
             if caps.max_image_count > 0 {
                 count = count.min(caps.max_image_count);
             }
@@ -1358,11 +1373,14 @@ impl VulkanBackend {
                 );
             }
             log::info!(
-                "swapchain {}x{} {:?} {:?}, {:?} on a {:?} screen, drawn turned {} quarter(s)",
+                "swapchain {}x{} {:?} {:?} ({} images asked, {} made, the surface's least {}), {:?} on a {:?} screen, drawn turned {} quarter(s)",
                 extent.width,
                 extent.height,
                 format.format,
                 mode,
+                count,
+                images.len(),
+                caps.min_image_count,
                 transform,
                 caps.current_transform,
                 quarter
@@ -2963,6 +2981,7 @@ impl VulkanBackend {
                     .src_alpha_blend_factor(vk::BlendFactor::ZERO)
                     .dst_alpha_blend_factor(vk::BlendFactor::ONE)
                     .alpha_blend_op(vk::BlendOp::ADD),
+                Blend::NoColor => a.color_write_mask(vk::ColorComponentFlags::empty()),
             }
         };
         // The motion image (`PipelineDesc::motion`): written, never blended, by a fragment entry

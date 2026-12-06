@@ -37,6 +37,8 @@ const LOD_LAND_BATCH: usize = 4;
 
 pub static GPU_CUBES: AtomicU64 = AtomicU64::new(0);
 pub static GPU_MISMATCHES: AtomicU64 = AtomicU64::new(0);
+/// chiacraft (compiled-terrain, 12-06): jobs asked with another description's layout, made on the CPU.
+pub static STALE_JOBS: AtomicU64 = AtomicU64::new(0);
 
 /// A cube for the GPU, with the heights of the features made on the CPU (mods' code runs here).
 pub struct Job {
@@ -209,7 +211,7 @@ pub fn gpu_land_tiles_on() -> bool {
 /// chiacraft (gpu-land): set once the terrain shader compiled with the GPU landforms' WGSL.
 static LAND_READY: AtomicBool = AtomicBool::new(false);
 
-fn land_ready() -> bool {
+pub(in crate::client) fn land_ready() -> bool {
     LAND_READY.load(Ordering::Relaxed)
 }
 
@@ -828,6 +830,20 @@ impl GpuTerrain {
 
     /// Takes in what the GPU finished in this slot's last frame and records the next batches.
     pub fn frame(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, slot: usize) {
+        // chiacraft (phone-cpu-terrain 12-06): which path makes the terrain, said at the first
+        // frame and whenever `core:terrain_gpu` changes (off by default on Android).
+        {
+            static SAID: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+            let on = enabled();
+            if SAID.swap(1 + on as u8, Ordering::Relaxed) != 1 + on as u8 {
+                log::info!(
+                    "terrain: cubes and far tiles made on the {} (core:terrain_gpu {}{})",
+                    if on { "GPU" } else { "CPU" },
+                    on as u8,
+                    if cfg!(target_os = "android") { "; off by default on Android" } else { "" }
+                );
+            }
+        }
         let (Some(pipeline), Some(columns)) = (self.pipeline, self.columns) else { return };
         self.on.store(enabled(), Ordering::Relaxed);
         while self.slots.len() < gpu.frames_in_flight() {
@@ -881,6 +897,8 @@ impl GpuTerrain {
                 .make_contiguous()
                 .sort_by_cached_key(|j| (j.description().0, super::lod::ahead_score(j.key, stretch)));
         }
+        // chiacraft (job-backpressure, 12-06): the queue's length for the flight measure, empty too.
+        super::lod::timing::GPU_QUEUE.store(self.lod_queue.len() as u64, std::sync::atomic::Ordering::Relaxed);
         let Some(first) = self.lod_queue.front() else { return };
         let key = first.description().0;
         let mut batch = Vec::new();
@@ -1147,7 +1165,17 @@ impl GpuTerrain {
         let land = *land as usize;
         let mut batch = Vec::new();
         while batch.len() < BATCH && self.queue.front().is_some_and(|j| (j.dim, j.seed) == key) {
-            batch.push(self.queue.pop_front().unwrap());
+            let job = self.queue.pop_front().unwrap();
+            // chiacraft (compiled-terrain, 12-06): asked with another description's CPU-made
+            // heights (before the GPU landform came on, `terrain::describe_gpu`): made on the CPU.
+            if !job.custom.is_empty() && job.custom.len() != custom * CUSTOM_WORDS {
+                if STALE_JOBS.fetch_add(1, Ordering::Relaxed) == 0 {
+                    log::info!("GPU terrain: cubes asked before the GPU landform came on made on the CPU");
+                }
+                crate::client_terrain().spawn(move || cpu(job));
+                continue;
+            }
+            batch.push(job);
         }
         // chiacraft (gpu-land): with a GPU landform, one more word: where its column's tables
         // start in `jobs` (after the column list), -1 for none.
@@ -1730,7 +1758,28 @@ fn pop_unpacking() -> Option<Unpacking> {
 fn pop_finishing() -> Option<Finishing> {
     let mut heap = FINISHING.lock().unwrap();
     rescore(&mut heap, &FINISH_SCORED, |f| f.job.pos, |f| &mut f.score);
-    heap.pop()
+    if !crate::features::skip_busy() {
+        return heap.pop();
+    }
+    // chiacraft (load-priority, 12-06, `core:load_skip_busy`): a cube whose column's starts the warm
+    // pool (or another finish task) is working out would wait for them inside `finish`: of the best
+    // few, the first whose column is free goes; the ones passed over go back. All busy: the best.
+    let mut passed = Vec::new();
+    let mut taken = None;
+    while passed.len() < crate::features::SKIP_LOOK
+        && let Some(f) = heap.pop()
+    {
+        if crate::features::starts_busy(content(), f.job.dim, f.job.seed, f.job.pos.x, f.job.pos.z) {
+            passed.push(f);
+        } else {
+            taken = Some(f);
+            break;
+        }
+    }
+    let mut passed = passed.into_iter();
+    let taken = taken.or_else(|| passed.next());
+    heap.extend(passed);
+    taken
 }
 
 /// chiacraft (U1): `core:queue_rescore` and `core:readback_copy`, read once.
