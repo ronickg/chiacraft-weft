@@ -1281,13 +1281,10 @@ fn cirrus(c: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
         let qa = at / 2400.0;
         let na = noise3(vec3(qa, t * 0.001)) * 0.7 + noise3(vec3(qa * 3.1 + 7.0, t * 0.002)) * 0.3;
         let sheet = smoothstep(0.5 - 0.2 * rain, 0.8, na) * smoothstep(0.06, 0.3, dir.y);
-        // (bliss-rain 12-06) Under rain the deck hides the sun: its forward glow and the sun's share go
-        // with the rain, so a rainy sky is a dim even overcast, not a glare round the sun (bdc 17).
-        let lit_sun = light_strength() * (1.0 - 0.9 * smoothstep(0.0, 0.6, rain));
         let fwd = cloud_hg(dot(dir, light_dir()), 0.6) * 12.566;
-        let lit_a = p.horizon * 0.5 + p.ambient * 0.6 + p.sun * lit_sun * (0.25 + 0.35 * fwd);
+        let lit_a = p.horizon * 0.5 + p.ambient * 0.6 + p.sun * light_strength() * (0.25 + 0.35 * fwd);
         let c2 = mix(c, lit_a, sheet * 0.45);
-        let lit = p.horizon * 0.6 + p.ambient * 0.8 + p.sun * lit_sun * 0.35 + p.glow * pow(mu, 4.0) * lit_sun * 0.8;
+        let lit = p.horizon * 0.6 + p.ambient * 0.8 + p.sun * light_strength() * 0.35 + p.glow * pow(mu, 4.0) * light_strength() * 0.8;
         return mix(c2, lit, cover * 0.35);
     }
     let lit = p.horizon * 0.6 + p.ambient * 0.8 + p.sun * light_strength() * 0.35 + p.glow * pow(mu, 4.0) * light_strength() * 0.8;
