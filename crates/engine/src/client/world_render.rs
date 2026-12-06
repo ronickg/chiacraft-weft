@@ -3864,7 +3864,18 @@ impl WorldRenderer {
     /// Runs `range` of the last `draw`.
     fn emit(&self, list: &mut CommandList, range: std::ops::Range<usize>) {
         let Some((_, obuf, ibuf, _, _, _, _)) = self.buffers else { return };
+        // chiacraft (prepass-cost, 12-05): with `core:gpu_probes`, distant terrain's ground runs
+        // timed by kind (`WORLD_LOD_PROBES`); what is drawn before the first of them, "world_cubes".
+        let probes = crate::settings::gpu_probes();
+        let mut at: Option<Option<usize>> = None;
         for &(kind, layer, page, start, count) in &self.runs[range] {
+            if probes {
+                let class = lod_depth_slot(kind).filter(|_| layer == 0);
+                if at != Some(class) && (class.is_some() || at.flatten().is_some()) {
+                    crate::diag::probe(list, at.flatten().map_or("world_cubes", |k| WORLD_LOD_PROBES[k]));
+                }
+                at = Some(class);
+            }
             let (pipe, buf) = self.pipe_of(kind, layer, page);
             if let Some((depth, _)) = self.split_of(kind, layer) {
                 self.bind_run(list, depth, buf, obuf);
@@ -3875,6 +3886,9 @@ impl WorldRenderer {
             let pipe = self.lod_equal_pipe(kind, layer).unwrap_or(pipe);
             self.bind_run(list, pipe, buf, obuf);
             list.push(Cmd::DrawIndexedIndirect { buffer: ibuf, offset: start as u64 * 20, count });
+        }
+        if let Some(Some(k)) = at {
+            crate::diag::probe(list, WORLD_LOD_PROBES[k]);
         }
     }
 
@@ -4953,6 +4967,10 @@ fn lod_split() -> bool {
 }
 
 /// chiacraft (farcost): a distant terrain ground kind's place in `lod_depth_pipes` and `lod_on_depth`.
+/// chiacraft (prepass-cost, 12-05): the world pass's probes for distant terrain's ground kinds
+/// (`lod_depth_slot`), as `rt.rs`'s `PRE_LOD_PROBES` for the depth prepass.
+const WORLD_LOD_PROBES: [&str; 3] = ["world_lod_mask", "world_lod_open", "world_lod_end"];
+
 fn lod_depth_slot(kind: u8) -> Option<usize> {
     match kind {
         3 => Some(0),
