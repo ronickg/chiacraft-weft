@@ -4116,6 +4116,8 @@ impl Lod {
 
     /// Every possible ground-mask lookup for this tile, including the neighbor across a wall,
     /// resolves to a shown cube. Partial coverage is still tested per pixel.
+    /// chiacraft (12-06): only upstream's test calls it; the draw uses `covered_columns` on its copy.
+    #[cfg(test)]
     pub(super) fn ground_covered(&self, key: TileKey, heights: (i32, i32), spill: i32, camera: IVec3) -> bool {
         covered_columns(&self.mask, self.center, self.half, key, heights, spill, camera).is_some()
     }
