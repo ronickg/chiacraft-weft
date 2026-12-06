@@ -82,7 +82,10 @@ impl Pool {
     }
 
     fn buffer(&self, page: u32) -> BufferId {
-        self.pages[page as usize].as_ref().expect("a live allocation's page").0
+        self.pages[page as usize]
+            .as_ref()
+            .expect("a live allocation's page")
+            .0
     }
 
     /// Any page's buffer (a placeholder binding), none before the first.
@@ -94,7 +97,12 @@ impl Pool {
     fn page_counts(&self) -> (usize, usize) {
         let per = self.records_per_page();
         let held = self.pages.iter().flatten().count();
-        let empty = self.pages.iter().flatten().filter(|(_, free)| free.by_start.get(&0) == Some(&per)).count();
+        let empty = self
+            .pages
+            .iter()
+            .flatten()
+            .filter(|(_, free)| free.by_start.get(&0) == Some(&per))
+            .count();
         (held, empty)
     }
 
@@ -109,7 +117,10 @@ impl Pool {
             .pages
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.as_ref().is_some_and(|(_, free)| free.by_start.get(&0) == Some(&per)))
+            .filter(|(_, p)| {
+                p.as_ref()
+                    .is_some_and(|(_, free)| free.by_start.get(&0) == Some(&per))
+            })
             .map(|(i, _)| i)
             .collect();
         if empty.len() <= spare {
@@ -127,7 +138,12 @@ impl Pool {
     fn alloc(&mut self, gpu: &mut dyn Backend, n: u32) -> Alloc {
         let per = self.records_per_page();
         assert!(n <= per, "mesh larger than a page");
-        for (pi, (_, free)) in self.pages.iter_mut().enumerate().filter_map(|(i, p)| Some((i, p.as_mut()?))) {
+        for (pi, (_, free)) in self
+            .pages
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(i, p)| Some((i, p.as_mut()?)))
+        {
             if let Some(&(len, start)) = free.by_len.range((n, 0)..).next() {
                 free.take(start, len);
                 if len > n {
@@ -152,7 +168,10 @@ impl Pool {
     }
 
     fn free(&mut self, a: Alloc) {
-        let free = &mut self.pages[a.page as usize].as_mut().expect("a live allocation's page").1;
+        let free = &mut self.pages[a.page as usize]
+            .as_mut()
+            .expect("a live allocation's page")
+            .1;
         let (mut start, mut len) = (a.offset, a.len);
         if let Some((&s, &l)) = free
             .by_start
@@ -2799,7 +2818,13 @@ impl WorldRenderer {
         for p in self.lod_extra.take().into_iter().flatten() {
             gpu.destroy_pipeline(p);
         }
-        for (b, _) in self.faces.pages.drain(..).chain(self.quads.pages.drain(..)).flatten() {
+        for (b, _) in self
+            .faces
+            .pages
+            .drain(..)
+            .chain(self.quads.pages.drain(..))
+            .flatten()
+        {
             gpu.destroy_buffer(b);
         }
         let shadow_globals: Vec<BufferId> = self.shadow_globals.drain(..).collect();

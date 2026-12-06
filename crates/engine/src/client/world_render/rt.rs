@@ -930,12 +930,9 @@ impl WorldRenderer {
         debug: u32,
         denoised: bool,
     ) -> bool {
-        let (Some([cs, fs, resolve, _]), true, Some(page), Some((albedo, normal, spec, gb_size))) = (
-            self.pt_pipes,
-            self.rt_traced() || self.rt_reflects() || self.rt.is_some(),
-            self.faces.any_buffer(),
-            self.gb_images,
-        ) else {
+        let (Some([cs, fs, resolve, _]), true, Some(page), Some((albedo, normal, spec, gb_size))) =
+            (self.pt_pipes, self.rt_traced() || self.rt_reflects() || self.rt.is_some(), self.faces.any_buffer(), self.gb_images)
+        else {
             return false;
         };
         if !self.rt_compiled || self.buffers.is_none() || gb_size != size {
@@ -1092,8 +1089,7 @@ impl WorldRenderer {
     /// traced pixel of the world's image `target` becomes the air's light plus the denoised light,
     /// finished as the world's pass finishes its pixels (the pack's `display`: the night's blue).
     pub fn pt_finish(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, slot: usize, target: Target, size: (u32, u32)) {
-        let (Some([_, _, _, finish]), Some(page), Some((light, lsize))) =
-            (self.pt_pipes, self.faces.any_buffer(), self.pt_light_image)
+        let (Some([_, _, _, finish]), Some(page), Some((light, lsize))) = (self.pt_pipes, self.faces.any_buffer(), self.pt_light_image)
         else {
             return;
         };
