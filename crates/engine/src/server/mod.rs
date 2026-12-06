@@ -1517,7 +1517,9 @@ impl Server {
         let Some(storage) = self.storage.clone() else { return };
         let c = content();
         let t = Instant::now();
-        let mut s = storage_lock::lock(&storage, storage_lock::Site::WorldSave);
+        // chiacraft (joinwelcome, 12-05): the cubes are gathered first and saved at once without
+        // holding the storage (`saves::save_shared`); held for all of them, every load waited.
+        let mut jobs: Vec<(u32, IVec3, Arc<crate::world::cube::Cube>, crate::server::lod_tops::Around, Vec<u8>)> = Vec::new();
         let mut n = 0;
         for d in &mut self.dims {
             for r in &mut d.regions {
@@ -1553,7 +1555,7 @@ impl Server {
                         let mut bytes = serialize_indexed(c, r, &tree, |id| components.get(&id).cloned().unwrap_or_default());
                         let ticks = r.timers_in(pos);
                         persist::append_timers(&mut bytes, c, &ticks);
-                        s.save(c, r.id, pos, cube, &r.around(pos, |_| None), &bytes);
+                        jobs.push((r.id, pos, cube.clone(), r.around(pos, |_| None), bytes));
                         if !ids.is_empty() || !ticks.is_empty() {
                             r.on_disk.insert(pos);
                         } else {
@@ -1564,6 +1566,15 @@ impl Server {
                 }
             }
         }
+        {
+            use rayon::prelude::*;
+            // On the server's content and settings, as its own thread is (`Scope`).
+            let scope = Scope::current().unwrap_or_else(Scope::now);
+            jobs.par_iter().for_each(|(dim, pos, cube, around, bytes)| {
+                scope.with(|| crate::saves::save_shared(&storage, c, *dim, *pos, cube, around, bytes))
+            });
+        }
+        let mut s = storage_lock::lock(&storage, storage_lock::Site::WorldSave);
         s.meta.times = self
             .dims
             .iter()

@@ -19,9 +19,11 @@ pub(crate) enum Site {
     LodTick,
     Join,
     WorldSave,
+    RegionOpen,
 }
 
-const SITES: [&str; 8] = ["cube load", "cube unknown", "saved_in", "far send load", "cube save", "lod tick", "join", "world save"];
+const SITES: [&str; 9] =
+    ["cube load", "cube unknown", "saved_in", "far send load", "cube save", "lod tick", "join", "world save", "region open"];
 const N: usize = SITES.len();
 
 static WAIT_NS: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];

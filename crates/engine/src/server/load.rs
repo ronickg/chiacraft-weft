@@ -83,8 +83,10 @@ impl Server {
             let n = QUEUED_N.load(Ordering::Relaxed);
             log::debug!(
                 target: "load",
-                "{line}; cube loads waited {:.1} ms each for a worker ({n})",
-                QUEUED_NS.load(Ordering::Relaxed) as f64 / 1e6 / n.max(1) as f64
+                "{line}; cube loads waited {:.1} ms each for a worker ({n}); saves {} written, {} the same as stored",
+                QUEUED_NS.load(Ordering::Relaxed) as f64 / 1e6 / n.max(1) as f64,
+                crate::saves::SAVES_WRITTEN.load(Ordering::Relaxed),
+                crate::saves::SAVES_SKIPPED.load(Ordering::Relaxed)
             );
         }
         if let Some(t) = content().dims.first().and_then(|d| d.terrain.as_ref()) {
@@ -408,11 +410,8 @@ impl Server {
                         let (s, mut bytes, dim) = (s.clone(), super::serialize_tree(c, r, &inside), r.id);
                         persist::append_timers(&mut bytes, c, &r.take_timers(pos));
                         let scope = Scope::current().unwrap_or_else(Scope::now);
-                        crate::background().spawn(move || {
-                            scope.with(|| {
-                                super::storage_lock::lock(&s, super::storage_lock::Site::CubeSave).save(c, dim, pos, &cube, &around, &bytes)
-                            })
-                        });
+                        crate::background()
+                            .spawn(move || scope.with(|| crate::saves::save_shared(&s, c, dim, pos, &cube, &around, &bytes)));
                     }
                     for id in inside {
                         r.entities.remove(id, weft_abi::removal::UNLOADED);
@@ -508,12 +507,36 @@ impl Server {
 /// longer wait on each other (the imported world's spawn: 742 us a cube, all in turn, lc9).
 fn load_unlocked(storage: &Arc<Mutex<Storage>>, dim: u32, pos: IVec3) -> Option<(Cube, Vec<u8>)> {
     use super::storage_lock::{Site, lock};
-    let raw = lock(storage, Site::CubeLoad).load_raw(dim, pos)?;
-    // Only a world with blocks of missing content keeps anything of the cube afterwards.
+    use crate::saves::{OpenedRegion, ReadPlan};
+    // chiacraft (joinwelcome, 12-05): the lock only to find the cube; its region opened and its
+    // bytes read without it (the spawn's loads queued on it for 6.2 s on the 5090, jc_h5).
+    let mut raw = None;
+    for _ in 0..4 {
+        let plan = lock(storage, Site::CubeLoad).plan_read(dim, pos);
+        match plan {
+            ReadPlan::None => return None,
+            ReadPlan::Read(p) => {
+                raw = Some(p.read()?);
+                break;
+            }
+            ReadPlan::Open { dim, r, path, writes } => match OpenedRegion::open(path) {
+                Ok(opened) => lock(storage, Site::RegionOpen).install_region(dim, r, opened, writes),
+                Err(e) => {
+                    log::error!("opening the region of cube {pos}: {e}");
+                    return None;
+                }
+            },
+        }
+    }
+    // Saves kept changing its region: read as before, under the lock.
+    let raw = match raw {
+        Some(raw) => raw,
+        None => lock(storage, Site::CubeLoad).load_raw(dim, pos)?,
+    };
     let missing = raw.missing_content();
-    let (cube, entities, unknown) = raw.decode();
-    if missing {
-        lock(storage, Site::CubeUnknown).loaded_unknown(dim, pos, unknown);
+    let (cube, entities, unknown, hash) = raw.decode_hashed();
+    if missing || hash.is_some() {
+        lock(storage, Site::CubeUnknown).loaded(dim, pos, unknown, hash);
     }
     Some((cube?, entities))
 }
