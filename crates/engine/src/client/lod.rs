@@ -2670,6 +2670,10 @@ pub struct Lod {
     churn_logged: Option<Instant>,
     memory_logged: Option<Instant>,
     asked: FxHashSet<TileKey>,
+    /// When `trim_asked` last ran.
+    trimmed_at: Option<Instant>,
+    /// When the `memory:` line was last logged.
+    pool_logged: Option<Instant>,
     /// What the server said of columns of `columns_dim`.
     columns: Arc<SavedColumns>,
     columns_dim: u32,
@@ -2786,6 +2790,8 @@ impl Lod {
             churn_logged: None,
             memory_logged: None,
             asked: FxHashSet::default(),
+            trimmed_at: None,
+            pool_logged: None,
             columns: Arc::default(),
             columns_dim: u32::MAX,
             columns_seen: false,
@@ -2980,6 +2986,34 @@ impl Lod {
         self.dim = u32::MAX;
     }
 
+    /// chiacraft (memory-leaks, 12-06): `asked` (every key ever asked, for the churn log's new / again
+    /// counts) and `made_cells` (each asked tile's cell form) only grew, a key a tile for the whole
+    /// session (light-memory study); `made_cells` was also scanned whole each time the cubes' reach
+    /// moved. Every 10 s: `asked` keeps the keys within twice the far view of the camera (one further
+    /// out counts as new again if asked), `made_cells` the keys still shown, in flight or arriving
+    /// (the only ones it is read for).
+    fn trim_asked(&mut self) {
+        if self.trimmed_at.is_some_and(|t| t.elapsed().as_secs() < 10) {
+            return;
+        }
+        self.trimmed_at = Some(Instant::now());
+        if let Some(view) = self.wanted_at {
+            let p = glam::DVec2::new(view.pos.x, view.pos.z);
+            let keep = 2.0 * f64::from(view.reach.max(1)) + f64::from(TileKey { level: self.max_level, x: 0, z: 0 }.size());
+            self.asked.retain(|k| k.distance(p).0 <= keep);
+        }
+        let arriving: FxHashSet<TileKey> = self
+            .inbox
+            .iter()
+            .map(|r| match r {
+                Ok(BuiltTile::Meshed(m)) => m.key,
+                Ok(BuiltTile::Dropped(k)) | Ok(BuiltTile::Far(k, _)) | Err(k) => *k,
+            })
+            .collect();
+        self.made_cells
+            .retain(|k, _| self.ready.contains_key(k) || self.pending.contains(k) || arriving.contains(k));
+    }
+
     pub(super) fn save_view(&self) {
         let (Some(terrain), Some(view)) = (&self.terrain, self.wanted_at) else { return };
         if self.dim == u32::MAX {
@@ -3118,6 +3152,8 @@ impl Lod {
             self.stale.clear();
             self.wanted.clear();
             self.alive_seen.clear();
+            self.asked.clear();
+            self.made_cells.clear();
             self.alive.write().clear();
             self.frontier.clear();
             self.transitions.clear();
@@ -3585,6 +3621,19 @@ impl Lod {
             );
         }
         render.release_empty_pages(gpu);
+        // chiacraft (memory-leaks, 12-06): the mesh pool's pages, the process's memory and the far tiles'
+        // bookkeeping every 10 s, to see them level off on a long flight (`release_empty_pages`, `trim_asked`).
+        if self.pool_logged.is_none_or(|t| t.elapsed().as_secs() >= 10) {
+            self.pool_logged = Some(Instant::now());
+            let ((faces, faces_empty), (quads, quads_empty)) = render.mesh_pages();
+            log::info!(
+                "memory: process {}, mesh pool face pages {faces} ({faces_empty} empty), quad pages {quads} ({quads_empty} empty); far tiles asked {}, made_cells {}, ready {}",
+                crate::diag::size(crate::diag::memory()),
+                self.asked.len(),
+                self.made_cells.len(),
+                self.ready.len()
+            );
+        }
     }
 
     fn memory_pressure(&mut self, key: TileKey, mut remove: impl FnMut(TileKey)) {
@@ -4725,6 +4774,7 @@ impl Lod {
         }
         self.stale
             .retain(|k| self.ready.contains_key(k) || self.pending.contains(k));
+        self.trim_asked();
         if self.churn.iter().any(|&n| n > 0)
             && self
                 .churn_logged
