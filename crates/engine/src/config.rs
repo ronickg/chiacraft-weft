@@ -1328,6 +1328,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // tick and the storage lock, its cubes held back till theirs are in (`load::send_far`); off,
         // read under the lock as before. Read once.
         number("core:headers_async", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (frame-passes, 12-07, no page): translucent cubes past 24 blocks sorted again only
+        // after the eye moved this many blocks (0: every block, as before), and the near shadow
+        // cascade's see-through records handed to the tint pass (off: walked again). Read once.
+        number("core:sort_far_step", ck::INT, 4.0, 0.0, 16.0, 1.0),
+        number("core:shadow_list_share", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (load-priority, 12-06): a worker passes over a queued cube whose column's starts another
         // worker is working out and takes the next best (`features::skip_busy`: the server's generation queue and the client's finish queue), read once.
         number("core:load_skip_busy", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
