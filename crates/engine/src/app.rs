@@ -5443,7 +5443,10 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         // changed: the world shader composed again, tracing or not, with the ground map or not,
         // compiled behind while the one in use draws, and put in before this frame's draws once
         // compiled (`finish_reload`).
-        if g.client.rt_switch(&mut *r.gpu) || g.client.render.ground_switch() || g.client.render.bake_switch() {
+        if g.client.rt_switch(&mut *r.gpu)
+            || g.client.render.ground_switch()
+            || g.client.render.bake_switch()
+            || g.client.render.prepass_switch() {
             g.client
                 .render
                 .reload_shaders_behind(&mut *r.gpu, &r.textures, &r.assets);
