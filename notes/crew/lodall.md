@@ -84,7 +84,7 @@ probe, handover's `solid_fade`, saved-guess's `check_dropped_cover`, new fields 
 | far-slab | `core:far_slab=0` (a buffer per tile, no cull, as before) | 1 |
 | saved-guess near keep | `core:saved_keep_near=0` (drop everywhere, as 1f04fb66a); `core:drop_saved_guesses=0` (no drop at all) | 3 |
 | gate cache probe | `core:compile_cache_probe=0` (every warm through the memory gate, as before) | 1 |
-| prepass warm | `core:prepass_warm=0` (prepass pipelines made on the main thread, as before) | 1 |
+| prepass warm | `core:prepass_warm=0` at launch only (`--config`; read at world open and reloads): prepass pipelines made on the main thread, as before | 1 |
 | farrec2 | `core:far_cover_cache=0` (old cover test every frame); debug `core:far_cover_check=1` runs both and logs wrong ones | 1; 0 |
 | headers-async | `core:headers_async=0` (read once at launch; headers read under the storage lock, as before) | 1 |
 | forest-floor | `core:far_forest_floor=0` (every far tile made again) | 1 |
