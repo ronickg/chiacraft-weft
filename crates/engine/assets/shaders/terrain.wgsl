@@ -36,8 +36,43 @@ const FAR_CANOPY_SHADE: f32 = 0.7;
 
 fn far_color(block: u32, biome: u32, palette: u32) -> u32 {
     // chiacraft (far-tree-cover): the palette's third word is the cover table's start, so the
-    // states begin at `palette + 3`; a state's second word holds its tint kind in the low 16 bits.
-    let entry = palette + 3u + block * 2u;
+    // states begin at `palette + 3`, four words each: the top face's colour, its tint kind in the
+    // low 16 bits of the second word, the side face's colour and its tint kind (`far_side`).
+    return far_tinted(palette + 3u + block * FAR_STATE_WORDS, biome, palette);
+}
+
+// chiacraft (far-colour, 12-07): `block`'s side face as `far_color` its top: what a finer tile's
+// risers show.
+fn far_side(block: u32, biome: u32, palette: u32) -> u32 {
+    return far_tinted(palette + 5u + block * FAR_STATE_WORDS, biome, palette);
+}
+
+const FAR_STATE_WORDS: u32 = 4u;
+// chiacraft (far-colour): how much of a riser is its top block's side (a finer tile's risers,
+// 16-block cells at level 4, are a few blocks tall: one of the top's side, the rest filler).
+const FAR_RISER_TOP: f32 = 0.3;
+// A cell's risers' share of what is seen of it, `rise / (rise + FAR_RISER_SEEN)` with `rise`
+// its height gained per block across: seen from far off, at a low angle, the tops foreshorten
+// and the risers facing the camera fill most of a slope.
+const FAR_RISER_SEEN: f32 = 0.2;
+
+// chiacraft (far-colour): a sample's risers' colour, from its water word on land (alpha 0).
+fn far_riser(s: FarSample) -> vec4<f32> {
+    if s.water != 0u && (s.water >> 24u) == 0u {
+        return vec4<f32>(far_rgba(s.water));
+    }
+    return vec4<f32>(far_rgba(s.land));
+}
+
+fn far_wet(s: FarSample) -> bool {
+    return (s.water >> 24u) != 0u;
+}
+
+fn far_water(s: FarSample) -> vec4<u32> {
+    return select(vec4(0u), far_rgba(s.water), far_wet(s));
+}
+
+fn far_tinted(entry: u32, biome: u32, palette: u32) -> u32 {
     let color = u32(desc[entry]);
     let tint = u32(desc[entry + 1u]) & 65535u;
     if tint == 0u {
@@ -54,6 +89,7 @@ fn far_corner(x: i32, z: i32, palette: u32, job: u32, k: u32) -> FarSample {
     let c = column_at(x, z, job + 4u, FAR_LOD_SAMPLES, k);
     let y = clamp(c.height, -32766, 32766);
     var top = desc[D_STONE];
+    var under = desc[D_STONE];
     var water = desc[D_WATER];
     if u32(c.rule) < u32(desc[D_RULES]) {
         let rule = u32(desc[D_RULE_OFF]) + u32(c.rule) * WORDS_RULE;
@@ -64,6 +100,10 @@ fn far_corner(x: i32, z: i32, palette: u32, job: u32, k: u32) -> FarSample {
             }
             if desc[rule + 10u] >= 0 && c.height < desc[rule + 11u] {
                 top = desc[rule + 10u];
+            }
+            // As `lod_heights`: the filler under the top as deep as the soil goes.
+            if desc[rule + 6u] >= 0 && desc[rule + 7u] > 0 {
+                under = desc[rule + 6u];
             }
         }
         if desc[rule + 12u] >= 0 {
@@ -84,7 +124,12 @@ fn far_corner(x: i32, z: i32, palette: u32, job: u32, k: u32) -> FarSample {
     var land = far_color(u32(top), u32(c.biome), palette);
     var tall = y;
     let cover = u32(desc[palette + 2u]);
-    if cover != 0u && surface == 0u && c.biome >= 0 && ((u32(desc[palette + 3u + u32(top) * 2u + 1u]) >> 16u) & 1u) == 1u {
+    // chiacraft (far-colour, 12-07): what this sample's risers show in a finer tile: the top's
+    // side for a block, then the filler's (`mesh`), for `lod_far` to mix in by the cell's slope.
+    let fill = vec4<f32>(far_rgba(far_side(u32(under), u32(c.biome), palette)));
+    let rim = vec4<f32>(far_rgba(far_side(u32(top), u32(c.biome), palette)));
+    var side = mix(fill, rim, FAR_RISER_TOP);
+    if cover != 0u && surface == 0u && c.biome >= 0 && ((u32(desc[palette + 3u + u32(top) * FAR_STATE_WORDS + 1u]) >> 16u) & 1u) == 1u {
         let at = cover + u32(c.biome) * 2u;
         let w = u32(desc[at]);
         let leaves = desc[at + 1u];
@@ -96,8 +141,16 @@ fn far_corner(x: i32, z: i32, palette: u32, job: u32, k: u32) -> FarSample {
             // A canopy seen from afar is darker than its leaves' mean: the crowns shade each
             // other and the gaps (the finer tiles' forests read dark, fd1/ftcdiag1 17.0 s).
             let b = vec4<f32>(far_rgba(far_color(u32(leaves), u32(c.biome), palette)));
-            land = far_pack(vec4<u32>(round(mix(a, vec4(b.rgb * FAR_CANOPY_SHADE, a.a), k))));
+            let crown = vec4(b.rgb * FAR_CANOPY_SHADE, a.a);
+            land = far_pack(vec4<u32>(round(mix(a, crown, k))));
+            // Trees on a slope hide its risers as much as its tops.
+            side = mix(side, crown, k);
         }
+    }
+    // Over the sea the word is the water's (its alpha 32-254); on land the risers' colour with
+    // alpha 0, so `lod_far` tells them apart by the alpha.
+    if surface == 0u {
+        surface = far_pack(vec4<u32>(vec3<u32>(round(side.rgb)), 0u));
     }
     return FarSample(tall, land, surface, u32(c.biome));
 }
@@ -177,7 +230,19 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
         let c = far_sample(i + stride);
         let d = far_sample(i + stride + 1u);
         let h = far_top(a.y + b.y + c.y + d.y);
-        let color = far_pack((far_rgba(a.land) + far_rgba(b.land) + far_rgba(c.land) + far_rgba(d.land) + vec4(2u)) / 4u);
+        var color = far_pack((far_rgba(a.land) + far_rgba(b.land) + far_rgba(c.land) + far_rgba(d.land) + vec4(2u)) / 4u);
+        // chiacraft (far-colour, 12-07): a slope's risers. A finer tile draws a hill in steps whose
+        // sides (dirt, stone) fill much of it from far off, where this top was the top block's
+        // colour alone: a hill was sand or pale green here and red-brown in the finer tiles.
+        let gx = f32(abs(b.y - a.y + d.y - c.y)) * 0.5;
+        let gz = f32(abs(c.y - a.y + d.y - b.y)) * 0.5;
+        let rise = (gx + gz) / f32(step);
+        if rise > 0.0 {
+            let seen = rise / (rise + FAR_RISER_SEEN);
+            let risers = (far_riser(a) + far_riser(b) + far_riser(c) + far_riser(d)) * 0.25;
+            let top = vec4<f32>(far_rgba(color));
+            color = far_pack(vec4<u32>(round(vec4(mix(top.rgb, risers.rgb, seen), top.a))));
+        }
         far_face(FAR_LOD_HEADER + k * FAR_LOD_WORDS, x, z, 3u, h, h, color, a.biome);
         // chiacraft (fartops, 12-04): the top is drawn sloped through its four corners' tops
         // (`vs_lod_far` reads them from the samples), so neighbouring tops meet along their shared
@@ -206,11 +271,11 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
         let sea = clamp(desc[D_SEA], -32766, 32766) + 1;
         // Water where any corner's top lies under the sea's (the sloped top dips below it there).
         if desc[D_HAS_SEA] != 0 && min(min(ya, yb), min(yc, yd)) < sea {
-            let count = countOneBits(select(0u, 1u, a.water != 0u) | select(0u, 2u, b.water != 0u)
-                | select(0u, 4u, c.water != 0u) | select(0u, 8u, d.water != 0u));
+            let count = countOneBits(select(0u, 1u, far_wet(a)) | select(0u, 2u, far_wet(b))
+                | select(0u, 4u, far_wet(c)) | select(0u, 8u, far_wet(d)));
             if count > 0u {
                 let at = atomicAdd(&far_water_count, 1u) + FAR_LOD_SOLID_MAX;
-                let wet = far_pack((far_rgba(a.water) + far_rgba(b.water) + far_rgba(c.water) + far_rgba(d.water)) / count);
+                let wet = far_pack((far_water(a) + far_water(b) + far_water(c) + far_water(d)) / count);
                 far_face(FAR_LOD_HEADER + at * FAR_LOD_WORDS, x, z, 3u, sea, sea, wet, a.biome);
             }
         }

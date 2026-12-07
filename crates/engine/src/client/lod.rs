@@ -840,7 +840,7 @@ impl TileTerrain {
         let states = std::iter::once(terrain.stone)
             .chain(terrain.sea.map(|(_, state)| state))
             .chain(terrain.rules.iter().flat_map(|r| {
-                [r.top, r.deep_top.map(|(b, _)| b), r.ice]
+                [r.top, r.deep_top.map(|(b, _)| b), r.ice, r.filler]
                     .into_iter()
                     .flatten()
             }));
@@ -854,21 +854,26 @@ impl TileTerrain {
         let mut words = self.description.clone();
         let palette = words.len();
         // chiacraft (far-tree-cover): a third word, where the cover table starts (0: none); the
-        // states' words after it (`far_color`: `palette + 3`).
-        let colors = palette + 3 + c.states.len() * 2;
+        // states' words after it (`far_color`: `palette + 3`), four a state (far-colour, 12-07):
+        // the top face's colour and tint, the side face's colour and tint (`far_side`).
+        let colors = palette + 3 + c.states.len() * 4;
         words.extend_from_slice(&[c.tint_kinds.len() as i32, colors as i32, 0]);
         words.resize(colors, 0);
         for state in states.filter(|&state| used.insert(state)) {
-            let (tex, tint) = self.faces[state as usize][3];
-            let [r, g, b, a] = *pixels
-                .entry(tex)
-                .or_insert_with(|| textures.impostor_texels(tex, 1)[0]);
-            let alpha = if c.states[state as usize].layer == weft_abi::RenderLayer::Translucent { a.clamp(32, 254) } else { 255 };
-            let at = palette + 3 + state as usize * 2;
-            words[at] = i32::from_le_bytes([linear(r), linear(g), linear(b), alpha]);
+            let at = palette + 3 + state as usize * 4;
+            let translucent = c.states[state as usize].layer == weft_abi::RenderLayer::Translucent;
+            for (k, dir) in [(0, 3), (2, 0)] {
+                let (tex, tint) = self.faces[state as usize][dir];
+                let [r, g, b, a] = *pixels
+                    .entry(tex)
+                    .or_insert_with(|| textures.impostor_texels(tex, 1)[0]);
+                let alpha = if translucent { a.clamp(32, 254) } else { 255 };
+                words[at + k] = i32::from_le_bytes([linear(r), linear(g), linear(b), alpha]);
+                words[at + k + 1] = tint as i32;
+            }
             // chiacraft (far-tree-cover): bit 16, trees may stand on it (`FAR_TREE_GROUND`).
             let ground = !cover.is_empty() && self.forest.tree_ground(c, state);
-            words[at + 1] = tint as i32 | i32::from(ground) << 16;
+            words[at + 1] |= i32::from(ground) << 16;
         }
         let color_word = |rgb: u32| {
             let [b, g, r, _] = rgb.to_le_bytes();
