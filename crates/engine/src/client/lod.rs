@@ -173,13 +173,18 @@ fn by_distance() -> bool {
 /// 0 picks by reach: DH's MEDIUM (192, 2) to 2048 blocks of far view, its HIGH (256, 2.2) past it.
 /// chiacraft (lodall, 12-07): the picked unit scales with `core:lod_detail` (`detail`, 1-4): 4 is the
 /// unit above, 2 (phones, Low) half of it, so each tile goes about one level coarser, as the screen-area
-/// rule's `tiles_per_screen` did with it. A `core:lod_unit` set by hand is taken as it is.
-fn dist_rule(reach: f64, detail: f64) -> (f64, f64) {
+/// rule's `tiles_per_screen` did with it. Only far tiles: the third value keeps the detail-4 unit's
+/// first band at level 0 (Manager 12-07: the handover next to the cubes stays L0 at every preset; Low's
+/// and Medium's cubes end at 96 and 128 blocks, inside it). A `core:lod_unit` set by hand is taken as it is.
+fn dist_rule(reach: f64, detail: f64) -> (f64, f64, f64) {
     let read = |name: &str| config::try_by_name(name).map_or(0.0, config::get);
     let (unit, base) = (read("core:lod_unit"), read("core:lod_base"));
     let (auto_unit, auto_base) = if reach <= 2048.0 { (192.0, 2.0) } else { (256.0, 2.2) };
-    let auto_unit = auto_unit * (detail.clamp(1.0, 4.0) / 4.0);
-    (if unit > 0.0 { unit } else { auto_unit }, if base > 1.0 { base } else { auto_base })
+    let base = if base > 1.0 { base } else { auto_base };
+    if unit > 0.0 {
+        return (unit, base, unit);
+    }
+    (auto_unit * (detail.clamp(1.0, 4.0) / 4.0), base, auto_unit)
 }
 
 /// `core:lod_detail`, 4 unset.
@@ -187,9 +192,9 @@ fn lod_detail() -> f64 {
     config::try_by_name("core:lod_detail").map_or(4.0, config::get)
 }
 
-/// The level a tile wants at `d` blocks (`dist_rule`).
-fn dist_level(d: f64, (unit, base): (f64, f64)) -> u32 {
-    if d <= unit { 0 } else { ((d / unit).ln() / base.ln()).floor().max(0.0) as u32 }
+/// The level a tile wants at `d` blocks (`dist_rule`: unit, growth, and the distance kept at level 0).
+fn dist_level(d: f64, (unit, base, near): (f64, f64, f64)) -> u32 {
+    if d <= unit.max(near) { 0 } else { ((d / unit).ln() / base.ln()).floor().max(0.0) as u32 }
 }
 
 /// chiacraft (farpath, 12-07): `core:lod_path_ms` in seconds; 0 off.
@@ -5968,7 +5973,7 @@ impl Lod {
     /// split now stays split while its children are one level finer than wanted (the band against
     /// flapping at a boundary); it merges once the camera is a whole band away. The memory floor and the
     /// quad cap (`SELECT_SHARE` of the far-tile memory) still hold, nearest tiles split first.
-    fn select_by_distance(&self, view: LodView, heights: (f64, f64), rule: (f64, f64)) -> FxHashSet<TileKey> {
+    fn select_by_distance(&self, view: LodView, heights: (f64, f64), rule: (f64, f64, f64)) -> FxHashSet<TileKey> {
         let top = CELLS << self.max_level;
         let p = DVec2::new(view.pos.x, view.pos.z);
         let reach = view.reach as f64;
