@@ -881,6 +881,9 @@ pub struct WorldRenderer {
     pub rt_reload: bool,
     /// Whether the world shader was composed with the ground map (`gpu_layout::set_ground_prelude`).
     ground_compiled: bool,
+    /// chiacraft (far-ground-draw): `core:prepass_cubes` was on (> 0) when the world shader was last
+    /// asked for (`prepass_switch`).
+    pre_raster: bool,
     /// chiacraft: what the world shader was last composed with (`gpu_layout::Bake`).
     bake_compiled: crate::gpu_layout::Bake,
     /// Distant terrain quads drawn, before the occlusion test.
@@ -1153,7 +1156,8 @@ impl WorldRenderer {
             light_changes: Vec::new(),
             pt_lights: None,
             gb_pipes: if rt_compiled { rt::gb_pipelines(gpu, &shader) } else { None },
-            pre_pipes: if rt_compiled { rt::pre_pipelines(gpu, &shader) } else { None },
+            // chiacraft (far-ground-draw): also for the rastered world's prepass (`core:prepass_cubes`).
+            pre_pipes: if rt_compiled || crate::settings::prepass_cubes() > 0 { rt::pre_pipelines(gpu, &shader) } else { None },
             prepass_now: false,
             gb_draws: Vec::new(),
             gb_draws_slot: 0,
@@ -1162,6 +1166,7 @@ impl WorldRenderer {
             pt_light_image: None,
             rt_reload: false,
             ground_compiled,
+            pre_raster: crate::settings::prepass_cubes() > 0,
             bake_compiled,
             calm_sets: {
                 log::info!("world shader ready in {:.1} s", started.elapsed().as_secs_f32());
@@ -2452,6 +2457,12 @@ impl WorldRenderer {
     /// chiacraft: a look switch the world shader bakes (`packs::bake_slots`) changed since it was
     /// composed: `reload_shaders_behind` composes it anew, the pipelines in use drawing on (and
     /// `Scene::options` held at their values) until the new ones are compiled.
+    /// chiacraft (far-ground-draw): `core:prepass_cubes` turned on or off since the world shader was
+    /// asked for: composed again (its cube prepass pipelines made or not).
+    pub fn prepass_switch(&self) -> bool {
+        (crate::settings::prepass_cubes() > 0) != self.pre_raster
+    }
+
     pub fn bake_switch(&self) -> bool {
         crate::packs::bake_options() != self.bake_compiled.opts
     }
@@ -2526,6 +2537,7 @@ impl WorldRenderer {
         crate::gpu_layout::set_rt_prelude(rt);
         self.rt_reload = false;
         self.ground_compiled = ground;
+        self.pre_raster = crate::settings::prepass_cubes() > 0;
         crate::gpu_layout::set_ground_prelude(ground);
         self.bake_compiled = bake.clone();
         crate::gpu_layout::set_bake_prelude(bake.clone());
@@ -2702,6 +2714,9 @@ impl WorldRenderer {
                     // chiacraft: the shader just made the pipelines from (composing it again
                     // gives the same; each compose of a pack's world shader is a big naga parse).
                     self.gb_pipes = rt::gb_pipelines(gpu, &shader);
+                    self.pre_pipes = rt::pre_pipelines(gpu, &shader);
+                } else if crate::settings::prepass_cubes() > 0 {
+                    // chiacraft (far-ground-draw): the rastered world's cube prepass.
                     self.pre_pipes = rt::pre_pipelines(gpu, &shader);
                 }
                 for p in self
@@ -4076,7 +4091,10 @@ impl WorldRenderer {
         let mut depth_laid = false;
         // With the depth prepass (`depth_prepass`), the opaque and cutout cubes shaded where their
         // depth is already laid: each pixel once.
-        self.prepass_now = self.pre_pipes.is_some() && self.rt_traced() && crate::settings::depth_prepass();
+        // chiacraft (far-ground-draw, 12-07): or while rastered with `core:prepass_cubes` 1, before the
+        // far ground's depth (`depth_prepass`), which then fails early behind the near cubes.
+        self.prepass_now = self.pre_pipes.is_some()
+            && ((self.rt_traced() && crate::settings::depth_prepass()) || crate::settings::prepass_cubes() == 1);
         // chiacraft (farcost): distant terrain on its own depth, laid before the pass.
         // chiacraft (prepass-cost, 12-05): `core:lod_prepass` 2 lays the open and end tiles always and
         // tries only the tiles in the cubes' mask both ways (`LodPrepassAuto`): on the 5090 at Medium
@@ -4185,7 +4203,9 @@ impl WorldRenderer {
         let mut at: Option<Option<usize>> = None;
         for &(kind, layer, page, start, count) in &self.runs[range] {
             if probes {
-                let class = lod_depth_slot(kind).filter(|_| layer == 0);
+                // chiacraft (far-ground-draw, 12-07): a far run's forest (layer 1) and see-through
+                // surfaces (2) timed apart from its ground (`world_lod_forest`, `world_lod_glass`).
+                let class = lod_depth_slot(kind).map(|k| if layer == 0 { k } else { 2 + layer.min(2) as usize });
                 if at != Some(class) && (class.is_some() || at.flatten().is_some()) {
                     crate::diag::probe(list, at.flatten().map_or("world_cubes", |k| WORLD_LOD_PROBES[k]));
                 }
@@ -5327,7 +5347,7 @@ fn lod_split() -> bool {
 /// chiacraft (farcost): a distant terrain ground kind's place in `lod_depth_pipes` and `lod_on_depth`.
 /// chiacraft (prepass-cost, 12-05): the world pass's probes for distant terrain's ground kinds
 /// (`lod_depth_slot`), as `rt.rs`'s `PRE_LOD_PROBES` for the depth prepass.
-const WORLD_LOD_PROBES: [&str; 3] = ["world_lod_mask", "world_lod_open", "world_lod_end"];
+const WORLD_LOD_PROBES: [&str; 5] = ["world_lod_mask", "world_lod_open", "world_lod_end", "world_lod_forest", "world_lod_glass"];
 
 fn lod_depth_slot(kind: u8) -> Option<usize> {
     match kind {

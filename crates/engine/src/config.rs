@@ -1077,6 +1077,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // the Manager 12-04: ship on, auto opt-in, a cheaper signal later). Since prepass-cost (12-05) 2 tries
         // only the tiles in the cubes' mask; the open and end tiles are always laid (they never lost, pp1).
         number("core:lod_prepass", ck::INT, 1.0, 0.0, 2.0, 1.0),
+        // chiacraft (far-ground-draw, 12-07, experimental): the near cubes' opaque and cutout depth laid
+        // in the depth prepass while the world is rastered too (`core:depth_prepass` lays it only while
+        // it traces), before the far ground's: far ground behind the near cubes then fails the depth
+        // test early instead of filling, and the cubes shade each pixel once. The same picture. 0 off
+        // (default, no extra pipelines), 1 laid, 2 its pipelines made but not laid (for a live A/B
+        // against 1). Its pipelines are made with the world shader: turning it on or off composes that
+        // again, behind (`WorldRenderer::prepass_switch`).
+        number("core:prepass_cubes", ck::INT, 0.0, 0.0, 2.0, 1.0),
         // DLSS frame generation, where the GPU has it (`core:gpu_frame_gen`, an RTX 40 or 50 on
         // Windows): on by default. Not read yet: its present path isn't built (`core:gpu_frame_gen_why`).
         number("core:frame_gen", ck::BOOL, 1.0, 0.0, 1.0, 1.0),

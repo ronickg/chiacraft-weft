@@ -261,7 +261,11 @@ pub(super) fn gb_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[Pi
 /// The depth prepass pipelines' descriptions (`pre_pipelines`); empty without the pack's
 /// `fs_cutout_depth`.
 pub(super) fn pre_descs(shader: &Shader) -> Vec<PipelineDesc<'_>> {
-    if !crate::packs::pack_uses("world.wgsl", "fs_cutout_depth") {
+    // chiacraft (far-ground-draw, 12-07): with no pack, the engine's own `world.wgsl` has it too
+    // (`core:prepass_cubes` with shaders off).
+    let own = crate::packs::pack_source("world.wgsl").is_none()
+        && shader.module.entry_points.iter().any(|p| p.name == "fs_cutout_depth");
+    if !own && !crate::packs::pack_uses("world.wgsl", "fs_cutout_depth") {
         return Vec::new();
     }
     let lay = Some(DepthState { write: true, compare: Compare::GreaterEqual });

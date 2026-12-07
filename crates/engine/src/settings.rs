@@ -435,6 +435,12 @@ pub fn lod_prepass() -> u8 {
     number("core:lod_prepass").round().clamp(0.0, 2.0) as u8
 }
 
+/// chiacraft (far-ground-draw, 12-07): the near cubes' depth in the prepass while rastered too
+/// (`core:prepass_cubes`), live: 0 off (no pipelines), 1 laid, 2 pipelines made, not laid.
+pub fn prepass_cubes() -> u8 {
+    crate::config::try_by_name("core:prepass_cubes").map_or(0, |id| crate::config::get(id).round().clamp(0.0, 2.0) as u8)
+}
+
 /// chiacraft (cavecost): which far ground kinds the far depth prepass lays (`core:lod_prepass_kinds`), live:
 /// bit 1 the tiles in the cubes' mask, 2 those wholly outside it, 4 those toward the end.
 pub fn lod_prepass_kinds() -> u8 {
