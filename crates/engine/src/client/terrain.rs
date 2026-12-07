@@ -532,6 +532,12 @@ fn drop_saved_guesses() -> bool {
     crate::config::try_by_name("core:drop_saved_guesses").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
+/// chiacraft (saved-guess near, 12-07): `core:saved_keep_near`, columns (square) around the view's centre
+/// where a wrong guess is kept: the far land is masked out there, so a drop showed nothing.
+fn saved_keep_near() -> i32 {
+    crate::config::try_by_name("core:saved_keep_near").map_or(3, |id| crate::config::get(id).max(0.0) as i32)
+}
+
 /// Counts `wrong` guesses (`SAVED_GUESSES`) and logs the totals at most every 5 s while they grow.
 fn note_saved_guesses(wrong: u64, dropped: bool) {
     if wrong == 0 {
@@ -922,6 +928,8 @@ impl Terrain {
             In::SpaceLanded(frame) => self.landings.push(frame),
             In::Saved(list) => {
                 let drop = drop_saved_guesses();
+                let keep = saved_keep_near();
+                let centre = IVec2::new(self.view.center.x, self.view.center.z);
                 let mut wrong = 0;
                 let mut dropped = Vec::new();
                 for p in list {
@@ -936,7 +944,10 @@ impl Terrain {
                         continue;
                     }
                     wrong += 1;
-                    if drop {
+                    // Near the player the far land is left out (the cubes' mask), so the guess
+                    // stays: a wrong cube a moment is better than a hole until the server's comes.
+                    let near = (IVec2::new(p.x, p.z) - centre).abs().max_element() <= keep;
+                    if drop && !near {
                         self.cubes.remove(&p);
                         self.conn.remove(&p);
                         self.held_since.remove(&p);
