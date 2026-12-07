@@ -157,6 +157,29 @@ fn dist_rule(reach: f64) -> (f64, f64) {
     (if unit > 0.0 { unit } else { auto_unit }, if base > 1.0 { base } else { auto_base })
 }
 
+/// chiacraft (farpress, 12-07, LOD study #3): `core:lod_fast_speed` (40 blocks a second; 0 off): over it (back
+/// under five eighths of it), the camera is fast: land past the finest band is asked a level coarser
+/// (`select_by_distance`), and tiles that only refine land already covered wait while the queue is full
+/// (`request`), so a 20x flight fills its reach with coarse cover first instead of fine tiles that are
+/// behind it by the time they are made (Voxy's request throttle, DH 3.0's coarse-first while moving).
+fn fast() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    static FAST: AtomicBool = AtomicBool::new(false);
+    if cfg!(test) {
+        return false;
+    }
+    let limit = config::try_by_name("core:lod_fast_speed").map_or(40.0, config::get);
+    if limit <= 0.0 {
+        FAST.store(false, Relaxed);
+        return false;
+    }
+    let speed = ahead::speed();
+    let was = FAST.load(Relaxed);
+    let now = if was { speed > limit * 0.625 } else { speed > limit };
+    FAST.store(now, Relaxed);
+    now
+}
+
 /// The level a tile wants at `d` blocks (`dist_rule`).
 fn dist_level(d: f64, (unit, base): (f64, f64)) -> u32 {
     if d <= unit { 0 } else { ((d / unit).ln() / base.ln()).floor().max(0.0) as u32 }
@@ -4857,6 +4880,7 @@ impl Lod {
             let dy = (low - view.pos.y).max(view.pos.y - high).max(0.0);
             (flat * flat + dy * dy).sqrt()
         };
+        let fast = fast();
         let mut split_now = FxHashSet::default();
         for &k in &self.frontier {
             let mut k = k;
@@ -4891,7 +4915,8 @@ impl Lod {
             // The block ring (`core:lod_block_ring`, `view * 16 + 88` at most presets) stays a floor: level 0
             // in it, as the screen-area rule gave it, where DH's first band ends sooner (Ultra's 600 > HIGH's 563).
             let in_ring = (key.distance(p).0 as i32) < view.ring;
-            let wanted = if in_ring { 0 } else { dist_level(d, rule) };
+            // farpress: a level coarser past the finest band while fast.
+            let wanted = if in_ring { 0 } else { dist_level(d, rule) + u32::from(fast && d > rule.0 * rule.1) };
             key.level > wanted || (key.level == wanted && split_now.contains(&key))
         };
         let push = |key: TileKey, tree: &mut FxHashSet<TileKey>, queue: &mut BinaryHeap<_>| {
@@ -4930,12 +4955,13 @@ impl Lod {
         }
         if flap_log() {
             log::info!(
-                "lod by distance: tree {}, ~{:.2}M quads (cap {:.2}M, {held} splits held), unit {} base {}",
+                "lod by distance: tree {}, ~{:.2}M quads (cap {:.2}M, {held} splits held), unit {} base {}{}",
                 tree.len(),
                 quads as f64 / 1e6,
                 total_cap as f64 / 1e6,
                 rule.0,
-                rule.1
+                rule.1,
+                if fast { ", fast" } else { "" }
             );
         }
         flight::path_share(0.0, 0.0);
@@ -5111,6 +5137,16 @@ impl Lod {
         // Released zoom jobs may finish, but no longer occupy ordinary request slots.
         let retired = if self.zooming { 0 } else { self.zoom_only.len() };
         let wanted_len = self.wanted.len();
+        // chiacraft (farpress, 12-07, LOD study #3): while fast (`fast`), tiles that refine land a made parent
+        // already covers take at most IN_FLIGHT x (1 - pending / IN_FLIGHT)^2 of this round's asks (Voxy's
+        // throttle); uncovered land is asked whatever the queue.
+        let refine_room = if fast() {
+            let free = 1.0 - (self.pending.len() as f64 / IN_FLIGHT as f64).min(1.0);
+            (IN_FLIGHT as f64 * free * free) as usize
+        } else {
+            usize::MAX
+        };
+        let mut refines = 0;
         for (rank, &key) in self.wanted.iter().enumerate() {
             if self.pending.len() >= IN_FLIGHT + retired {
                 break;
@@ -5118,6 +5154,16 @@ impl Lod {
             // Leave the mark: the one in flight still has the old columns.
             if self.pending.contains(&key) || key.level < self.memory_min_level.min(self.max_level) {
                 continue;
+            }
+            if refine_room < usize::MAX
+                && key.level < self.max_level
+                && !self.ready.contains_key(&key)
+                && self.ready.contains_key(&key.parent())
+            {
+                if refines >= refine_room {
+                    continue;
+                }
+                refines += 1;
             }
             let again = self.stale.remove(&key);
             if self.ready.contains_key(&key) && !again {
