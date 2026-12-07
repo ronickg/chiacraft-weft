@@ -1067,6 +1067,14 @@ pub fn starts_busy(c: &Content, dim: u32, seed: u64, x: i32, z: i32) -> bool {
         .is_some_and(|def| def.sites.busy(seed, x, z))
 }
 
+/// chiacraft (near-threads, 12-06): cube column (`x`, `z`)'s starts are made already: a cube of
+/// it finishes without working them out or waiting for them (no grid features: never).
+pub fn starts_ready(c: &Content, dim: u32, seed: u64, x: i32, z: i32) -> bool {
+    c.dims
+        .get(dim as usize)
+        .is_some_and(|def| def.sites.peek(seed, x, z).is_some())
+}
+
 /// `core:load_skip_busy`, on unless set off (chiacraft, load-priority 12-06): a worker passes over
 /// a queued cube (the server's generation queue, the client's finish queue) whose column's starts
 /// another worker is working out (Mesh upload cb0a, 5090 20x: finish tasks on a core only 21-34% of their wall time, about half of grid-start time spent

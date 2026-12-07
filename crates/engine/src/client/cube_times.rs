@@ -529,6 +529,8 @@ pub fn tick() {
             b.store(0, Ordering::Relaxed);
         }
         STARTS_WAIT_NS.store(0, Ordering::Relaxed);
+        weft_noise::cache::WAIT_NS.store(0, Ordering::Relaxed);
+        weft_noise::cache::WAITS.store(0, Ordering::Relaxed);
         STARTS_WAITS.store(0, Ordering::Relaxed);
         if !want {
             crate::features::warm_stats::reset();
@@ -572,6 +574,9 @@ pub fn tick() {
     let pools = {
         let mut pools = pools;
         pools.push(format!("column starts waited on {swn} times, {:.0} ms", sw as f64 / 1e6));
+        // chiacraft (near-threads): every column or grid-cell cache (heights, biomes, starts).
+        let (cw, cwn) = (weft_noise::cache::WAIT_NS.swap(0, Ordering::Relaxed), weft_noise::cache::WAITS.swap(0, Ordering::Relaxed));
+        pools.push(format!("column caches waited on {cwn} times, {:.0} ms", cw as f64 / 1e6));
         pools
     };
     let (b, b_ns, remeshed, replayed) = (

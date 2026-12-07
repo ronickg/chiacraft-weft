@@ -1788,6 +1788,31 @@ fn pop_finishing() -> Option<Finishing> {
     // few, the first whose column is free goes; the ones passed over go back. All busy: the best.
     let mut passed = Vec::new();
     let mut taken = None;
+    if finish_ready_first() {
+        // chiacraft (near-threads, IDEAS:31, `core:finish_ready_first`): of the best 64, the first
+        // whose column's starts are made already (nothing to work out or wait for), else the first
+        // whose starts nobody is working out (this task works them out), else the best (waits).
+        let c = content();
+        let mut free = None;
+        while passed.len() < READY_LOOK
+            && let Some(f) = heap.pop()
+        {
+            let (d, s, x, z) = (f.job.dim, f.job.seed, f.job.pos.x, f.job.pos.z);
+            if crate::features::starts_ready(c, d, s, x, z) {
+                taken = Some(f);
+                break;
+            }
+            if free.is_none() && !crate::features::starts_busy(c, d, s, x, z) {
+                free = Some(passed.len());
+            }
+            passed.push(f);
+        }
+        if taken.is_none() && !passed.is_empty() {
+            taken = Some(passed.remove(free.unwrap_or(0)));
+        }
+        heap.extend(passed);
+        return taken;
+    }
     while passed.len() < crate::features::SKIP_LOOK
         && let Some(f) = heap.pop()
     {
@@ -1802,6 +1827,15 @@ fn pop_finishing() -> Option<Finishing> {
     let taken = taken.or_else(|| passed.next());
     heap.extend(passed);
     taken
+}
+
+/// How many of the best queued cubes `pop_finishing` looks through for one ready to finish.
+const READY_LOOK: usize = 64;
+
+/// chiacraft (near-threads, IDEAS:31): `core:finish_ready_first`, on unless set off, read once.
+fn finish_ready_first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:finish_ready_first").is_none_or(|id| crate::config::get(id) != 0.0))
 }
 
 /// chiacraft (U1): `core:queue_rescore` and `core:readback_copy`, read once.

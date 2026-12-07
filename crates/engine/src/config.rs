@@ -1301,6 +1301,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // the unpacking pool's). Read once when the pool starts, so set at launch.
         number("core:finish_threads", ck::INT, 0.0, 0.0, 128.0, 1.0),
         number("core:warm_threads", ck::INT, 0.0, 0.0, 64.0, 1.0),
+        // chiacraft (near-threads, IDEAS:31, no page): a finish task takes, of the best 64 queued, a
+        // cube whose column's starts are made, else one whose starts nobody works out, before
+        // waiting on another thread's (`terrain_gpu::pop_finishing`). Off: the load-priority pick.
+        number("core:finish_ready_first", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes X4, 12-01, no page): working out a cube column's grid sites, a terrain
         // column not in a cache takes its CPU-made features' heights (base's land: rivers, lakes,
         // mesas) from the cube jobs that already worked them out (`server::terrain::JobCustoms`);
