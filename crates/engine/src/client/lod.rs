@@ -4444,12 +4444,16 @@ impl Lod {
             drop(part);
             let part = crate::diag::part("lod frontier");
             if released {
+                let _sub = crate::diag::part("lod frontier: release");
                 self.release_zoom(|key| render.remove_lod(key));
             }
             let mut next = Vec::new();
+            let sub = crate::diag::part("lod frontier: cover");
             for &root in needed.iter().filter(|k| k.level == self.max_level) {
                 self.cover(root, &needed, &mut next);
             }
+            drop(sub);
+            let sub = crate::diag::part("lod frontier: change");
             if cut {
                 self.frontier.clear();
                 self.transitions.clear();
@@ -4461,6 +4465,7 @@ impl Lod {
                 self.transitions.clear();
                 self.frontier = next.into_iter().collect();
             }
+            drop(sub);
             drop(part);
             needed.extend(&self.frontier);
             for (&parent, fade) in &self.transitions {
@@ -4676,6 +4681,11 @@ impl Lod {
         }
         let log_cuts = super::world::ClientWorld::hole_log();
         let mut dropped = Vec::new();
+        // chiacraft (farbook 12-07, `core:cut_log_set`): the hole log's "no finer tile takes its place"
+        // test against every ancestor of the next set, made once, not a scan of `next` per dropped
+        // tile (O(n x m): 180-320 ms frames while a world loads with `core:hole_log` on). The same cuts.
+        let mut above_next: Option<FxHashSet<TileKey>> = None;
+        let cut_set = log_cuts && flag("core:cut_log_set");
         for &key in self.frontier.difference(&next) {
             if let Some(parent) = ancestor(key, &|k| next.contains(k)) {
                 groups
@@ -4685,9 +4695,26 @@ impl Lod {
                     .push(key);
             } else if log_cuts
                 && !old.contains_key(&key)
-                && !next
-                    .iter()
-                    .any(|n| n.level < key.level && ancestor(*n, &|k| *k == key).is_some())
+                && !if cut_set {
+                    above_next
+                        .get_or_insert_with(|| {
+                            let mut above = FxHashSet::default();
+                            for &n in &next {
+                                let mut k = n;
+                                while k.level < top {
+                                    k = k.parent();
+                                    if !above.insert(k) {
+                                        break;
+                                    }
+                                }
+                            }
+                            above
+                        })
+                        .contains(&key)
+                } else {
+                    next.iter()
+                        .any(|n| n.level < key.level && ancestor(*n, &|k| *k == key).is_some())
+                }
             {
                 // chiacraft (lod-coarsen, 12-07): neither a coarser nor a finer tile takes its place.
                 dropped.push(key);

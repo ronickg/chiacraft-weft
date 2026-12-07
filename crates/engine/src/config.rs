@@ -1400,6 +1400,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (farbook 12-07, review 14): the pick's per-level quad means kept as tiles are made,
         // not summed over every made tile per pick. 0 = before.
         number("core:level_sums", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farbook 12-07): the hole log's dropped-tile test (`core:hole_log`) against a set of
+        // the next shown tiles' ancestors, not a scan per dropped tile. The same cuts. 0 = before.
+        number("core:cut_log_set", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 11-30): cubes either way of a column's ground asked first (`client::terrain`
         // `band_of`); 0 is a test of `band_sky`'s correction (its guesses wrong under trees), live.
         number("core:band_margin", ck::INT, 2.0, 0.0, 4.0, 1.0),
