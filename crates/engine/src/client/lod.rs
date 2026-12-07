@@ -139,6 +139,29 @@ fn all_around() -> bool {
     config::try_by_name("core:lod_all_around").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (fardist, 12-07): `core:lod_by_distance` (on): all around the camera a far tile's level comes
+/// from its distance alone, as Distant Horizons' rule, `level = floor(ln(d / unit) / ln(base))`, a tile
+/// split now kept split down to one level finer (`select_by_distance`); off: the screen-area split under
+/// the leaf budget, as before.
+fn by_distance() -> bool {
+    // Tests call `select_by_distance` itself; `select_path` there keeps the screen-area rule.
+    !cfg!(test) && config::try_by_name("core:lod_by_distance").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (fardist): `core:lod_unit` and `core:lod_base`, the distance rule's first band and its growth;
+/// 0 picks by reach: DH's MEDIUM (192, 2) to 2048 blocks of far view, its HIGH (256, 2.2) past it.
+fn dist_rule(reach: f64) -> (f64, f64) {
+    let read = |name: &str| config::try_by_name(name).map_or(0.0, config::get);
+    let (unit, base) = (read("core:lod_unit"), read("core:lod_base"));
+    let (auto_unit, auto_base) = if reach <= 2048.0 { (192.0, 2.0) } else { (256.0, 2.2) };
+    (if unit > 0.0 { unit } else { auto_unit }, if base > 1.0 { base } else { auto_base })
+}
+
+/// The level a tile wants at `d` blocks (`dist_rule`).
+fn dist_level(d: f64, (unit, base): (f64, f64)) -> u32 {
+    if d <= unit { 0 } else { ((d / unit).ln() / base.ln()).floor().max(0.0) as u32 }
+}
+
 /// chiacraft (farpath, 12-07): `core:lod_path_ms` in seconds; 0 off.
 fn path_secs() -> f64 {
     config::try_by_name("core:lod_path_ms").map_or(3.0, |id| config::get(id).max(0.0) / 1000.0)
@@ -4588,6 +4611,9 @@ impl Lod {
     /// `select_in` with the flight ahead given (`flight_path`): tiles not made yet within two tile
     /// sizes of that stretch split on the conservative envelope, as under the camera.
     fn select_path(&self, view: LodView, heights: (f64, f64), all: bool, path: Option<(DVec2, DVec2)>) -> FxHashSet<TileKey> {
+        if all && by_distance() {
+            return self.select_by_distance(view, heights, dist_rule(view.reach as f64));
+        }
         let top = CELLS << self.max_level;
         let p = glam::DVec2::new(view.pos.x, view.pos.z);
         let reach = view.reach as f64;
@@ -4786,6 +4812,115 @@ impl Lod {
         } else {
             flight::path_share(0.0, 0.0);
         }
+        tree
+    }
+
+    /// chiacraft (fardist, 12-07, LOD study #1): the tiles all around `view` at the level their distance
+    /// wants (`dist_level`, to the tile's centre, its height range counted), made or not: no leaf budget,
+    /// no screen area, no still pick, so turning, stopping or zooming never changes far detail. A tile
+    /// split now stays split while its children are one level finer than wanted (the band against
+    /// flapping at a boundary); it merges once the camera is a whole band away. The memory floor and the
+    /// quad cap (`SELECT_SHARE` of the far-tile memory) still hold, nearest tiles split first.
+    fn select_by_distance(&self, view: LodView, heights: (f64, f64), rule: (f64, f64)) -> FxHashSet<TileKey> {
+        let top = CELLS << self.max_level;
+        let p = DVec2::new(view.pos.x, view.pos.z);
+        let reach = view.reach as f64;
+        let (lo, hi) = (((p - reach) / top as f64).floor().as_ivec2(), ((p + reach) / top as f64).floor().as_ivec2());
+        let in_range = |key: TileKey| {
+            let (near, far) = key.distance(p);
+            near <= reach && far >= view.hide as f64
+        };
+        let distance = |key: TileKey| {
+            let size = key.size() as f64;
+            let flat = (key.origin().as_dvec2() + size * 0.5).distance(p);
+            let (low, high) = self
+                .ready
+                .get(&key)
+                .map(|t| (t.y.0 as f64, t.y.1 as f64))
+                .or_else(|| self.cached_heights.get(&key).map(|&(l, h)| (l as f64, h as f64)))
+                .unwrap_or(heights);
+            let dy = (low - view.pos.y).max(view.pos.y - high).max(0.0);
+            (flat * flat + dy * dy).sqrt()
+        };
+        let mut split_now = FxHashSet::default();
+        for &k in &self.frontier {
+            let mut k = k;
+            while k.level < self.max_level {
+                k = k.parent();
+                if !split_now.insert(k) {
+                    break;
+                }
+            }
+        }
+        let mean = {
+            let mut sum = [(0usize, 0usize); MAX_LEVEL as usize + 1];
+            for (k, &q) in &self.made_quads {
+                let e = &mut sum[k.level as usize];
+                *e = (e.0 + q as usize, e.1 + 1);
+            }
+            sum.map(|(q, n)| q.checked_div(n).unwrap_or(0))
+        };
+        let quads_of = |k: &TileKey| -> usize {
+            self.made_quads
+                .get(k)
+                .map_or_else(|| if mean[k.level as usize] > 0 { mean[k.level as usize] } else { guess_quads(k.level) }, |&q| q as usize)
+        };
+        let total_cap = (super::world_render::lod_budget_quads() as f64 * SELECT_SHARE) as usize;
+        // Nearest first (a min-heap on distance), so a cap reached refuses the farthest splits.
+        let mut queue = BinaryHeap::new();
+        let mut tree = FxHashSet::default();
+        let wants_split = |key: TileKey, d: f64| {
+            if key.level == 0 || key.level <= self.memory_min_level {
+                return false;
+            }
+            let wanted = dist_level(d, rule);
+            key.level > wanted || (key.level == wanted && split_now.contains(&key))
+        };
+        let push = |key: TileKey, tree: &mut FxHashSet<TileKey>, queue: &mut BinaryHeap<_>| {
+            tree.insert(key);
+            let d = distance(key);
+            if wants_split(key, d) {
+                queue.push((std::cmp::Reverse(d.to_bits()), key));
+            }
+        };
+        for z in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                let key = TileKey { level: self.max_level, x, z };
+                if in_range(key) {
+                    push(key, &mut tree, &mut queue);
+                }
+            }
+        }
+        let mut quads: usize = tree.iter().map(quads_of).sum();
+        let mut held = 0;
+        while let Some((_, key)) = queue.pop() {
+            let children = key.children().map(|child| in_range(child).then_some(child));
+            let added = children
+                .iter()
+                .flatten()
+                .map(quads_of)
+                .sum::<usize>()
+                .saturating_sub(quads_of(&key));
+            if quads + added > total_cap {
+                held += 1;
+                continue;
+            }
+            quads += added;
+            for child in children.into_iter().flatten() {
+                push(child, &mut tree, &mut queue);
+            }
+        }
+        if flap_log() {
+            log::info!(
+                "lod by distance: tree {}, ~{:.2}M quads (cap {:.2}M, {held} splits held), unit {} base {}",
+                tree.len(),
+                quads as f64 / 1e6,
+                total_cap as f64 / 1e6,
+                rule.0,
+                rule.1
+            );
+        }
+        flight::path_share(0.0, 0.0);
         tree
     }
 
@@ -5507,6 +5642,44 @@ mod tests {
         let (before, after) = (leaf(&still, 0.5, -600.0).unwrap(), leaf(&flying, 0.5, -600.0).unwrap());
         assert!(after < before, "600 blocks ahead: level {after} flying, {before} standing");
         assert_eq!(leaf(&still, 0.5, 600.0), leaf(&flying, 0.5, 600.0), "behind the camera");
+    }
+
+    /// chiacraft (fardist, 12-07): the distance rule gives every tile its distance's level or one finer,
+    /// alike ahead and behind, and a tile split now at its wanted level stays split (the band).
+    #[test]
+    fn distance_rule_levels_and_band() {
+        let mut lod = Lod::new(unbounded().0, PathBuf::new(), None);
+        lod.max_level = 7;
+        let view = selection(70.0, 1080, 4096);
+        let heights = (0.0, 256.0);
+        let rule = dist_rule(4096.0);
+        let leaf = |tiles: &FxHashSet<TileKey>, x: f64, z: f64| {
+            tiles
+                .iter()
+                .filter(|k| k.level == 0 || !k.children().iter().any(|c| tiles.contains(c)))
+                .find(|k| {
+                    let o = k.origin();
+                    let s = k.size() as f64;
+                    (o.x as f64..o.x as f64 + s).contains(&x) && (o.y as f64..o.y as f64 + s).contains(&z)
+                })
+                .copied()
+                .unwrap()
+        };
+        let tiles = lod.select_by_distance(view, heights, rule);
+        for d in [200.0, 700.0, 1500.0, 3000.0] {
+            let (ahead, behind) = (leaf(&tiles, 0.5, -d), leaf(&tiles, 0.5, d));
+            assert_eq!(ahead.level, behind.level, "{d} blocks ahead and behind");
+            let centre = ahead.origin().as_dvec2() + ahead.size() as f64 * 0.5;
+            let wanted = dist_level(centre.distance(DVec2::ZERO), rule);
+            assert!(ahead.level <= wanted && wanted <= ahead.level + 1, "{d}: level {} wanted {wanted}", ahead.level);
+        }
+        // The band: a tile at its wanted level, split now, stays split.
+        let at = leaf(&tiles, 0.5, -1500.0);
+        assert!(at.level > 0);
+        lod.frontier.extend(at.children());
+        let held = lod.select_by_distance(view, heights, rule);
+        assert_eq!(leaf(&held, 0.5, -1500.0).level + 1, at.level, "split now stays split");
+        assert!(tiles.len() > 16 && dist_level(100.0, rule) == 0 && dist_level(600.0, rule) == 1);
     }
 
     /// chiacraft (view-all, 12-06): the faced rule splits alike in every direction: tiles at the same

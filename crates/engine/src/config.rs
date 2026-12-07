@@ -1168,6 +1168,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // (`client::lod` `select_in`), so the land ahead is asked at its final level at once instead of
         // one level per round trip; 0: only under the camera, as before.
         number("core:lod_path_ms", ck::INT, 3000.0, 0.0, 10000.0, 250.0),
+        // chiacraft (fardist, 12-07): all around the camera a far tile's level from its distance alone
+        // (Distant Horizons' rule, a one-level band against flapping; `client::lod::by_distance`): turning,
+        // stopping or zooming never changes far detail; off: the screen-area split under a leaf budget.
+        number("core:lod_by_distance", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (fardist): the distance rule's first band in blocks and its growth per level; 0 by reach
+        // (DH's MEDIUM 192 / 2 up to 2048 blocks of far view, its HIGH 256 / 2.2 past it).
+        number("core:lod_unit", ck::INT, 0.0, 0.0, 2048.0, 32.0),
+        number("core:lod_base", ck::FLOAT, 0.0, 0.0, 4.0, 0.1),
         // chiacraft (lod-block-ring): blocks past the cubes' end within which distant terrain is
         // level 0, 1-block cells (`client::lod` `block_ring`); 0 off. Off on a phone (android-shaders,
         // 12-04): at its view the band lies in the fog (ring 96/48/32/0 flown on the 5090 at a
