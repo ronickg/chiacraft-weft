@@ -566,7 +566,11 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
         // chiacraft (batch-unpack): how many chunks are copied, encoded and saved at once. With
         // none waiting on the storage lock all 16 threads held their copies and packed cubes
         // together: 3.98 GB committed against dev's 3.49 GB. WEFT_IMPORT_ENCODES overrides it.
-        let encodes = std::env::var("WEFT_IMPORT_ENCODES").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&n| n > 0).unwrap_or(ENCODES);
+        let encodes = std::env::var("WEFT_IMPORT_ENCODES")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(ENCODES);
         log::info!("mc import: {encodes} chunks encoded at once");
         let slots = (Mutex::new(encodes), std::sync::Condvar::new());
         regions.par_iter().for_each(|(rx, rz, path)| {
