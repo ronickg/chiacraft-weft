@@ -2586,8 +2586,12 @@ fn far_tree_cover_on() -> bool {
 }
 
 /// chiacraft (far-tree-cover, 12-07): the longest a far tile waits for its groves before it shows
-/// without them (`Lod::showable`), logged when hit.
-const GROVE_WAIT: Duration = Duration::from_millis(1500);
+/// without them (`Lod::showable`), logged when hit. Till then the tile in its place stays drawn with
+/// its own groves, a level off for a moment, and the new one swaps in with its groves in one frame
+/// (Manager, Ronald's bar: an area never shows treeless and pops back). Only a guard: groves come in
+/// milliseconds (ftc13), a wait over `GROVE_SLOW` is logged.
+const GROVE_WAIT: Duration = Duration::from_millis(10_000);
+const GROVE_SLOW: Duration = Duration::from_millis(1500);
 
 /// chiacraft (far-tree-cover, 12-07): GPU-made far tiles' groves, made on the CPU by the finer
 /// tiles' rule (`Forest::far_records`) on a thread of their own, after the tile's ground was sent:
@@ -3523,7 +3527,13 @@ impl Lod {
             if let Some(capped) = self.groves_capped.remove(&key) {
                 log::info!("far trees: tile {key:?} groves in {} ms after the cap", capped.elapsed().as_millis());
             }
-            if self.grove_wait.remove(&key).is_none() && !self.ready.contains_key(&key) {
+            let waited = self.grove_wait.remove(&key);
+            if let Some(since) = waited
+                && since.elapsed() >= GROVE_SLOW
+            {
+                log::info!("far trees: tile {key:?} groves in after {} ms (slow)", since.elapsed().as_millis());
+            }
+            if waited.is_none() && !self.ready.contains_key(&key) {
                 if self.groves_early.len() >= 4096 {
                     self.groves_early.clear();
                 }
