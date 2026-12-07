@@ -354,6 +354,7 @@ pub fn tile_custom(
     origin: glam::IVec2,
     level: u32,
     far: bool,
+    prefilter: bool,
     custom: &[usize],
     land: Option<usize>,
 ) -> Vec<i32> {
@@ -389,6 +390,13 @@ pub fn tile_custom(
         if t.caves.is_some() && s < 8 {
             for k in 0..corners * corners {
                 points.push(((corner0.x + k % corners) * 4, (corner0.y + k / corners) * 4));
+            }
+        } else if prefilter {
+            // chiacraft (lod-morph, `lod::prefilter`): the cells' corners, `SIDE + 1` a side (at
+            // level 2 with caves the cave corners above are these same points).
+            let n = side + 1;
+            for k in 0..n * n {
+                points.push((origin.x + (k % n - border) * s, origin.y + (k / n - border) * s));
             }
         }
         words = LOD_CUSTOM_WORDS;
@@ -951,7 +959,8 @@ impl GpuTerrain {
         for (i, j) in batch.iter().enumerate() {
             let o = j.key.origin();
             let r = i * stride;
-            jobs[r..r + 3].copy_from_slice(&[o.x, o.y, j.key.level as i32]);
+            // chiacraft (lod-morph): the fourth word, its cells' ground the highest of five columns.
+            jobs[r..r + 4].copy_from_slice(&[o.x, o.y, j.key.level as i32, j.prefilter as i32]);
             place_job(&mut jobs, r + 4, stride - 4, if land != 0 { LOD_CUSTOM_WORDS } else { 0 }, &j.custom);
         }
         let words = batch[0].description().1;

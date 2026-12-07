@@ -787,6 +787,9 @@ pub struct LodJob {
     pub(super) custom: Vec<i32>,
     /// chiacraft: its columns are whole cells (`merge`), drawn a cell wide.
     cells: bool,
+    /// chiacraft (lod-morph): its cells' ground the highest of five columns (`prefilter`); its
+    /// `custom` holds their corners' heights.
+    pub(super) prefilter: bool,
     /// chiacraft (lod-ab fast flight): the tiles wanted now.
     alive: Alive,
 }
@@ -2419,6 +2422,15 @@ fn add_structures(
 }
 
 /// chiacraft (worldpass, 12-05): `core:lod_cull_filled`, on unless set off.
+/// chiacraft (lod-morph, 12-07): `core:lod_prefilter`: whether a tile of `level` takes each cell's
+/// ground as the highest of its middle column and its four corners (`terrain.wgsl` `lod`, the job's
+/// fourth word), from level 2 (4 blocks a cell) up. LOD study #5a: DH's "air never wins"; with the
+/// middle alone a crest could be 8 blocks lower or higher a level up, and jumped when a fade
+/// swapped them (the flap log's distant mountains' shape flicker).
+pub(crate) fn prefilter(level: u32) -> bool {
+    level >= 2 && config::try_by_name("core:lod_prefilter").is_none_or(|id| config::get(id) != 0.0)
+}
+
 pub(crate) fn cull_filled() -> bool {
     config::try_by_name("core:lod_cull_filled").is_none_or(|id| config::get(id) != 0.0)
 }
@@ -5173,9 +5185,19 @@ impl Lod {
                     .filter(|edit| tile_meets_edit(key, edit, terrain.detail_margin))
                     .cloned()
                     .collect();
+                let pre = prefilter(key.level);
                 let tile_custom = |far| {
-                    let custom =
-                        super::terrain_gpu::tile_custom(content(), dim, seed, key.origin(), key.level, far, &terrain.custom, terrain.land);
+                    let custom = super::terrain_gpu::tile_custom(
+                        content(),
+                        dim,
+                        seed,
+                        key.origin(),
+                        key.level,
+                        far,
+                        pre && !far,
+                        &terrain.custom,
+                        terrain.land,
+                    );
                     timing::stamp(key, timing::Stage::Custom);
                     custom
                 };
@@ -5193,7 +5215,7 @@ impl Lod {
                 }
                 let edits_hash = if edits.is_empty() { column_hash } else { hash.finish() };
                 let mut cache =
-                    cache::Entry::new(&dir, dim, seed, key, terrain.signature, edits_hash, cells, (crowns, leaf_table(), cull_filled()));
+                    cache::Entry::new(&dir, dim, seed, key, terrain.signature, edits_hash, cells, (crowns, leaf_table(), cull_filled(), pre));
                 let loaded = cache.load(key);
                 timing::stamp(key, timing::Stage::Cached);
                 if let Some(mesh) = loaded {
@@ -5205,7 +5227,7 @@ impl Lod {
                 } else {
                     let custom = tile_custom(false);
                     trace::step(key, "to-gpu-queue", 0, false);
-                    let _ = jobs.send(LodJob { dim, seed, key, done, terrain, cache, columns, edits, custom, cells, alive });
+                    let _ = jobs.send(LodJob { dim, seed, key, done, terrain, cache, columns, edits, custom, cells, prefilter: pre, alive });
                 }
                 timing::busy(false, busy);
             });

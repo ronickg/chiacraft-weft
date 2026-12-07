@@ -34,7 +34,7 @@ impl Entry {
         terrain: u64,
         columns: u64,
         cells: bool,
-        form: (bool, bool, bool),
+        form: (bool, bool, bool, bool),
     ) -> Self {
         let mut hash = DefaultHasher::new();
         (dim, seed, key).hash(&mut hash);
@@ -46,7 +46,8 @@ impl Entry {
         // column wide shared one entry wherever their column hashes matched. And (lod-ab fb1) an
         // imported world's tiles have no far forest of ours (`imported`). And (lod-ab step 2)
         // `form`: `core:lod_crowns`, which changes merged cells' trees, and `core:lod_leaf_table`,
-        // how far leaves carry their tint; and (worldpass) `core:lod_cull_filled`.
+        // how far leaves carry their tint; and (worldpass) `core:lod_cull_filled`; and (lod-morph)
+        // `core:lod_prefilter` at the tile's level (`super::prefilter`).
         (VERSION, MESHER, terrain, columns, cells, super::imported(dim), form).hash(&mut hash);
         Self { path: dir.join(format!("{slot:03x}")), alternate: dir.join(format!("{other:03x}")), signature: hash.finish() }
     }

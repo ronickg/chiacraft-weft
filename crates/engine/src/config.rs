@@ -1142,6 +1142,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // How long a far tile fades into its finer or coarser level, and far tiles thin out over
         // a column the cubes just took (`client::lod` `fade_len`; 0: switched at once), live.
         number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),
+        // chiacraft (lod-morph, 12-07): a coarse far cell's ground (level 2 up) is the highest of its middle
+        // column and its four corners, not its middle alone, so crests don't sink at coarse levels
+        // and jump at a level change (`client::lod` `prefilter`; LOD study #5a); tiles made after.
+        number("core:lod_prefilter", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 12-01): debug, off: far tiles shown again within 2 s of leaving (`client::lod` `flap_log`).
         number("core:lod_flap_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (farcost, 12-04): debug: 0 keeps the far tiles but draws none of them, live, to
