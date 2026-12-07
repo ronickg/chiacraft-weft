@@ -19,7 +19,7 @@ const VARIANTS: usize = 4;
 const GROVE: i32 = 4; // Scatter cells per side of a baked group.
 /// chiacraft (far-tree-cover): the widest a grove is drawn, its model's width times this (`terrain.wgsl`
 /// `FAR_TREE_MAG_MAX`): past it a coarser level's groves are fewer, not wider.
-const MAX_MAGNIFICATION: f32 = 2.0;
+const MAX_MAGNIFICATION: f32 = 4.0;
 const EXTENT: f32 = 1.7320508; // Radius of the normalized [-1, 1] object box.
 const MIN_SHADOW_MARGIN: i32 = 12;
 
@@ -683,7 +683,8 @@ impl Forest {
                     (model, base - f.fit.buried, biome)
                 };
                 let Some(model) = model else { continue };
-                // At most `MAX_MAGNIFICATION` wide (ftc9: groves 8x wide were plates off the slopes).
+                // At most `MAX_MAGNIFICATION` wide (ftc9: groves 8x wide were plates off the slopes; ftc11: at
+                // 2x level 5 drew a quarter of the forest; 4x, seated, draws all of it).
                 let magnification = if groups == 1 { 1.0 } else { (groups as f32 / GROVE as f32).min(MAX_MAGNIFICATION) };
                 let radius = model.radius as f32 * magnification;
                 let offset = model.canopy_center.as_vec2() * magnification;

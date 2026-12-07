@@ -64,7 +64,25 @@ const FAR_TREE_SLOTS: u32 = 16u;
 // The most a grove is magnified (ftc9: at 8x, on coarse tiles near the camera, groves were flat
 // plates wider than the slopes under them). Past it a coarser level's groves are fewer, not wider:
 // far enough out that a grove is a few pixels, and the canopy colour stays as the ground's shade.
-const FAR_TREE_MAG_MAX: f32 = 2.0;
+// chiacraft (far-tree-cover, 12-07): 4, seated (ftc11: at 2 the level 5 groves drew a quarter of
+// the forest, a hill of dense forest read nearly bare; `forest::MAX_MAGNIFICATION`).
+const FAR_TREE_MAG_MAX: f32 = 4.0;
+// The ground under a far tile's groves, as dark as the finer tiles' under their trees.
+const FAR_FLOOR_SHADE: f32 = 0.55;
+
+// chiacraft (far-tree-cover, 12-07): the share of a forest a far tile's groves draw: all of it up to
+// `FAR_TREE_MAG_MAX`, past it a quarter for each doubling (`forest::Forest::instances`' patches:
+// `GROVE` x spacing times the power of two at or over two cells).
+fn far_tree_drawn(job: u32, spacing: u32) -> f32 {
+    if spacing == 0u {
+        return 0.0;
+    }
+    let step = 1u << (u32(jobs[job + 2u]) & 255u);
+    let cells = (2u * step + u32(FAR_TREE_GROVE) * spacing - 1u) / (u32(FAR_TREE_GROVE) * spacing);
+    let need = f32(1u << firstLeadingBit(max(cells, 1u) * 2u - 1u));
+    let drawn = min(FAR_TREE_MAG_MAX / need, 1.0);
+    return drawn * drawn;
+}
 // chiacraft (far-colour): how much of a riser is its top block's side (a finer tile's risers,
 // 16-block cells at level 4, are a few blocks tall: one of the top's side, the rest filler).
 const FAR_RISER_TOP: f32 = 0.3;
@@ -169,14 +187,25 @@ fn far_corner(x: i32, z: i32, palette: u32, job: u32, k: u32) -> FarSample {
         let leaves = desc[at + 1u];
         let crowns = f32((w >> 8u) & 255u);
         if leaves >= 0 && crowns > 0.0 {
-            let k = smoothstep(0.05, 0.35, f32(w & 255u) / 255.0);
+            var k = smoothstep(0.05, 0.35, f32(w & 255u) / 255.0);
             tall = clamp(y + i32(round(crowns * k)), -32766, 32766);
             let a = vec4<f32>(far_rgba(land));
             // A canopy seen from afar is darker than its leaves' mean: the crowns shade each
             // other and the gaps (the finer tiles' forests read dark, fd1/ftcdiag1 17.0 s).
             let b = vec4<f32>(far_rgba(far_color(u32(leaves), u32(c.biome), palette)));
             let crown = vec4(b.rgb * FAR_CANOPY_SHADE, a.a);
-            land = far_pack(vec4<u32>(round(mix(a, crown, k))));
+            // chiacraft (far-tree-cover, 12-07): with the tree layer, the share its groves draw
+            // (`far_tree_drawn`) is ground in their shade, as under the finer tiles' trees; only the
+            // rest, past the groves' widest, is canopy colour (ftc11: canopy colour under every
+            // grove read as bare green between too few groves).
+            var under = a;
+            let main = u32(desc[at + 3u]);
+            if main != 0u {
+                let drawn = far_tree_drawn(job, (main >> 8u) & 255u);
+                under = mix(a, vec4(a.rgb * FAR_FLOOR_SHADE, a.a), k * drawn);
+                k *= 1.0 - drawn;
+            }
+            land = far_pack(vec4<u32>(round(mix(under, crown, k))));
             // Trees on a slope hide its risers as much as its tops.
             side = mix(side, crown, k);
         }
