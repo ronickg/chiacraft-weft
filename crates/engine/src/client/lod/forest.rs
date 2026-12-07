@@ -417,6 +417,17 @@ impl Forest {
                     .sum::<f32>()
                     / models.len() as f32;
                 let share = (biome.chance * kept * area / cell).min(1.0);
+                log::info!(
+                    "far tree cover: {} in {}: chance {:.2}, kept {:.2} at {} sites, crown area {:.0} over {:.0}, share {:.2}",
+                    f.name,
+                    c.biomes[b].name,
+                    biome.chance,
+                    kept,
+                    self.sites.iter().filter(|s| s.0 == b as u32).count(),
+                    area,
+                    cell,
+                    share
+                );
                 open[b] *= 1.0 - share;
                 for m in &models {
                     let w = share / models.len() as f32;
@@ -442,6 +453,15 @@ impl Forest {
                 .iter()
                 .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))
                 .map(|(&state, _)| state);
+            if cover.share > 0.0 {
+                log::info!(
+                    "far tree cover: {}: share {:.2}, top {}, leaves {}",
+                    c.biomes[b].name,
+                    cover.share,
+                    cover.top,
+                    cover.leaves.map_or("none".to_string(), |s| c.state_name(s))
+                );
+            }
         }
         out
     }
