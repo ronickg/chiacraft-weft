@@ -96,6 +96,16 @@ fn flap_log() -> bool {
     config::try_by_name("core:lod_flap_log").is_some_and(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (farwater-depth, 12-06): `core:far_water_depth`, far water's depth over its ground (on by default).
+pub(crate) fn water_depth() -> bool {
+    config::try_by_name("core:far_water_depth").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (farwater-beds, 12-06): `core:far_water_beds`, imported lakes over their saved bed (on by default).
+fn water_beds() -> bool {
+    config::try_by_name("core:far_water_beds").is_none_or(|id| config::get(id) != 0.0)
+}
+
 /// `core:lod_split_keep`: how far over the split budget a tile split now may stay split (`select`).
 /// chiacraft (lod-block-ring, 12-03): `core:lod_block_ring`, blocks past where the cubes end
 /// (`view * 16 - 8`, as `lod_fade`) within which tiles are level 0; 0 off. The reach in blocks.
@@ -957,7 +967,7 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
                     // chiacraft (farwater-beds, 12-06): an imported lake's water over its saved bed,
                     // drawn see-through like a generated sea (`over`); a column known dry loses the
                     // formula's sea (a cave mouth, state 0 with its depth, stays).
-                    match col.water {
+                    match if water_beds() { col.water } else { 0 } {
                         0 => {}
                         crate::server::lod_tops::NO_WATER => {
                             if words[w + 2] >> 16 != 0 {
@@ -1415,7 +1425,7 @@ fn mesh(
                 // Water's only (tint 3, the shader's `WATER_TINT`, which alone reads it back): ice is
                 // see-through too, and its depth read as corner shade drew dark triangles over a
                 // frozen lake (ps_gen fwd, every preset).
-                let ao = if part == SURFACE && tint == 3 { (top_y - y).clamp(1, 15) as u32 } else { 0xFF };
+                let ao = if part == SURFACE && tint == 3 && water_depth() { (top_y - y).clamp(1, 15) as u32 } else { 0xFF };
                 faces.push(Face {
                     dir: 3,
                     at: [i * s, top_y, j * s],

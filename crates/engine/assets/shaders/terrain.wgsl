@@ -116,7 +116,9 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
     }
     let job = params.cubes * (4u + params.custom * FAR_LOD_SAMPLES + land);
     let step = 1 << u32(jobs[job + 2u]);
-    let palette = u32(jobs[job + 3u]);
+    // chiacraft (farwater-depth): the palette word's top bit asks for flat water (`core:far_water_depth` off).
+    let palette = u32(jobs[job + 3u]) & 0x7FFFFFFFu;
+    let flat_water = (u32(jobs[job + 3u]) >> 31u) != 0u;
     for (var k = t; k < FAR_LOD_SAMPLES; k += 256u) {
         let x = jobs[job] + (i32(k % FAR_LOD_SIDE) - 1) * step;
         let z = jobs[job + 1u] + (i32(k / FAR_LOD_SIDE) - 1) * step;
@@ -187,7 +189,7 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
                 // chiacraft (farwater-depth, 12-06): the water's depth over the cell's mean ground,
                 // 1..15, in the face's low y (a flat water top reads only its high one): the bed
                 // under it lit as near water's (`fs_lod_far_water`).
-                let deep = clamp(sea - (ya + yb + yc + yd) / 4, 1, 15);
+                let deep = select(clamp(sea - (ya + yb + yc + yd) / 4, 1, 15), 0, flat_water);
                 far_face(FAR_LOD_HEADER + at * FAR_LOD_WORDS, x, z, 3u, sea - deep, sea, wet, a.biome);
             }
         }

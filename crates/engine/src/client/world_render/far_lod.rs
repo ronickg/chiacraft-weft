@@ -144,7 +144,9 @@ impl FarLod {
         for (i, (key, _, heights)) in self.build.iter().enumerate() {
             let o = key.origin();
             let r = i * stride;
-            all[r..r + 4].copy_from_slice(&[o.x, o.y, key.level as i32, palette as i32]);
+            // chiacraft (farwater-depth): the palette word's top bit asks for flat water (`core:far_water_depth` off).
+            let flat = if crate::client::lod::water_depth() { 0 } else { i32::MIN };
+            all[r..r + 4].copy_from_slice(&[o.x, o.y, key.level as i32, palette as i32 | flat]);
             crate::client::terrain_gpu::place_job(&mut all, r + 4, stride - 4, land_words, heights);
         }
         let jobs = crate::gpu_layout::frame_buffer(gpu, &mut self.jobs, slot, all.len() as u32, 4, usage::STORAGE, "far LOD jobs");

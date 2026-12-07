@@ -687,6 +687,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // crown hides its trunk, lone trunks and thin crowns go, coarse crowns reach the ground.
         // Off: trees merged as any block, as before. Far tiles made again on a change.
         number("core:lod_crowns", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farwater-depth, 12-06): far water carries its depth over the ground and draws the
+        // bed under it lit as near water's (`client::lod::water_depth`); off: one flat colour, as before.
+        // Far tiles made after a change only (set at launch, far cache cleared, for an A/B).
+        number("core:far_water_depth", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farwater-beds, 12-06): an imported world's lakes and seas drawn as water over their
+        // saved bed (`client::lod::water_beds`); off: as the terrain formula says, as before.
+        number("core:far_water_beds", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (ringbudget, 12-03): the share of the far-tile memory the selection fills, in quads,
         // before the block ring (`core:lod_block_ring`) splits no further (`client::lod::ring_share`).
         number("core:lod_ring_share", ck::FLOAT, 0.75, 0.3, 1.0, 0.05),
