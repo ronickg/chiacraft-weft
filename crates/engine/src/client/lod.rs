@@ -157,7 +157,8 @@ fn dist_rule(reach: f64) -> (f64, f64) {
     (if unit > 0.0 { unit } else { auto_unit }, if base > 1.0 { base } else { auto_base })
 }
 
-/// chiacraft (farpress, 12-07, LOD study #3): `core:lod_fast_speed` (40 blocks a second; 0 off): over it (back
+/// chiacraft (farpress, 12-07, LOD study #3): `core:lod_fast_speed` (blocks a second; 0 off, the default but on a
+/// phone; base's Low and Phone presets set 40, Medium and up 0): over it (back
 /// under five eighths of it), the camera is fast: land past the finest band is asked a level coarser
 /// (`select_by_distance`), and tiles that only refine land already covered wait while the queue is full
 /// (`request`), so a 20x flight fills its reach with coarse cover first instead of fine tiles that are
@@ -168,7 +169,7 @@ fn fast() -> bool {
     if cfg!(test) {
         return false;
     }
-    let limit = config::try_by_name("core:lod_fast_speed").map_or(40.0, config::get);
+    let limit = config::try_by_name("core:lod_fast_speed").map_or(0.0, config::get);
     if limit <= 0.0 {
         FAST.store(false, Relaxed);
         return false;
