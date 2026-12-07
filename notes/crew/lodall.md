@@ -45,6 +45,7 @@ then single). Most are read live; the pool ones (`lod_start_pool`, `lod_far_prio
 | 33 | claude/gate-cache-probe (core:compile_cache_probe 1: a warm asks the driver's cache alone first, a hit skips the memory gate; la2's 8.4 s Medium warm of cache hits) | 5d4c0db3a | 445556b6e | Join shader wait |
 | 34 | claude/gate-cache-probe e79b3d3a6 (core:prepass_warm 1: the rastered cube depth prepass pipelines warmed behind (a reload's batch; after a world opens), never made on the main thread; la1's 11.5 s and 49 s frames) | e79b3d3a6 | 2f7ef3fc0 | Join shader wait |
 | 35 | farkept (far draw records kept per tile while their inputs hold, camera offset at push; Manager's option A) | 59d9f86c3 | 899099a0e | Far draw records |
+| 36 | claude/host-alloc (core:alloc_purge: mimalloc purge delay 0 on Windows, off; core:vk_host_alloc diagnostic, off) | 16a03a9f5 | e16042da2 | Far uploads |
 
 Already in dev, so not merged: claude/server-load 499f1b452, snow-at-once 9cd264b0a, claude/prepass-cost (rtx-parity's).
 Not taken: farwater-bedcolor 6e2f93caa (not gated).
@@ -87,6 +88,7 @@ probe, handover's `solid_fade`, saved-guess's `check_dropped_cover`, new fields 
 | gate cache probe | `core:compile_cache_probe=0` (every warm through the memory gate, as before) | 1 |
 | prepass warm | `core:prepass_warm=0` at launch only (`--config`; read at world open and reloads): prepass pipelines made on the main thread, as before | 1 |
 | farkept | `core:far_records_kept` is off by default (1 = kept); `core:far_giveup_probe=0` makes the Hi-Z give-up counts only with gpu_probes | 0; 1 |
+| host-alloc | both off by default: `core:alloc_purge=1` (read at start) and `core:vk_host_alloc=1` (diagnostic) turn them on | 0; 0 |
 | farrec2 | `core:far_cover_cache=0` (old cover test every frame); debug `core:far_cover_check=1` runs both and logs wrong ones | 1; 0 |
 | headers-async | `core:headers_async=0` (read once at launch; headers read under the storage lock, as before) | 1 |
 | forest-floor | `core:far_forest_floor=0` (every far tile made again) | 1 |
@@ -111,6 +113,7 @@ mesh-once, prepass cubes, headers-async, farrec, farrec2, far-slab).
 - 445556b6e (saved-guess eff19d9df + gate-cache-probe 5d4c0db3a): `cargo check --workspace --all-targets` and clippy (weft_engine, weft_vulkan) clean. ENGINE_CHANGES: saved-guess's row replaced by its extended one (keep-near), gate-cache-probe's row added.
 - 2f7ef3fc0 (prepass warm): all-targets check clean, clippy no new warning. Tree allx (laptop pairs) redeployed at it.
 - 899099a0e (farkept): all-targets check clean, clippy no error. la5 gets la9 (A X X A, X = far_records_kept=1 + far_giveup_probe=0) and la9g (one arm, far_giveup_probe=0) after la8probe.
+- e16042da2 (host-alloc): all-targets check and clippy clean (ENGINE_CHANGES union). la5 gets la10purge (one arm, alloc_purge=1) after la9g.
 - Rounds from 14:20 (Manager: arms waited up to 45 min each for a take): `rounds2.sh`; each chain holds the 5090 alone across arms (`chainlib.sh` `hold_arm`: a GL_BENCH take stating the next arm's need; held across arms while the next arm ends before the window's hard stop and within 7200 s of the take, else given back and taken again; `weft_run.sh` with GL_OUTER neither takes nor drops). 15:16: the first version stated 7200 s, which never fits a window (the noise repeat is always its first bench), restarted with its first wait kept (LA_BENCH_START); la1 runs its cold arms first. la1 resumes at wB2. wA1 and wB1's `clr` printed nothing (ssh answer lost): their far cache state is not proven, wB2 on are.
 - Shader check `tester-tools/shadercheck-lodall` (pack shaders as composed, engine world.wgsl plain + traced, terrain.wgsl erode on/off via naga): 32 ok, 0 FAIL.
 
