@@ -555,16 +555,29 @@ fn fray_borders(g: &mut Gen) {
     let Some(&cols) = g.columns() else { return };
     let [ox, oy, oz] = g.origin().to_array();
     let f = l::fields(g.seed());
+    let reached = |h: i32| h >= SEA && h >= oy && h - 2 <= oy + 15;
+    // gpu-surface (G5, 12-06): with `DECO_CUTS`, the cube column's frays worked out once for all
+    // its columns, in a grid scope (`fixed::with_grid`: the climate noises read whole grids), and
+    // kept for its other cubes (`fray_column`): a column's fray depends on its column only.
+    let kept = (DECO_CUTS.get() && cols.iter().any(|c| reached(c.height))).then(|| {
+        lap.enter(1);
+        let k = fray_column(g.seed(), g.dimension(), &f, &cols, ox, oz);
+        lap.enter(0);
+        k
+    });
     for z in 0..16usize {
         for x in 0..16usize {
             let h = cols[z * 16 + x].height;
-            if h < SEA || h < oy || h - 2 > oy + 15 {
+            if !reached(h) {
                 continue;
             }
             let (wx, wz) = (ox + x as i32, oz + z as i32);
             lap.add(deco_lap::COLUMNS, 1);
             lap.enter(1);
-            let frayed = l::fray(&f, wx * 16, wz * 16, h);
+            let frayed = match &kept {
+                Some(k) => k[z * 16 + x],
+                None => l::fray(&f, wx * 16, wz * 16, h),
+            };
             lap.enter(0);
             let Some((top, under)) = frayed else { continue };
             lap.add(deco_lap::WROTE, 1);
@@ -578,6 +591,23 @@ fn fray_borders(g: &mut Gen) {
             lap.enter(0);
         }
     }
+}
+
+/// What the fray (`base_api::land::fray`) makes of each column of cube column (`ox`, `oz`), at or
+/// over the sea, worked out once in a grid scope over its 256 columns and kept for every worker
+/// (`kept`). The same as asking each column.
+type Frays = std::sync::Arc<[Option<(&'static str, &'static str)>; 256]>;
+fn fray_column(seed: u64, dimension: u32, f: &weft_sdk::noise::fixed::Fields, cols: &[Column; 256], ox: i32, oz: i32) -> Frays {
+    static FRAYS: ColumnKept<Frays> = column_kept();
+    kept(&FRAYS, (seed, dimension, ox, oz), || {
+        let (xs, zs): (Vec<i32>, Vec<i32>) = (0..256).map(|i| ((ox + i % 16) * 16, (oz + i / 16) * 16)).unzip();
+        weft_sdk::noise::fixed::with_grid(&xs, &zs, || {
+            std::sync::Arc::new(std::array::from_fn(|i| {
+                let h = cols[i].height;
+                (h >= SEA).then(|| l::fray(f, xs[i], zs[i], h)).flatten()
+            }))
+        })
+    })
 }
 
 /// Sand on the low coast by the sea that the beach rule no longer reaches
