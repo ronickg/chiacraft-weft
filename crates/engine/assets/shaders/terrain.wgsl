@@ -32,7 +32,7 @@ fn far_pack(c: vec4<u32>) -> u32 {
 }
 
 // chiacraft (far-tree-cover): the coarse tiles' canopy colour, its leaves' mean times this.
-const FAR_CANOPY_SHADE: f32 = 0.7;
+const FAR_CANOPY_SHADE: f32 = 0.5;
 
 fn far_color(block: u32, biome: u32, palette: u32) -> u32 {
     // chiacraft (far-tree-cover): the palette's third word is the cover table's start, so the
@@ -55,6 +55,9 @@ const FAR_RISER_TOP: f32 = 0.3;
 // its height gained per block across: seen from far off, at a low angle, the tops foreshorten
 // and the risers facing the camera fill most of a slope.
 const FAR_RISER_SEEN: f32 = 0.2;
+// How much less light a finer tile's risers take than its tops (half face away from the sun, the
+// rest lit side-on; ftc4: the coarse hill read a quarter brighter than the finer tiles' steps).
+const FAR_RISER_SHADE: f32 = 0.7;
 
 // chiacraft (far-colour): a sample's risers' colour, from its water word on land (alpha 0).
 fn far_riser(s: FarSample) -> vec4<f32> {
@@ -128,7 +131,7 @@ fn far_corner(x: i32, z: i32, palette: u32, job: u32, k: u32) -> FarSample {
     // side for a block, then the filler's (`mesh`), for `lod_far` to mix in by the cell's slope.
     let fill = vec4<f32>(far_rgba(far_side(u32(under), u32(c.biome), palette)));
     let rim = vec4<f32>(far_rgba(far_side(u32(top), u32(c.biome), palette)));
-    var side = mix(fill, rim, FAR_RISER_TOP);
+    var side = mix(fill, rim, FAR_RISER_TOP) * vec4(vec3(FAR_RISER_SHADE), 1.0);
     if cover != 0u && surface == 0u && c.biome >= 0 && ((u32(desc[palette + 3u + u32(top) * FAR_STATE_WORDS + 1u]) >> 16u) & 1u) == 1u {
         let at = cover + u32(c.biome) * 2u;
         let w = u32(desc[at]);
