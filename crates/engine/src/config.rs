@@ -1150,6 +1150,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // How long a far tile fades into its finer or coarser level, and far tiles thin out over
         // a column the cubes just took (`client::lod` `fade_len`; 0: switched at once), live.
         number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),
+        // chiacraft (lod-coarsen, 12-07): a coarser tile taking over from finer ones always fades
+        // over them (`client::lod` `change_frontier`), also where they covered only part of it (at
+        // the reach's edge, after holes): there the finer tiles and their trees went in one frame
+        // (ftc10, a row of horizon trees cut to bare hills). 0 = only whole groups fade, as before.
+        number("core:lod_coarsen_fade", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-coarsen, 12-07): a fade between far tiles lasts at least this many frames
+        // as well as `core:lod_fade_ms` (at 30 fps 250 ms is 7 frames). 0 = by time only.
+        number("core:lod_fade_min_frames", ck::INT, 15.0, 0.0, 60.0, 1.0),
         // chiacraft (lod-ab, 12-01): debug, off: far tiles shown again within 2 s of leaving (`client::lod` `flap_log`).
         number("core:lod_flap_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (farcost, 12-04): debug: 0 keeps the far tiles but draws none of them, live, to
@@ -1168,6 +1176,28 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-ab, 12-01): a far tile split now stays split up to this share over the split budget
         // (`client::lod` `select`); 0: no gap, as before.
         number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),
+        // chiacraft (view-all, 12-06): far-tile detail by distance all around the camera, the frustum only
+        // ordering what is asked first (`client::lod::all_around`); off: only tiles in view split, as before.
+        number("core:lod_all_around", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farpath, 12-07): far tiles not made yet split on the conservative height envelope
+        // within two tile sizes of the flight path, this many ms of the current velocity ahead
+        // (`client::lod` `select_in`), so the land ahead is asked at its final level at once instead of
+        // one level per round trip; 0: only under the camera, as before.
+        number("core:lod_path_ms", ck::INT, 3000.0, 0.0, 10000.0, 250.0),
+        // chiacraft (fardist, 12-07): all around the camera a far tile's level from its distance alone
+        // (Distant Horizons' rule, a one-level band against flapping; `client::lod::by_distance`): turning,
+        // stopping or zooming never changes far detail; off: the screen-area split under a leaf budget.
+        number("core:lod_by_distance", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (fardist): the distance rule's first band in blocks and its growth per level; 0 by reach
+        // (DH's MEDIUM 192 / 2 up to 2048 blocks of far view, its HIGH 256 / 2.2 past it).
+        number("core:lod_unit", ck::INT, 0.0, 0.0, 2048.0, 32.0),
+        number("core:lod_base", ck::FLOAT, 0.0, 0.0, 4.0, 0.1),
+        // chiacraft (farevict, 12-07, LOD study #2): far tiles no longer wanted stay until the far memory is 75%
+        // full, oldest used first (`client::lod` `trim`); off: a few spares by count, as before.
+        number("core:lod_keep_spares", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farevict): far-tile face memory in MiB; 0 by the GPU (`world_render::lod_face_bytes`:
+        // a sixteenth of its memory, 192 MiB to 2 GiB; 512 where unknown; 192 on a phone).
+        number("core:lod_face_mb", ck::INT, 0.0, 0.0, 8192.0, 64.0),
         // chiacraft (lod-block-ring): blocks past the cubes' end within which distant terrain is
         // level 0, 1-block cells (`client::lod` `block_ring`); 0 off. Off on a phone (android-shaders,
         // 12-04): at its view the band lies in the fog (ring 96/48/32/0 flown on the 5090 at a
