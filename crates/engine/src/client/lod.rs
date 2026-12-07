@@ -135,6 +135,12 @@ const SELECT_SHARE: f64 = 0.8;
 /// only tiles in the frustum split, so behind and beside the camera only the coarsest roots were wanted, and a
 /// turn asked that side's fine tiles (and their trees) from scratch (Turn stutter 12-06: 886 new tiles a turn;
 /// Ronald: "flying around in mc and dh and looking around etc is all perfect no popin").
+/// chiacraft (lodturn, 12-07): `core:lod_turn_free` (on): with the far tiles picked all around the camera, a turn in
+/// place picks nothing again (`LodView::same_place`).
+fn turn_free() -> bool {
+    config::try_by_name("core:lod_turn_free").is_none_or(|id| config::get(id) != 0.0)
+}
+
 fn all_around() -> bool {
     config::try_by_name("core:lod_all_around").is_none_or(|id| config::get(id) != 0.0)
 }
@@ -2691,6 +2697,20 @@ impl LodView {
             && self.projection.abs_diff_eq(other.projection, 0.02)
     }
 
+    /// chiacraft (lodturn): `similar` but for the direction: the same spot, lens (its focal lengths), reach and
+    /// rules, as all around the camera picks the same tiles whichever way it looks.
+    fn same_place(self, other: Self) -> bool {
+        let lens = |m: Mat4| (m.row(0).truncate().length(), m.row(1).truncate().length());
+        let (a, b) = (lens(self.projection), lens(other.projection));
+        self.hide == other.hide
+            && self.ring == other.ring
+            && self.reach == other.reach
+            && self.pos.distance_squared(other.pos) < 2.0 * 2.0
+            && (self.tiles_per_screen - other.tiles_per_screen).abs() <= self.tiles_per_screen * 0.02
+            && (a.0 - b.0).abs() <= a.0 * 0.02
+            && (a.1 - b.1).abs() <= a.1 * 0.02
+    }
+
     fn area(self, min: glam::Vec3, max: glam::Vec3, planes: &[glam::Vec4; 4]) -> f64 {
         if !in_planes(min, max, planes) {
             return 0.0;
@@ -3733,11 +3753,25 @@ impl Lod {
             self.moved_at = Instant::now();
             self.still_pick = false;
         }
-        let changed = self.dirty
-            || released
-            || self
+        // chiacraft (lodturn, 12-07): all around the camera (`core:lod_all_around`) the pick has no direction: a turn
+        // in place (same spot, lens, reach) keeps it and only takes the new view for the requests' order, instead of
+        // picking, covering and trimming every far tile again each frame a turn lasts (`core:lod_turn_free`).
+        let turned = !self.dirty
+            && !released
+            && turn_free()
+            && all_around()
+            && self
                 .wanted_at
-                .is_none_or(|previous| !selection.similar(previous));
+                .is_some_and(|previous| !selection.similar(previous) && selection.same_place(previous));
+        if turned {
+            self.wanted_at = Some(selection);
+        }
+        let changed = !turned
+            && (self.dirty
+                || released
+                || self
+                    .wanted_at
+                    .is_none_or(|previous| !selection.similar(previous)));
         let now = Instant::now();
         // chiacraft (lod-coarsen, 12-07): the frame time `fade_len`'s frame floor reads.
         if let Some(last) = self.last_update {
@@ -5829,6 +5863,25 @@ mod tests {
 
     /// chiacraft (view-all, 12-06): the faced rule splits alike in every direction: tiles at the same
     /// distance ahead and behind the camera end at the same level.
+    #[test]
+    fn a_turn_in_place_is_the_same_place_but_not_a_similar_view() {
+        let ahead = selection(70.0, 1080, 4096);
+        let turned_camera = super::super::world_render::Camera {
+            pos: ahead.pos,
+            yaw: 150.0,
+            pitch: -20.0,
+            fov: 70.0,
+            bob: (glam::Vec3::ZERO, 0.0, 0.0),
+        };
+        let turned = LodView { projection: turned_camera.proj(16.0 / 9.0) * turned_camera.view(), ..ahead };
+        assert!(!turned.similar(ahead));
+        assert!(turned.same_place(ahead));
+        let zoomed = selection(30.0, 1080, 4096);
+        assert!(!zoomed.same_place(ahead), "another lens picks other tiles");
+        let moved = LodView { pos: ahead.pos + DVec3::new(3.0, 0.0, 0.0), ..turned };
+        assert!(!moved.same_place(ahead));
+    }
+
     #[test]
     fn all_around_splits_alike_ahead_and_behind() {
         let lod = Lod::new(unbounded().0, PathBuf::new(), None);
