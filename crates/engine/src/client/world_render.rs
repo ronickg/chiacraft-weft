@@ -2479,6 +2479,13 @@ impl WorldRenderer {
         let to_light = light.row(2).truncate().normalize_or_zero();
         let sides = [to_light.x > -0.05, to_light.y > -0.05, to_light.z > -0.05, to_light.x < 0.05, to_light.y < 0.05, to_light.z < 0.05];
         let side = (16 << REGION) as f32;
+        // chiacraft (frame-passes, 12-07): each cascade's list in the `update split` line.
+        let list_part = crate::diag::part(match (cascade, tint) {
+            (_, true) => "rec: shadow tint list",
+            (0, _) => "rec: shadow near list",
+            (1, _) => "rec: shadow far list",
+            _ => "rec: shadow mid list",
+        });
         let mut draws: Vec<DrawRecord> = Vec::new();
         for (&(f, r), meshes) in &self.regions {
             if f != 0 || !in_part(r.x, r.y, r.z, part) {
@@ -2593,6 +2600,7 @@ impl WorldRenderer {
             }
         }
         draws.sort_unstable_by_key(|d| (d.0, d.1, d.2));
+        drop(list_part);
         let n = draws.len() as u32;
         if n == 0 {
             return;
@@ -3801,8 +3809,12 @@ impl WorldRenderer {
     ) {
         // chiacraft (recspans, 12-07): the world draw's own time, its parts below (`diag::span`).
         let _whole = crate::diag::span("world/draw");
+        // chiacraft (frame-passes, 12-07): each pass's share of the record in the `update split` line.
+        let _draw_part = crate::diag::part("rec: world draw");
         let span = crate::diag::span("world/sort translucent");
+        let p = crate::diag::part("rec: translucent sort");
         self.sort_translucent(gpu, cam.pos, frames);
+        drop(p);
         drop(span);
         let aspect = frame.width as f32 / frame.height.max(1) as f32;
         let view_proj = cam.proj(aspect) * cam.view();
@@ -3888,6 +3900,7 @@ impl WorldRenderer {
         let meshes: usize = seen.iter().map(|s| s.1.len()).sum();
         let split = if meshes <= SERIAL_CULL { usize::MAX } else { 1 };
         let span = crate::diag::span("world/cull");
+        let cull_part = crate::diag::part("rec: near cull");
         let faces_drawn: u64 = seen
             .par_iter()
             .zip(parts.par_iter_mut())
@@ -3944,6 +3957,7 @@ impl WorldRenderer {
             })
             .sum();
         drop(span);
+        drop(cull_part);
         // Into runs of one pipeline and page (layer, kind, page; translucent last), written
         // straight into the mapped buffers from every core: each region knows where its draws
         // of each run go, so the near-to-far order holds inside runs without a sort.
@@ -4641,7 +4655,9 @@ impl WorldRenderer {
             self.table.cull(gpu, early, frame.slot, pipe, vbuf, depths);
         }
         crate::diag::probe(early, "cull");
+        let groups_part = crate::diag::part("rec: groups");
         let groups = self.table.groups();
+        drop(groups_part);
         // The counts are two frames old: after a big turn or move since, they may be far too few,
         // so that frame draws every record (as without the cap).
         let now = (cam.forward(), cam.pos);
