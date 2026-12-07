@@ -897,6 +897,8 @@ pub struct WorldRenderer {
     /// chiacraft (horizon cull, 12-06): far quads (ground, surface, plants) of tiles nearer far land
     /// hides (`horizon::hidden`), left out with `core:lod_horizon` 1, only counted with 2.
     pub lod_horizon_quads: u64,
+    /// chiacraft (horizon cull): the last frame's `horizon::hidden`, in ms (the bench line).
+    pub lod_horizon_ms: f32,
     /// chiacraft (horizon cull): each far tile's lowest solid tops (`horizon::Occluder`).
     lod_occ: FxHashMap<super::lod::TileKey, horizon::Occluder>,
     /// chiacraft (far ground split, 12-06, probe, `core:gpu_probes`): per level, the in-mask far ground
@@ -1189,6 +1191,7 @@ impl WorldRenderer {
             lod_drawn_kind: [0; 3],
             lod_giveup_kind: [0; 3],
             lod_horizon_quads: 0,
+            lod_horizon_ms: 0.0,
             lod_occ: FxHashMap::default(),
             lod_mask_level: [0; 8],
             lod_coverable_level: [0; 8],
@@ -3737,7 +3740,10 @@ impl WorldRenderer {
                 })
                 .collect();
             // Two blocks: drawn an eighth lower, walls a quarter back, a plant's height over its ground.
-            horizon::hidden(cam.pos, &boxes, 2.0)
+            let at = std::time::Instant::now();
+            let hidden = horizon::hidden(cam.pos, &boxes, 2.0);
+            self.lod_horizon_ms = at.elapsed().as_secs_f32() * 1000.0;
+            hidden
         };
         for (tile_at, &(key, fade)) in self.lod_draw.iter().enumerate() {
             let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };

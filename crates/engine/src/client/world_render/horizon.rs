@@ -16,8 +16,23 @@ use crate::gpu_layout::lod_face as l;
 
 /// Cells a tile side in its occluder grid.
 const GRID: i32 = 8;
-/// Azimuth bins around the camera.
+/// Azimuth bins around the camera, in [`azimuth`]'s measure.
 const BINS: usize = 2048;
+/// [`azimuth`]'s full turn.
+const TURN: f64 = 4.0;
+
+/// A direction's azimuth as the "diamond angle" (0 to 4 around, the same order as `atan2` with
+/// none of its cost): bins in it partition directions as angle bins do, so the test stays exact.
+fn azimuth(v: DVec2) -> f64 {
+    let (x, y) = (v.x, v.y);
+    if y >= 0.0 {
+        if x >= 0.0 { y / (x + y).max(1e-12) } else { 1.0 - x / (y - x) }
+    } else if x < 0.0 {
+        2.0 - y / (-x - y)
+    } else {
+        3.0 + x / (x - y)
+    }
+}
 /// No ground known under a cell.
 const NONE: i16 = i16::MIN;
 
@@ -105,21 +120,19 @@ fn bins(eye: DVec2, lo: DVec2, hi: DVec2, whole: bool) -> Option<(usize, usize)>
     if eye.x >= lo.x - 0.5 && eye.x <= hi.x + 0.5 && eye.y >= lo.y - 0.5 && eye.y <= hi.y + 0.5 {
         return None;
     }
-    let center = (lo + hi) * 0.5 - eye;
-    let mid = center.y.atan2(center.x);
+    let mid = azimuth((lo + hi) * 0.5 - eye);
     let (mut a, mut b) = (0.0f64, 0.0f64);
     for c in [lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y)] {
-        let v = c - eye;
-        let mut t = v.y.atan2(v.x) - mid;
-        if t > std::f64::consts::PI {
-            t -= std::f64::consts::TAU;
-        } else if t < -std::f64::consts::PI {
-            t += std::f64::consts::TAU;
+        let mut t = azimuth(c - eye) - mid;
+        if t > TURN / 2.0 {
+            t -= TURN;
+        } else if t < -TURN / 2.0 {
+            t += TURN;
         }
         a = a.min(t);
         b = b.max(t);
     }
-    let per = BINS as f64 / std::f64::consts::TAU;
+    let per = BINS as f64 / TURN;
     let (from, to) = ((mid + a) * per, (mid + b) * per);
     let (first, last) = if whole { (from.ceil(), to.floor() - 1.0) } else { (from.floor(), to.ceil() - 1.0) };
     if last < first {
@@ -151,7 +164,7 @@ pub(in crate::client) fn hidden(eye: glam::DVec3, tiles: &[(TileKey, TileBox, Op
         .enumerate()
         .map(|(i, t)| (reach(flat, t.1.lo, t.1.hi).0, i))
         .collect();
-    order.sort_by(|a, b| a.0.total_cmp(&b.0));
+    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     // Each cell to come, nearest far edge first: (its far distance, its bins, the slope it blocks).
     let mut cells: Vec<(f64, (usize, usize), f64)> = Vec::new();
     for t in tiles {
@@ -177,7 +190,7 @@ pub(in crate::client) fn hidden(eye: glam::DVec3, tiles: &[(TileKey, TileBox, Op
             }
         }
     }
-    cells.sort_by(|a, b| a.0.total_cmp(&b.0));
+    cells.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     let mut horizon = vec![f64::NEG_INFINITY; BINS];
     let mut next = 0;
     let mut out = vec![false; tiles.len()];
