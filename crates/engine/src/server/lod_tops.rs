@@ -163,9 +163,23 @@ const MAX_SPANS: usize = 8;
 const MAGIC: &[u8] = b"LOD6";
 
 /// A dimension's saved cubes' runs, by cube column then cube height.
+type TopsMap = FxHashMap<IVec2, BTreeMap<i32, Arc<CubeTops>>>;
+
+/// chiacraft (server-load): a dimension's runs as shared with a rebuild (`DimTops::shared_runs`).
+pub struct SharedRuns(Arc<TopsMap>);
+/// chiacraft (server-load): a copy of them, made without the storage lock.
+pub struct RunsCopy(TopsMap);
+
+impl SharedRuns {
+    pub fn copy(&self) -> RunsCopy {
+        RunsCopy((*self.0).clone())
+    }
+}
+
+/// A dimension's saved cubes' runs, by cube column then cube height.
 #[derive(Default)]
 pub struct DimTops {
-    cubes: Arc<FxHashMap<IVec2, BTreeMap<i32, Arc<CubeTops>>>>,
+    cubes: Arc<TopsMap>,
     /// Columns that differ from the terrain, as last worked out.
     pub columns: FxHashMap<IVec2, LodColumn>,
     /// Columns that changed since `take_changed`.
@@ -453,6 +467,24 @@ fn tops_of(c: &Content, cube: &Cube, around: &Around, plants: bool) -> CubeTops 
 }
 
 impl DimTops {
+    /// chiacraft (server-load, 12-07): the runs when a rebuild's snapshot shares them, so the next
+    /// change would copy them all (`Arc::make_mut`): on an imported world a cube save held the
+    /// storage lock 6-10 s for that copy. The caller copies them without the lock (`unshare`).
+    pub fn shared_runs(&self) -> Option<SharedRuns> {
+        (Arc::strong_count(&self.cubes) > 1).then(|| SharedRuns(self.cubes.clone()))
+    }
+
+    /// chiacraft (server-load): `copy` of `held` (`shared_runs`) in place of the shared runs, if
+    /// nothing changed them since (a change while shared makes new ones). Whether it was put.
+    pub fn unshare(&mut self, held: SharedRuns, copy: RunsCopy) -> bool {
+        if !Arc::ptr_eq(&self.cubes, &held.0) {
+            return false;
+        }
+        drop(held);
+        self.cubes = Arc::new(copy.0);
+        true
+    }
+
     /// A cube was saved as `cube`. Its columns are sent once `check` has found which of them
     /// aren't as generated (`finish_checks`).
     pub fn saved(&mut self, c: &Content, dim: u32, seed: u64, pos: IVec3, cube: &Cube, around: &Around) {
