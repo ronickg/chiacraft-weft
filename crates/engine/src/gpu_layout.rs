@@ -24,6 +24,7 @@ shared! {
         SIDE = super::terrain::far_lod::SIDE,
         WORDS = super::terrain::far_lod::WORDS,
         SCRATCH = super::terrain::far_lod::SCRATCH,
+        TREES_AT = super::terrain::far_lod::TREES_AT,
     }
     atmosphere_flags {
         RAIN_MEDIA = 1,
@@ -350,6 +351,15 @@ pub mod terrain {
             /// chiacraft (terrain-wins): a scratch sample's first word is y in its low 16 bits and
             /// the biome in its high 16; read it through `terrain.wgsl`'s `far_sample`/`far_y`.
             SCRATCH = HEADER + (SOLID_MAX + WATER_MAX) * WORDS,
+            /// chiacraft (far-tree-cover #9, 12-07): after the samples, the tree layer: an indirect
+            /// draw (4 words), then up to `TREES` groves, 4 words each as the finer tiles' forest
+            /// records (`terrain.wgsl` `far_trees`, `world.wgsl` `vs_forest_far`), x/z in steps.
+            TREES_AT = SCRATCH + SAMPLES * 3,
+            /// 512 (Far land, 12-07): CPU-made groves (`lod::Forest::far_records`) are one a patch of
+            /// two cells or more per scatter, 256 a scatter at most, and a biome may have two.
+            TREES = 512,
+            /// The tile's words: what its buffer holds and the far land's budget counts.
+            TILE = SCRATCH + SAMPLES * 3 + 4 + TREES * 4,
         }
         /// A sampled crown (`terrain_gpu::describe_lod`), first word: radius, top above the site,
         /// its lowest leaves, the widest layer (fifteenths of the way from the lowest to the top),

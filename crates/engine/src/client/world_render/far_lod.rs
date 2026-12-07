@@ -2,13 +2,14 @@
 //! compute pass generates compact faces and the indirect draws that use them.
 
 use glam::IVec3;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use weft_render::*;
 
 use crate::client::lod::TileKey;
 use crate::gpu_layout::terrain::{binding, far_lod as layout};
 
-pub(in crate::client) const TILE_WORDS: u32 = layout::SCRATCH + layout::SAMPLES * 3;
+// chiacraft (far-tree-cover #9): with the tree layer after the samples (`layout::TILE`).
+pub(in crate::client) const TILE_WORDS: u32 = layout::TILE;
 pub(super) const TILE_BYTES: u64 = TILE_WORDS as u64 * 4;
 /// chiacraft (gpu-land tiles, `core:terrain_check`): a tile buffer's word after its own, set when
 /// one of its samples' GPU landform differs from its CPU-made height (`terrain.wgsl` `lod_far`).
@@ -17,15 +18,22 @@ const CHECK_BYTES: u64 = 16;
 #[derive(Default)]
 pub(in crate::client) struct FarLod {
     pipes: Option<[PipelineId; 2]>,
+    /// chiacraft (far-tree-cover #9, 12-07): the tiles' groves (`vs_forest_far`, `fs_forest`).
+    trees: Option<PipelineId>,
     tiles: FxHashMap<TileKey, BufferId>,
     /// chiacraft: with its CPU-made features' heights (`terrain_gpu::tile_custom`).
-    build: Vec<(TileKey, BufferId, Vec<i32>)>,
+    /// Tiles to make: key, buffer, CPU-made heights, whether the CPU wrote its groves (`add`).
+    build: Vec<(TileKey, BufferId, Vec<i32>, bool)>,
     retired: Vec<BufferId>,
     jobs: Vec<(BufferId, u32)>,
     description: Option<BufferId>,
     /// chiacraft (gpu-land tiles, `core:terrain_check`): tiles made with check words, and how
     /// many more frames before theirs can be read.
     checks: Vec<(TileKey, BufferId, usize)>,
+    /// chiacraft (far-tree-cover, 12-07): tiles whose groves the CPU writes (`set_trees`), and
+    /// groves that came before their tile.
+    cpu_trees: FxHashSet<TileKey>,
+    early_trees: FxHashMap<TileKey, Vec<[u32; 4]>>,
 }
 
 impl FarLod {
@@ -34,6 +42,9 @@ impl FarLod {
             for p in old {
                 gpu.destroy_pipeline(p);
             }
+        }
+        if let Some(old) = self.trees.take() {
+            gpu.destroy_pipeline(old);
         }
         if ["vs_lod_far", "fs_lod_far", "fs_lod_far_water"]
             .iter()
@@ -66,13 +77,32 @@ impl FarLod {
             },
             Err(e) => log::warn!("far LOD ground: {e}"),
         }
+        if self.pipes.is_some() && ["vs_forest_far", "fs_forest"].iter().all(|&entry| shader.module.entry_points.iter().any(|e| e.name == entry)) {
+            match gpu.create_pipeline(&PipelineDesc {
+                label: "far lod trees",
+                shader,
+                vertex: "vs_forest_far",
+                fragment: Some("fs_forest"),
+                color: Some(crate::post::world_format()),
+                depth: Some(DepthState { write: true, compare: Compare::GreaterEqual }),
+                blend: Blend::None,
+                cull_back: false,
+                topology: Topology::Triangles,
+                motion: crate::post::motion(),
+            }) {
+                Ok(p) => self.trees = Some(p),
+                Err(e) => log::warn!("far LOD trees: {e}"),
+            }
+        }
     }
 
     pub fn enabled(&self) -> bool {
         self.pipes.is_some()
     }
 
-    pub fn add(&mut self, gpu: &mut dyn Backend, key: TileKey, custom: Vec<i32>) -> bool {
+    /// A tile to make. `cpu_trees`: its groves come from the CPU (`lod::Forest::far_records`,
+    /// `set_trees`), none till then, and `lod_far` leaves its trees region alone.
+    pub fn add(&mut self, gpu: &mut dyn Backend, key: TileKey, custom: Vec<i32>, cpu_trees: bool) -> bool {
         // chiacraft (gpu-land tiles): read back too under `core:terrain_check` (its check word).
         let check = crate::client::terrain_gpu::checking() && crate::client::terrain_gpu::gpu_land_tiles_on();
         let (bytes, extra) = if check { (TILE_BYTES + CHECK_BYTES, usage::READBACK) } else { (TILE_BYTES, 0) };
@@ -80,7 +110,14 @@ impl FarLod {
         if let Some(old) = self.tiles.insert(key, buffer) {
             self.retired.push(old);
         }
-        self.build.push((key, buffer, custom));
+        if cpu_trees {
+            self.cpu_trees.insert(key);
+            let trees = self.early_trees.remove(&key).unwrap_or_default();
+            write_trees(gpu, buffer, &trees);
+        } else {
+            self.cpu_trees.remove(&key);
+        }
+        self.build.push((key, buffer, custom, cpu_trees));
         true
     }
 
@@ -93,7 +130,26 @@ impl FarLod {
         self.tiles.len() * TILE_BYTES as usize
     }
 
+    /// chiacraft (far-tree-cover, 12-07): tile `key`'s groves as the CPU made them (atlases as
+    /// texture indices), into its trees region; kept for it if it isn't here yet.
+    pub fn set_trees(&mut self, gpu: &mut dyn Backend, key: TileKey, trees: Vec<[u32; 4]>) {
+        match self.tiles.get(&key) {
+            Some(&buffer) if self.cpu_trees.contains(&key) => write_trees(gpu, buffer, &trees),
+            Some(_) => {}
+            // Its ground is on its way (the caller checked the tile is wanted); kept till `add`,
+            // dropped by `remove`. Bounded all the same over a long flight.
+            None => {
+                if self.early_trees.len() >= 1024 {
+                    self.early_trees.clear();
+                }
+                self.early_trees.insert(key, trees);
+            }
+        }
+    }
+
     pub fn remove(&mut self, key: TileKey) {
+        self.cpu_trees.remove(&key);
+        self.early_trees.remove(&key);
         if let Some(old) = self.tiles.remove(&key) {
             self.retired.push(old);
         }
@@ -124,7 +180,7 @@ impl FarLod {
     ) {
         self.read_checks(gpu);
         self.build
-            .retain(|(key, buffer, _)| self.tiles.get(key) == Some(buffer));
+            .retain(|(key, buffer, ..)| self.tiles.get(key) == Some(buffer));
         if self.build.is_empty() {
             return;
         }
@@ -141,10 +197,12 @@ impl FarLod {
         let land_words = if mode != 0 { layout::SAMPLES as usize } else { 0 };
         let stride = 4 + custom * layout::SAMPLES as usize + land_words;
         let mut all = vec![0i32; self.build.len() * stride];
-        for (i, (key, _, heights)) in self.build.iter().enumerate() {
+        for (i, (key, _, heights, cpu_trees)) in self.build.iter().enumerate() {
             let o = key.origin();
             let r = i * stride;
-            all[r..r + 4].copy_from_slice(&[o.x, o.y, key.level as i32, palette as i32]);
+            // chiacraft (far-tree-cover, 12-07): the level word's bit 8, the CPU wrote the groves.
+            let level = key.level as i32 | i32::from(*cpu_trees) << 8;
+            all[r..r + 4].copy_from_slice(&[o.x, o.y, level, palette as i32]);
             crate::client::terrain_gpu::place_job(&mut all, r + 4, stride - 4, land_words, heights);
         }
         let jobs = crate::gpu_layout::frame_buffer(gpu, &mut self.jobs, slot, all.len() as u32, 4, usage::STORAGE, "far LOD jobs");
@@ -157,7 +215,7 @@ impl FarLod {
         early.bind(binding::JOBS, jobs);
         log::debug!(target: "load", "far lod dispatch {} tiles", self.build.len());
         let check = mode == 3;
-        for (index, (key, buffer, _)) in self.build.drain(..).enumerate() {
+        for (index, (key, buffer, ..)) in self.build.drain(..).enumerate() {
             if check {
                 early.push(Cmd::FillBuffer { buffer, offset: TILE_BYTES, size: CHECK_BYTES, value: 0 });
                 early.push(Cmd::Barrier);
@@ -217,6 +275,32 @@ impl FarLod {
         self.draw_with(list, draw, camera, water, pipes[water as usize], bind);
     }
 
+    /// chiacraft (far-tree-cover #9, 12-07): the tiles' groves (`terrain.wgsl` `far_trees`), after
+    /// their ground; none drawn where a tile made none (its draw counts 0).
+    pub fn draw_trees(
+        &self,
+        list: &mut CommandList,
+        draw: &[(TileKey, f32)],
+        camera: IVec3,
+        bind: impl FnOnce(&mut CommandList, PipelineId, BufferId),
+    ) {
+        let Some(pipe) = self.trees else { return };
+        if self.pipes.is_none() {
+            return;
+        }
+        let Some(&buffer) = self.tiles.values().next() else { return };
+        use crate::gpu_layout::bind::world as b;
+        bind(list, pipe, buffer);
+        for &(key, fade) in draw {
+            let Some(&buffer) = self.tiles.get(&key) else { continue };
+            let o = key.origin();
+            let cube = IVec3::new(o.x / 16, 0, o.y / 16) - camera;
+            list.bind(b::RECORDS, buffer);
+            list.push_constants(&[cube.x, cube.y, cube.z, 1 << key.level, fade.to_bits() as i32, 0, 0, 0]);
+            list.push(Cmd::DrawIndirect { buffer, offset: u64::from(layout::TREES_AT) * 4, count: 1 });
+        }
+    }
+
     pub fn draw_with(
         &self,
         list: &mut CommandList,
@@ -256,6 +340,9 @@ impl FarLod {
             for pipe in pipes {
                 gpu.destroy_pipeline(pipe);
             }
+        }
+        if let Some(pipe) = self.trees.take() {
+            gpu.destroy_pipeline(pipe);
         }
     }
 }
@@ -305,4 +392,13 @@ mod tests {
             assert!(src.contains("let at = 8u + (vi / 6u) * 3u;"));
         }
     }
+}
+
+/// chiacraft (far-tree-cover, 12-07): a tile's trees region, its draw's args then the groves.
+fn write_trees(gpu: &mut dyn Backend, buffer: BufferId, trees: &[[u32; 4]]) {
+    let n = trees.len().min(layout::TREES as usize);
+    let mut words = Vec::with_capacity(4 + n * 4);
+    words.extend_from_slice(&[n as u32 * 6, 1, 0, 0]);
+    words.extend(trees[..n].iter().flatten());
+    gpu.write_buffer(buffer, u64::from(layout::TREES_AT) * 4, bytemuck::cast_slice(&words));
 }

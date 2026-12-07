@@ -3130,6 +3130,15 @@ impl WorldRenderer {
             }
             self.forest_textures.push((tex, gpu.texture_index(tex)));
         }
+        // chiacraft (far-tree-cover #9): the coarse tiles' tree layer names them by texture index
+        // in the far description (`forest_texture_indices`): made again for the next tiles.
+        self.far_lod.invalidate_description(gpu);
+    }
+
+    /// chiacraft (far-tree-cover #9, 12-07): each forest atlas's texture index, by model, for the
+    /// coarse tiles' tree layer (`lod::far_description`).
+    pub(super) fn forest_texture_indices(&self) -> Vec<u32> {
+        self.forest_textures.iter().map(|t| t.1).collect()
     }
 
     /// chiacraft (lod-ab, 11-28): forest atlas `i` baked again (the biome colours changed), written
@@ -3293,12 +3302,27 @@ impl WorldRenderer {
         (self.lod_bytes_except(key) + add) as f64 / lod_face_bytes() as f64
     }
 
-    pub(super) fn upload_far_lod(&mut self, gpu: &mut dyn Backend, key: super::lod::TileKey, custom: Vec<i32>) -> bool {
-        if self.lod_bytes_except(key) + far_lod::TILE_BYTES as usize > lod_face_bytes() || !self.far_lod.add(gpu, key, custom) {
+    pub(super) fn upload_far_lod(&mut self, gpu: &mut dyn Backend, key: super::lod::TileKey, custom: Vec<i32>, cpu_trees: bool) -> bool {
+        // chiacraft (far-tree-cover, 12-07): groves from the CPU need the atlases; before them, the GPU's.
+        let cpu_trees = cpu_trees && !self.forest_textures.is_empty();
+        if self.lod_bytes_except(key) + far_lod::TILE_BYTES as usize > lod_face_bytes() || !self.far_lod.add(gpu, key, custom, cpu_trees) {
             return false;
         }
         self.remove_cpu_lod(key);
         true
+    }
+
+    /// chiacraft (far-tree-cover, 12-07): a GPU-made far tile's groves from the CPU (`lod::far_groves`):
+    /// models to their atlases' texture indices (as `upload_lod`'s forest records), into the tile.
+    pub(super) fn set_far_trees(&mut self, gpu: &mut dyn Backend, key: super::lod::TileKey, mut trees: Vec<[u32; 4]>) {
+        if self.forest_textures.is_empty() {
+            return;
+        }
+        for r in &mut trees {
+            let tex = self.forest_textures.get((r[3] & 0xffff) as usize).map_or(0, |t| t.1);
+            r[3] = tex & 0xffff | r[3] & 0xffff_0000;
+        }
+        self.far_lod.set_trees(gpu, key, trees);
     }
 
     pub fn remove_lod(&mut self, key: super::lod::TileKey) {
@@ -4357,6 +4381,9 @@ impl WorldRenderer {
         if let Some((_, obuf, ..)) = self.buffers {
             self.far_lod
                 .draw(list, &self.lod_draw, cam_cube, false, |list, pipe, records| self.bind_run(list, pipe, records, obuf));
+            // chiacraft (far-tree-cover #9): their groves.
+            self.far_lod
+                .draw_trees(list, &self.lod_draw, cam_cube, |list, pipe, records| self.bind_run(list, pipe, records, obuf));
         }
     }
 

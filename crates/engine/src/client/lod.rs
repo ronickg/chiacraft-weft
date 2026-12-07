@@ -41,8 +41,9 @@ enum BuiltTile {
     Meshed(Arc<LodMesh>),
     /// chiacraft (lod-ab fast flight): no longer wanted when a worker came to it, not made.
     Dropped(TileKey),
-    /// chiacraft: with its samples' CPU-made heights.
-    Far(TileKey, Vec<i32>),
+    /// chiacraft: with its samples' CPU-made heights; (far-tree-cover, 12-07) whether its groves
+    /// come from the CPU (`far_groves`), after it.
+    Far(TileKey, Vec<i32>, bool),
 }
 
 type TileResult = Result<BuiltTile, TileKey>;
@@ -998,7 +999,7 @@ impl TileTerrain {
         Some((Self { forest, cover, description, custom, land, faces, ctm, signature: hash.finish(), stone, detail_margin, fill }, atlases))
     }
 
-    fn far_description(&self, c: &Content, dim: u32, textures: &super::textures::GameTextures) -> Vec<i32> {
+    fn far_description(&self, c: &Content, dim: u32, textures: &super::textures::GameTextures, forest_tex: &[u32]) -> Vec<i32> {
         let terrain = c.dims[dim as usize]
             .terrain
             .as_ref()
@@ -1006,27 +1007,40 @@ impl TileTerrain {
         let states = std::iter::once(terrain.stone)
             .chain(terrain.sea.map(|(_, state)| state))
             .chain(terrain.rules.iter().flat_map(|r| {
-                [r.top, r.deep_top.map(|(b, _)| b), r.ice]
+                [r.top, r.deep_top.map(|(b, _)| b), r.ice, r.filler]
                     .into_iter()
                     .flatten()
             }));
+        // chiacraft (far-tree-cover, 12-06): each biome's tree cover (`forest::Forest::cover`) and
+        // its leaves' colours, for the coarse tiles' canopy (`terrain.wgsl` `far_corner`).
+        let cover = if far_tree_cover_on() { self.forest.cover(c) } else { Vec::new() };
+        let states = states.chain(cover.iter().filter_map(|t| t.leaves));
         let mut used = FxHashSet::default();
         let mut pixels = FxHashMap::default();
         let linear = |byte: u8| ((f32::from(byte) / 255.0).powf(2.2) * 255.0).round() as u8;
         let mut words = self.description.clone();
         let palette = words.len();
-        let colors = palette + 2 + c.states.len() * 2;
-        words.extend_from_slice(&[c.tint_kinds.len() as i32, colors as i32]);
+        // chiacraft (far-tree-cover): a third word, where the cover table starts (0: none); the
+        // states' words after it (`far_color`: `palette + 3`), four a state (far-colour, 12-07):
+        // the top face's colour and tint, the side face's colour and tint (`far_side`).
+        let colors = palette + 3 + c.states.len() * 4;
+        words.extend_from_slice(&[c.tint_kinds.len() as i32, colors as i32, 0]);
         words.resize(colors, 0);
         for state in states.filter(|&state| used.insert(state)) {
-            let (tex, tint) = self.faces[state as usize][3];
-            let [r, g, b, a] = *pixels
-                .entry(tex)
-                .or_insert_with(|| textures.impostor_texels(tex, 1)[0]);
-            let alpha = if c.states[state as usize].layer == weft_abi::RenderLayer::Translucent { a.clamp(32, 254) } else { 255 };
-            let at = palette + 2 + state as usize * 2;
-            words[at] = i32::from_le_bytes([linear(r), linear(g), linear(b), alpha]);
-            words[at + 1] = tint as i32;
+            let at = palette + 3 + state as usize * 4;
+            let translucent = c.states[state as usize].layer == weft_abi::RenderLayer::Translucent;
+            for (k, dir) in [(0, 3), (2, 0)] {
+                let (tex, tint) = self.faces[state as usize][dir];
+                let [r, g, b, a] = *pixels
+                    .entry(tex)
+                    .or_insert_with(|| textures.impostor_texels(tex, 1)[0]);
+                let alpha = if translucent { a.clamp(32, 254) } else { 255 };
+                words[at + k] = i32::from_le_bytes([linear(r), linear(g), linear(b), alpha]);
+                words[at + k + 1] = tint as i32;
+            }
+            // chiacraft (far-tree-cover): bit 16, trees may stand on it (`FAR_TREE_GROUND`).
+            let ground = !cover.is_empty() && self.forest.tree_ground(c, state);
+            words[at + 1] |= i32::from(ground) << 16;
         }
         let color_word = |rgb: u32| {
             let [b, g, r, _] = rgb.to_le_bytes();
@@ -1041,6 +1055,41 @@ impl TileTerrain {
                     .flat_map(|b| b.tints.iter().copied())
                     .map(color_word),
             );
+        }
+        // chiacraft (far-tree-cover): three words a biome: the share under crowns (0-255) and the
+        // crowns' top above the ground (blocks) << 8; the leaves' state (-1: none); (far-colour,
+        // 12-07) the highest ground its rules give it (`i32::MAX`: no ceiling), so `lod_far` weighs
+        // a band like the beach (up to a block over the sea) by the share of a cell under it.
+        if !c.biomes.is_empty() {
+            words[palette + 2] = words.len() as i32;
+            for b in 0..c.biomes.len() {
+                let t = cover.get(b).copied().unwrap_or_default();
+                let share = (t.share.clamp(0.0, 1.0) * 255.0).round() as i32;
+                let top = if t.leaves.is_some() { t.top.clamp(0, 255) } else { 0 };
+                let mut rules = terrain.rules.iter().filter(|r| r.biome == b as u32).peekable();
+                let ceiling = if rules.peek().is_none() {
+                    i32::MAX
+                } else {
+                    rules.map(|r| r.height.1).max().filter(|&h| h < FAR_NO_CEILING).unwrap_or(i32::MAX)
+                };
+                words.push(share | top << 8);
+                words.push(t.leaves.map_or(-1, |s| s as i32));
+                words.push(ceiling);
+                // chiacraft (far-tree-cover #9, 12-07): the tree layer's (`terrain.wgsl`
+                // `far_trees`): the share of the main scatter's starts kept (0-255) and its spacing
+                // << 8; then its four grove models, each its atlas's texture index, height << 16 and
+                // radius << 24 (0: none). All 0 with the layer off or no atlases yet.
+                let layer = far_tree_layer_on() && !forest_tex.is_empty() && t.spacing > 0;
+                let kept = (t.kept.clamp(0.0, 1.0) * 255.0).round() as i32;
+                words.push(if layer { kept | t.spacing.clamp(0, 255) << 8 } else { 0 });
+                for g in t.groves {
+                    let word = g.filter(|_| layer).and_then(|(atlas, height, radius)| {
+                        let tex = *forest_tex.get(atlas as usize)?;
+                        (tex < 0xffff).then(|| (tex | (height.clamp(1, 255) as u32) << 16 | (radius.clamp(1, 255) as u32) << 24) as i32)
+                    });
+                    words.push(word.unwrap_or(0));
+                }
+            }
         }
         words
     }
@@ -1449,7 +1498,7 @@ fn mesh(
             states
         });
     let cover: Option<cover::Colors> = None;
-    let mut forest = terrain.forest.instances(c, key, words, &h, columns);
+    let mut forest = terrain.forest.instances(c, key, Some((words, &h)), columns);
     let mut detail = (key.level == 0).then(|| detail::Detail::new(snapshot));
     let generated = detail
         .as_mut()
@@ -2740,6 +2789,82 @@ fn cells_l1() -> bool {
     config::try_by_name("core:lod_cells_l1").is_some_and(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (far-tree-cover, 12-06): `core:far_tree_cover`, on unless set off: the coarsest far
+/// tiles (`FAR_LEVEL` and up, made on the GPU) draw a canopy where trees grow (`forest::Forest::cover`).
+/// chiacraft (far-colour): a rule's height bound at or over this is no ceiling.
+const FAR_NO_CEILING: i32 = 1 << 15;
+
+fn far_tree_cover_on() -> bool {
+    config::try_by_name("core:far_tree_cover").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (far-tree-cover, 12-07): the longest a far tile waits for its groves before it shows
+/// without them (`Lod::showable`), logged when hit.
+const GROVE_WAIT: Duration = Duration::from_millis(1500);
+
+/// chiacraft (far-tree-cover, 12-07): GPU-made far tiles' groves, made on the CPU by the finer
+/// tiles' rule (`Forest::far_records`) on a thread of their own, after the tile's ground was sent:
+/// jobs in, (tile, groves) out, written into the tile's trees region when they come
+/// (`FarLod::set_trees`). One thread, so they never take a worker from the tiles' ground.
+type GroveJob = (Arc<TileTerrain>, TileKey, Alive);
+type Groves = (Sender<GroveJob>, Receiver<(TileKey, Vec<[u32; 4]>)>);
+fn far_groves() -> &'static Groves {
+    static GROVES: std::sync::OnceLock<Groves> = std::sync::OnceLock::new();
+    GROVES.get_or_init(|| {
+        let (jobs, inbox) = crossbeam_channel::unbounded::<GroveJob>();
+        let (out, results) = crossbeam_channel::unbounded();
+        let _ = std::thread::Builder::new().name("far groves".into()).spawn(move || {
+            for (terrain, key, alive) in inbox {
+                if !alive.read().contains(&key) {
+                    continue;
+                }
+                let t = Instant::now();
+                let trees = terrain.forest.far_records(content(), key);
+                far_trees_timed(trees.len(), t.elapsed());
+                if out.send((key, trees)).is_err() {
+                    return;
+                }
+            }
+        });
+        (jobs, results)
+    })
+}
+
+/// chiacraft (far-tree-cover, 12-07): what the far tiles' CPU-made groves cost (`Forest::far_records`),
+/// logged every 256 tiles: tiles, groves a tile, ms a tile (mean, worst).
+fn far_trees_timed(groves: usize, took: Duration) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static N: AtomicU64 = AtomicU64::new(0);
+    static GROVES: AtomicU64 = AtomicU64::new(0);
+    static US: AtomicU64 = AtomicU64::new(0);
+    static WORST: AtomicU64 = AtomicU64::new(0);
+    let us = took.as_micros() as u64;
+    GROVES.fetch_add(groves as u64, Relaxed);
+    US.fetch_add(us, Relaxed);
+    WORST.fetch_max(us, Relaxed);
+    let n = N.fetch_add(1, Relaxed) + 1;
+    if n.is_multiple_of(256) {
+        log::info!(
+            "far trees: {n} tiles, {:.0} groves a tile, {:.2} ms a tile (worst {:.2})",
+            GROVES.load(Relaxed) as f64 / n as f64,
+            US.load(Relaxed) as f64 / n as f64 / 1e3,
+            WORST.load(Relaxed) as f64 / 1e3
+        );
+    }
+}
+
+/// chiacraft (far-tree-cover, 12-07): `core:far_grove_wait`, a far tile shown only once its groves
+/// are in where another stands in (`Lod::showable`).
+fn grove_wait_on() -> bool {
+    config::try_by_name("core:far_grove_wait").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (far-tree-cover #9, 12-07): `core:far_tree_layer`, the coarsest far tiles' trees drawn
+/// as groves (`terrain.wgsl` `far_trees`), not only their canopy's colour. Needs the cover on.
+fn far_tree_layer_on() -> bool {
+    far_tree_cover_on() && config::try_by_name("core:far_tree_layer").is_none_or(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft: `core:lod_merge`, on unless set off (the old one-column-per-cell draw kept for A/B).
 fn merge_on() -> bool {
     config::try_by_name("core:lod_merge").is_none_or(|id| config::get(id) != 0.0)
@@ -2919,6 +3044,10 @@ pub struct Lod {
     refill: std::collections::VecDeque<(usize, Vec<Vec<u8>>)>,
     /// Drawn height bounds guide priorities, never conservative visibility bounds.
     ready: FxHashMap<TileKey, ReadyTile>,
+    /// chiacraft (far-tree-cover, 12-07): far tiles uploaded whose CPU groves haven't come yet, and
+    /// since when: they don't replace a tile already covering their place till then (`showable`),
+    /// at most `GROVE_WAIT`.
+    grove_wait: FxHashMap<TileKey, Instant>,
     /// chiacraft (ringbudget, 12-03): each tile's quads as last meshed, uploaded or not, so the
     /// lod memory line can say what the wanted set would take (a ring past the cubes overflowed the
     /// budget on the import: fc3b/fc3c).
@@ -3014,7 +3143,7 @@ pub struct Lod {
     /// they changed, so a tile made from older ones keeps nothing stale.
     merged: Arc<merge::Merged>,
     /// chiacraft (lod-ab step 2): `core:lod_merge` and `core:lod_crowns` as tiles were last made.
-    mesh_form: Option<(bool, bool, bool, bool, bool, bool)>,
+    mesh_form: Option<(bool, bool, bool, bool, bool, bool, bool)>,
     columns_version: u64,
     /// chiacraft: the cubes' reach (camera column, half width in blocks): merged cells are drawn
     /// only in tiles wholly past it (`wants_cells`), and the tiles made with or without them.
@@ -3103,6 +3232,7 @@ impl Lod {
             rebaking: None,
             refill: std::collections::VecDeque::new(),
             ready: FxHashMap::default(),
+            grove_wait: FxHashMap::default(),
             cached_heights: cache::Heights::default(),
             cache_misses: FxHashSet::default(),
             memory_min_level: 0,
@@ -3368,7 +3498,7 @@ impl Lod {
             .iter()
             .map(|r| match r {
                 Ok(BuiltTile::Meshed(m)) => m.key,
-                Ok(BuiltTile::Dropped(k)) | Ok(BuiltTile::Far(k, _)) | Err(k) => *k,
+                Ok(BuiltTile::Dropped(k)) | Ok(BuiltTile::Far(k, ..)) | Err(k) => *k,
             })
             .collect();
         self.made_cells
@@ -3614,10 +3744,12 @@ impl Lod {
         // chiacraft (lod-ab step 2): a setting that changes far tiles' meshes (`core:lod_merge`,
         // `core:lod_crowns`, `core:lod_leaf_table`) makes every tile again on its own; before, `lod_merge` took effect only
         // as tiles crossed the cubes' reach, so a still camera kept the old ones (fb1).
-        let form = (merge_on(), merge::crowns_on(), leaf_table(), box_runs_on(), cull_filled(), cells_l1());
+        let form = (merge_on(), merge::crowns_on(), leaf_table(), box_runs_on(), cull_filled(), cells_l1(), far_tree_cover_on());
         if self.mesh_form.is_some_and(|f| f != form) {
+            // chiacraft (far-tree-cover): the GPU-made tiles' cover table is in their description.
+            render.far_lod.invalidate_description(gpu);
             log::info!(
-                "lod: far tiles' settings changed (merge, crowns, leaf table, box runs, cull filled, cells at level 1) {form:?}: every tile made again"
+                "lod: far tiles' settings changed (merge, crowns, leaf table, box runs, cull filled, cells at level 1, far tree cover) {form:?}: every tile made again"
             );
             self.merged.clear();
             self.stale.extend(self.ready.keys().copied());
@@ -3693,6 +3825,27 @@ impl Lod {
         let released = self.zooming && !zooming;
         self.zooming = zooming;
         let mut far_built = 0;
+        // chiacraft (far-tree-cover, 12-07): far tiles' groves made since (`far_groves`), into their tiles.
+        // Only for tiles still wanted or shown: a tile cut since gets none, and none are kept for it.
+        for (key, trees) in far_groves().1.try_iter() {
+            self.grove_wait.remove(&key);
+            if self.ready.contains_key(&key) || self.alive.read().contains(&key) {
+                render.set_far_trees(gpu, key, trees);
+            }
+        }
+        if !self.grove_wait.is_empty() {
+            let ready = &self.ready;
+            self.grove_wait.retain(|key, since| {
+                if !ready.contains_key(key) {
+                    return false;
+                }
+                let late = since.elapsed() >= GROVE_WAIT;
+                if late {
+                    log::info!("far trees: tile {key:?} shown without its groves after {} ms (the cap)", GROVE_WAIT.as_millis());
+                }
+                !late
+            });
+        }
         // chiacraft (lod-ab fast flight, 11-29): what finished waits in `inbox`, uploaded most
         // needed first (shown or wanted now, then near the camera, then coarse), not in the order
         // workers finished: flying fast, tiles for places already behind came first and used the
@@ -3709,7 +3862,7 @@ impl Lod {
                 let rank = |r: &TileResult| {
                     let key = match r {
                         Ok(BuiltTile::Meshed(m)) => m.key,
-                        Ok(BuiltTile::Far(key, _) | BuiltTile::Dropped(key)) => *key,
+                        Ok(BuiltTile::Far(key, ..) | BuiltTile::Dropped(key)) => *key,
                         Err(key) => *key,
                     };
                     let shown = frontier.contains(&key) || wanted.contains(&key);
@@ -3727,7 +3880,7 @@ impl Lod {
         {
             let key = match &result {
                 Ok(BuiltTile::Meshed(m)) => m.key,
-                Ok(BuiltTile::Far(key, _) | BuiltTile::Dropped(key)) => *key,
+                Ok(BuiltTile::Far(key, ..) | BuiltTile::Dropped(key)) => *key,
                 Err(key) => *key,
             };
             self.pending.remove(&key);
@@ -3782,9 +3935,12 @@ impl Lod {
                     }
                     ReadyTile { y: m.y, quads: m.quads.len(), last_used: self.generation, far: false }
                 }
-                Ok(BuiltTile::Far(key, custom)) => {
+                Ok(BuiltTile::Far(key, custom, trees)) => {
                     far_built += 1;
-                    if !render.upload_far_lod(gpu, key, custom) {
+                    if trees && grove_wait_on() {
+                        self.grove_wait.insert(key, Instant::now());
+                    }
+                    if !render.upload_far_lod(gpu, key, custom, trees) {
                         if self.free_standins(Some(key), render, |r| r.lod_budget_used() <= ROOM_SHARE) == 0 {
                             self.memory_pressure(key, |k| render.remove_lod(k));
                         }
@@ -4050,6 +4206,8 @@ impl Lod {
         }
         self.check_dropped_cover(hidden);
         if let (Some(compute), Some(terrain)) = (far_compute, &self.terrain) {
+            // chiacraft (far-tree-cover #9): the forest atlases' texture indices, for the tree layer.
+            let forest_tex = render.forest_texture_indices();
             render.far_lod.prepare(
                 gpu,
                 early,
@@ -4059,7 +4217,7 @@ impl Lod {
                 terrain.custom.len(),
                 // chiacraft (gpu-land tiles): far tiles take the land's CPU heights (`describe_tiles`).
                 false,
-                || terrain.far_description(c, dim, textures),
+                || terrain.far_description(c, dim, textures, &forest_tex),
             );
         }
         render.release_empty_pages(gpu);
@@ -5515,6 +5673,30 @@ impl Lod {
         needed
     }
 
+    /// chiacraft (far-tree-cover, 12-07): whether a ready tile may be drawn. One still waiting for its
+    /// groves (`grove_wait`) isn't while a whole tile above it, or its four children, stand in (the
+    /// Manager: no tree pops at a level change); with none, its ground shows first.
+    fn showable(&self, key: TileKey) -> bool {
+        let whole = |k: &TileKey| self.ready.contains_key(k) && !self.grove_wait.contains_key(k);
+        if !self.ready.contains_key(&key) {
+            return false;
+        }
+        if !self.grove_wait.contains_key(&key) {
+            return true;
+        }
+        if key.level > 0 && key.children().iter().all(whole) {
+            return false;
+        }
+        let mut up = key;
+        while up.level < self.max_level {
+            up = up.parent();
+            if whole(&up) {
+                return false;
+            }
+        }
+        true
+    }
+
     fn cover(&self, key: TileKey, needed: &FxHashSet<TileKey>, shown: &mut Vec<TileKey>) -> bool {
         let start = shown.len();
         if key.level > 0 {
@@ -5528,12 +5710,12 @@ impl Lod {
             if required && complete {
                 return true;
             }
-            if !required && !self.ready.contains_key(&key) && children.iter().all(|k| self.ready.contains_key(k)) {
+            if !required && !self.showable(key) && children.iter().all(|&k| self.showable(k)) {
                 shown.extend(children);
                 return true;
             }
         }
-        if self.ready.contains_key(&key) {
+        if self.showable(key) {
             // A complete cached leaf cover needs no intermediate meshes. Only replace partial
             // coverage with a parent when a branch really is missing.
             shown.truncate(start);
@@ -5644,8 +5826,14 @@ impl Lod {
                 };
                 if far && key.level >= FAR_LEVEL && columns.is_empty() && edits.is_empty() {
                     let custom = tile_custom(true);
+                    let trees = far_tree_layer_on();
                     trace::step(key, "far-made", 0, false);
-                    let _ = done.send(Ok(BuiltTile::Far(key, custom)));
+                    let _ = done.send(Ok(BuiltTile::Far(key, custom, trees)));
+                    // chiacraft (far-tree-cover, 12-07): its groves after its ground, in their own job
+                    // (the Manager: the ground's making must not wait on them).
+                    if trees {
+                        let _ = far_groves().0.send((terrain.clone(), key, alive.clone()));
+                    }
                     timing::busy(false, busy);
                     return;
                 }

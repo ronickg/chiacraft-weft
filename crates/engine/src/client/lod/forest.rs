@@ -17,6 +17,9 @@ use crate::server::lod_tops::impostor_block;
 
 const VARIANTS: usize = 4;
 const GROVE: i32 = 4; // Scatter cells per side of a baked group.
+/// chiacraft (far-tree-cover): the widest a grove is drawn, its model's width times this (`terrain.wgsl`
+/// `FAR_TREE_MAG_MAX`): past it a coarser level's groves are fewer, not wider.
+const MAX_MAGNIFICATION: f32 = 2.0;
 const EXTENT: f32 = 1.7320508; // Radius of the normalized [-1, 1] object box.
 const MIN_SHADOW_MARGIN: i32 = 12;
 
@@ -93,6 +96,25 @@ pub(super) struct Forest {
     input: std::sync::Arc<BakeInput>,
     dim: u32,
     scatter: Vec<Scatter>,
+    /// chiacraft (far-tree-cover): `Shapes`'s sample sites and the seed (`cover`).
+    sites: Sites,
+    seed: u64,
+}
+
+/// chiacraft (far-tree-cover): a biome's tree cover on the coarsest far tiles (`Forest::cover`).
+#[derive(Clone, Copy, Default)]
+pub(super) struct TreeCover {
+    /// The share of the ground under crowns, 0 to 1.
+    pub share: f32,
+    /// The crowns' mean top above the ground, blocks.
+    pub top: i32,
+    pub leaves: Option<u32>,
+    /// chiacraft (far-tree-cover #9, 12-07): the biome's main scatter for the coarse tiles' tree
+    /// layer (`terrain.wgsl` `far_trees`): the share of its starts kept, its spacing and its grove
+    /// models (atlas model, height, radius, all at `GROVE` scale).
+    pub kept: f32,
+    pub spacing: i32,
+    pub groves: [Option<(u32, i32, i32)>; VARIANTS],
 }
 
 pub(super) struct TileForest {
@@ -105,7 +127,12 @@ pub(super) struct TileForest {
 /// part of `Forest::new` (1.5 s on the 5090, 2.9 s on the laptop, jc_c: the whole of the entry's
 /// one long frame). They need no textures, so they are made in the background (`Shapes::start`)
 /// and the far land waits for them while the world opens. Indexed by feature, then biome.
-pub(super) struct Shapes(Vec<Vec<Option<Vec<Voxels>>>>);
+pub(super) struct Shapes(Vec<Vec<Option<Vec<Voxels>>>>, Sites);
+
+/// chiacraft (far-tree-cover): the sample sites `Shapes::new` found: biome, root (above the
+/// ground) and the ground's block, kept to weigh each scatter's tree cover by how many of its
+/// starts its thinning keeps (`Forest::cover`).
+type Sites = Vec<(u32, IVec3, u32)>;
 
 impl Shapes {
     /// `Shapes::new` on the background pool.
@@ -123,7 +150,7 @@ impl Shapes {
     fn new(c: &Content, dim: u32, seed: u64) -> Self {
         // An imported world's land carries its own trees and draws none of ours (`instances`).
         if super::imported(dim) {
-            return Shapes(Vec::new());
+            return Shapes(Vec::new(), Vec::new());
         }
         let def = &c.dims[dim as usize];
         // Mod callbacks can inspect their actual substrate. Take representative surface sites
@@ -211,7 +238,7 @@ impl Shapes {
                 .collect();
             out.push(per_biome);
         }
-        Shapes(out)
+        Shapes(out, sites)
     }
 }
 
@@ -233,6 +260,7 @@ impl Forest {
         let mut raw: FxHashMap<u32, [RawFace; 6]> = FxHashMap::default();
         let def = &c.dims[dim as usize];
         let leaves = c.components.id("leaves");
+        let sites = shapes.1;
         let mut shapes = shapes.0;
         for (feature, f) in def.features.iter().enumerate() {
             let Some((spacing, chance)) = f.impostor_grid() else { continue };
@@ -329,7 +357,7 @@ impl Forest {
             }
         }
         let input = std::sync::Arc::new(BakeInput { models, raw });
-        let forest = Self { input, dim, scatter };
+        let forest = Self { input, dim, scatter, sites, seed };
         let rx = forest.rebake(tints);
         (forest, rx)
     }
@@ -337,6 +365,149 @@ impl Forest {
     /// chiacraft (lod-ab, 11-28): every atlas baked again, in the background, with `tints` (the
     /// biome colours of the moment); the same atlases in the same order, for `WorldRenderer::
     /// refill_forest`.
+    /// chiacraft (far-tree-cover, 12-06): each biome's tree cover for the coarsest far tiles
+    /// (`terrain.wgsl` `far_corner`), from the same scatter the finer tiles draw their trees from:
+    /// the share of the ground under crowns (each impostor scatter's chance times its sample
+    /// crowns' mean area over its cell, the scatters overlapping at random), the crowns' mean top
+    /// above the ground, and the leaf block most of them show. Coarse tiles past `FAR_LEVEL` drew
+    /// no trees at all, so a forest came in only with the finer tiles (Ronald, 12-06: "trees still
+    /// just load in way too late"). As Distant Horizons' coarse columns (a leaf beats air when it
+    /// merges four columns into one), a forest is a canopy at its crowns' height there.
+    pub(super) fn cover(&self, c: &Content) -> Vec<TreeCover> {
+        // How far a block of height hides the ground behind it, seen from the coarse tiles'
+        // distances (1-4 km, from a few to a hundred blocks up: a view under 20 degrees).
+        const FAR_VIEW_RUN: f32 = 3.0;
+        let leaves = c.components.id("leaves");
+        let mut out = vec![TreeCover::default(); c.biomes.len()];
+        let mut open = vec![1.0f32; c.biomes.len()];
+        let mut tops = vec![(0.0f32, 0.0f32); c.biomes.len()];
+        let mut leaf_votes: Vec<FxHashMap<u32, f32>> = vec![FxHashMap::default(); c.biomes.len()];
+        // chiacraft (far-tree-cover #9): the scatter with the most trees standing, per biome.
+        let mut main = vec![0.0f32; c.biomes.len()];
+        let def = &c.dims[self.dim as usize];
+        let fields = def.fields(self.seed);
+        for rule in &self.scatter {
+            let cell = (rule.spacing * rule.spacing) as f32;
+            let f = &def.features[rule.feature];
+            for (b, biome) in rule.biomes.iter().enumerate() {
+                let Some(biome) = biome else { continue };
+                let models: Vec<&Model> = biome.trees.iter().flatten().collect();
+                if models.is_empty() || biome.chance <= 0.0 {
+                    continue;
+                }
+                // How many of its starts the scatter keeps in this biome, at the sample sites
+                // there: its fit, its thinning (a cherry grove's patches, a forest's clearings)
+                // and its share (the treeline, the slopes), as `instances` keeps them.
+                let kept = {
+                    let here: Vec<_> = self.sites.iter().filter(|s| s.0 == b as u32).collect();
+                    if here.is_empty() {
+                        1.0
+                    } else {
+                        here.iter()
+                            .map(|&&(_, p, ground)| {
+                                let fits = (f.y[0]..=f.y[1]).contains(&p.y)
+                                    && (f.fit.over_water || def.sea_level().is_none_or(|sea| p.y > sea))
+                                    && f.fit.ground.is_none_or(|m| c.matchers.has(m, ground));
+                                if !fits {
+                                    return 0.0;
+                                }
+                                let thin = f.thin.as_ref().map_or(1.0, |t| {
+                                    if t.applies_in(c, b as u32) && t.mask.value(&fields, p.x * 16, p.z * 16) > 0 {
+                                        if t.keep == 0 { 0.0 } else { 1.0 / t.keep as f32 }
+                                    } else {
+                                        1.0
+                                    }
+                                });
+                                let share = crate::features::share_taken(f.grade.as_ref(), f.thin_share, &fields, p.x, p.z, p.y - 1);
+                                thin * (1.0 - share as f32 / 4096.0)
+                            })
+                            .sum::<f32>()
+                            / here.len() as f32
+                    }
+                };
+                // What the trees hide of the ground seen from far off, at a low angle (12-07): a
+                // tree hides its crown's width times its height over the view's slope, so narrow
+                // tall conifers close up a taiga as broad crowns a forest; seen from above (their
+                // crowns' area) a taiga was a fifth covered (ftc3) and read bare where the finer
+                // tiles drew it dark.
+                let silhouette = models
+                    .iter()
+                    .map(|m| 2.0 * m.canopy_radius as f32 * m.height as f32)
+                    .sum::<f32>()
+                    / models.len() as f32;
+                let starts = biome.chance * kept / cell;
+                let share = 1.0 - (-starts * silhouette * FAR_VIEW_RUN).exp();
+                log::info!(
+                    "far tree cover: {} in {}: chance {:.2}, kept {:.2} at {} sites, silhouette {:.0} over {:.0}, share {:.2}",
+                    f.name,
+                    c.biomes[b].name,
+                    biome.chance,
+                    kept,
+                    self.sites.iter().filter(|s| s.0 == b as u32).count(),
+                    silhouette,
+                    cell,
+                    share
+                );
+                open[b] *= 1.0 - share;
+                // Heights and leaves weighed by how many trees of the scatter stand (not its
+                // share, which saturates: a forest's few cherry groves outvoted its oaks, ftc6).
+                let weight = starts * silhouette;
+                if weight > main[b] && biome.groves.iter().any(Option::is_some) {
+                    main[b] = weight;
+                    let o = &mut out[b];
+                    o.kept = kept;
+                    o.spacing = rule.spacing;
+                    o.groves = biome.groves.map(|g| g.map(|m| (m.atlas, m.height, m.radius)));
+                }
+                for m in &models {
+                    let w = weight / models.len() as f32;
+                    tops[b].0 += w * m.height as f32;
+                    tops[b].1 += w;
+                    // The model's leaves: what its top half is mostly made of.
+                    if let Some((_, blocks, _)) = self.input.models.get(m.atlas as usize) {
+                        for &(_, state) in blocks.iter().filter(|(p, _)| p.y >= m.height / 2) {
+                            if leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, state, tag)) {
+                                *leaf_votes[b].entry(state).or_default() += w;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (b, cover) in out.iter_mut().enumerate() {
+            cover.share = 1.0 - open[b];
+            if tops[b].1 > 0.0 {
+                cover.top = (tops[b].0 / tops[b].1).round() as i32;
+            }
+            cover.leaves = leaf_votes[b]
+                .iter()
+                .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))
+                .map(|(&state, _)| state);
+            if cover.share > 0.0 {
+                log::info!(
+                    "far tree cover: {}: share {:.2}, top {}, leaves {}",
+                    c.biomes[b].name,
+                    cover.share,
+                    cover.top,
+                    cover.leaves.map_or("none".to_string(), |s| c.state_name(s))
+                );
+            }
+        }
+        out
+    }
+
+    /// chiacraft (far-tree-cover): whether a tree scatter may stand on `state` (its `fit.ground`),
+    /// so the coarse tiles' tree cover leaves bare rock, snow, sand and the like bare.
+    pub(super) fn tree_ground(&self, c: &Content, state: u32) -> bool {
+        let def = &c.dims[self.dim as usize];
+        self.scatter.iter().any(|rule| {
+            def.features[rule.feature]
+                .fit
+                .ground
+                .is_none_or(|m| c.matchers.has(m, state))
+        })
+    }
+
     pub(super) fn rebake(&self, tints: TintTable) -> crossbeam_channel::Receiver<Atlases> {
         let input = self.input.clone();
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -346,12 +517,14 @@ impl Forest {
         rx
     }
 
+    /// The tile's trees and groves. `tile`: its samples and heights (a CPU-meshed tile); none for a
+    /// GPU-made far tile, whose ground is then read from the terrain formula at each site (chiacraft,
+    /// far-tree-cover 12-07: one rule at every level, so the groves agree at the handover).
     pub(super) fn instances(
         &self,
         c: &Content,
         key: TileKey,
-        words: &[u32],
-        heights: &[[i32; super::GRID]; super::GRID],
+        tile: Option<(&[u32], &[[i32; super::GRID]; super::GRID])>,
         columns: &Columns,
     ) -> TileForest {
         let mut result = TileForest { instances: Vec::new(), shadow: [[0; super::GRID]; super::GRID], y: (i32::MAX, i32::MIN) };
@@ -365,6 +538,7 @@ impl Forest {
         let def = &c.dims[self.dim as usize];
         for rule in &self.scatter {
             if !rule.template
+                && let Some((words, _)) = tile
                 && !words.chunks_exact(WORDS).any(|w| {
                     rule.biomes
                         .get((w[1] & 0xffff) as usize)
@@ -376,7 +550,16 @@ impl Forest {
             let f = &def.features[rule.feature];
             let fields = def.fields(rule.seed ^ f.salt);
             // A coarse tile samples at most one grove per terrain cell, even at the horizon.
-            let groups = if step / 2 < rule.spacing { 1 } else { GROVE << (step / (GROVE * rule.spacing)).max(1).ilog2() };
+            // chiacraft (far-tree-cover, 12-07): a GPU-made far tile (no `tile`) one per two cells or
+            // more, always groves (a far tile's trees region holds `far_lod::TREES`): its patches,
+            // 4 x spacing times a power of two as the finer tiles', are every other one of theirs.
+            let groups = if tile.is_none() {
+                GROVE << ((2 * step) as u32).div_ceil((GROVE * rule.spacing) as u32).max(1).next_power_of_two().ilog2()
+            } else if step / 2 < rule.spacing {
+                1
+            } else {
+                GROVE << (step / (GROVE * rule.spacing)).max(1).ilog2()
+            };
             let stride = groups * rule.spacing;
             let end = origin + IVec2::splat(key.size() - 1);
             // Refine only patches containing saved columns. An edited forest then uses
@@ -419,7 +602,13 @@ impl Forest {
                     let ((wx, wz), foot, random, _) = grid_layout(c, f, (x, z), stride, h);
                     (IVec2::new(wx, wz), foot, random)
                 } else {
-                    (IVec2::new(x * stride + stride / 2, z * stride + stride / 2), IVec3::ZERO, hash(h, 1, 2, 3))
+                    // chiacraft (far-tree-cover, 12-07): a grove stands on its patch's corner and is
+                    // decided by that corner's world x/z, so the patches of the level above are every
+                    // other one of these (`groups` doubles) and keep their grove, variant and thinning:
+                    // a grove doesn't come or go when its tile changes level, it grows (ftc10: at the
+                    // middle the sites moved with every level, and the horizon's trees swapped).
+                    let site = IVec2::new(x * stride, z * stride);
+                    (site, IVec3::ZERO, hash(hash(rule.seed, site.x as i64, 0, site.y as i64), 1, 2, 3))
                 };
                 let local = site - origin;
                 if local.min_element() < -margin || local.max_element() >= key.size() + margin {
@@ -453,16 +642,23 @@ impl Forest {
                     let Some(b) = rule.biomes.get(col.biome as usize).and_then(Option::as_ref) else { continue };
                     (b.trees[variant(random, rule.template, b.trees.len())], start.pos.y, col.biome as u32)
                 } else {
-                    let biome = words[k + 1] & 0xffff;
+                    let (biome, base, water, ground) = if let Some((words, heights)) = tile {
+                        let surface = words[k + 2];
+                        if surface >> 16 == 0 && surface != 0 && !f.fit.over_caves {
+                            continue;
+                        }
+                        (words[k + 1] & 0xffff, super::column(heights, cell.x, cell.y) + 1, surface >> 16 != 0, words[k] >> 16)
+                    } else {
+                        let Some(col) = def.column(seed, site.x, site.y) else { continue };
+                        let water = def.sea_level().is_some_and(|sea| col.height < sea);
+                        (col.biome, col.height + 1, water, def.surface_block(seed, site.x, site.y))
+                    };
                     let Some(b) = rule.biomes.get(biome as usize).and_then(Option::as_ref) else { continue };
-                    let base = super::column(heights, cell.x, cell.y) + 1;
-                    let surface = words[k + 2];
-                    let blocked = if surface >> 16 != 0 { !f.fit.over_water } else { surface != 0 && !f.fit.over_caves };
-                    if blocked
+                    if water && !f.fit.over_water
                         || !(f.y[0]..=f.y[1]).contains(&base)
                         || f.fit
                             .ground
-                            .is_some_and(|m| !c.matchers.has(m, words[k] >> 16))
+                            .is_some_and(|m| !c.matchers.has(m, ground))
                     {
                         continue;
                     }
@@ -487,13 +683,27 @@ impl Forest {
                     (model, base - f.fit.buried, biome)
                 };
                 let Some(model) = model else { continue };
-                let magnification = if groups == 1 { 1.0 } else { groups as f32 / GROVE as f32 };
+                // At most `MAX_MAGNIFICATION` wide (ftc9: groves 8x wide were plates off the slopes).
+                let magnification = if groups == 1 { 1.0 } else { (groups as f32 / GROVE as f32).min(MAX_MAGNIFICATION) };
                 let radius = model.radius as f32 * magnification;
                 let offset = model.canopy_center.as_vec2() * magnification;
                 let canopy = (model.canopy_radius as f32 * magnification).min(margin as f32 - offset.abs().max_element());
-                if canopy > 0.0 {
+                if canopy > 0.0
+                    && let Some((_, heights)) = tile
+                {
                     result.shade(local.as_vec2() + offset, step, canopy, base + model.height, heights);
                 }
+                // A far tile's grove stands on the lowest ground a radius out along x and z, so on a
+                // slope its downhill side doesn't float (`terrain.wgsl` `far_trees`, ftc9).
+                let base = if tile.is_none() && groups > 1 {
+                    let r = radius.round() as i32;
+                    [(r, 0), (-r, 0), (0, r), (0, -r)]
+                        .into_iter()
+                        .filter_map(|(dx, dz)| def.column(seed, site.x + dx, site.y + dz))
+                        .fold(base, |b, col| b.min(col.height + 1 - f.fit.buried))
+                } else {
+                    base
+                };
                 if local.min_element() < 0 || local.max_element() >= key.size() || result.instances.len() >= super::MAX_QUADS {
                     continue;
                 }
@@ -509,6 +719,20 @@ impl Forest {
             }
         }
         result
+    }
+}
+
+impl Forest {
+    /// chiacraft (far-tree-cover, 12-07): a GPU-made far tile's groves by `instances`' own rule, its
+    /// ground from the terrain formula, as `vs_forest_far` reads them (x/z in sixteenths of a step).
+    pub(super) fn far_records(&self, c: &Content, key: TileKey) -> Vec<[u32; 4]> {
+        let (scale, step) = (key.scale() as u32, 1u32 << key.level);
+        let mut out = self.instances(c, key, None, &Columns::default()).instances;
+        for r in &mut out {
+            let (x, z) = (r[0] & 0xffff, r[0] >> 16);
+            r[0] = (x * scale * 16 / step) | ((z * scale * 16 / step) << 16);
+        }
+        out
     }
 }
 
@@ -774,6 +998,18 @@ fn keep_coverage(mips: &mut [Vec<u8>], atlas: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// chiacraft (far-tree-cover #9): the coarse tiles' tree layer magnifies a grove model as these
+    /// make it (`GROVE` cells a side) and reads the biome table as `lod::far_description` writes it
+    /// (cover, leaves, ceiling, the main scatter, then a word per grove variant).
+    #[test]
+    fn far_trees_match_the_groves() {
+        let terrain = include_str!("../../../assets/shaders/terrain.wgsl");
+        assert!(terrain.contains(&format!("const FAR_TREE_GROVE: f32 = {GROVE}.0;")));
+        assert!(terrain.contains(&format!("const FAR_BIOME_WORDS: u32 = {}u;", 4 + VARIANTS)));
+        assert!(terrain.contains("word = u32(desc[row + 4u + ((h >> 8u) + v) % 4u]);"));
+        assert_eq!(VARIANTS, 4);
+    }
 
     /// chiacraft (terrain-wins): a tree record keeps its atlas and its biome apart, and the shaders
     /// read them so (`vs_forest`).
