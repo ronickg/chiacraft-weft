@@ -16,6 +16,12 @@ use crate::blocks::{ICE, LAKE_ICE, WATER};
 use crate::weather;
 
 pub static SNOW_LAYER: Block = Block::named("snow_layer");
+
+/// A column the sampler meets for the first time gets its whole cover at once, and a player's
+/// reach is filled in one pass when they arrive (join-stall, 12-07: built a layer a visit, a fresh
+/// join's cover came as ~1500 single edits over ~30 s, each meshing a cube near the player again).
+/// Later changes (snowfall, melt, ice) still go a layer a visit.
+pub static AT_ONCE: Config<bool> = Config::named("snow_at_once");
 static LEAVES: Tag = Tag::named("leaves");
 
 pub fn register(r: &mut Registry) {
@@ -50,6 +56,7 @@ pub fn register(r: &mut Registry) {
                 w.set_block(pos, with_layers(have - 1));
             }
         });
+    crate::developer::page(r.config(&AT_ONCE).bool(true));
     r.world_tick(tick);
 }
 
@@ -101,30 +108,105 @@ fn with_layers(n: u8) -> u32 {
     if n == 0 { 0 } else { SNOW_LAYER.with(&[("layers", &n.min(8).to_string())]) }
 }
 
+/// The layers a visit leaves on a column holding `have` under a cover of `want` (more): the whole
+/// cover on a first look (`AT_ONCE`), else one layer more.
+fn step_up(have: u8, want: u8, first: bool) -> u8 {
+    if first { want } else { (have + 1).min(want) }
+}
+
+/// The columns the sampler has seen (dimension, x, z), and the players whose reach was filled.
+#[derive(Default)]
+struct Seen {
+    /// The world's seed (another world opened in the same game starts again).
+    seed: u64,
+    columns: std::collections::HashSet<(u32, i32, i32)>,
+    /// Per player, passes over their reach so far; `PASSES` (or nothing left): done.
+    filled: std::collections::HashMap<u64, u32>,
+}
+
+/// Passes over a newly arrived player's reach at most (a column with no top in the scan never
+/// counts as seen).
+const PASSES: u32 = 10;
+
+static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+
+/// Over this many columns the set starts again (a long journey): a column seen again only meets
+/// its cover at once, as land loaded does anyway.
+const SEEN_MAX: usize = 4_000_000;
+
 fn tick(w: &World) {
     if !crate::land::overworld_land(w.dimension()) {
         return;
     }
+    let at_once = AT_ONCE.get();
+    let dim = w.dimension();
     for player in w.players() {
         let Some(st) = w.entity(player) else { continue };
         let [px, py, pz] = st.pos.block().to_array();
+        if at_once {
+            let mut guard = SEEN.lock().unwrap();
+            let seen = guard.get_or_insert_with(Seen::default);
+            if seen.seed != w.seed() || seen.columns.len() > SEEN_MAX {
+                *seen = Seen { seed: w.seed(), ..Seen::default() };
+            }
+            // Arrived (or the weather's first look only now gives a cover): the whole reach in one
+            // tick, so each cube near them is meshed again once, not once a layer. Land still
+            // loading: again every second for what was left, until all of it was seen.
+            let passes = seen.filled.get(&player).copied().unwrap_or(0);
+            if passes < PASSES && w.game_time().is_multiple_of(20) && cover_at(w, [px, py, pz]).is_some() {
+                let started = std::time::Instant::now();
+                let (mut done, mut left) = (0, 0);
+                for x in px - air::SNOW_REACH..=px + air::SNOW_REACH {
+                    for z in pz - air::SNOW_REACH..=pz + air::SNOW_REACH {
+                        if seen.columns.contains(&(dim, x, z)) {
+                            continue;
+                        }
+                        if column(w, x, py, z, true) {
+                            seen.columns.insert((dim, x, z));
+                            done += 1;
+                        } else {
+                            left += 1;
+                        }
+                    }
+                }
+                seen.filled.insert(player, if left == 0 { PASSES } else { passes + 1 });
+                if done > 0 {
+                    weft_sdk::info!(
+                        "snow: a player's reach covered at once (pass {}): {done} columns in {:.1} ms, {left} not seen yet",
+                        passes + 1,
+                        started.elapsed().as_secs_f64() * 1000.0
+                    );
+                }
+            }
+        }
         let side = 2 * air::SNOW_REACH as u32 + 1;
         for _ in 0..air::SNOW_SAMPLES {
             let x = px - air::SNOW_REACH + w.random_below(side) as i32;
             let z = pz - air::SNOW_REACH + w.random_below(side) as i32;
-            column(w, x, py, z);
+            if !at_once {
+                column(w, x, py, z, false);
+                continue;
+            }
+            let mut guard = SEEN.lock().unwrap();
+            let seen = guard.get_or_insert_with(Seen::default);
+            let first = !seen.columns.contains(&(dim, x, z));
+            if column(w, x, py, z, first) && first {
+                seen.columns.insert((dim, x, z));
+            }
         }
     }
 }
 
-/// Moves the snow in column `x, z` (looked down from above `y`) a layer toward the cover there.
-fn column(w: &World, x: i32, y: i32, z: i32) {
+/// Moves the snow in column `x, z` (looked down from above `y`) a layer toward the cover there;
+/// `first` (`AT_ONCE`, a column not seen before): all the way up to it at once. Whether the column
+/// was looked at with a cover known (else it is still to be seen).
+fn column(w: &World, x: i32, y: i32, z: i32, first: bool) -> bool {
     // The column's top: the first block down from above the player (unloaded land: none).
     let mut top = None;
     for dy in (-air::SNOW_SCAN..=air::SNOW_SCAN / 2).rev() {
         let pos = [x, y + dy, z];
         match w.block_loaded(pos) {
-            None => return,
+            None => return false,
             Some(0) => continue,
             Some(state) => {
                 top = Some((pos, state));
@@ -132,7 +214,7 @@ fn column(w: &World, x: i32, y: i32, z: i32) {
             }
         }
     }
-    let Some((pos, state)) = top else { return };
+    let Some((pos, state)) = top else { return false };
     let above = [x, pos[1] + 1, z];
     // Open still water freezes in the cold; a skin of ice on water thaws in the warmth.
     if state == WATER.id() {
@@ -142,30 +224,31 @@ fn column(w: &World, x: i32, y: i32, z: i32) {
             // A pond's rim dries in its dry season (`waterholes`).
             crate::waterholes::visit_water(w, pos);
         }
-        return;
+        return cover_at(w, above).is_some();
     }
     if crate::waterholes::CRUST.is(state) {
         crate::waterholes::visit_crust(w, pos);
-        return;
+        return cover_at(w, above).is_some();
     }
     if LAKE_ICE.is(state) && melts(w, pos) {
         w.set_block(pos, WATER.id());
-        return;
+        return cover_at(w, above).is_some();
     }
-    let Some(snow) = cover_at(w, above) else { return };
+    let Some(snow) = cover_at(w, above) else { return false };
     let want = air::snow_layers(snow);
     if SNOW_LAYER.is(state) {
         let have = layers(state);
         if want > have {
-            w.set_block(pos, with_layers(have + 1));
+            w.set_block(pos, with_layers(step_up(have, want, first)));
         } else if want < have && melts(w, pos) {
             w.set_block(pos, with_layers(have - 1));
         }
-        return;
+        return true;
     }
     if want == 0 {
-        return;
+        return true;
     }
+    let start = step_up(0, want, first);
     let flags = state_flags(state);
     // Snow lies on the ground, on leaves and on ice.
     let ground =
@@ -173,7 +256,7 @@ fn column(w: &World, x: i32, y: i32, z: i32) {
     if ground(state) {
         // Open sky over it: snow falls there.
         if w.sky_light(above) >= 15 {
-            w.set_block(above, with_layers(1));
+            w.set_block(above, with_layers(start));
         }
     } else if want >= air::SNOW_BURIES
         && flags & abi::block_flags::REPLACEABLE != 0
@@ -182,6 +265,26 @@ fn column(w: &World, x: i32, y: i32, z: i32) {
         && w.block_loaded([x, pos[1] - 1, z]).is_some_and(ground)
     {
         // Grass and small plants under a deep enough cover are buried.
-        w.set_block(pos, with_layers(1));
+        w.set_block(pos, with_layers(start));
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::step_up;
+
+    /// join-stall (12-07): a column seen for the first time gets its whole cover in one visit, and
+    /// later visits still add a layer each (snowfall over a season stays gradual).
+    #[test]
+    fn first_look_lays_the_whole_cover_later_ones_a_layer() {
+        for want in 1..=8 {
+            assert_eq!(step_up(0, want, true), want, "bare ground, first look, cover {want}");
+            assert_eq!(step_up(0, want, false), 1, "bare ground, later look, cover {want}");
+            for have in 1..want {
+                assert_eq!(step_up(have, want, true), want, "{have} of {want}, first look");
+                assert_eq!(step_up(have, want, false), have + 1, "{have} of {want}, later look");
+            }
+        }
     }
 }
