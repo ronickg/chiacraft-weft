@@ -453,6 +453,11 @@ pub fn lod_skip_kinds() -> u8 {
     crate::config::try_by_name("core:lod_skip_kinds").map_or(0, |id| crate::config::get(id).round().clamp(0.0, 7.0) as u8)
 }
 
+/// chiacraft (gate-cache-probe, 12-07): pipelines found in the driver's cache skip the compile gate.
+pub fn compile_cache_probe() -> bool {
+    crate::config::try_by_name("core:compile_cache_probe").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
 /// chiacraft (horizon cull, 12-06): far tiles nearer far land hides (`world_render::horizon`): 0 drawn,
 /// 1 left out, 2 drawn but counted (`lod_horizon_quads`), live.
 pub fn lod_horizon() -> u8 {
