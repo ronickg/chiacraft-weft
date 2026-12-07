@@ -917,6 +917,26 @@ fn made_pool() -> &'static rayon::ThreadPool {
     crate::pool(&POOL, "far mesh", MADE_THREADS, true)
 }
 
+/// chiacraft (farstart, 12-07): `core:lod_start_pool` (on): a far tile's start (its columns, the cache read,
+/// the mods' custom features, then the GPU queue) runs on a small pool of its own (`start_threads`, below
+/// normal), not on the shared `background` FIFO. There every tile asked waited behind the integrated
+/// server's whole generation backlog: after a 20x stop up to 9.1k cube jobs queued ahead of them, so the
+/// `IN_FLIGHT` 256 far jobs came back almost empty for 20-35 s and the view under the camera stood at
+/// level 5+ without trees (DH scorecard fmmediumoff x20, stl1). Off: `background`, as before.
+fn start_pool() -> &'static rayon::ThreadPool {
+    static POOL: crate::Pool = crate::Pool::new();
+    if config::try_by_name("core:lod_start_pool").is_some_and(|id| config::get(id) == 0.0) {
+        return background();
+    }
+    crate::pool(&POOL, "far start", start_threads(), true)
+}
+
+/// A third of the workers, 1 to 4: a start is a few ms (a cache read, or columns and features), and the
+/// bulk pools keep the rest of a Mac's or a phone's cores.
+fn start_threads() -> usize {
+    (crate::workers() / 3).clamp(1, 4)
+}
+
 /// The far mesh pool's threads: enough to keep up with the GPU's tiles (a mesh is a few ms), few enough
 /// to leave the bulk pools theirs on a Mac's or a phone's cores.
 const MADE_THREADS: usize = 3;
@@ -4864,7 +4884,7 @@ impl Lod {
             let jobs = self.jobs.clone();
             let probe = !again && key.level < self.max_level && self.cached_heights.contains_key(&key) && !self.cache_misses.contains(&key);
             let alive = self.alive.clone();
-            background().spawn(move || {
+            start_pool().spawn(move || {
                 let busy = timing::start();
                 timing::stamp(key, timing::Stage::Started);
                 if !alive.read().contains(&key) {

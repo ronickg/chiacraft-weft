@@ -1206,6 +1206,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-flight, 12-07, review #2): the far tiles the GPU made are meshed on a pool of their
         // own, not behind the tile starts on `background` (`client::lod::made_pool`), live.
         number("core:lod_mesh_pool", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farstart, 12-07): far tiles start (columns, cache, features) on a small pool of their own,
+        // not behind the server's generation backlog on `background` (`client::lod::start_pool`); off as before.
+        number("core:lod_start_pool", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-flight, 12-07, review #7): a change of the eye's cube re-checks only the columns it
         // can change for the far tiles' mask, not every loaded one (`client::world::eye_marks_few`), live.
         number("core:eye_marks_few", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
