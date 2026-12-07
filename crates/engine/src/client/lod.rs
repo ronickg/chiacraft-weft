@@ -2920,6 +2920,7 @@ pub struct Lod {
     bare_since: FxHashMap<TileKey, Instant>,
     bare_ms: Vec<u32>,
     uploaded_without: u32,
+    bare_after_cap: u32,
     /// Far tiles whose groves came before their ground was uploaded (`grove_wait` skips them).
     groves_early: FxHashSet<TileKey>,
     /// Far tiles shown at the cap without their groves, since when (logged when they come).
@@ -3081,6 +3082,7 @@ impl Lod {
             bare_since: FxHashMap::default(),
             bare_ms: Vec::new(),
             uploaded_without: 0,
+            bare_after_cap: 0,
             groves_early: FxHashSet::default(),
             groves_capped: FxHashMap::default(),
             cached_heights: cache::Heights::default(),
@@ -3650,9 +3652,12 @@ impl Lod {
             self.groves_missing.remove(&key);
             if let Some(since) = self.bare_since.remove(&key) {
                 let ms = since.elapsed().as_millis() as u32;
+                // After the cap a tile stood in for it (a swap held 10 s); otherwise none did (first sight).
+                let swap = self.groves_capped.contains_key(&key);
                 if ms >= 1000 {
-                    log::info!("far trees: tile {key:?} drawn without its groves for {ms} ms");
+                    log::info!("far trees: tile {key:?} drawn without its groves for {ms} ms ({})", if swap { "after the cap" } else { "first sight" });
                 }
+                self.bare_after_cap += u32::from(swap);
                 self.bare_ms.push(ms);
                 self.groves_bare_log(false);
             }
@@ -5159,8 +5164,9 @@ impl Lod {
         ms.sort_unstable();
         let at = |q: f64| ms[((ms.len() - 1) as f64 * q).round() as usize];
         log::info!(
-            "far trees: {} tiles drawn without their groves of {} uploaded before them: median {} ms, p90 {} ms, worst {} ms",
+            "far trees: {} tiles drawn without their groves ({} after the cap, the rest first sight) of {} uploaded before them: median {} ms, p90 {} ms, worst {} ms",
             ms.len(),
+            self.bare_after_cap,
             self.uploaded_without,
             at(0.5),
             at(0.9),
