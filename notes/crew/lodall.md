@@ -40,7 +40,9 @@ then single). Most are read live; the pool ones (`lod_start_pool`, `lod_far_prio
 | 28 | farrec2 (fast-forward; far tiles' cover test kept per tile, re-run only over changed mask columns; span world/far cover) | de2044d11 | de2044d11 | Far draw records |
 | 29 | (fix) far mask layers word read without lod-handover's PER_CUBE bit (turnback range remap, column_held; laptop panic on 8927d24ef) | - | 196b539b8 | lodall |
 | 30 | claude/far-slab (GPU far tiles L5+ in 32-slot pages, frustum-culled by read-back height range; CPU offload #4) | 3bd140d65 | a2fdf2c0d | Far uploads |
-| 31 | (fix) far tree cover's kept shares worked out in the background with the forest shapes (`Shapes` `Kept`), not on the frame thread at the far tiles' start (laptop lap_la2 pack off: the Medium preset's one 5.0 s frame, riverside trees' share callback ~15 ms a site) | - | (this commit) | lodall |
+| 31 | (fix) far tree cover's kept shares worked out in the background with the forest shapes (`Shapes` `Kept`), not on the frame thread at the far tiles' start (laptop lap_la2 pack off: the Medium preset's one 5.0 s frame, riverside trees' share callback ~15 ms a site) | - | 771d26ed0 | lodall |
+| 32 | claude/saved-guess eff19d9df (core:saved_keep_near 3: a wrong saved guess near the view stays drawn till the server's cube; the laptop gate's 1-of-49 near hole, Near/far handover) | eff19d9df | 9956769df | Near/far handover |
+| 33 | claude/gate-cache-probe (core:compile_cache_probe 1: a warm asks the driver's cache alone first, a hit skips the memory gate; la2's 8.4 s Medium warm of cache hits) | 5d4c0db3a | 445556b6e | Join shader wait |
 
 Already in dev, so not merged: claude/server-load 499f1b452, snow-at-once 9cd264b0a, claude/prepass-cost (rtx-parity's).
 Not taken: farwater-bedcolor 6e2f93caa (not gated).
@@ -79,6 +81,8 @@ probe, handover's `solid_fade`, saved-guess's `check_dropped_cover`, new fields 
 | mask budget (turnback-eye) | `core:mask_budget=0` (all columns each frame, as before) | 1 ms |
 | farrec | `core:far_records_parallel=0` (records back on the frame thread) | 1 |
 | far-slab | `core:far_slab=0` (a buffer per tile, no cull, as before) | 1 |
+| saved-guess near keep | `core:saved_keep_near=0` (drop everywhere, as 1f04fb66a); `core:drop_saved_guesses=0` (no drop at all) | 3 |
+| gate cache probe | `core:compile_cache_probe=0` (every warm through the memory gate, as before) | 1 |
 | farrec2 | `core:far_cover_cache=0` (old cover test every frame); debug `core:far_cover_check=1` runs both and logs wrong ones | 1; 0 |
 | headers-async | `core:headers_async=0` (read once at launch; headers read under the storage lock, as before) | 1 |
 | forest-floor | `core:far_forest_floor=0` (every far tile made again) | 1 |
@@ -100,6 +104,8 @@ mesh-once, prepass cubes, headers-async, farrec, farrec2, far-slab).
 - c614ff901 (mem-diag, turnback 829436de0): all-targets check and clippy clean (no shader change).
 - 6d71ce685 (farrec): all-targets check and clippy clean. Proof round la6 (A X X A, X = far_records_parallel=0, WARM tf_ours, alone, pack off) runs after la5's all_around set; then la7 (X = far_cover_cache=0) and one la7chk arm (far_cover_check=1). de2044d11 (farrec2): check and clippy clean. a2fdf2c0d (far-slab): check, clippy, shader check 32 ok; far-slab's cull sits in far_lod::draw/draw_trees, which farrec does not touch. Then la8 (X = far_slab=0) and la8probe (A + gpu_probes=1).
 - Rounds: la1 runs on 1b138b6df (built before forest-floor came); la2 redeploys tree all at the head first, so la2..la5 run with forest floor. dev moved to 2523f2637 (near-grass glow, no LOD code): alldev stays daf3c17b5 for the rounds; dev is merged into lodall only before the final merge-back.
+- 445556b6e (saved-guess eff19d9df + gate-cache-probe 5d4c0db3a): `cargo check --workspace --all-targets` and clippy (weft_engine, weft_vulkan) clean. ENGINE_CHANGES: saved-guess's row replaced by its extended one (keep-near), gate-cache-probe's row added.
+- Rounds from 14:20 (Manager: arms waited up to 45 min each for a take): `rounds2.sh`; each chain holds the 5090 alone across arms (`chainlib.sh` `hold_arm`: GL_BENCH take, stated 7200 s, given back and taken again before an arm whose worst case would pass it; `weft_run.sh` with GL_OUTER neither takes nor drops). la1 resumes at wB2. wA1 and wB1's `clr` printed nothing (ssh answer lost): their far cache state is not proven, wB2 on are.
 - Shader check `tester-tools/shadercheck-lodall` (pack shaders as composed, engine world.wgsl plain + traced, terrain.wgsl erode on/off via naga): 32 ok, 0 FAIL.
 
 - First-load regression (laptop gate, 12-07), read from lap_la1/la2/dv1/dv2: the world opens on time (lodall 8.09 s cold, 2.35 s second run; dev 1.95 / 2.12 s). The slow `loaded` lines (153 s, 25 s) are the *second* load, after `/videopreset medium`: a scripted run waits for the switched world shader on purpose (`reload_shaders_behind`: `config::automated` waits unless `WEFT_COMPILE_BEHIND`), players get it compiled behind. la1 was a true cold driver compile (65 pack pipelines, 399 s of compiling; vs_face/fs_translucent 47 s); la2 was not warm for lodall: the pair shared one run dir (`C:\settings\nslap\rd`, one pipeline cache) and ran la1, dv1, dv2, la2, so dev's two runs filled it between. Pipeline count is the same (65 pack, 39 engine, 31 Medium, 36 calm) on both branches: no new pipelines. One real stall: far tree cover's `Forest::cover` ran on the frame thread when far GPU tiles first started (5.0 s frame, pack off, both pairs: loaded 14.3 s vs dev 9.9 s): fixed in row 31. Fair re-check: each branch its own run dir, cold then warm, pack on.
