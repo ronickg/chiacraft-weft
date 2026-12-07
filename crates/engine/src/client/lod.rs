@@ -64,6 +64,10 @@ const GRID: usize = (CELLS + 2) as usize;
 const WORDS: usize = lod_gpu::WORDS as usize;
 pub const LOD_WORDS_PER_TILE: usize = SAMPLES * WORDS;
 const MAX_LEVEL: u32 = i32::BITS - 2 - CELLS.ilog2();
+
+/// chiacraft (saved-guess, 12-07): the cube columns of guesses the terrain thread dropped
+/// (`terrain` `In::Saved`), for `Lod::check_dropped_cover`.
+pub static DROPPED_GUESSES: std::sync::Mutex<Vec<IVec2>> = std::sync::Mutex::new(Vec::new());
 /// At 32 blocks per cell, fine scenery is left to the more detailed levels.
 const FAR_LEVEL: u32 = 5;
 
@@ -2761,6 +2765,11 @@ pub struct Lod {
     transitions: FxHashMap<TileKey, Fade>,
     solid: Vec<TileKey>,
     frontier: FxHashSet<TileKey>,
+    /// chiacraft (saved-guess): dropped guesses' columns without and with far cover
+    /// (`check_dropped_cover`), a few uncovered ones for the next log line, and its last time.
+    drop_cover: [u64; 2],
+    drop_uncovered: Vec<IVec2>,
+    drop_logged: Option<Instant>,
     hidden: bool,
     /// chiacraft (lod-ab, 12-01, `core:lod_flap_log`): when each tile last left the shown set.
     left_at: FxHashMap<TileKey, Instant>,
@@ -2869,6 +2878,9 @@ impl Lod {
             transitions: FxHashMap::default(),
             solid: Vec::new(),
             frontier: FxHashSet::default(),
+            drop_cover: [0; 2],
+            drop_uncovered: Vec::new(),
+            drop_logged: None,
             hidden: false,
             left_at: FxHashMap::default(),
         }
@@ -3686,6 +3698,7 @@ impl Lod {
                 self.draw_frontier(now, &mut render.lod_draw);
             }
         }
+        self.check_dropped_cover(hidden);
         if let (Some(compute), Some(terrain)) = (far_compute, &self.terrain) {
             render.far_lod.prepare(
                 gpu,
@@ -3867,6 +3880,47 @@ impl Lod {
         self.solid.clear();
         self.solid.extend(solid);
         self.frontier = next;
+    }
+
+    /// chiacraft (saved-guess, 12-07): the columns of cubes the terrain thread dropped as wrong
+    /// guesses (`DROPPED_GUESSES`): one with no drawn far tile over it shows a hole, not far land,
+    /// till the server's cube comes. Counted, and logged with a few of them every 5 s.
+    fn check_dropped_cover(&mut self, hidden: bool) {
+        let cols: Vec<IVec2> = std::mem::take(&mut *DROPPED_GUESSES.lock().unwrap());
+        if cols.is_empty() {
+            return;
+        }
+        let mut seen = FxHashSet::default();
+        for col in cols {
+            if !seen.insert(col) {
+                continue;
+            }
+            let b = col * 16 + IVec2::splat(8);
+            let covered = !hidden
+                && (0..=MAX_LEVEL).any(|level| {
+                    let size = CELLS << level;
+                    let key = TileKey { level, x: b.x.div_euclid(size), z: b.y.div_euclid(size) };
+                    self.frontier.contains(&key) && self.ready.contains_key(&key)
+                });
+            self.drop_cover[usize::from(covered)] += 1;
+            if !covered && self.drop_uncovered.len() < 8 {
+                self.drop_uncovered.push(b);
+            }
+        }
+        if self
+            .drop_logged
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+        {
+            self.drop_logged = Some(Instant::now());
+            log::info!(
+                target: "load",
+                "saved guesses dropped: {} columns over a drawn far tile, {} with none (a hole till the server's cube comes){}",
+                self.drop_cover[1],
+                self.drop_cover[0],
+                if self.drop_uncovered.is_empty() { String::new() } else { format!(", at {:?}", self.drop_uncovered) }
+            );
+            self.drop_uncovered.clear();
+        }
     }
 
     fn draw_frontier(&self, now: Instant, out: &mut Vec<(TileKey, f32)>) {
