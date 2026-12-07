@@ -365,6 +365,9 @@ impl Forest {
     /// just load in way too late"). As Distant Horizons' coarse columns (a leaf beats air when it
     /// merges four columns into one), a forest is a canopy at its crowns' height there.
     pub(super) fn cover(&self, c: &Content) -> Vec<TreeCover> {
+        // How far a block of height hides the ground behind it, seen from the coarse tiles'
+        // distances (1-4 km, from a few to a hundred blocks up: a view under 20 degrees).
+        const FAR_VIEW_RUN: f32 = 3.0;
         let leaves = c.components.id("leaves");
         let mut out = vec![TreeCover::default(); c.biomes.len()];
         let mut open = vec![1.0f32; c.biomes.len()];
@@ -411,20 +414,26 @@ impl Forest {
                             / here.len() as f32
                     }
                 };
-                let area = models
+                // What the trees hide of the ground seen from far off, at a low angle (12-07): a
+                // tree hides its crown's width times its height over the view's slope, so narrow
+                // tall conifers close up a taiga as broad crowns a forest; seen from above (their
+                // crowns' area) a taiga was a fifth covered (ftc3) and read bare where the finer
+                // tiles drew it dark.
+                let silhouette = models
                     .iter()
-                    .map(|m| std::f32::consts::PI * (m.canopy_radius * m.canopy_radius) as f32)
+                    .map(|m| 2.0 * m.canopy_radius as f32 * m.height as f32)
                     .sum::<f32>()
                     / models.len() as f32;
-                let share = (biome.chance * kept * area / cell).min(1.0);
+                let starts = biome.chance * kept / cell;
+                let share = 1.0 - (-starts * silhouette * FAR_VIEW_RUN).exp();
                 log::info!(
-                    "far tree cover: {} in {}: chance {:.2}, kept {:.2} at {} sites, crown area {:.0} over {:.0}, share {:.2}",
+                    "far tree cover: {} in {}: chance {:.2}, kept {:.2} at {} sites, silhouette {:.0} over {:.0}, share {:.2}",
                     f.name,
                     c.biomes[b].name,
                     biome.chance,
                     kept,
                     self.sites.iter().filter(|s| s.0 == b as u32).count(),
-                    area,
+                    silhouette,
                     cell,
                     share
                 );
