@@ -17,6 +17,9 @@ use crate::server::lod_tops::impostor_block;
 
 const VARIANTS: usize = 4;
 const GROVE: i32 = 4; // Scatter cells per side of a baked group.
+/// chiacraft (far-tree-cover): the widest a grove is drawn, its model's width times this (`terrain.wgsl`
+/// `FAR_TREE_MAG_MAX`): past it a coarser level's groves are fewer, not wider.
+const MAX_MAGNIFICATION: f32 = 2.0;
 const EXTENT: f32 = 1.7320508; // Radius of the normalized [-1, 1] object box.
 const MIN_SHADOW_MARGIN: i32 = 12;
 
@@ -587,7 +590,13 @@ impl Forest {
                     let ((wx, wz), foot, random, _) = grid_layout(c, f, (x, z), stride, h);
                     (IVec2::new(wx, wz), foot, random)
                 } else {
-                    (IVec2::new(x * stride + stride / 2, z * stride + stride / 2), IVec3::ZERO, hash(h, 1, 2, 3))
+                    // chiacraft (far-tree-cover, 12-07): a grove stands on its patch's corner and is
+                    // decided by that corner's world x/z, so the patches of the level above are every
+                    // other one of these (`groups` doubles) and keep their grove, variant and thinning:
+                    // a grove doesn't come or go when its tile changes level, it grows (ftc10: at the
+                    // middle the sites moved with every level, and the horizon's trees swapped).
+                    let site = IVec2::new(x * stride, z * stride);
+                    (site, IVec3::ZERO, hash(hash(rule.seed, site.x as i64, 0, site.y as i64), 1, 2, 3))
                 };
                 let local = site - origin;
                 if local.min_element() < -margin || local.max_element() >= key.size() + margin {
@@ -655,7 +664,8 @@ impl Forest {
                     (model, base - f.fit.buried, biome)
                 };
                 let Some(model) = model else { continue };
-                let magnification = if groups == 1 { 1.0 } else { groups as f32 / GROVE as f32 };
+                // At most `MAX_MAGNIFICATION` wide (ftc9: groves 8x wide were plates off the slopes).
+                let magnification = if groups == 1 { 1.0 } else { (groups as f32 / GROVE as f32).min(MAX_MAGNIFICATION) };
                 let radius = model.radius as f32 * magnification;
                 let offset = model.canopy_center.as_vec2() * magnification;
                 let canopy = (model.canopy_radius as f32 * magnification).min(margin as f32 - offset.abs().max_element());
