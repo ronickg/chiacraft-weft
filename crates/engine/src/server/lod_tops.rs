@@ -399,6 +399,18 @@ fn light_by(cube: &Cube, around: &Around, x: usize, z: usize, lo: usize, hi: usi
 /// `plants` (chiacraft, far-cover: an imported world's cubes): a plant standing on a drawn block
 /// is kept too, as a one-block run of a block that isn't drawn (`far_plant_block`), which the
 /// column takes as its `plant` and draws nothing of (`column_states`).
+/// chiacraft (batch-unpack): an imported cube's runs, worked out on the import's thread
+/// (`DimTops::saved_imported_tops` keeps them).
+pub struct ImportedTops(CubeTops);
+
+/// chiacraft (batch-unpack): an imported cube's runs (`ImportedTops`): none is as our generation
+/// makes it, so all differ and are checked.
+pub fn imported_tops(c: &Content, cube: &Cube) -> ImportedTops {
+    let mut tops = tops_of(c, cube, &[None, None, None, None], true);
+    (tops.differs, tops.checked) = ([u64::MAX; 4], true);
+    ImportedTops(tops)
+}
+
 fn tops_of(c: &Content, cube: &Cube, around: &Around, plants: bool) -> CubeTops {
     let mut at = Box::new([0u16; 257]);
     let mut runs = Vec::new();
@@ -465,8 +477,13 @@ impl DimTops {
     /// chiacraft (test only): a cube of an imported world (`chiacraft::mc_import`), every column
     /// differing from our generation, unchecked; light from the cubes beside it left out.
     pub fn saved_imported(&mut self, c: &Content, pos: IVec3, cube: &Cube) {
-        let mut tops = tops_of(c, cube, &[None, None, None, None], true);
-        (tops.differs, tops.checked) = ([u64::MAX; 4], true);
+        self.saved_imported_tops(pos, imported_tops(c, cube));
+    }
+
+    /// chiacraft (batch-unpack): `saved_imported` with its runs worked out already
+    /// (`imported_tops`, without the storage lock).
+    pub fn saved_imported_tops(&mut self, pos: IVec3, tops: ImportedTops) {
+        let tops = tops.0;
         let col = IVec2::new(pos.x, pos.z);
         Arc::make_mut(&mut self.cubes)
             .entry(col)
@@ -680,6 +697,13 @@ impl DimTops {
             let pool = crate::pool(&POOL, "lod rebuild", (crate::workers() / 2).max(1), true);
             pool.install(|| {
             let t0 = std::time::Instant::now();
+            // chiacraft (batch-unpack, 12-06): what the process holds as the rebuild starts, so
+            // its own peak can be told from what came before it.
+            let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
+            log::info!(
+                "saved LOD rebuild: starts with {:.2} GB in memory, {:.2} GB committed (commit peak so far {:.2} GB)",
+                gb(crate::diag::memory()), gb(crate::diag::commit_now()), gb(crate::diag::commit_peak())
+            );
             let (mut t_starts, mut t_scatter) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
             let (mut n_cols, mut n_starts, mut most) = (0usize, 0usize, 0usize);
             // Scatter starts of a band's columns found and checked, their columns marked to work out.
@@ -855,9 +879,10 @@ impl DimTops {
                 snapshot.index_dirty.clear();
             }
             log::info!(
-                "saved LOD rebuild: {} chunk columns in {} bands (at most {} cubes in memory), {} scatter starts; starts {:.1} s, scatter {:.1} s, all {:.1} s on {} threads; process memory peak {:.2} GB",
+                "saved LOD rebuild: {} chunk columns in {} bands (at most {} cubes in memory), {} scatter starts; starts {:.1} s, scatter {:.1} s, all {:.1} s on {} threads; process memory peak {:.2} GB, commit peak {:.2} GB",
                 n_cols, bands.len(), most, n_starts, t_starts.as_secs_f32(), t_scatter.as_secs_f32(), t0.elapsed().as_secs_f32(), rayon::current_num_threads(),
-                crate::diag::memory_peak() as f64 / (1u64 << 30) as f64
+                crate::diag::memory_peak() as f64 / (1u64 << 30) as f64,
+                gb(crate::diag::commit_peak())
             );
             // chiacraft (lodstall, 12-05): the whole index written here, on the rebuild's own
             // threads. Written by the server thread at its next save, it held the server 180 s on

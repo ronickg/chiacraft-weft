@@ -835,7 +835,14 @@ mod deco_lap {
     }
     impl Stats {
         pub const fn new(name: &'static str, parts: &'static [&'static str]) -> Self {
-            Stats { name, parts, ns: [const { AtomicU64::new(0) }; 8], tally: [const { AtomicU64::new(0) }; 3], seen: AtomicU64::new(0), timed: AtomicU64::new(0) }
+            Stats {
+                name,
+                parts,
+                ns: [const { AtomicU64::new(0) }; 8],
+                tally: [const { AtomicU64::new(0) }; 3],
+                seen: AtomicU64::new(0),
+                timed: AtomicU64::new(0),
+            }
         }
     }
     pub const PASSED: usize = 0;

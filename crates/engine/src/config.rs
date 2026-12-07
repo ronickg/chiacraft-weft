@@ -1193,6 +1193,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-ab, 11-29): how long a cube just meshed skips the GPU cull's test against the
         // last frame's depth (`client::world_render::fresh_for`; 0: tested at once), live.
         number("core:cube_fresh_ms", ck::INT, 500.0, 0.0, 2000.0, 100.0),
+        // chiacraft (turn-stutter, 12-06): a frame drawn without the draw cap (a turn) issues only what the
+        // cubes in its frustum could write (`client::world_render::turn_bound`), live.
+        number("core:turn_bound", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (tint-stall, 12-06): columns' biome colors blended on a thread of their own, not on the
+        // shared pool with the frame thread waiting (`client::world::tint_thread`), live.
+        number("core:tint_thread", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // How long a made near cube waits for a neighbour still to come before it is shown without
         // it, the neighbour's side drawn as open for now (`client::terrain` `release_held`; 0: waits
         // until it comes), live.
