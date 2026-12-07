@@ -2596,7 +2596,9 @@ const GROVE_SLOW: Duration = Duration::from_millis(1500);
 /// chiacraft (far-tree-cover, 12-07): GPU-made far tiles' groves, made on the CPU by the finer
 /// tiles' rule (`Forest::far_records`) on a thread of their own, after the tile's ground was sent:
 /// jobs in, (tile, groves) out, written into the tile's trees region when they come
-/// (`FarLod::set_trees`). One thread, so they never take a worker from the tiles' ground.
+/// (`FarLod::set_trees`). Threads of their own, so they never take a worker from the tiles' ground:
+/// a quarter of the cores, 1 to 4 (ftc14: on one thread a tile's groves came 5-22 s late, a mod's
+/// per-site thinning hook costs milliseconds a grove).
 type GroveJob = (Arc<TileTerrain>, TileKey, Alive);
 type Groves = (Sender<GroveJob>, Receiver<(TileKey, Vec<[u32; 4]>)>);
 fn far_groves() -> &'static Groves {
@@ -2604,19 +2606,28 @@ fn far_groves() -> &'static Groves {
     GROVES.get_or_init(|| {
         let (jobs, inbox) = crossbeam_channel::unbounded::<GroveJob>();
         let (out, results) = crossbeam_channel::unbounded();
-        let _ = std::thread::Builder::new().name("far groves".into()).spawn(move || {
-            for (terrain, key, alive) in inbox {
-                if !alive.read().contains(&key) {
-                    continue;
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 4).clamp(1, 4);
+        for i in 0..threads {
+            let (inbox, out) = (inbox.clone(), out.clone());
+            let _ = std::thread::Builder::new().name(format!("far groves {i}")).spawn(move || {
+                for (terrain, key, alive) in inbox {
+                    if !alive.read().contains(&key) {
+                        continue;
+                    }
+                    let t = Instant::now();
+                    let trees = terrain.forest.far_records(content(), key);
+                    let took = t.elapsed();
+                    if took >= Duration::from_millis(250) {
+                        log::info!("far trees: tile {key:?} groves made in {} ms ({} groves)", took.as_millis(), trees.len());
+                    }
+                    far_trees_timed(trees.len(), took);
+                    if out.send((key, trees)).is_err() {
+                        return;
+                    }
                 }
-                let t = Instant::now();
-                let trees = terrain.forest.far_records(content(), key);
-                far_trees_timed(trees.len(), t.elapsed());
-                if out.send((key, trees)).is_err() {
-                    return;
-                }
-            }
-        });
+            });
+        }
+        log::info!("far trees: {threads} grove threads");
         (jobs, results)
     })
 }
@@ -2634,7 +2645,7 @@ fn far_trees_timed(groves: usize, took: Duration) {
     US.fetch_add(us, Relaxed);
     WORST.fetch_max(us, Relaxed);
     let n = N.fetch_add(1, Relaxed) + 1;
-    if n.is_multiple_of(256) {
+    if n.is_multiple_of(64) {
         log::info!(
             "far trees: {n} tiles, {:.0} groves a tile, {:.2} ms a tile (worst {:.2})",
             GROVES.load(Relaxed) as f64 / n as f64,
