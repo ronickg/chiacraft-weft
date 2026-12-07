@@ -1772,10 +1772,7 @@ fn upstream_blocks(r: &mut Registry) {
     let grass = tints::GRASS.name();
     r.block(&TALL_TALL_GRASS)
         .sound_group("grass")
-        .tall_plant(
-            &format!("tall_tallgrass_bottom@{grass}"),
-            &format!("tall_tallgrass_top@{grass} tall_tallgrass_heads"),
-        )
+        .tall_plant(&format!("tall_tallgrass_bottom@{grass}"), &format!("tall_tallgrass_top@{grass} tall_tallgrass_heads"))
         .replaceable()
         .tab(&crate::tabs::NATURAL);
     r.block(&BLUEGRASS)
