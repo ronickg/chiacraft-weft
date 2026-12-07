@@ -1190,6 +1190,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (far-tree-cover #9, 12-07): with the cover on, the coarsest far tiles also draw their
         // trees as groves (`client::lod::far_tree_layer_on`); off, only the canopy's colour. New tiles.
         number("core:far_tree_layer", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-tree-cover, 12-07): a far tile replaces the one in its place only once its
+        // groves are in (`lod.rs` `Lod::showable`, at most 1.5 s); off, as soon as its ground is.
+        number("core:far_grove_wait", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (load-priority, 12-06): the generation queue ranks, re-ranks and drops (`server::load_queue`);
         // off, cubes go to workers in the order they were asked, as before, live.
         number("core:load_queue", ck::BOOL, 1.0, 0.0, 1.0, 0.0),

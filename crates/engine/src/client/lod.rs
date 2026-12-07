@@ -2640,6 +2640,12 @@ fn far_trees_timed(groves: usize, took: Duration) {
     }
 }
 
+/// chiacraft (far-tree-cover, 12-07): `core:far_grove_wait`, a far tile shown only once its groves
+/// are in where another stands in (`Lod::showable`).
+fn grove_wait_on() -> bool {
+    config::try_by_name("core:far_grove_wait").is_none_or(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft (far-tree-cover #9, 12-07): `core:far_tree_layer`, the coarsest far tiles' trees drawn
 /// as groves (`terrain.wgsl` `far_trees`), not only their canopy's colour. Needs the cover on.
 fn far_tree_layer_on() -> bool {
@@ -3615,7 +3621,7 @@ impl Lod {
                 }
                 Ok(BuiltTile::Far(key, custom, trees)) => {
                     far_built += 1;
-                    if trees {
+                    if trees && grove_wait_on() {
                         self.grove_wait.insert(key, Instant::now());
                     }
                     if !render.upload_far_lod(gpu, key, custom, trees) {
