@@ -34,6 +34,7 @@ then single). Most are read live; the pool ones (`lod_start_pool`, `lod_far_prio
 | 22 | claude/headers-async (region headers off the storage lock) | c367dc46f | d9d51f713 | Mesh once |
 | 23 | claude/mem-diag (memory and upload-memory lines at `--log alloc=debug`; live-byte count always on) | 5c15d92e3 | 92e04ea7f | Far uploads |
 | 24 | claude/turnback-eye again (mask_budget 679c53636, range remap with cube handover 22af98df2, land_cache 829436de0; te4: worst update_mask 447.8 → 28.3 ms) | 829436de0 | c614ff901 | Turn-back + eye |
+| 25 | recspans (fast-forward; record-per-frame spans at `--log frame=debug`, diagnostics only) | 23936f8d5 | 23936f8d5 | Far land cost |
 
 Already in dev, so not merged: claude/server-load 499f1b452, snow-at-once 9cd264b0a, claude/prepass-cost (rtx-parity's).
 Not taken: farwater-bedcolor 6e2f93caa (not gated).
