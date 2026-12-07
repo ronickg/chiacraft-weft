@@ -57,7 +57,9 @@ const FAR_STATE_WORDS: u32 = 4u;
 const FAR_BIOME_WORDS: u32 = 8u;
 // chiacraft (far-tree-cover #9): a grove model's scatter cells per side (`forest::GROVE`).
 const FAR_TREE_GROVE: f32 = 4.0;
-// Grove slots per tile side: one every two cells, centred on a sample.
+// Grove slots per tile side: one every two cells, on the samples at even corners, so a level's
+// slots are every other one of the level below's (nested: a grove keeps its place, hash and
+// variant when its tile changes level, only its magnification doubles).
 const FAR_TREE_SLOTS: u32 = 16u;
 // chiacraft (far-colour): how much of a riser is its top block's side (a finer tile's risers,
 // 16-block cells at level 4, are a few blocks tall: one of the top's side, the rest filler).
@@ -351,7 +353,7 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
 // chiacraft (far-tree-cover #9, 12-07): the coarse tiles' trees as groves, as the finer tiles draw
 // theirs (`lod::Forest::instances`: a grove model per patch, magnified to the patch), so a forest
 // reads as a dark, bumpy mass and not a smooth canopy colour (ftc6: the left hill's forest was
-// missing as a layer). One slot every two cells, centred on a sample; a slot whose sample the
+// missing as a layer). One slot every two cells, on an even corner's sample; a slot whose sample the
 // biome's trees stand on keeps a grove as often as its main scatter keeps its starts (its
 // thinning, treeline: `Forest::cover`'s `kept`). Written as forest records after the samples.
 fn far_trees(t: u32, job: u32, step: i32, palette: u32) {
@@ -360,8 +362,8 @@ fn far_trees(t: u32, job: u32, step: i32, palette: u32) {
         return;
     }
     for (var s = t; s < FAR_TREE_SLOTS * FAR_TREE_SLOTS; s += 256u) {
-        let x = 2u * (s % FAR_TREE_SLOTS) + 1u;
-        let z = 2u * (s / FAR_TREE_SLOTS) + 1u;
+        let x = 2u * (s % FAR_TREE_SLOTS);
+        let z = 2u * (s / FAR_TREE_SLOTS);
         let i = (z + 1u) * FAR_LOD_SIDE + x + 1u;
         if far_tree_ok[i] == 0u {
             continue;
