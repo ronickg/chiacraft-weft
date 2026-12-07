@@ -1151,6 +1151,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // before), else that many where the surface allows; for frame pacing on phones. Read at
         // start; a debug setting, no menu row.
         number("core:swapchain_images", ck::INT, 0.0, 0.0, 5.0, 1.0),
+        // chiacraft (host-alloc, 12-07): count the Vulkan driver's own CPU memory through
+        // allocation callbacks, logged every 5 s as `vk host memory:` (a diagnostic, off; read at
+        // start; no menu row).
+        number("core:vk_host_alloc", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (host-alloc, 12-07): mimalloc's purge delay 0 for the whole run, freed memory
+        // back to the system at once (Windows only, off until an alone run shows no frame cost;
+        // read at start; no menu row).
+        number("core:alloc_purge", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // A check of the path tracer's denoiser on today's frame, before the path tracer exists
         // (`denoise::test_on`; checks only, no menu row): today's picture as the albedo, a noisy light.
         number("core:pt_denoise_test", ck::BOOL, 0.0, 0.0, 1.0, 0.0),

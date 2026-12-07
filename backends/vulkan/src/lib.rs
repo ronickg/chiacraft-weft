@@ -13,6 +13,7 @@ use weft_render::*;
 
 // chiacraft: compiles kept within the machine's memory (shader-compile, 11-29).
 mod compile_gate;
+mod host_alloc;
 #[cfg(feature = "ngx")]
 mod ngx;
 mod rt;
@@ -510,6 +511,11 @@ impl VulkanBackend {
             } else {
                 vk::API_VERSION_1_1
             };
+            // chiacraft (host-alloc, 12-07): the driver's CPU memory counted (`core:vk_host_alloc`).
+            if desc.host_alloc_report {
+                host_alloc::enable();
+                log::info!("vk host memory: counting the driver's CPU memory (core:vk_host_alloc)");
+            }
             let app = vk::ApplicationInfo::default()
                 .application_name(c"Weft")
                 .engine_name(c"Weft")
@@ -525,7 +531,7 @@ impl VulkanBackend {
                         .application_info(&app)
                         .enabled_extension_names(&exts)
                         .enabled_layer_names(&layers),
-                    None,
+                    host_alloc::callbacks(),
                 )
                 .map_err(err("vkCreateInstance"))?;
 
@@ -849,7 +855,7 @@ impl VulkanBackend {
                 device_info = device_info.push_next(&mut cache_features);
             }
             let device = instance
-                .create_device(pdev, &device_info, None)
+                .create_device(pdev, &device_info, host_alloc::callbacks())
                 .map_err(err("vkCreateDevice"))?;
             let queue = device.get_device_queue(queue_family, 0);
 
@@ -4306,6 +4312,7 @@ impl Backend for VulkanBackend {
                 log::debug!(target: "alloc", "upload memory: {:.0} MB kept over {} slots (used/kept in chunks: {})", kept as f64 / 1048576.0, self.frames.len(), slots.join(", "));
             }
         }
+        host_alloc::report();
         // Reflex's markers round the submit and the present (the upscaler's own, if it has Reflex).
         if let Some(u) = self.upscaler.as_mut() {
             u.mark(upscale::Mark::RenderSubmitStart);
@@ -4976,12 +4983,12 @@ impl Drop for VulkanBackend {
                 self.destroy_swapchain(sc);
             }
             ManuallyDrop::drop(&mut self.allocator);
-            self.device.destroy_device(None);
+            self.device.destroy_device(host_alloc::callbacks());
             self.surface_fn.destroy_surface(self.surface, None);
             if let Some((f, m)) = self.debug.take() {
                 f.destroy_debug_utils_messenger(m, None);
             }
-            self.instance.destroy_instance(None);
+            self.instance.destroy_instance(host_alloc::callbacks());
         }
     }
 }

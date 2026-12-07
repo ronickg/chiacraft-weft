@@ -744,6 +744,10 @@ impl App {
         }
         let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
         let size = window.inner_size();
+        // chiacraft (host-alloc, 12-07): mimalloc's purge delay 0 for the run (`core:alloc_purge`).
+        if crate::settings::alloc_purge() {
+            crate::diag::purge_at_once_always();
+        }
         let desc = BackendDesc {
             window: &*window,
             width: size.width,
@@ -758,6 +762,7 @@ impl App {
             cache: Some(&self.opts.cache_dir),
             anisotropy: crate::settings::anisotropy(),
             mip_levels: crate::settings::mip_levels(),
+            host_alloc_report: crate::settings::vk_host_alloc(),
         };
         // The chosen renderer, and the others if it can't start on this machine.
         let mut chosen = crate::settings::renderer();

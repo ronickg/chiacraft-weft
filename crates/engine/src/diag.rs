@@ -376,6 +376,19 @@ pub fn collect_rayon_heaps() {
     unsafe { mi_collect(true) };
 }
 
+/// chiacraft (host-alloc, 12-07): `core:alloc_purge`, read at start (Windows only, off): mimalloc
+/// gives freed memory back to the system at once for the whole run, not after its 10 ms purge
+/// delay. memhunt mh2 (5090, tf_ours route, MIMALLOC_PURGE_DELAY=0 against default, two arms
+/// each): the commit peak 9.1 to 8.3 GB, the commit held mid-run the same; its frame cost is still
+/// to be judged in an alone run. A `PurgeAtOnce` guard puts this back, not the 10 ms, on drop.
+pub fn purge_at_once_always() {
+    if cfg!(windows) {
+        // SAFETY: as in `PurgeAtOnce::new`.
+        unsafe { mi_option_set(MI_OPTION_PURGE_DELAY, 0) };
+        log::info!(target: "alloc", "alloc purge: mimalloc's purge delay 0 for the run (core:alloc_purge)");
+    }
+}
+
 impl Drop for PurgeAtOnce {
     fn drop(&mut self) {
         // SAFETY: as in `new`.
