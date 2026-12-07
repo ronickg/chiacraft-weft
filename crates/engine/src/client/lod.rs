@@ -844,13 +844,19 @@ impl TileTerrain {
                     .into_iter()
                     .flatten()
             }));
+        // chiacraft (far-tree-cover, 12-06): each biome's tree cover (`forest::Forest::cover`) and
+        // its leaves' colours, for the coarse tiles' canopy (`terrain.wgsl` `far_corner`).
+        let cover = if far_tree_cover_on() { self.forest.cover(c) } else { Vec::new() };
+        let states = states.chain(cover.iter().filter_map(|t| t.leaves));
         let mut used = FxHashSet::default();
         let mut pixels = FxHashMap::default();
         let linear = |byte: u8| ((f32::from(byte) / 255.0).powf(2.2) * 255.0).round() as u8;
         let mut words = self.description.clone();
         let palette = words.len();
-        let colors = palette + 2 + c.states.len() * 2;
-        words.extend_from_slice(&[c.tint_kinds.len() as i32, colors as i32]);
+        // chiacraft (far-tree-cover): a third word, where the cover table starts (0: none); the
+        // states' words after it (`far_color`: `palette + 3`).
+        let colors = palette + 3 + c.states.len() * 2;
+        words.extend_from_slice(&[c.tint_kinds.len() as i32, colors as i32, 0]);
         words.resize(colors, 0);
         for state in states.filter(|&state| used.insert(state)) {
             let (tex, tint) = self.faces[state as usize][3];
@@ -858,9 +864,11 @@ impl TileTerrain {
                 .entry(tex)
                 .or_insert_with(|| textures.impostor_texels(tex, 1)[0]);
             let alpha = if c.states[state as usize].layer == weft_abi::RenderLayer::Translucent { a.clamp(32, 254) } else { 255 };
-            let at = palette + 2 + state as usize * 2;
+            let at = palette + 3 + state as usize * 2;
             words[at] = i32::from_le_bytes([linear(r), linear(g), linear(b), alpha]);
-            words[at + 1] = tint as i32;
+            // chiacraft (far-tree-cover): bit 16, trees may stand on it (`FAR_TREE_GROUND`).
+            let ground = !cover.is_empty() && self.forest.tree_ground(c, state);
+            words[at + 1] = tint as i32 | i32::from(ground) << 16;
         }
         let color_word = |rgb: u32| {
             let [b, g, r, _] = rgb.to_le_bytes();
@@ -875,6 +883,17 @@ impl TileTerrain {
                     .flat_map(|b| b.tints.iter().copied())
                     .map(color_word),
             );
+        }
+        // chiacraft (far-tree-cover): two words a biome: the share under crowns (0-255) and the
+        // crowns' top above the ground (blocks) << 8; the leaves' state (-1: none).
+        if !cover.is_empty() {
+            words[palette + 2] = words.len() as i32;
+            for t in &cover {
+                let share = (t.share.clamp(0.0, 1.0) * 255.0).round() as i32;
+                let top = if t.leaves.is_some() { t.top.clamp(0, 255) } else { 0 };
+                words.push(share | top << 8);
+                words.push(t.leaves.map_or(-1, |s| s as i32));
+            }
         }
         words
     }
@@ -2527,6 +2546,12 @@ fn cells_l1() -> bool {
     config::try_by_name("core:lod_cells_l1").is_some_and(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (far-tree-cover, 12-06): `core:far_tree_cover`, on unless set off: the coarsest far
+/// tiles (`FAR_LEVEL` and up, made on the GPU) draw a canopy where trees grow (`forest::Forest::cover`).
+fn far_tree_cover_on() -> bool {
+    config::try_by_name("core:far_tree_cover").is_none_or(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft: `core:lod_merge`, on unless set off (the old one-column-per-cell draw kept for A/B).
 fn merge_on() -> bool {
     config::try_by_name("core:lod_merge").is_none_or(|id| config::get(id) != 0.0)
@@ -2747,7 +2772,7 @@ pub struct Lod {
     /// they changed, so a tile made from older ones keeps nothing stale.
     merged: Arc<merge::Merged>,
     /// chiacraft (lod-ab step 2): `core:lod_merge` and `core:lod_crowns` as tiles were last made.
-    mesh_form: Option<(bool, bool, bool, bool, bool, bool)>,
+    mesh_form: Option<(bool, bool, bool, bool, bool, bool, bool)>,
     columns_version: u64,
     /// chiacraft: the cubes' reach (camera column, half width in blocks): merged cells are drawn
     /// only in tiles wholly past it (`wants_cells`), and the tiles made with or without them.
@@ -3298,10 +3323,12 @@ impl Lod {
         // chiacraft (lod-ab step 2): a setting that changes far tiles' meshes (`core:lod_merge`,
         // `core:lod_crowns`, `core:lod_leaf_table`) makes every tile again on its own; before, `lod_merge` took effect only
         // as tiles crossed the cubes' reach, so a still camera kept the old ones (fb1).
-        let form = (merge_on(), merge::crowns_on(), leaf_table(), box_runs_on(), cull_filled(), cells_l1());
+        let form = (merge_on(), merge::crowns_on(), leaf_table(), box_runs_on(), cull_filled(), cells_l1(), far_tree_cover_on());
         if self.mesh_form.is_some_and(|f| f != form) {
+            // chiacraft (far-tree-cover): the GPU-made tiles' cover table is in their description.
+            render.far_lod.invalidate_description(gpu);
             log::info!(
-                "lod: far tiles' settings changed (merge, crowns, leaf table, box runs, cull filled, cells at level 1) {form:?}: every tile made again"
+                "lod: far tiles' settings changed (merge, crowns, leaf table, box runs, cull filled, cells at level 1, far tree cover) {form:?}: every tile made again"
             );
             self.merged.clear();
             self.stale.extend(self.ready.keys().copied());

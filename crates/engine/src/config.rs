@@ -1184,6 +1184,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // cubes don't show yet (after a teleport) is made in whole cells, not one-block posts, and
         // made again one-column once they show it (`client::lod::stand_in`), live.
         number("core:lod_stand_in", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-tree-cover, 12-06): the coarsest far tiles (made on the GPU) draw a canopy where
+        // trees grow, at their crowns' height in their leaves' colour (`client::lod::far_tree_cover_on`), live.
+        number("core:far_tree_cover", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (load-priority, 12-06): the generation queue ranks, re-ranks and drops (`server::load_queue`);
         // off, cubes go to workers in the order they were asked, as before, live.
         number("core:load_queue", ck::BOOL, 1.0, 0.0, 1.0, 0.0),

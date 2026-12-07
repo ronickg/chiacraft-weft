@@ -95,6 +95,16 @@ pub(super) struct Forest {
     scatter: Vec<Scatter>,
 }
 
+/// chiacraft (far-tree-cover): a biome's tree cover on the coarsest far tiles (`Forest::cover`).
+#[derive(Clone, Copy, Default)]
+pub(super) struct TreeCover {
+    /// The share of the ground under crowns, 0 to 1.
+    pub share: f32,
+    /// The crowns' mean top above the ground, blocks.
+    pub top: i32,
+    pub leaves: Option<u32>,
+}
+
 pub(super) struct TileForest {
     pub(super) instances: Vec<[u32; 4]>,
     pub(super) shadow: [[i32; super::GRID]; super::GRID],
@@ -337,6 +347,75 @@ impl Forest {
     /// chiacraft (lod-ab, 11-28): every atlas baked again, in the background, with `tints` (the
     /// biome colours of the moment); the same atlases in the same order, for `WorldRenderer::
     /// refill_forest`.
+    /// chiacraft (far-tree-cover, 12-06): each biome's tree cover for the coarsest far tiles
+    /// (`terrain.wgsl` `far_corner`), from the same scatter the finer tiles draw their trees from:
+    /// the share of the ground under crowns (each impostor scatter's chance times its sample
+    /// crowns' mean area over its cell, the scatters overlapping at random), the crowns' mean top
+    /// above the ground, and the leaf block most of them show. Coarse tiles past `FAR_LEVEL` drew
+    /// no trees at all, so a forest came in only with the finer tiles (Ronald, 12-06: "trees still
+    /// just load in way too late"). As Distant Horizons' coarse columns (a leaf beats air when it
+    /// merges four columns into one), a forest is a canopy at its crowns' height there.
+    pub(super) fn cover(&self, c: &Content) -> Vec<TreeCover> {
+        let leaves = c.components.id("leaves");
+        let mut out = vec![TreeCover::default(); c.biomes.len()];
+        let mut open = vec![1.0f32; c.biomes.len()];
+        let mut tops = vec![(0.0f32, 0.0f32); c.biomes.len()];
+        let mut leaf_votes: Vec<FxHashMap<u32, f32>> = vec![FxHashMap::default(); c.biomes.len()];
+        for rule in &self.scatter {
+            let cell = (rule.spacing * rule.spacing) as f32;
+            for (b, biome) in rule.biomes.iter().enumerate() {
+                let Some(biome) = biome else { continue };
+                let models: Vec<&Model> = biome.trees.iter().flatten().collect();
+                if models.is_empty() || biome.chance <= 0.0 {
+                    continue;
+                }
+                let area = models
+                    .iter()
+                    .map(|m| std::f32::consts::PI * (m.canopy_radius * m.canopy_radius) as f32)
+                    .sum::<f32>()
+                    / models.len() as f32;
+                let share = (biome.chance * area / cell).min(1.0);
+                open[b] *= 1.0 - share;
+                for m in &models {
+                    let w = share / models.len() as f32;
+                    tops[b].0 += w * m.height as f32;
+                    tops[b].1 += w;
+                    // The model's leaves: what its top half is mostly made of.
+                    if let Some((_, blocks, _)) = self.input.models.get(m.atlas as usize) {
+                        for &(_, state) in blocks.iter().filter(|(p, _)| p.y >= m.height / 2) {
+                            if leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, state, tag)) {
+                                *leaf_votes[b].entry(state).or_default() += w;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (b, cover) in out.iter_mut().enumerate() {
+            cover.share = 1.0 - open[b];
+            if tops[b].1 > 0.0 {
+                cover.top = (tops[b].0 / tops[b].1).round() as i32;
+            }
+            cover.leaves = leaf_votes[b]
+                .iter()
+                .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))
+                .map(|(&state, _)| state);
+        }
+        out
+    }
+
+    /// chiacraft (far-tree-cover): whether a tree scatter may stand on `state` (its `fit.ground`),
+    /// so the coarse tiles' tree cover leaves bare rock, snow, sand and the like bare.
+    pub(super) fn tree_ground(&self, c: &Content, state: u32) -> bool {
+        let def = &c.dims[self.dim as usize];
+        self.scatter.iter().any(|rule| {
+            def.features[rule.feature]
+                .fit
+                .ground
+                .is_none_or(|m| c.matchers.has(m, state))
+        })
+    }
+
     pub(super) fn rebake(&self, tints: TintTable) -> crossbeam_channel::Receiver<Atlases> {
         let input = self.input.clone();
         let (tx, rx) = crossbeam_channel::bounded(1);

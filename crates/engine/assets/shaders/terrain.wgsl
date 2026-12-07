@@ -32,9 +32,11 @@ fn far_pack(c: vec4<u32>) -> u32 {
 }
 
 fn far_color(block: u32, biome: u32, palette: u32) -> u32 {
-    let entry = palette + 2u + block * 2u;
+    // chiacraft (far-tree-cover): the palette's third word is the cover table's start, so the
+    // states begin at `palette + 3`; a state's second word holds its tint kind in the low 16 bits.
+    let entry = palette + 3u + block * 2u;
     let color = u32(desc[entry]);
-    let tint = u32(desc[entry + 1u]);
+    let tint = u32(desc[entry + 1u]) & 65535u;
     if tint == 0u {
         return color;
     }
@@ -72,7 +74,27 @@ fn far_corner(x: i32, z: i32, palette: u32, job: u32, k: u32) -> FarSample {
             return FarSample(clamp(desc[D_SEA], -32766, 32766), surface, 0u, u32(c.biome));
         }
     }
-    return FarSample(y, far_color(u32(top), u32(c.biome), palette), surface, u32(c.biome));
+    // chiacraft (far-tree-cover, 12-06): where the biome's trees grow on this ground, the sample
+    // stands at their crowns' height in their leaves' colour, as much as the trees cover it
+    // (`lod::Forest::cover`): the coarsest tiles drew no trees, so a forest came in only with the
+    // finer ones. As Distant Horizons' coarse columns, a full forest is a canopy at its crowns' top.
+    var land = far_color(u32(top), u32(c.biome), palette);
+    var tall = y;
+    let cover = u32(desc[palette + 2u]);
+    if cover != 0u && surface == 0u && c.biome >= 0 && ((u32(desc[palette + 3u + u32(top) * 2u + 1u]) >> 16u) & 1u) == 1u {
+        let at = cover + u32(c.biome) * 2u;
+        let w = u32(desc[at]);
+        let leaves = desc[at + 1u];
+        let crowns = f32((w >> 8u) & 255u);
+        if leaves >= 0 && crowns > 0.0 {
+            let k = smoothstep(0.05, 0.35, f32(w & 255u) / 255.0);
+            tall = clamp(y + i32(round(crowns * k)), -32766, 32766);
+            let a = vec4<f32>(far_rgba(land));
+            let b = vec4<f32>(far_rgba(far_color(u32(leaves), u32(c.biome), palette)));
+            land = far_pack(vec4<u32>(round(mix(a, vec4(b.rgb, a.a), k))));
+        }
+    }
+    return FarSample(tall, land, surface, u32(c.biome));
 }
 
 // chiacraft (terrain-wins): a scratch sample's first word is its y (clamped to +-32766) in the low
