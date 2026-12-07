@@ -4491,11 +4491,15 @@ impl Lod {
                 self.fading.clear();
             }
             let shift = low - old_low;
+            // Per cube (lod-handover's `core:lod_cube_handover`, where it is), a bit is that cube's
+            // own: layers not held before are 0 (the tile stands in until the column's turn).
+            let per_cube = crate::config::try_by_name("core:lod_cube_handover").is_some_and(|id| crate::config::get(id) != 0.0);
             let top = (high - low + 1).max(0) as usize;
             for i in 0..(w * w) as usize {
                 let from = &old[header + 2 + i * old_layers..header + 2 + (i + 1) * old_layers];
-                // Bit b of the new column is old bit b + shift; over the old top, shown if any was.
-                let any = from.iter().any(|&v| v != 0);
+                // Bit b of the new column is old bit b + shift; over the old top, shown if any was
+                // (per cube: not).
+                let any = !per_cube && from.iter().any(|&v| v != 0);
                 let bit = |b: i64| -> u32 {
                     if b < 0 {
                         0
