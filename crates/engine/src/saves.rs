@@ -867,6 +867,43 @@ impl SavePrep {
     }
 }
 
+/// chiacraft (batch-unpack, 12-06): an imported chunk's cubes copied and compacted, with their
+/// far runs worked out (`prepare_imported`), all without the storage lock: under it they made
+/// the demo_world import's threads wait 370 s for 27 s of saving.
+pub struct ImportPrep(Vec<(IVec3, SavePrep, crate::server::lod_tops::ImportedTops)>);
+
+/// chiacraft (batch-unpack): their world ids (`Storage::imported_ids`).
+pub struct ImportIds(Vec<SaveIds>);
+
+/// chiacraft (batch-unpack): encoded (`ImportPrep::encode`), for `Storage::save_imported_done`.
+pub struct ImportDone(Vec<(IVec3, Option<SaveDone>, crate::server::lod_tops::ImportedTops)>);
+
+/// chiacraft (batch-unpack): `Storage::save_imported`'s work on a chunk's cubes that needs no
+/// storage. `unknown` is `Storage::unknown_id`; a fresh import has no missing content's cells.
+pub fn prepare_imported(c: &Content, dim: u32, cubes: &[(IVec3, Cube)], unknown: u32) -> ImportPrep {
+    let saved = c.dims[dim as usize].saved;
+    ImportPrep(
+        cubes
+            .iter()
+            .filter(|_| saved)
+            .map(|(pos, cube)| (*pos, SavePrep::new(cube, None, unknown), crate::server::lod_tops::imported_tops(c, cube)))
+            .collect(),
+    )
+}
+
+impl ImportPrep {
+    /// Encoded with their world ids, without the lock.
+    pub fn encode(self, ids: ImportIds) -> ImportDone {
+        ImportDone(
+            self.0
+                .into_iter()
+                .zip(ids.0)
+                .map(|((pos, p, tops), ids)| (pos, p.encode(&ids, &[]), tops))
+                .collect(),
+        )
+    }
+}
+
 /// chiacraft (joinwelcome, 12-05): `Storage::save` with its work done without the lock: copying,
 /// compacting, encoding, hashing and packing the cube (under it, every save held all loads).
 /// The lock is taken three times, briefly: for the missing content's cells, for the world ids,
@@ -891,7 +928,41 @@ pub fn save_shared(
     let prep = SavePrep::new(cube, cells, unknown);
     let ids = lock(storage, Site::CubeSave).save_ids(c, dim, pos, &prep);
     let Some(done) = prep.encode(&ids, entities) else { return };
+    unshare_runs(storage, dim);
     lock(storage, Site::CubeSave).save_write(c, dim, pos, done, Some(around));
+}
+
+/// chiacraft (server-load, 12-07, `core:save_unshare`, on): while a LOD rebuild's snapshot shares
+/// the dimension's saved runs, the first save after it copied them all under the storage lock
+/// (`DimTops::saved`'s `Arc::make_mut`); on the 5090's imported world a save held it 6.4-10.3 s
+/// and every cube load waited. The copy is made here without the lock, one saver at a time;
+/// changed meanwhile, it is dropped and the save copies under the lock as before.
+fn unshare_runs(storage: &parking_lot::Mutex<Storage>, dim: u32) {
+    use crate::server::storage_lock::{Site, lock};
+    static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    if !save_unshare() {
+        return;
+    }
+    let shared = |s: &Storage| s.lod.get(dim as usize).and_then(|l| l.shared_runs());
+    if shared(&lock(storage, Site::CubeSave)).is_none() {
+        return;
+    }
+    let _one = ONE.lock();
+    let Some(held) = shared(&lock(storage, Site::CubeSave)) else { return };
+    let t = std::time::Instant::now();
+    let copy = held.copy();
+    let took = t.elapsed();
+    let put = lock(storage, Site::CubeSave)
+        .lod
+        .get_mut(dim as usize)
+        .is_some_and(|l| l.unshare(held, copy));
+    log::debug!(target: "load", "saved runs of dimension {dim} copied off the storage lock in {:.0} ms (put: {put})", took.as_secs_f64() * 1000.0);
+}
+
+/// chiacraft (server-load): `core:save_unshare`, on unless set off, read once.
+fn save_unshare() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::try_by_name("core:save_unshare").is_none_or(|id| crate::config::get(id) != 0.0))
 }
 
 impl RawCube {
@@ -1383,6 +1454,38 @@ impl Storage {
             self.lod[dim as usize].ensure(IVec2::new(pos.x, pos.z), &|w| ids.runtime_id(w));
             self.lod[dim as usize].saved_imported(c, pos, cube);
         }
+    }
+
+    /// chiacraft (batch-unpack): world ids for a chunk's cubes prepared without the lock
+    /// (`prepare_imported`); its cubes are then encoded without it too (`ImportPrep::encode`).
+    pub fn imported_ids(&mut self, c: &Content, dim: u32, prep: &ImportPrep) -> ImportIds {
+        ImportIds(
+            prep.0
+                .iter()
+                .map(|(pos, p, _)| self.save_ids(c, dim, *pos, p))
+                .collect(),
+        )
+    }
+
+    /// chiacraft (batch-unpack): `save_imported` for a chunk's cubes encoded without the lock:
+    /// only their writes and far runs' keeping are left under it.
+    pub fn save_imported_done(&mut self, c: &Content, dim: u32, done: ImportDone) {
+        let saved = c.dims[dim as usize].saved;
+        for (pos, d, tops) in done.0 {
+            if let Some(d) = d {
+                self.save_write(c, dim, pos, d, None);
+            }
+            if saved {
+                let ids = &self.ids;
+                self.lod[dim as usize].ensure(IVec2::new(pos.x, pos.z), &|w| ids.runtime_id(w));
+                self.lod[dim as usize].saved_imported_tops(pos, tops);
+            }
+        }
+    }
+
+    /// chiacraft (batch-unpack): the id standing in for missing content (`prepare_imported`).
+    pub fn unknown_id(&self) -> u32 {
+        self.ids.unknown
     }
 
     /// chiacraft (memory-cuts, test only): every cube of the imported Minecraft region `r` (its
