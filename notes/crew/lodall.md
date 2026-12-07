@@ -27,7 +27,7 @@ then single). Most are read live; the pool ones (`lod_start_pool`, `lod_far_prio
 | 15 | claude/lod-backpressure (LOD study #3) | 46033e2de | ca1f60816 | Far uploads |
 
 Already in dev, so not merged: claude/server-load 499f1b452, snow-at-once 9cd264b0a, claude/prepass-cost (rtx-parity's).
-Waiting: farwater-beds (Far land cost's; new head with core:far_water_depth / core:far_water_beds coming) after its fwb_ns3 gate. Not taken: farwater-bedcolor 6e2f93caa (not gated).
+Waiting: farwater-beds bef5a6814 (Far land cost's: 9e3de52b9 + off switches `core:far_water_depth=0`, `core:far_water_beds=0`, both on by default, set at launch and clear run\cache\lod) after its fwb_ns3 gate. Not taken: farwater-bedcolor 6e2f93caa (not gated).
 Left out: farwater-beds 9e3de52b9 (owner unknown; conflicts in terrain.wgsl / world.wgsl), until its owner says ready.
 
 Conflicts resolved (both sides kept): every `notes/ENGINE_CHANGES.md` row (union); `client/lod.rs` (coarsen's `cut`
