@@ -1450,12 +1450,21 @@ impl ClientWorld {
         // of a long queue would hold everything it came with.
         let mut take = max_in_flight.saturating_sub(self.in_flight.len());
         let mut start = FxHashSet::default();
+        // chiacraft (mesh-once): a drawn cube marked again away from the player waits out the
+        // window here too (the server's resends come as edits, and meshing them at once undid it).
+        let (settle, now) = (remesh_settle(), Instant::now());
+        let settling = &self.settling;
+        let waits = |p: &IVec3| {
+            !settle.is_zero()
+                && (*p - center).abs().max_element() > URGENT
+                && settling.get(p).is_some_and(|&(first, last)| now - last < settle && now - first < settle * 4)
+        };
         'batches: for b in &self.batches {
             for p in &b.members {
                 if take == 0 {
                     break 'batches;
                 }
-                if self.ready.contains(p) && !self.in_flight.contains(p) && start.insert(*p) {
+                if self.ready.contains(p) && !self.in_flight.contains(p) && !waits(p) && start.insert(*p) {
                     take -= 1;
                 }
             }
