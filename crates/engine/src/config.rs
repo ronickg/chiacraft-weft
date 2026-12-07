@@ -1173,6 +1173,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (far ground cull, 12-06): leave out the in-mask far ground whose every pixel the cubes
         // hide (`WorldRenderer::draw`'s `covered`), live; the picture is the same, 0 only to compare.
         number("core:lod_cull_covered", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (horizon cull, 12-06): leave out far tiles that nearer far land hides
+        // (`world_render::horizon`), live: 1 on (the same picture), 0 off, 2 drawn but counted.
+        number("core:lod_horizon", ck::INT, 1.0, 0.0, 2.0, 1.0),
         // chiacraft (lod-ab, 12-01): a far tile split now stays split up to this share over the split budget
         // (`client::lod` `select`); 0: no gap, as before.
         number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),
