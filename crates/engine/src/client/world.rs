@@ -148,9 +148,9 @@ pub struct ClientWorld {
     changed_columns: FxHashSet<IVec2>,
     /// chiacraft (lod-flight, 12-07, `core:end_batch_budget`): a loading batch's cubes still to be
     /// made ready (with whether each is new air), taken a budget at a time (`settle`): one batch's
-    /// thousands, all in its frame, made the longest cold-flight frames. In `settling` while queued.
+    /// thousands, all in its frame, made the longest cold-flight frames. In `batch_settling` while queued.
     settle: std::collections::VecDeque<(IVec3, bool)>,
-    settling: FxHashSet<IVec3>,
+    batch_settling: FxHashSet<IVec3>,
 }
 
 struct Batch {
@@ -464,7 +464,7 @@ impl ClientWorld {
             eye: 0,
             changed_columns: FxHashSet::default(),
             settle: Default::default(),
-            settling: FxHashSet::default(),
+            batch_settling: FxHashSet::default(),
             fast_leaves: crate::app::api::fast_leaves(),
         }
     }
@@ -871,7 +871,7 @@ impl ClientWorld {
         self.tint_gen = self.tint_gen.wrapping_add(1);
         self.batches.clear();
         self.settle.clear();
-        self.settling.clear();
+        self.batch_settling.clear();
         self.body_glow.clear();
         self.body_glow_epoch += 1;
         self.glow = Default::default();
@@ -945,7 +945,7 @@ impl ClientWorld {
         let carry = carry && !(b.update && b.whole);
         if carry {
             for (p, new_air) in tagged {
-                if self.settling.insert(p) {
+                if self.batch_settling.insert(p) {
                     self.settle.push_back((p, new_air));
                 }
             }
@@ -988,7 +988,7 @@ impl ClientWorld {
             let slice: Vec<(IVec3, bool)> = self
                 .settle
                 .drain(..n)
-                .filter(|(p, _)| self.settling.remove(p) && self.cubes.contains_key(p))
+                .filter(|(p, _)| self.batch_settling.remove(p) && self.cubes.contains_key(p))
                 .collect();
             for (p, known) in self.knowns(slice) {
                 let Some(known) = known else {
