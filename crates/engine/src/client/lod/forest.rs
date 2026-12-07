@@ -438,8 +438,11 @@ impl Forest {
                     share
                 );
                 open[b] *= 1.0 - share;
+                // Heights and leaves weighed by how many trees of the scatter stand (not its
+                // share, which saturates: a forest's few cherry groves outvoted its oaks, ftc6).
+                let weight = starts * silhouette;
                 for m in &models {
-                    let w = share / models.len() as f32;
+                    let w = weight / models.len() as f32;
                     tops[b].0 += w * m.height as f32;
                     tops[b].1 += w;
                     // The model's leaves: what its top half is mostly made of.
