@@ -121,4 +121,6 @@ mesh-once, prepass cubes, headers-async, farrec, farrec2, far-slab).
 
 ## Results
 
+- headers-async (Frame passes' c49, cold A B B A on sa1 = lodall d9d51f713, A = `core:headers_async=0`; logs images/act-cost/2026-12-07/ha*): kept on. Welcome after entry B +1.0/+1.2 s vs A +5.8/+5.1 s; saved_in lock held B 0.2 s vs A 6.3/14.1 s; region-open lock waits B 0.1 s vs A 97/179 s; far view complete a wash (B 28.7/27.9 s vs A 33.1/18.9 s: a single cold region header read still takes 5-12 s, now off the lock, and the cubes beside it wait for it).
+
 (filled in as the 5090 runs land)
