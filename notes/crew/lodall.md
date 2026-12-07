@@ -68,6 +68,11 @@ Bisect halves: A = far pick (view-all, fardist, farpath, farevict, turn-free, co
 turn-back keep, tree cover); B = loading (farstart pools, flight loading, frame target, saved-guess, near-threads,
 mesh-once, prepass cubes).
 
+## Checks (Mac)
+
+- 63958b8a0: `cargo check --workspace --all-targets` and clippy (maccheck.sh): no errors. Merge fix found by the check: lod-flight's end-batch `settling` set and mesh-once's `settling` map collided in `ClientWorld`; lod-flight's is now `batch_settling`.
+- Shader check `tester-tools/shadercheck-lodall` (pack shaders as composed, engine world.wgsl plain + traced, terrain.wgsl erode on/off via naga): 32 ok, 0 FAIL.
+
 ## Results
 
 (filled in as the 5090 runs land)
