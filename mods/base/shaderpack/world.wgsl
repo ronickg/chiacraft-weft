@@ -3100,6 +3100,8 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
     let corner = CORNERS[dir * 4u + c];
     let at = lod_corner(w0, w2, w3, corner);
     var local = (lod_pos(w0, w2) + at) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
+    // chiacraft (lod-morph): fading over its parent, the ground slides to it (the engine's `lod_morph`).
+    local.y += lod_morph(data, w0, w2, at);
     var tuft_normal = vec3(0.0, 1.0, 0.0);
     if cover {
         // An upright tuft (Ronald 12-03: tufts far out like Bliss): a plane turned to the eye at a

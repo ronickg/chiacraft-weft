@@ -902,6 +902,9 @@ pub struct LodJob {
     pub(super) custom: Vec<i32>,
     /// chiacraft: its columns are whole cells (`merge`), drawn a cell wide.
     cells: bool,
+    /// chiacraft (lod-morph): its cells' ground the highest of five columns (`prefilter`); its
+    /// `custom` holds their corners' heights.
+    pub(super) prefilter: bool,
     /// chiacraft (lod-ab fast flight): the tiles wanted now.
     alive: Alive,
 }
@@ -2629,6 +2632,57 @@ fn add_structures(
 }
 
 /// chiacraft (worldpass, 12-05): `core:lod_cull_filled`, on unless set off.
+/// chiacraft (lod-morph, 12-07): `core:lod_prefilter`: whether a tile of `level` takes each cell's
+/// ground as the highest of its middle column and its four corners (`terrain.wgsl` `lod`, the job's
+/// fourth word), from level 2 (4 blocks a cell) up. LOD study #5a: DH's "air never wins"; with the
+/// middle alone a crest could be 8 blocks lower or higher a level up, and jumped when a fade
+/// swapped them (the flap log's distant mountains' shape flicker).
+pub(crate) fn prefilter(level: u32) -> bool {
+    level >= 2 && config::try_by_name("core:lod_prefilter").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (lod-morph, 12-07): `core:lod_morph`: whether a far tile fading in over its parent (or out
+/// to it) slides its ground from its parent's (`morph_grid`, the world shaders' `lod_morph`). LOD
+/// study #5b: CDLOD's geomorph, by the fade's time rather than the distance (our levels change by a
+/// timed dither, `fade_len`).
+fn morph_on() -> bool {
+    config::try_by_name("core:lod_morph").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// A cell of `ground_grid` with no ground top.
+const NO_GROUND: i16 = i16::MIN;
+
+/// chiacraft (lod-morph): a tile's ground for `morph_grid`: each of its cells' highest whole top face
+/// among what it always shows (ground, roofs; not plants, boxes or seas), as the height of its
+/// plane, the `lod_morph` vertices' own; `NO_GROUND` where none. From its quads, so a tile from the
+/// cache has one too.
+fn ground_grid(key: TileKey, quads: &[[u32; 4]], counts: &Counts) -> Arc<[i16]> {
+    use crate::gpu_layout::lod_face as l;
+    let mut grid = vec![NO_GROUND; (CELLS * CELLS) as usize];
+    let unit = 1i32 << key.level.min(crate::gpu_layout::lod_draw::PACKED_LEVEL);
+    let pad = if key.level == 0 { l::DETAIL_PAD as i32 } else { 0 };
+    let always = counts[ALWAYS].iter().sum::<u32>() as usize;
+    let wide = (1u32 << l::SIZE_BITS) - 1;
+    for q in &quads[..always.min(quads.len())] {
+        if q[0] >> l::PARTIAL_SHIFT != 0 || (q[0] >> l::DIR_SHIFT) & crate::gpu_layout::face::DIR_MASK != 3 {
+            continue;
+        }
+        let (x, z) = ((q[0] & l::POS_MASK) as i32 - pad, ((q[0] >> l::Z_SHIFT) & l::POS_MASK) as i32 - pad);
+        let top = ((q[2] << 16) as i32 >> 16) + ((q[2] >> l::HALF_SHIFT) & l::HEIGHT_MASK) as i32;
+        let (w, d) = (((q[3] & wide) + 1) as i32, (((q[3] >> l::DEPTH_SHIFT) & wide) + 1) as i32);
+        if x % unit != 0 || z % unit != 0 {
+            continue;
+        }
+        for j in (z / unit).max(0)..((z + d) / unit).min(CELLS) {
+            for i in (x / unit).max(0)..((x + w) / unit).min(CELLS) {
+                let cell = &mut grid[(j * CELLS + i) as usize];
+                *cell = (*cell).max(top.clamp(i16::MIN as i32 + 1, i16::MAX as i32) as i16);
+            }
+        }
+    }
+    grid.into()
+}
+
 pub(crate) fn cull_filled() -> bool {
     config::try_by_name("core:lod_cull_filled").is_none_or(|id| config::get(id) != 0.0)
 }
@@ -3197,6 +3251,11 @@ pub struct Lod {
     /// chiacraft (lod-handover, 12-07): tiles shown with nothing to fade from (no coarser or finer
     /// tile of theirs shown before), and when: they come out of the fog (`draw_frontier`).
     first_shown: FxHashMap<TileKey, Instant>,
+    /// chiacraft (lod-morph): each made tile's ground (`ground_grid`), for the fades' `morph_grid`;
+    /// tiles let go of leave it at the next trim (`trim_grounds`).
+    grounds: FxHashMap<TileKey, Arc<[i16]>>,
+    /// The most grounds held at once, logged (`load`) at each new 1024 (CPU memory: 2 KB each).
+    grounds_peak: usize,
     solid: Vec<TileKey>,
     /// chiacraft (lod-coarsen, 12-07): the last `update`, for the frame time (`FRAME_US`).
     last_update: Option<Instant>,
@@ -3229,6 +3288,8 @@ struct Fade {
     fine: Vec<TileKey>,
     refining: bool,
     start: Instant,
+    /// chiacraft (lod-morph): the fine tiles' height grids (`morph_grid`), those that have one.
+    morph: Vec<(TileKey, Arc<[i32]>)>,
 }
 
 /// Columns the mask reaches past the view radius (cubes are kept that far).
@@ -3336,6 +3397,8 @@ impl Lod {
             cut_lines: 0,
             cut_logged: None,
             first_shown: FxHashMap::default(),
+            grounds: FxHashMap::default(),
+            grounds_peak: 0,
             solid: Vec::new(),
             frontier: FxHashSet::default(),
             drop_cover: [0; 2],
@@ -3979,6 +4042,9 @@ impl Lod {
                         }
                         break;
                     }
+                    if morph_on() {
+                        self.grounds.insert(key, ground_grid(key, &m.quads, &m.counts));
+                    }
                     ReadyTile { y: m.y, quads: m.quads.len(), last_used: self.generation, far: false }
                 }
                 Ok(BuiltTile::Far(key, custom, trees)) => {
@@ -4240,8 +4306,14 @@ impl Lod {
                 self.transitions.clear();
             }
             render.lod_draw.clear();
+            render.lod_morph.clear();
+            self.trim_grounds();
             if !hidden {
                 self.draw_frontier(now, &mut render.lod_draw);
+                // chiacraft (lod-morph): the fading fine tiles' height grids (`morph_grid`).
+                for fade in self.transitions.values() {
+                    render.lod_morph.extend(fade.morph.iter().cloned());
+                }
             }
             // chiacraft (lod-coarsen, 12-07, `core:hole_log`): a fading tile let go mid-fade.
             if !self.transitions.is_empty() && super::world::ClientWorld::hole_log() {
@@ -4460,8 +4532,9 @@ impl Lod {
             } else {
                 solid.remove(&parent);
             }
+            let morph = if morph_on() { fine.iter().filter_map(|&k| Some((k, self.morph_grid(parent, k, &fine)?))).collect() } else { Vec::new() };
             self.transitions
-                .insert(parent, Fade { fine, refining, start });
+                .insert(parent, Fade { fine, refining, start, morph });
         }
         // chiacraft (lod-handover, 12-07): a tile new to the shown set that no fade brings in (as a
         // refining child or a coarsening parent) would appear in one frame: it comes out of the fog.
@@ -4482,6 +4555,65 @@ impl Lod {
         self.solid.clear();
         self.solid.extend(solid);
         self.frontier = next;
+    }
+
+    /// chiacraft (lod-morph): fine tile `key`'s height grid while it fades over `parent` (with the
+    /// other tiles of the fade, `fine`): `lod_draw` MORPH's header, then for each of its cells -1..=32
+    /// its ground's top and its parent's less that, or past the parent. None without both grounds.
+    fn morph_grid(&self, parent: TileKey, key: TileKey, fine: &[TileKey]) -> Option<Arc<[i32]>> {
+        use crate::gpu_layout::{lod_draw as d, lod_face as l};
+        let parent_ground = self.grounds.get(&parent)?;
+        self.grounds.get(&key)?;
+        let inside = |k: TileKey, p: IVec2| {
+            let o = k.origin();
+            p.x >= o.x && p.y >= o.y && p.x < o.x + k.size() && p.y < o.y + k.size()
+        };
+        let top = |k: TileKey, ground: &[i16], p: IVec2| {
+            let c = (p - k.origin()) >> k.level as i32;
+            Some(ground[(c.y * CELLS + c.x) as usize]).filter(|&t| t != NO_GROUND)
+        };
+        let side = d::MORPH_SIDE as i32;
+        let mut grid = vec![0i32; d::MORPH_VEC4S as usize * 4];
+        grid[0] = 1 << key.level.min(d::PACKED_LEVEL);
+        grid[1] = if key.level == 0 { l::DETAIL_PAD as i32 } else { 0 };
+        let s = 1i32 << key.level;
+        let origin = key.origin();
+        for j in -1..side - 1 {
+            for i in -1..side - 1 {
+                let p = origin + IVec2::new(i * s + s / 2, j * s + s / 2);
+                let word = if !inside(parent, p) {
+                    i32::MIN
+                } else {
+                    let own = fine
+                        .iter()
+                        .find(|&&k| inside(k, p))
+                        .and_then(|&k| top(k, self.grounds.get(&k)?, p));
+                    match own {
+                        None => NO_GROUND as u16 as i32,
+                        Some(t) => {
+                            let lift = top(parent, parent_ground, p).map_or(0, |pt| (pt as i32 - t as i32).clamp(-32767, 32767));
+                            (lift << 16) | t as u16 as i32
+                        }
+                    }
+                };
+                grid[4 + ((j + 1) * side + i + 1) as usize] = word;
+            }
+        }
+        Some(grid.into())
+    }
+
+    /// chiacraft (lod-morph): lets go of the grounds of tiles no longer made (`grounds`).
+    fn trim_grounds(&mut self) {
+        let n = self.grounds.len();
+        if n / 1024 > self.grounds_peak / 1024 {
+            log::debug!(target: "load", "lod morph grounds peak {n} tiles ({:.1} MB CPU)", (n * 2048) as f64 / 1048576.0);
+        }
+        self.grounds_peak = self.grounds_peak.max(n);
+        if self.grounds.len() > self.ready.len() + 256 || !morph_on() && !self.grounds.is_empty() {
+            let ready = &self.ready;
+            let on = morph_on();
+            self.grounds.retain(|k, _| on && ready.contains_key(k));
+        }
     }
 
     /// chiacraft (lod-coarsen, 12-07, `core:hole_log`): a far tile that left the picture in one
@@ -5938,9 +6070,19 @@ impl Lod {
                     .filter(|edit| tile_meets_edit(key, edit, terrain.detail_margin))
                     .cloned()
                     .collect();
+                let pre = prefilter(key.level);
                 let tile_custom = |far| {
-                    let custom =
-                        super::terrain_gpu::tile_custom(content(), dim, seed, key.origin(), key.level, far, &terrain.custom, terrain.land);
+                    let custom = super::terrain_gpu::tile_custom(
+                        content(),
+                        dim,
+                        seed,
+                        key.origin(),
+                        key.level,
+                        far,
+                        pre && !far,
+                        &terrain.custom,
+                        terrain.land,
+                    );
                     timing::stamp(key, timing::Stage::Custom);
                     custom
                 };
@@ -5964,7 +6106,7 @@ impl Lod {
                 }
                 let edits_hash = if edits.is_empty() { column_hash } else { hash.finish() };
                 let mut cache =
-                    cache::Entry::new(&dir, dim, seed, key, terrain.signature, edits_hash, cells, (crowns, leaf_table(), cull_filled()));
+                    cache::Entry::new(&dir, dim, seed, key, terrain.signature, edits_hash, cells, (crowns, leaf_table(), cull_filled(), pre));
                 let loaded = cache.load(key);
                 timing::stamp(key, timing::Stage::Cached);
                 if let Some(mesh) = loaded {
@@ -5976,7 +6118,7 @@ impl Lod {
                 } else {
                     let custom = tile_custom(false);
                     trace::step(key, "to-gpu-queue", 0, false);
-                    let _ = jobs.send(LodJob { dim, seed, key, done, terrain, cache, columns, edits, custom, cells, alive });
+                    let _ = jobs.send(LodJob { dim, seed, key, done, terrain, cache, columns, edits, custom, cells, prefilter: pre, alive });
                 }
                 timing::busy(false, busy);
             });

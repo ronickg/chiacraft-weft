@@ -872,6 +872,8 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
         let edge = vec4<f32>(vec4<u32>(w3, w3 >> 5u, w3 >> 10u, w3 >> 15u) & vec4(LOD_FACE_EDGE_MASK)) / 16.0;
         shape = vec3(mix(edge.x, edge.y, u), shape.y, mix(edge.z, edge.w, u));
     }
+    // chiacraft (lod-morph): fading over its parent, the ground slides to it (`lod_morph`).
+    shape.y += lod_morph(data, w0, w2, shape);
     let local = (lod_pos(w0, w2) + shape) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
     let pos = finish(local, vec4<i32>(origin.xyz, 0));
     out.clip = scene.view_proj * pos;

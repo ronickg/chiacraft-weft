@@ -784,6 +784,9 @@ pub struct WorldRenderer {
     lod: FxHashMap<super::lod::TileKey, (Alloc, super::lod::Counts, (i32, i32), i32)>,
     lod_quads: usize,
     pub lod_draw: Vec<(super::lod::TileKey, f32)>,
+    /// chiacraft (lod-morph): the height grids of the `lod_draw` tiles fading over their parents
+    /// (`Lod::morph_grid`), written after each frame's draws in `origins` (`lod_draw` MORPH).
+    pub lod_morph: FxHashMap<super::lod::TileKey, std::sync::Arc<[i32]>>,
     /// upstream Weft's: the coarsest tiles made and drawn on the GPU alone (`far_lod`), the
     /// forest atlases (`set_forest`), and its sun-shadow tiles (unused here: our packs' cascades
     /// draw `lod_draw`).
@@ -1148,6 +1151,7 @@ impl WorldRenderer {
             lod: FxHashMap::default(),
             lod_quads: 0,
             lod_draw: Vec::new(),
+            lod_morph: FxHashMap::default(),
             far_lod,
             forest_textures: Vec::new(),
             lod_shadow_tiles: Vec::new(),
@@ -3930,7 +3934,9 @@ impl WorldRenderer {
             self.lod_horizon_time
                 .set((ms, worker_ms, runs, frames + 1, uncut));
         }
-        for &(key, fade) in self.lod_draw.iter() {
+        // chiacraft (lod-morph): the height grids this frame's fading tiles slide by, a slot each.
+        let mut morphs: Vec<std::sync::Arc<[i32]>> = Vec::new();
+        for &(key, fade) in &self.lod_draw {
             let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
             let behind_hill = self
                 .lod_hidden
@@ -4020,8 +4026,16 @@ impl WorldRenderer {
                 self.lod_mask_level[level] += quads as u64;
                 self.lod_coverable_level[level] += (quads as u64 * held as u64) / (n * n) as u64;
             }
-            let origin =
-                [o.x / 16 - cam_cube.x - pad, -cam_cube.y, o.y / 16 - cam_cube.z - pad, crate::gpu_layout::lod_draw_data(key.level, fade)];
+            let mut data = crate::gpu_layout::lod_draw_data(key.level, fade);
+            if fade > 0.0
+                && fade < 1.0
+                && morphs.len() < crate::gpu_layout::lod_draw::MORPH_MASK as usize
+                && let Some(grid) = self.lod_morph.get(&key)
+            {
+                morphs.push(grid.clone());
+                data |= (morphs.len() as i32) << crate::gpu_layout::lod_draw::MORPH_SHIFT;
+            }
+            let origin = [o.x / 16 - cam_cube.x - pad, -cam_cube.y, o.y / 16 - cam_cube.z - pad, data];
             use super::lod::{ALWAYS, BESIDE_CUBES, FOREST, PLANTS, SURFACE};
             let level = (key.level as usize).min(7);
             // `plants`: far plants, the cutouts with clear texels to leave out, stay on `fs_lod` (kind 3)
@@ -4087,15 +4101,27 @@ impl WorldRenderer {
         runs.clear();
         // After the draws' origins, two more for each distant tile: the corners of its box.
         // chiacraft: then one for each translucent draw: the box its records take (`test`).
+        // chiacraft (lod-morph): then the fading tiles' height grids (`lod_draw` MORPH), from `g.ids.x`.
+        let morph_at = n + 2 * lods + trans.len() as u32;
+        let morph_vec4s = morphs.len() as u32 * crate::gpu_layout::lod_draw::MORPH_VEC4S;
         let obuf = crate::gpu_layout::frame_buffer(
             gpu,
             &mut self.origins,
             frame.slot,
-            n + 2 * lods + trans.len() as u32,
+            morph_at + morph_vec4s,
             16,
             usage::STORAGE,
             "origins",
         );
+        {
+            let grids = &mut gpu.mapped(obuf)[morph_at as usize * 16..(morph_at + morph_vec4s) as usize * 16];
+            for (k, grid) in morphs.iter().enumerate() {
+                let len = crate::gpu_layout::lod_draw::MORPH_VEC4S as usize * 16;
+                grids[k * len..(k + 1) * len].copy_from_slice(bytemuck::cast_slice(grid));
+            }
+            let base = if morphs.is_empty() { 0 } else { morph_at };
+            gpu.mapped(self.globals[frame.slot])[16..20].copy_from_slice(&base.to_le_bytes());
+        }
         // Then, for temporal anti-aliasing's motion, two vec4 a structure after them all: where it
         // was last frame (camera relative as now) and how it was turned; their count in entry 0's
         // last slot, which the world's own cubes never read.
