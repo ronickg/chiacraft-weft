@@ -3312,6 +3312,10 @@ pub struct Lod {
     hide_logged: Option<Instant>,
     /// chiacraft (turnback-eye, 12-07): columns `update_mask` redid last frame (`lod mask` log).
     mask_redone: usize,
+    /// chiacraft (farrec2, 12-07): columns whose mask bits or fade byte changed since the renderer's copy
+    /// last took them, and whether the whole window did (`WorldRenderer::lod_mask_dirty`, its cover cache).
+    mask_dirty: Vec<IVec2>,
+    mask_dirty_all: bool,
     /// chiacraft (turnback-eye, 12-07): columns `update_mask` set last frame for its window (made
     /// anew on a range or view change, or moved with the camera), and whether it was made anew.
     mask_window: (usize, bool),
@@ -3490,6 +3494,8 @@ impl Lod {
             hide_logged: None,
             hide_seen: (0, Instant::now()),
             mask_redone: 0,
+            mask_dirty: Vec::new(),
+            mask_dirty_all: true,
             mask_window: (0, false),
             mask_parts: [0.0; 6],
             mask_slowest: 0.0,
@@ -5478,6 +5484,7 @@ impl Lod {
             }
             self.mask_window = ((w * w) as usize, true);
             self.mask_changed = true;
+            self.mask_dirty_all = true;
         } else if half != self.half || self.mask.get(header..header + info.len()) != Some(&info) {
             self.half = half;
             self.mask = vec![0; fades_at + fade_words];
@@ -5495,6 +5502,7 @@ impl Lod {
             }
             self.mask_window = ((w * w) as usize, true);
             self.mask_changed = true;
+            self.mask_dirty_all = true;
         }
         if center != self.center {
             let old = self.center;
@@ -5503,6 +5511,8 @@ impl Lod {
                 for x in -half..=half {
                     let col = center + IVec2::new(x, z);
                     if !inside(col, old) {
+                        // chiacraft (farrec2): its slot held another column: every tile over it is asked again.
+                        self.mask_dirty.push(col);
                         // A column come into the window: its slot's fade is the old column's.
                         if self.fading.remove(&slot(col)).is_some() {
                             let i = slot(col);
@@ -5550,6 +5560,9 @@ impl Lod {
                 let (c, t) = set(&mut self.mask, col);
                 slowest = slowest.max(one.elapsed().as_secs_f32() * 1000.0);
                 self.mask_changed |= c;
+                if c {
+                    self.mask_dirty.push(col);
+                }
                 if fades {
                     taken.extend(t);
                 }
@@ -5565,6 +5578,9 @@ impl Lod {
                 if inside(col, center) {
                     let (c, t) = set(&mut self.mask, col);
                     self.mask_changed |= c;
+                    if c {
+                        self.mask_dirty.push(col);
+                    }
                     taken.extend(t);
                 }
             }
@@ -5584,12 +5600,22 @@ impl Lod {
         if !self.fading.is_empty() {
             fades_changed = true;
             let mask = &mut self.mask;
+            let dirty = &mut self.mask_dirty;
+            // chiacraft (farrec2): the column a slot holds now (the window's, centred on `center`).
+            let column = |i: usize| {
+                let (sx, sz) = ((i % w as usize) as i32, (i / w as usize) as i32);
+                let lo = center - IVec2::splat(half);
+                lo + IVec2::new((sx - lo.x).rem_euclid(w), (sz - lo.y).rem_euclid(w))
+            };
             self.fading.retain(|&i, since| {
                 let shown = per_cube || mask[i / 32] >> (i % 32) & 1 != 0;
                 let t = (now - *since).as_secs_f32() / fade.as_secs_f32().max(1e-3);
                 let byte = if !shown || t >= 1.0 { 255 } else { (t * 254.0) as u32 };
                 let word = &mut mask[fades_at + i / 4];
                 let at = (i % 4) * 8;
+                if (*word >> at) & 255 != byte {
+                    dirty.push(column(i));
+                }
                 *word = *word & !(255 << at) | byte << at;
                 byte != 255
             });
@@ -5703,6 +5729,9 @@ impl Lod {
             render.lod_mask_cpu.0.clone_from(&self.mask);
             render.lod_mask_cpu.1 = (self.center, self.half);
         }
+        // chiacraft (farrec2): the copy now holds every change; its cover cache asks again over them.
+        render.lod_mask_dirty.0.append(&mut self.mask_dirty);
+        render.lod_mask_dirty.1 |= std::mem::take(&mut self.mask_dirty_all);
     }
 
     fn select(&self, view: LodView, heights: (f64, f64)) -> FxHashSet<TileKey> {
@@ -6738,6 +6767,70 @@ pub(super) fn covered_columns(
         }
     }
     Some((first, last, margin))
+}
+
+/// chiacraft (farrec2, 12-07): what `covered_columns` finds for a tile, apart from the window and the
+/// copy's centre (`WorldRenderer::draw` checks those each frame), for its cover cache: covered (with
+/// the columns checked and the margin) or the first column found not to be, or never (the heights out
+/// of the mask's range: asked again when the whole mask changes).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Cover {
+    Covered(IVec2, IVec2, i64),
+    Fails(IVec2),
+    Never,
+}
+
+/// chiacraft (farrec2): `covered_columns`' test with the column it failed on; `half` the mask's.
+pub(super) fn cover_scan(mask: &[u32], half: i32, key: TileKey, heights: (i32, i32), spill: i32) -> Cover {
+    if mask.is_empty() || heights.0 < i32::from(i16::MIN) || heights.1 > i32::from(i16::MAX) {
+        return Cover::Never;
+    }
+    let origin = key.origin().as_i64vec2();
+    let lo = origin - i64::from(spill);
+    let hi = origin + i64::from(key.size()) + i64::from(spill);
+    let magnitude = lo
+        .abs()
+        .max(hi.abs())
+        .max_element()
+        .max(i64::from(heights.0).abs())
+        .max(i64::from(heights.1).abs());
+    let margin = 2 * i64::from(key.scale()) + (magnitude as f64 * 4.0 * f64::from(f32::EPSILON)).ceil() as i64;
+    if magnitude + margin + i64::from(lod_face::DETAIL_PAD) > i64::from(i32::MAX) {
+        return Cover::Never;
+    }
+    let first = ((lo - margin) >> 4u32).as_ivec2();
+    let last = ((hi + margin) >> 4u32).as_ivec2();
+    let width = 2 * half + 1;
+    let header = 2 * (width as usize * width as usize).div_ceil(32);
+    let (Some(&base), Some(&stride)) = (mask.get(header), mask.get(header + 1)) else { return Cover::Never };
+    let (base_y, stride) = (base as i32, (stride & !PER_CUBE) as usize);
+    let bottom = ((i64::from(heights.0) - margin) >> 4) as i32 - base_y;
+    let top = ((i64::from(heights.1) + margin) >> 4) as i32 - base_y;
+    if bottom < 0 || top < bottom || top as usize / 32 >= stride {
+        return Cover::Never;
+    }
+    // Wider than the window: never all in it.
+    if last.x - first.x >= width || last.y - first.y >= width {
+        return Cover::Never;
+    }
+    for z in first.y..=last.y {
+        for x in first.x..=last.x {
+            let i = (z.rem_euclid(width) * width + x.rem_euclid(width)) as usize;
+            if mask[i / 32] & (1 << (i % 32)) == 0 {
+                return Cover::Fails(IVec2::new(x, z));
+            }
+            let column = header + 2 + i * stride;
+            for word in bottom / 32..=top / 32 {
+                let from = (bottom - word * 32).max(0);
+                let to = (top - word * 32).min(31);
+                let needed = (u32::MAX << from) & (u32::MAX >> (31 - to));
+                if mask[column + word as usize] & needed != needed {
+                    return Cover::Fails(IVec2::new(x, z));
+                }
+            }
+        }
+    }
+    Cover::Covered(first, last, margin)
 }
 
 #[cfg(test)]

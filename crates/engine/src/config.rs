@@ -691,6 +691,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // per run without the global sort (`client::world_render::FarChunk`); off: all on the frame thread.
         // The same records in the same order either way.
         number("core:far_records_parallel", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farrec2, 12-07): far tiles' cover test (`covered_columns`, `fades_settled`) kept per tile and
+        // asked again only over the mask columns that changed; `core:far_cover_check` (debug) runs both and
+        // logs where they differ.
+        number("core:far_cover_cache", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        number("core:far_cover_check", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (farwater-depth, 12-06): far water carries its depth over the ground and draws the
         // bed under it lit as near water's (`client::lod::water_depth`); off: one flat colour, as before.
         // Far tiles made after a change only (set at launch, far cache cleared, for an A/B).

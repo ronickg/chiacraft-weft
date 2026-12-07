@@ -295,6 +295,73 @@ fn far_records_parallel() -> bool {
     crate::config::try_by_name("core:far_records_parallel").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
+/// chiacraft (farrec2): `core:far_cover_cache` (on) and its debug check `core:far_cover_check` (off).
+fn far_cover_cache() -> bool {
+    crate::config::try_by_name("core:far_cover_cache").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+fn far_cover_check() -> bool {
+    crate::config::try_by_name("core:far_cover_check").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (farrec2, 12-07, R2 of `reports/cpu-offload-status-2026-12-07.md`): a far tile's cover test as
+/// last found: its heights and spill when asked, what `lod::cover_scan` said and whether those columns
+/// were done fading in. Asked again when a column it rests on changes (`CoverCache::index`).
+#[derive(Clone, Copy)]
+struct CoverEntry {
+    tile: (i32, i32, i32),
+    cover: super::lod::Cover,
+    settled: bool,
+}
+
+/// chiacraft (farrec2): every far tile's `CoverEntry`, and by mask column the tiles whose entry read it
+/// (a covered tile: all its columns; one not: the column it failed on). `Lod::update_mask` hands over the
+/// columns it changed (`WorldRenderer::lod_mask_dirty`), whose tiles are dropped here.
+#[derive(Default)]
+struct CoverCache {
+    entries: FxHashMap<super::lod::TileKey, CoverEntry>,
+    index: FxHashMap<IVec2, Vec<super::lod::TileKey>>,
+    listed: usize,
+}
+
+impl CoverCache {
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.index.clear();
+        self.listed = 0;
+    }
+
+    fn forget(&mut self, cols: &[IVec2]) {
+        for col in cols {
+            if let Some(tiles) = self.index.remove(col) {
+                self.listed -= tiles.len();
+                for t in tiles {
+                    self.entries.remove(&t);
+                }
+            }
+        }
+    }
+
+    fn insert(&mut self, key: super::lod::TileKey, e: CoverEntry) {
+        use super::lod::Cover;
+        let mut list = |col: IVec2| {
+            self.index.entry(col).or_default().push(key);
+            self.listed += 1;
+        };
+        match e.cover {
+            Cover::Covered(first, last, _) => {
+                for z in first.y..=last.y {
+                    for x in first.x..=last.x {
+                        list(IVec2::new(x, z));
+                    }
+                }
+            }
+            Cover::Fails(col) => list(col),
+            Cover::Never => {}
+        }
+        self.entries.insert(key, e);
+    }
+}
+
 /// chiacraft (farrec): what the far tiles drew, per frame (`WorldRenderer::lod_drawn` and the rest).
 #[derive(Default)]
 struct FarSums {
@@ -305,6 +372,10 @@ struct FarSums {
     horizon_quads: u64,
     mask_level: [u64; 8],
     coverable_level: [u64; 8],
+    /// chiacraft (farrec2): tiles whose cover was scanned this frame, and (`core:far_cover_check`) tiles
+    /// whose cached cover differed from a fresh one.
+    cover_scans: u64,
+    cover_wrong: u64,
 }
 
 /// chiacraft (farrec): one chunk of far tiles' draw records, by run, in the order its tiles came.
@@ -318,6 +389,8 @@ struct FarChunk {
     /// A fading tile's records and its height grid: its morph slot is set in `join`, in tile order.
     morphs: Vec<FarMorph>,
     sums: FarSums,
+    /// chiacraft (farrec2): cover tests made this frame, for `CoverCache` once the chunks are joined.
+    cover_new: Vec<(super::lod::TileKey, CoverEntry)>,
 }
 
 impl FarChunk {
@@ -352,6 +425,8 @@ impl FarChunk {
             let s = &c.sums;
             sums.drawn += s.drawn;
             sums.horizon_quads += s.horizon_quads;
+            sums.cover_scans += s.cover_scans;
+            sums.cover_wrong += s.cover_wrong;
             for k in 0..8 {
                 sums.drawn_level[k] += s.drawn_level[k];
                 sums.mask_level[k] += s.mask_level[k];
@@ -898,6 +973,10 @@ pub struct WorldRenderer {
     /// column and half width, for `draw` to leave out the in-mask far ground whose every pixel `fs_lod`
     /// would discard (`covered_columns`).
     pub lod_mask_cpu: (Vec<u32>, (IVec2, i32)),
+    /// chiacraft (farrec2, 12-07): the mask columns changed since `draw` last looked, and whether all were
+    /// (`Lod::update_mask`), for `lod_cover`.
+    pub lod_mask_dirty: (Vec<IVec2>, bool),
+    lod_cover: CoverCache,
     /// Distant terrain tiles (`lod`): their quads (in `faces`, four words like a face), counts per
     /// part and side, the heights they span and how far past the tile they reach; the ones to draw
     /// this frame and their fade; and the columns whose cubes show
@@ -1269,6 +1348,8 @@ impl WorldRenderer {
             fade_pipes,
             lod_fade: 0,
             lod_mask_cpu: (Vec::new(), (IVec2::ZERO, 0)),
+            lod_mask_dirty: (Vec::new(), true),
+            lod_cover: CoverCache::default(),
             lod: FxHashMap::default(),
             lod_quads: 0,
             lod_draw: Vec::new(),
@@ -4068,6 +4149,21 @@ impl WorldRenderer {
         // small pool (`crate::far_records`), not the shared one (a loading worker held the frame 20-70 ms,
         // 11-04), then joined per run (kind, layer, page) without the global sort: the same records in the
         // same order as before (each run near to far, ties in `lod_draw`'s order).
+        // chiacraft (farrec2): tiles over the mask columns changed since last frame ask their cover again.
+        let cover_cache = far_cover_cache();
+        let cover_check = cover_cache && far_cover_check();
+        {
+            let dirty = std::mem::take(&mut self.lod_mask_dirty.0);
+            let all = std::mem::take(&mut self.lod_mask_dirty.1);
+            let c = &mut self.lod_cover;
+            // Tiles gone and columns not asked about again leave entries behind: start over past a bound.
+            if !cover_cache || all || c.entries.len() > 2 * self.lod.len() + 4096 || c.listed > 64 * (c.entries.len() + 1024) {
+                c.clear();
+            } else {
+                c.forget(&dirty);
+            }
+        }
+        let cover_entries = &self.lod_cover.entries;
         let tiles = &self.lod;
         let hidden_set = self.lod_hidden.as_ref();
         let morph_grids = &self.lod_morph;
@@ -4123,7 +4219,8 @@ impl WorldRenderer {
             // each done fading in (its byte 255), and the whole tile nearer than where the cubes begin
             // to fade out (`fade - band`), so no pixel of it lies in their band. The same picture; on
             // the Infinix's tiled GPU those discarded fragments were ~10 ms of the world pass.
-            let covered = cull_covered
+            let fresh = || {
+                cull_covered
                 && ground_kind == 3
                 && near_cubes
                 && super::lod::covered_columns(&mask_cpu.0, mask_cpu.1.0, mask_cpu.1.1, key, (y0, y1), spill, cam_cube).is_some_and(
@@ -4135,7 +4232,48 @@ impl WorldRenderer {
                         let far = (lo - c).abs().max((hi - c).abs()).length();
                         fade_from.is_none_or(|f| far + 1.0 <= f) && fades_settled(&mask_cpu.0, mask_cpu.1.1, first, last)
                     },
-                );
+                )
+            };
+            // chiacraft (farrec2, `core:far_cover_cache`): the same test, its column scans kept per tile
+            // (`CoverCache`); only the window, the copy's centre and the fade distance asked each frame.
+            let covered = if !cover_cache {
+                fresh()
+            } else if !(cull_covered && ground_kind == 3 && near_cubes) {
+                false
+            } else {
+                use super::lod::Cover;
+                let (cover, settled) = match cover_entries.get(&key).filter(|e| e.tile == (y0, y1, spill)) {
+                    Some(e) => (e.cover, e.settled),
+                    None => {
+                        let c = super::lod::cover_scan(&mask_cpu.0, mask_cpu.1.1, key, (y0, y1), spill);
+                        let settled = matches!(c, Cover::Covered(f, l, _) if fades_settled(&mask_cpu.0, mask_cpu.1.1, f, l));
+                        out.sums.cover_scans += 1;
+                        out.cover_new.push((key, CoverEntry { tile: (y0, y1, spill), cover: c, settled }));
+                        (c, settled)
+                    }
+                };
+                let center = IVec2::new(cam_cube.x, cam_cube.z);
+                let covered = match cover {
+                    Cover::Covered(first, last, margin)
+                        if settled
+                            && !mask_cpu.0.is_empty()
+                            && mask_cpu.1.0 == center
+                            && (first - center).abs().max((last - center).abs()).max_element() <= mask_cpu.1.1 =>
+                    {
+                        let reach = (spill as i64 + margin) as f64;
+                        let lo = glam::DVec2::new(o.x as f64 - reach, o.y as f64 - reach);
+                        let hi = lo + glam::DVec2::splat(key.size() as f64 + 2.0 * reach);
+                        let c = glam::DVec2::new(cam.pos.x, cam.pos.z);
+                        let far = (lo - c).abs().max((hi - c).abs()).length();
+                        fade_from.is_none_or(|f| far + 1.0 <= f)
+                    }
+                    _ => false,
+                };
+                if cover_check && covered != fresh() {
+                    out.sums.cover_wrong += 1;
+                }
+                covered
+            };
             // A block of margin: the tiles are drawn a little lower than their records say.
             let extent = half + Vec3::ONE + Vec3::new(spill as f32, 0.0, spill as f32);
             let seen = seen_sides(center - extent, center + extent);
@@ -4223,7 +4361,7 @@ impl WorldRenderer {
         };
         let span = crate::diag::span("world/far records");
         let parallel = far_records_parallel() && self.lod_draw.len() >= FAR_CHUNK;
-        let chunks: Vec<FarChunk> = if parallel {
+        let mut chunks: Vec<FarChunk> = if parallel {
             crate::far_records().install(|| {
                 self.lod_draw
                     .par_chunks(FAR_CHUNK)
@@ -4245,8 +4383,31 @@ impl WorldRenderer {
         };
         drop(span);
         let span = crate::diag::span("world/far sort");
+        let cover_new: Vec<_> = chunks
+            .iter_mut()
+            .flat_map(|c| std::mem::take(&mut c.cover_new))
+            .collect();
         let (buckets, morphs, sums) = FarChunk::join(chunks, parallel);
         drop(span);
+        let span = crate::diag::span("world/far cover");
+        for (key, e) in cover_new {
+            self.lod_cover.insert(key, e);
+        }
+        drop(span);
+        if cover_check {
+            static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+            let mut last = LAST.lock().unwrap();
+            if sums.cover_wrong > 0 || last.is_none_or(|t| t.elapsed().as_secs() >= 5) {
+                *last = Some(std::time::Instant::now());
+                log::info!(
+                    "far cover check: {} wrong, {} scanned, {} cached tiles, {} listed",
+                    sums.cover_wrong,
+                    sums.cover_scans,
+                    self.lod_cover.entries.len(),
+                    self.lod_cover.listed
+                );
+            }
+        }
         self.lod_drawn = sums.drawn;
         self.lod_drawn_level = sums.drawn_level;
         self.lod_drawn_kind = sums.drawn_kind;
