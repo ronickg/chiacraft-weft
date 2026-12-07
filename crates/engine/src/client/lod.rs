@@ -4873,7 +4873,10 @@ impl Lod {
             if key.level == 0 || key.level <= self.memory_min_level {
                 return false;
             }
-            let wanted = dist_level(d, rule);
+            // The block ring (`core:lod_block_ring`, `view * 16 + 88` at most presets) stays a floor: level 0
+            // in it, as the screen-area rule gave it, where DH's first band ends sooner (Ultra's 600 > HIGH's 563).
+            let in_ring = (key.distance(p).0 as i32) < view.ring;
+            let wanted = if in_ring { 0 } else { dist_level(d, rule) };
             key.level > wanted || (key.level == wanted && split_now.contains(&key))
         };
         let push = |key: TileKey, tree: &mut FxHashSet<TileKey>, queue: &mut BinaryHeap<_>| {
