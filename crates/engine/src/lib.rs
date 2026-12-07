@@ -118,6 +118,51 @@ pub(crate) fn workers() -> usize {
     })
 }
 
+/// chiacraft (near-threads, 12-06): `core:finish_threads`, the client's terrain finishing pool
+/// (`client_terrain`); 0 (default): `workers()` as before. Its tasks wait inside (column starts, a
+/// neighbour's light, locks) for most of their wall time (bands measure 12-06: on a core 21-34 %),
+/// so more threads than cores may finish more. Read once when the pool starts.
+pub fn finish_threads() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        let n = crate::config::by_name("core:finish_threads").map_or(0, |id| crate::config::get(id) as usize);
+        if n == 0 { workers() } else { n.clamp(1, 128) }
+    })
+}
+
+/// chiacraft (near-threads, 12-06): this thread's CPU time so far, in ns (0 where not known): a
+/// pool's busy time against its threads' time on a core (`client::cube_times`).
+pub fn thread_cpu_ns() -> u64 {
+    #[cfg(unix)]
+    {
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: a valid out pointer; CLOCK_THREAD_CPUTIME_ID is the calling thread's clock.
+        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0 {
+            return ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64;
+        }
+        0
+    }
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[derive(Default, Clone, Copy)]
+        struct FileTime(u32, u32);
+        unsafe extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn GetThreadTimes(t: isize, c: *mut FileTime, e: *mut FileTime, k: *mut FileTime, u: *mut FileTime) -> i32;
+        }
+        let (mut c, mut e, mut k, mut u) = (FileTime::default(), FileTime::default(), FileTime::default(), FileTime::default());
+        // SAFETY: valid out pointers; the pseudo handle of the calling thread.
+        if unsafe { GetThreadTimes(GetCurrentThread(), &mut c, &mut e, &mut k, &mut u) } != 0 {
+            let t = |f: FileTime| ((f.1 as u64) << 32 | f.0 as u64) * 100;
+            return t(k) + t(u);
+        }
+        0
+    }
+    #[cfg(not(any(unix, windows)))]
+    0
+}
+
 /// The pool for bulk work queued by the thousand (generating and saving cubes). Work that
 /// something waits for (region ticks, path searches, meshing) runs on the global pool: queued
 /// behind a full generation backlog there, a tick or a frame waited for all of it.
@@ -138,7 +183,7 @@ pub fn client_terrain() -> &'static rayon::ThreadPool {
     }
     POOL.get_or_init(|| {
         rayon::ThreadPoolBuilder::new()
-            .num_threads(workers())
+            .num_threads(finish_threads())
             .thread_name(|i| format!("client terrain {i}"))
             .start_handler(|_| lower_priority())
             .build()

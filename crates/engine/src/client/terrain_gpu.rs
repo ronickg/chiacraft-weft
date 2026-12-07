@@ -1451,8 +1451,14 @@ fn unpack_warm() -> u32 {
 }
 
 /// The warm pool's threads (`core:unpack_warm` 2): as many as the unpacking pool's.
+/// chiacraft (near-threads, 12-06): `core:warm_threads` sets it apart (0, default: the unpacking
+/// pool's): at 20x view 32 the 4 were 100 % busy (c28, 5090 pack off).
 pub fn warm_threads() -> usize {
-    unpack_threads()
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| match crate::config::by_name("core:warm_threads").map_or(0, |id| crate::config::get(id) as usize) {
+        0 => unpack_threads(),
+        n => n.clamp(1, 64),
+    })
 }
 
 fn warming() -> &'static rayon::ThreadPool {

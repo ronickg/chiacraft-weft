@@ -1031,7 +1031,12 @@ fn grid_starts(c: &Content, def: &DimensionDef, dim: u32, seed: u64, fi: usize, 
 /// Every start on a grid whose box reaches into cube column (`x`, `z`), in feature order: the
 /// same for every cube of the column, so worked out once for it.
 pub(crate) fn column_starts(c: &Content, def: &DimensionDef, dim: u32, seed: u64, x: i32, z: i32) -> Arc<Vec<Arc<Start>>> {
-    def.sites.get(seed, x, z, || {
+    // chiacraft (near-threads, `core:load_times`): time spent waiting while another thread works
+    // them out (the cell was busy as asked and this thread did not run the closure).
+    let probe = crate::client::cube_times::on() && def.sites.busy(seed, x, z);
+    let (t, mut ran) = (std::time::Instant::now(), false);
+    let r = def.sites.get(seed, x, z, || {
+        ran = true;
         if warm_stats::COUNTING.with(|k| k.get()) {
             warm_stats::COLUMNS_WORKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut out = Vec::new();
@@ -1045,7 +1050,13 @@ pub(crate) fn column_starts(c: &Content, def: &DimensionDef, dim: u32, seed: u64
         (0..def.features.len())
             .flat_map(|fi| grid_starts(c, def, dim, seed, fi, x, z))
             .collect()
-    })
+    });
+    if probe && !ran {
+        use std::sync::atomic::Ordering::Relaxed;
+        crate::client::cube_times::STARTS_WAIT_NS.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+        crate::client::cube_times::STARTS_WAITS.fetch_add(1, Relaxed);
+    }
+    r
 }
 
 /// chiacraft (load-priority, 12-06): another worker is working out the starts of cube column

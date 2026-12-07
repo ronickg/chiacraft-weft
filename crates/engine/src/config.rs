@@ -1296,6 +1296,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // working out their grid sites (`terrain_gpu::unpacking`); 4 as before. At view 32 and 20x the 4
         // were all busy (nc34). Read once when the pool starts, so set at launch.
         number("core:unpack_threads", ck::INT, 4.0, 1.0, 32.0, 1.0),
+        // chiacraft (near-threads, 12-06, no page): the client's terrain finishing pool's threads
+        // (`finish_threads`; 0: cores less 2, as before) and the warm pool's (`warm_threads`; 0: as
+        // the unpacking pool's). Read once when the pool starts, so set at launch.
+        number("core:finish_threads", ck::INT, 0.0, 0.0, 128.0, 1.0),
+        number("core:warm_threads", ck::INT, 0.0, 0.0, 64.0, 1.0),
         // chiacraft (near cubes X4, 12-01, no page): working out a cube column's grid sites, a terrain
         // column not in a cache takes its CPU-made features' heights (base's land: rivers, lakes,
         // mesas) from the cube jobs that already worked them out (`server::terrain::JobCustoms`);
