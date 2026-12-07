@@ -1407,6 +1407,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // when they arrive (the camera moved on by its velocity times the measured ask-to-made time) are not
         // asked (Cesium's cullRequestsWhileMoving), live.
         number("core:lod_cull_moving", ck::FLOAT, 20.0, 0.0, 400.0, 5.0),
+        // chiacraft (far-slab, 12-07, no page): the GPU-made far tiles (level 5 and up) in slots of
+        // shared pages (a buffer made for 32 tiles, not one a tile), drawn with one bind a page and
+        // only those whose height range is in view; off: a buffer, a bind and a draw for every tile,
+        // as upstream. New tiles take it at once, drawing at once.
+        number("core:far_slab", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, testkit only, no page): the leg a script measures in flight (`client::lod::flight`;
         // 0: none), live.
         number("core:flight_measure", ck::INT, 0.0, 0.0, 99.0, 1.0),

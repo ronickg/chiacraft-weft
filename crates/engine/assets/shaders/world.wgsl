@@ -1083,7 +1083,7 @@ fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
 @vertex
 fn vs_forest_far(@builtin(vertex_index) vi: u32) -> VOut {
     let tri = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
-    let f = FAR_TILE_TREES_AT + 4u + (vi / 6u) * 4u;
+    let f = far_draw.base + FAR_TILE_TREES_AT + 4u + (vi / 6u) * 4u;
     return forest_vertex(f, tri[vi % 6u], far_draw.cube, f32(far_draw.step) / 16.0, far_draw.fade);
 }
 
@@ -1268,6 +1268,8 @@ struct FarDraw {
     cube: vec3<i32>,
     step: i32,
     fade: f32,
+    // chiacraft (far-slab, 12-07): the tile's first word in `records`, its slot in the slab.
+    base: u32,
 }
 
 var<immediate> far_draw: FarDraw;
@@ -1287,7 +1289,7 @@ fn vs_lod_far(@builtin(vertex_index) vi: u32) -> FarOut {
 }
 
 fn far_vertex(vi: u32) -> FarOut {
-    let at = 8u + (vi / 6u) * 3u;
+    let at = far_draw.base + 8u + (vi / 6u) * 3u;
     let face = records[at];
     let y = records[at + 1u];
     let rgba = records[at + 2u];
@@ -1299,7 +1301,7 @@ fn far_vertex(vi: u32) -> FarOut {
     // chiacraft (fartops): a ground top sloped through its corners (`far_sloped`, the prelude's).
     var y_here = mix(lo, hi, corner.y);
     if far_sloped(vi / 6u, dir) {
-        y_here = far_corner_top(face, corner);
+        y_here = far_corner_top(far_draw.base, face, corner);
     }
     let local = vec3(
         (f32(face & 31u) + corner.x) * f32(far_draw.step),
