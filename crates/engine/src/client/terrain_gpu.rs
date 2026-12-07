@@ -1732,7 +1732,7 @@ static FINISH_SEQ: AtomicU64 = AtomicU64::new(0);
 /// chiacraft (unpack order U1, `core:queue_rescore`): how far (blocks) either end of the stretch
 /// moves before a waiting queue's scores are worked out again.
 const RESCORE_BLOCKS: f64 = 16.0;
-type Stretch = (glam::DVec2, glam::DVec2);
+pub(super) type Stretch = (glam::DVec2, glam::DVec2);
 static UNPACK_SCORED: std::sync::Mutex<Option<Stretch>> = std::sync::Mutex::new(None);
 static FINISH_SCORED: std::sync::Mutex<Option<Stretch>> = std::sync::Mutex::new(None);
 
@@ -1740,7 +1740,7 @@ static FINISH_SCORED: std::sync::Mutex<Option<Stretch>> = std::sync::Mutex::new(
 /// `RESCORE_BLOCKS` or more since they were (`core:queue_rescore`); a score taken when the cube
 /// came back is a place the camera has left at 20x within ~0.1 s. Off: kept as pushed, as before.
 /// Only the order changes.
-fn rescore<T: Ord>(
+pub(super) fn rescore<T: Ord>(
     heap: &mut std::collections::BinaryHeap<T>,
     scored: &std::sync::Mutex<Option<Stretch>>,
     pos: impl Fn(&T) -> IVec3,
