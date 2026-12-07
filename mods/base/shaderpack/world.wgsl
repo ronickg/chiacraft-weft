@@ -3295,7 +3295,7 @@ fn lod_face_cut(w0: u32, w2: u32, w3: u32, dir: u32, scale: f32, origin: vec4<i3
     let col = vec2<i32>(floor(mid.xz / 16.0));
     let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
     let header = 2u * ((u32(w * w) + 31u) / 32u);
-    let fades = header + 2u + u32(w * w) * lod_mask[header + 1u];
+    let fades = header + 2u + u32(w * w) * (lod_mask[header + 1u] & 0x7FFFFFFFu);
     return ((lod_mask[fades + i / 4u] >> ((i % 4u) * 8u)) & 255u) == 255u;
 }
 
@@ -3464,12 +3464,15 @@ fn lod_shown(pos: vec3<f32>, part: u32) -> bool {
     let w = 2 * half + 1;
     let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
     let words = (u32(w * w) + 31u) / 32u;
-    if ((lod_mask[i / 32u + part * words] >> (i % 32u)) & 1u) == 0u {
+    let header = 2u * words;
+    // chiacraft (lod-handover, 12-07): the stride's top bit, `core:lod_cube_handover`: by cube,
+    // the layer bits alone (the engine's `shown_by_cubes`).
+    let per_cube = (lod_mask[header + 1u] >> 31u) != 0u;
+    if ((lod_mask[i / 32u + part * words] >> (i % 32u)) & 1u) == 0u && !per_cube {
         return false;
     }
-    let header = 2u * words;
     let layer = i32(floor(pos.y / 16.0)) - bitcast<i32>(lod_mask[header]);
-    let stride = lod_mask[header + 1u];
+    let stride = lod_mask[header + 1u] & 0x7FFFFFFFu;
     if layer < 0 || u32(layer) / 32u >= stride {
         return false;
     }
@@ -3492,7 +3495,7 @@ fn lod_taken(pos: vec3<f32>, part: u32, pixel: vec2<f32>) -> bool {
     let col = vec2<i32>(floor(pos.xz / 16.0));
     let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
     let header = 2u * ((u32(w * w) + 31u) / 32u);
-    let fades = header + 2u + u32(w * w) * lod_mask[header + 1u];
+    let fades = header + 2u + u32(w * w) * (lod_mask[header + 1u] & 0x7FFFFFFFu);
     let byte = (lod_mask[fades + i / 4u] >> ((i % 4u) * 8u)) & 255u;
     return byte == 255u || lod_threshold(pixel) < f32(byte) / 254.0;
 }

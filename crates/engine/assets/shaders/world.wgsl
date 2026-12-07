@@ -947,13 +947,16 @@ fn shown_by_cubes(pos: vec3<f32>, part: u32) -> bool {
     let w = 2 * half + 1;
     let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
     let words = (u32(w * w) + 31u) / 32u;
+    let mask_header = 2u * words;
+    // chiacraft (lod-handover, 12-07): the stride's top bit, `core:lod_cube_handover`: the layer
+    // bits alone say which cubes are the cubes' (`Lod::update_mask`), with no column test first.
+    let per_cube = (lod_mask[mask_header + 1u] >> 31u) != 0u;
     let shown = ((lod_mask[i / 32u + part * words] >> (i % 32u)) & 1u) != 0u;
-    if !shown {
+    if !shown && !per_cube {
         return false;
     }
-    let mask_header = 2u * words;
     let layer = i32(floor(pos.y / 16.0)) - bitcast<i32>(lod_mask[mask_header]);
-    let stride = lod_mask[mask_header + 1u];
+    let stride = lod_mask[mask_header + 1u] & 0x7FFFFFFFu;
     if layer < 0 || u32(layer) / 32u >= stride {
         return false;
     }
@@ -1002,12 +1005,24 @@ fn cubes_have(pos: vec3<f32>, part: u32, pixel: vec2<f32>) -> bool {
     let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
     let words = (u32(w * w) + 31u) / 32u;
     let mask_header = 2u * words;
-    let fades = mask_header + 2u + u32(w * w) * lod_mask[mask_header + 1u];
+    let fades = mask_header + 2u + u32(w * w) * (lod_mask[mask_header + 1u] & 0x7FFFFFFFu);
     let byte = (lod_mask[fades + i / 4u] >> ((i % 4u) * 8u)) & 255u;
     if byte == 255u {
         return true;
     }
     return lod_threshold(pixel) < f32(byte) / 254.0;
+}
+
+// chiacraft (lod-handover, 12-07): a tile shown for the first time, with no coarser or finer tile
+// drawn before it to fade from (a new root at the reach's edge, all of them after a /tp), comes out
+// of the fog colour: a `backed` between 1 and 2 is how far its fade has got (`Lod::draw_frontier`,
+// `core:lod_first_fade_ms`); 2 and over is a tile shown whole.
+fn first_fade(c: vec4<f32>, backed: u32) -> vec4<f32> {
+    let f = bitcast<f32>(backed);
+    if f <= 1.0 || f >= 1.995 {
+        return c;
+    }
+    return vec4(fogged(c.rgb, 2.0 - f), c.a);
 }
 
 fn lod_fade_visible(fade: f32, pixel: vec2<f32>) -> bool {
@@ -1101,7 +1116,7 @@ fn fs_forest(in: VOut) -> @location(0) vec4<f32> {
     if p.a < 0.32 {
         discard;
     }
-    return pass_tint(vec4(shade(in, vec4(p.rgb / p.a, 1.0)).rgb, 1.0), vec3(1.0, 1.0, 0.1), false);
+    return pass_tint(first_fade(vec4(shade(in, vec4(p.rgb / p.a, 1.0)).rgb, 1.0), in.backed), vec3(1.0, 1.0, 0.1), false);
 }
 
 @fragment
@@ -1125,7 +1140,7 @@ fn fs_lod(v: LodOut) -> @location(0) vec4<f32> {
     if c.a == 0.0 {
         discard;
     }
-    return pass_tint(c, vec3(0.15, 1.0, 0.15), false);
+    return pass_tint(first_fade(c, in.backed), vec3(0.15, 1.0, 0.15), false);
 }
 
 // chiacraft (low-end Android, 12-04): the tiles wholly outside the cubes' mask (the engine's
@@ -1140,7 +1155,7 @@ fn fs_lod_open(v: LodOut) -> @location(0) vec4<f32> {
     let in = lod_input(v);
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
-    return pass_tint(lod_face_color(v, in, du, dv, true), vec3(0.15, 1.0, 0.15), false);
+    return pass_tint(first_fade(lod_face_color(v, in, du, dv, true), in.backed), vec3(0.15, 1.0, 0.15), false);
 }
 
 // A distant face's colour, `fs_lod`'s and `fs_lod_open`'s. A cutout's clear texel (not leaves)
@@ -1187,7 +1202,7 @@ fn fs_lod_surface(v: LodOut) -> @location(0) vec4<f32> {
         discard;
     }
     let nuv = nearest_uv(in.size, fract(in.uv), du, dv);
-    return pass_tint(through_world_atmosphere(shade(in, sample(in, nuv, du, dv)), in.rel, in.clip.xy), vec3(0.1, 1.0, 1.0), false);
+    return pass_tint(first_fade(through_world_atmosphere(shade(in, sample(in, nuv, du, dv)), in.rel, in.clip.xy), in.backed), vec3(0.1, 1.0, 1.0), false);
 }
 
 struct FarDraw {
