@@ -1193,10 +1193,6 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-ab, 11-29): how long a cube just meshed skips the GPU cull's test against the
         // last frame's depth (`client::world_render::fresh_for`; 0: tested at once), live.
         number("core:cube_fresh_ms", ck::INT, 500.0, 0.0, 2000.0, 100.0),
-        // chiacraft (turn-stutter, 12-06): on a frame that turned or moved too far for the last frame's
-        // depth to say anything, the cubes within this many blocks lay their depth first and the rest are
-        // culled against it (`client::world_render` `Second`; 0: off), live.
-        number("core:two_phase_cull", ck::INT, 0.0, 0.0, 256.0, 16.0),
         // chiacraft (turn-stutter, 12-06): a frame drawn without the draw cap (a turn) issues only what the
         // cubes in its frustum could write (`client::world_render::turn_bound`), live.
         number("core:turn_bound", ck::BOOL, 1.0, 0.0, 1.0, 0.0),

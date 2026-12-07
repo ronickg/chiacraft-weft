@@ -868,12 +868,6 @@ pub struct WorldRenderer {
     /// more. `prepass_now`: this frame's `draw` drew with the second four.
     pre_pipes: Option<[PipelineId; 8]>,
     prepass_now: bool,
-    /// chiacraft (turn-stutter, 12-06): depth alone for faces, faces cutout, quads, quads cutout, as
-    /// `pre_pipes`' first four but made without tracing too: a split cull's near cubes (`Second`).
-    near_pipes: Option<[PipelineId; 4]>,
-    /// chiacraft (turn-stutter): this frame's split cull, its second phase still to record
-    /// (`second_phase`, before the world's pass).
-    second: Option<Second>,
     gb_draws: Vec<(u8, u8, u32, u32, u32, u32)>,
     gb_draws_slot: usize,
     pub gb_images: Option<(TextureId, TextureId, TextureId, (u32, u32))>,
@@ -1161,8 +1155,6 @@ impl WorldRenderer {
             gb_pipes: if rt_compiled { rt::gb_pipelines(gpu, &shader) } else { None },
             pre_pipes: if rt_compiled { rt::pre_pipelines(gpu, &shader) } else { None },
             prepass_now: false,
-            near_pipes: rt::near_pipelines(gpu, &shader),
-            second: None,
             gb_draws: Vec::new(),
             gb_draws_slot: 0,
             gb_images: None,
@@ -2712,9 +2704,6 @@ impl WorldRenderer {
                     self.gb_pipes = rt::gb_pipelines(gpu, &shader);
                     self.pre_pipes = rt::pre_pipelines(gpu, &shader);
                 }
-                for p in std::mem::replace(&mut self.near_pipes, rt::near_pipelines(gpu, &shader)).into_iter().flatten() {
-                    gpu.destroy_pipeline(p);
-                }
                 for p in self
                     .shadow_pipes
                     .take()
@@ -2907,9 +2896,6 @@ impl WorldRenderer {
             gpu.destroy_pipeline(p);
         }
         for p in self.pre_pipes.take().into_iter().flatten() {
-            gpu.destroy_pipeline(p);
-        }
-        for p in self.near_pipes.take().into_iter().flatten() {
             gpu.destroy_pipeline(p);
         }
         if let Some((a, b, c, _)) = self.gb_images.take() {
@@ -4015,29 +4001,7 @@ impl WorldRenderer {
         self.buffers = Some((gbuf, obuf, ibuf, fbuf, scene, rbuf, dry_buf));
         let moved = last_frame.map_or(Vec3::ZERO, |l| (cam.pos - l.1).as_vec3());
         let (size, levels) = self.occlusion.depth_size();
-        // The counts are two frames old: after a big turn or move since, they may be far too few,
-        // so that frame draws every record (as without the cap).
-        let now = (cam.forward(), cam.pos);
-        let turned = self.table.looks[1].is_some_and(|(f, p)| f.dot(now.0) < 0.985 || p.distance(now.1) > 4.0);
-        self.table.looks = [Some(now), self.table.looks[0]];
-        // chiacraft (turn-stutter, 12-06): after a turn the last frame's depth hides nothing (what is
-        // in view now was off its screen), so every cube in view was drawn: on the Mac at Ultra with
-        // the pack, two frames of 85-120 ms (faces 0.3M -> 1.1M). Such a frame's cull is split: the
-        // cubes near the camera first (no depth test), their depth laid, and the rest culled against
-        // that before the world's pass (`second_phase`); the standard two-phase occlusion cull, with
-        // the near cubes for the last frame's visible set, which a turn makes useless.
-        let near = two_phase_near();
-        let split = near > 0
-            && turned
-            && self.near_pipes.is_some()
-            && self.occlusion.on
-            && self.occlusion.depths().is_some()
-            && self.occlusion.cull_pipe().is_some()
-            && self.table.out.is_some();
-        if let Some(s) = self.second.take() {
-            log::warn!("split cull of slot {}: its second phase never ran", s.slot);
-        }
-        let mut view = crate::gpu_layout::OcclusionView {
+        let view = crate::gpu_layout::OcclusionView {
             prev: last_frame
                 .map_or(Mat4::IDENTITY, |l| l.0)
                 .to_cols_array_2d(),
@@ -4063,39 +4027,22 @@ impl WorldRenderer {
             usage::STORAGE,
             "occlusion view",
         );
-        if split {
-            // The second phase's view: this frame's own camera, its depth made before the world's pass.
-            let second = crate::gpu_layout::OcclusionView {
-                prev: view_proj.to_cols_array_2d(),
-                moved: [0.0; 4],
-                hiz: 1,
-                ..view
-            };
-            let sbuf = crate::gpu_layout::frame_buffer(
-                gpu,
-                &mut self.table.second_views,
-                frame.slot,
-                1,
-                size_of::<crate::gpu_layout::OcclusionView>() as u64,
-                usage::STORAGE,
-                "occlusion view, second phase",
-            );
-            gpu.mapped(sbuf)[..size_of::<crate::gpu_layout::OcclusionView>()].copy_from_slice(bytemuck::bytes_of(&second));
-            self.second = Some(Second { slot: frame.slot, view: sbuf, cpu: n });
-            view.hiz = 0;
-            view.pad[0] |= crate::gpu_layout::OCCLUSION_NEAR | near << 16;
-        }
         gpu.mapped(vbuf)[..size_of::<crate::gpu_layout::OcclusionView>()].copy_from_slice(bytemuck::bytes_of(&view));
         let depths = self.occlusion.depths();
-        if last_frame.is_some() && n > 0 && !split {
+        if last_frame.is_some() && n > 0 {
             self.occlusion.test(early, vbuf, obuf, ibuf, n);
         }
         crate::diag::probe(early, "occlusion_test");
         if let Some(pipe) = self.occlusion.cull_pipe() {
-            self.table.cull(gpu, early, frame.slot, pipe, vbuf, depths, split);
+            self.table.cull(gpu, early, frame.slot, pipe, vbuf, depths);
         }
         crate::diag::probe(early, "cull");
         let groups = self.table.groups();
+        // The counts are two frames old: after a big turn or move since, they may be far too few,
+        // so that frame draws every record (as without the cap).
+        let now = (cam.forward(), cam.pos);
+        let turned = self.table.looks[1].is_some_and(|(f, p)| f.dot(now.0) < 0.985 || p.distance(now.1) > 4.0);
+        self.table.looks = [Some(now), self.table.looks[0]];
         // chiacraft (12-04): a backend that issues every record itself (`Backend::draw_count`)
         // draws about as many as the culling wrote: a Mali-G57 issued 6956 a frame for 323 written.
         let gpu_count = INDIRECT_COUNT && gpu.draw_count();
@@ -4383,20 +4330,6 @@ fn fresh_for() -> std::time::Duration {
     std::time::Duration::from_millis(crate::config::by_name("core:cube_fresh_ms").map_or(500, |id| crate::config::get(id).max(0.0) as u64))
 }
 
-/// chiacraft (turn-stutter, 12-06): `core:two_phase_cull`, the near cubes' reach in blocks for a turn's
-/// split cull (0: off).
-fn two_phase_near() -> u32 {
-    crate::config::by_name("core:two_phase_cull").map_or(0, |id| crate::config::get(id).clamp(0.0, 65535.0) as u32)
-}
-
-/// chiacraft (turn-stutter, 12-06): a frame whose cull was split (`core:two_phase_cull`): its slot, the
-/// view its second phase goes by (this frame's camera, the depth test on), and the CPU's draws to test.
-struct Second {
-    slot: usize,
-    view: BufferId,
-    cpu: u32,
-}
-
 /// chiacraft (turn-stutter, 12-06): `core:turn_bound`, whether a frame drawn without the cap (a turn or
 /// a jump) issues only what its frustum's cubes could write (`CubeTable::frustum_bound`), live.
 fn turn_bound() -> bool {
@@ -4427,10 +4360,6 @@ struct CubeTable {
     /// Per frame: per bucket how many draws were written and where they start, then the faces.
     buckets: Vec<(BufferId, u32)>,
     views: Vec<(BufferId, u32)>,
-    /// chiacraft (turn-stutter, 12-06): a split cull's first phase's buckets (`cull` with `near`), and
-    /// its second phase's view (`Second`), per frame.
-    near_buckets: Vec<(BufferId, u32)>,
-    second_views: Vec<(BufferId, u32)>,
     out: Option<TableOut>,
     /// Without `drawIndirectCount` (`Backend::indirect_count`): per bucket how many draws the
     /// culling wrote the last time this frame slot ran, read back before it is reset; `None`
@@ -4552,8 +4481,6 @@ impl CubeTable {
             per_bucket: Vec::new(),
             buckets: Vec::new(),
             views: Vec::new(),
-            near_buckets: Vec::new(),
-            second_views: Vec::new(),
             out: None,
             seen: Vec::new(),
             peak: Vec::new(),
@@ -4707,9 +4634,7 @@ impl CubeTable {
         )
     }
 
-    /// Makes this frame's draws. Before the world's pass. chiacraft (turn-stutter): `near`, a split
-    /// cull's first phase, into its own buckets (`near_buckets`), the world's pass's left for the second.
-    #[allow(clippy::too_many_arguments)]
+    /// Makes this frame's draws. Before the world's pass.
     fn cull(
         &mut self,
         gpu: &mut dyn Backend,
@@ -4718,7 +4643,6 @@ impl CubeTable {
         pipe: PipelineId,
         view: BufferId,
         depths: Option<BufferId>,
-        near: bool,
     ) {
         self.upload(gpu);
         let needed = records_of(&self.per_bucket);
@@ -4735,11 +4659,10 @@ impl CubeTable {
             });
         }
         let Some(o) = &self.out else { return };
-        let set = if near { &mut self.near_buckets } else { &mut self.buckets };
-        let before = set.get(slot).map(|b| b.0);
+        let before = self.buckets.get(slot).map(|b| b.0);
         let buckets = crate::gpu_layout::frame_buffer(
             gpu,
-            set,
+            &mut self.buckets,
             slot,
             faces_word(self.per_bucket.len()) as u32 / 2 + 1,
             8,
@@ -4751,13 +4674,11 @@ impl CubeTable {
             // What this slot's culling wrote last time (its frame is done on the GPU by now): a
             // buffer made just now holds nothing yet.
             let same = before == Some(buckets);
-            if !near {
-                self.seen.resize(self.per_bucket.len(), None);
-                self.peak.resize(self.per_bucket.len(), 0);
-                for (id, (seen, peak)) in self.seen.iter_mut().zip(self.peak.iter_mut()).enumerate() {
-                    *seen = same.then(|| words[id * 2]);
-                    *peak = (*peak - *peak / 64).max(seen.unwrap_or(0));
-                }
+            self.seen.resize(self.per_bucket.len(), None);
+            self.peak.resize(self.per_bucket.len(), 0);
+            for (id, (seen, peak)) in self.seen.iter_mut().zip(self.peak.iter_mut()).enumerate() {
+                *seen = same.then(|| words[id * 2]);
+                *peak = (*peak - *peak / 64).max(seen.unwrap_or(0));
             }
             let mut base = 0;
             for (id, &n) in self.per_bucket.iter().enumerate() {
@@ -4861,13 +4782,7 @@ impl CubeTable {
 
     fn destroy(&mut self, gpu: &mut dyn Backend) {
         gpu.destroy_buffer(self.buffer);
-        for (b, _) in self
-            .buckets
-            .drain(..)
-            .chain(self.views.drain(..))
-            .chain(self.near_buckets.drain(..))
-            .chain(self.second_views.drain(..))
-        {
+        for (b, _) in self.buckets.drain(..).chain(self.views.drain(..)) {
             gpu.destroy_buffer(b);
         }
         if let Some(o) = self.out.take() {
@@ -5181,19 +5096,10 @@ impl Occlusion {
             list.push(Cmd::CopyDepthToBuffer { depth, buffer, offset: 0 });
             list.push(Cmd::Barrier);
         }
-        let Some(buffer) = self.make_pyramid(gpu, list, depth, size) else {
+        let Some([down, ..]) = self.pipes.filter(|_| self.on) else {
             self.last = None;
             return;
         };
-        self.read_flight(gpu, list, buffer, size);
-        self.read_feedback(gpu, list, buffer, size);
-        self.last = self.now.take();
-    }
-
-    /// The depth pyramid of `depth` into `depths` (made at `size` if it isn't): None while off.
-    /// chiacraft (turn-stutter): apart from `take_depth`, for a split cull's second phase too.
-    fn make_pyramid(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, depth: TextureId, size: [u32; 2]) -> Option<BufferId> {
-        let [down, ..] = self.pipes.filter(|_| self.on)?;
         // The levels under the depth (level 0, the depth texture, is read where it is: copying it,
         // 31 MB at 3456 x 2234, and a dispatch behind a full barrier per level were a dozen Metal
         // encoders a frame on the Mac; perf review #14).
@@ -5233,7 +5139,9 @@ impl Occlusion {
             }
             (s, src, from_texture, made) = (ls, at, false, made + count);
         }
-        Some(buffer)
+        self.read_flight(gpu, list, buffer, size);
+        self.read_feedback(gpu, list, buffer, size);
+        self.last = self.now.take();
     }
 
     /// chiacraft (lod-ab N4, 11-29): reads back what the frame that last used this slot showed (its

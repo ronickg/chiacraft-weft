@@ -1279,8 +1279,7 @@ pub struct OcclusionView {
     pub hiz: u32,
     /// chiacraft: x `OCCLUSION_TIGHT` and `OCCLUSION_FINER` (`core:tight_cull`, `core:hiz_finer`); y (lod-ab,
     /// 11-29) where the cubes end, blocks across from the camera, in its low 16 bits and the band before
-    /// it they fade over from bit 16 (`occlusion.wgsl` `cull`; 0: no fade). x from bit 16: `OCCLUSION_NEAR`'s
-    /// reach in blocks.
+    /// it they fade over from bit 16 (`occlusion.wgsl` `cull`; 0: no fade).
     pub pad: [u32; 2],
 }
 
@@ -1290,9 +1289,6 @@ pub const OCCLUSION_TIGHT: u32 = 1;
 /// chiacraft, `OcclusionView::pad[0]`: the depth pyramid read one level finer (a box spans up to
 /// 4 texels a side there, not 2): fewer boxes pass for the far texel of a near one.
 pub const OCCLUSION_FINER: u32 = 2;
-/// chiacraft (turn-stutter, 12-06), `OcclusionView::pad[0]`: only the cubes whose box comes within
-/// `pad[0] >> 16` blocks of the camera (`core:two_phase_cull`'s first phase).
-pub const OCCLUSION_NEAR: u32 = 4;
 
 /// chiacraft: a `mesher::Bounds` corner as `CubeEntry::lo`/`hi` keep it, a byte an axis plus 128.
 pub fn pack_corner(b: &[i8]) -> u32 {
@@ -2782,7 +2778,7 @@ pub fn occlusion_prelude() -> String {
         let access = if matches!(*name, "origins" | "view" | "table") { "read" } else { "read_write" };
         s.push_str(&format!("@group(1) @binding({i}) var<storage, {access}> {name}: {ty};\n"));
     }
-    s.push_str(&format!("const OCCLUSION_TIGHT: u32 = {OCCLUSION_TIGHT}u;\nconst OCCLUSION_FINER: u32 = {OCCLUSION_FINER}u;\nconst OCCLUSION_NEAR: u32 = {OCCLUSION_NEAR}u;\n"));
+    s.push_str(&format!("const OCCLUSION_TIGHT: u32 = {OCCLUSION_TIGHT}u;\nconst OCCLUSION_FINER: u32 = {OCCLUSION_FINER}u;\n"));
     s
 }
 

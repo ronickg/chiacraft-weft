@@ -5515,13 +5515,6 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         drop(s);
     }
     r.list.push(Cmd::Mark);
-    // chiacraft (turn-stutter, 12-06): after a turn, the cubes culled against this frame's near depth
-    // (`core:two_phase_cull`, `WorldRenderer::second_phase`), before anything draws them.
-    if let Some(g) = &mut r.game {
-        if g.client.render.second_phase(&mut *r.gpu, &mut r.list, r.depth.0, [r.depth.1, r.depth.2]) {
-            crate::diag::probe(&mut r.list, "two_phase");
-        }
-    }
     // The opaque cubes' depth first while the world traces (`core:depth_prepass`): the world's pass
     // then keeps it and shades each of their pixels once.
     let prepass = r
