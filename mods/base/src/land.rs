@@ -70,8 +70,6 @@ pub fn terrain(r: &mut Registry) {
     // chiacraft (finish pool F2): rock faces' falls and tarn water's tarns per cube column; on by
     // default since landmarks-column (12-06).
     crate::developer::page(r.config(&COLUMN_SKIPS).bool(true));
-    // chiacraft (tarn-shared, 12-06): tarn water's tarns kept for every worker or per worker (A/B).
-    crate::developer::page(r.config(&TARN_SHARED).bool(true));
     // chiacraft (tarn-touch): tarn water says it touches a cube only where a column's water reaches
     // over that column's ground in it; on by default since tree-point-on (off: every cube under the
     // highest tarn near).
@@ -151,7 +149,9 @@ fn tarn_touches(seed: u64, dimension: u32, [ox, oy, oz]: [i32; 3], cols: Option<
     if oy + 15 < lowest - 1 || oy + 15 <= SEA {
         return false;
     }
-    let shared = (COLUMN_SKIPS.get() && TARN_SHARED.get()).then(|| tarn_shared(seed, dimension, ox, oz));
+    let shared = COLUMN_SKIPS
+        .get()
+        .then(|| tarn_shared(seed, dimension, ox, oz));
     let top = match &shared {
         Some(t) => t.top,
         None => tarn_column(seed, ox, oz, |c| c.top),
@@ -872,11 +872,6 @@ pub static MOUTH_COLUMN: Config<bool> = Config::named("mouth_column");
 /// blocks.
 pub static COLUMN_SKIPS: Config<bool> = Config::named("column_skips");
 
-/// chiacraft (tarn-shared, 12-06): with `base:column_skips` on, whether tarn water keeps its cube
-/// column's tarns for every worker (`tarn_shared`, made once, the others wait) or per worker
-/// (`tarn_column`); `base:tarn_shared`, on the Developer page. The same blocks either way.
-pub static TARN_SHARED: Config<bool> = Config::named("tarn_shared");
-
 /// chiacraft (tarn-touch, 12-02): whether `tarn_touches` asks each column's water level
 /// (`tarn_level_kept`) instead of saying yes under the highest tarn near; `base:tarn_touch`, on the
 /// Developer page, on by default (12-02, tree-point-on). The same blocks either way (it only says which cubes
@@ -1448,7 +1443,9 @@ fn tarn_water(g: &mut Gen) {
     // chiacraft (finish pool F2): with `base:column_skips`, kept for every worker (`tarn_shared`):
     // per worker, the cube column's other cubes (finished on any of 14 workers) mostly missed it.
     lap.enter(1);
-    let shared = (COLUMN_SKIPS.get() && TARN_SHARED.get()).then(|| tarn_shared(seed, g.dimension(), ox, oz));
+    let shared = COLUMN_SKIPS
+        .get()
+        .then(|| tarn_shared(seed, g.dimension(), ox, oz));
     let top = match &shared {
         Some(t) => t.top,
         None => tarn_column(seed, ox, oz, |c| c.top),
