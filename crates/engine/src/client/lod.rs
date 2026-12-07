@@ -275,7 +275,7 @@ pub mod ahead {
 /// when they arrive (`cullRequestsWhileMoving`). Methods only, no code taken.
 /// - `core:lod_fine_throttle`: tiles finer than one level past the cubes' reach ("fine") asked at
 ///   most `FINE_PER_FRAME * (1 - pending/IN_FLIGHT)^2` a request; the coarser ones as before.
-/// - `core:lod_fast_speed`: above it, no fine tile is asked (their parents cover).
+/// - `core:lod_fine_speed`: above it, no fine tile is asked (their parents cover).
 /// - `core:lod_cover_first`: tiles that would leave a hole (not made, no made parent, not covered by
 ///   made children) asked first, whatever their distance.
 /// - `core:lod_cull_moving`: above it, a tile that is not hole cover and would be off screen or behind
@@ -294,8 +294,8 @@ pub(super) mod backpressure {
         get("core:lod_fine_throttle", 1.0) != 0.0
     }
 
-    pub fn fast_speed() -> f64 {
-        get("core:lod_fast_speed", 40.0)
+    pub fn fine_speed() -> f64 {
+        get("core:lod_fine_speed", 40.0)
     }
 
     pub fn cover_first() -> bool {
@@ -3652,7 +3652,7 @@ impl Lod {
         }
         // chiacraft (lod-backpressure): tiles held for speed are asked once the camera slows (a stop
         // need not bring a new pick before the queue drains).
-        if self.held_fast && !backpressure::fast(backpressure::fast_speed()) {
+        if self.held_fast && !backpressure::fast(backpressure::fine_speed()) {
             self.held_fast = false;
             self.dirty = true;
         }
@@ -4901,7 +4901,7 @@ impl Lod {
         });
         let mut fine_left =
             if backpressure::throttle() { backpressure::fine_allowed(self.pending.len(), IN_FLIGHT + retired) } else { usize::MAX };
-        let fast = backpressure::fast(backpressure::fast_speed());
+        let fast = backpressure::fast(backpressure::fine_speed());
         let cull = view
             .filter(|_| backpressure::fast(backpressure::cull_speed()))
             .map(|view| {
