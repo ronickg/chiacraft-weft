@@ -387,7 +387,7 @@ impl Server {
         let storage = self.storage.clone();
         let shared = self.shared.clone();
         let scope = Scope::current().unwrap_or_else(Scope::now);
-        crate::background().spawn(move || {
+        let job = move || {
             // Every queued cube has its job, so an empty queue means another job took this one's
             // cube, or the cube was dropped.
             // A cube whose column's starts another worker is working out would wait for them here:
@@ -421,7 +421,16 @@ impl Server {
                 shared.generated.fetch_add(1, Ordering::Relaxed);
                 let _ = tx.send(Generated { dim, pos, cube: Some(cube), entities, conn, lit, fresh });
             })
-        });
+        };
+        // chiacraft (server-load, 12-07, `core:load_pool`, 2; 0 off): a twin of each job on a small
+        // pool of the server's own, below normal. Both take the best queued cube when they start
+        // (the one that finds the queue empty returns), so the best cube waits at most for one
+        // of these, not behind `background`'s far tile starts and LOD work: on the 5090's
+        // imported worlds a cube load waited 266-509 ms for a worker there.
+        if let Some(pool) = load_pool() {
+            pool.spawn(job.clone());
+        }
+        crate::background().spawn(job);
     }
 
     /// chiacraft (light-load): cubes light taken back missed this tick (`Lighter::missed`), still
@@ -785,4 +794,15 @@ fn still_wanted(shared: &Shared, dim: u32, pos: IVec3) -> bool {
         .read()
         .iter()
         .any(|&(d, lo, hi)| d == dim && pos.cmpge(lo).all() && pos.cmple(hi).all())
+}
+
+/// chiacraft (server-load, 12-07): the server's own cube-load pool (`core:load_pool` threads, 2;
+/// 0: none, every job on `background` as before). Sized beside the client's far mesh pool (3):
+/// both below normal. Read once.
+fn load_pool() -> Option<&'static rayon::ThreadPool> {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    static POOL: crate::Pool = crate::Pool::new();
+    let n =
+        *N.get_or_init(|| crate::config::try_by_name("core:load_pool").map_or(2, |id| crate::config::get(id).clamp(0.0, 16.0) as usize));
+    (n > 0).then(|| crate::pool(&POOL, "server load", n, true))
 }
