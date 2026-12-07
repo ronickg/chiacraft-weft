@@ -3316,9 +3316,8 @@ pub struct Lod {
     /// anew on a range or view change, or moved with the camera), and whether it was made anew.
     mask_window: (usize, bool),
     mask_parts: [f32; 6],
-    /// chiacraft (turnback-eye 12-07, probe): this frame's asks of the terrain's column by the mask
-    /// (count, ms) and its slowest column (ms).
-    mask_land: (u64, f32, f32),
+    /// chiacraft (turnback-eye 12-07, probe): this frame's slowest queued column (ms).
+    mask_slowest: f32,
     /// chiacraft (turnback-eye 12-07, `core:mask_budget`): columns waiting to be redone in the far
     /// mask (whether their change fades the tiles out), in the order taken (nearest last), whether
     /// that order needs sorting again, and the centre it was sorted for.
@@ -3493,7 +3492,7 @@ impl Lod {
             mask_redone: 0,
             mask_window: (0, false),
             mask_parts: [0.0; 6],
-            mask_land: (0, 0.0, 0.0),
+            mask_slowest: 0.0,
             mask_pending: FxHashMap::default(),
             mask_order: Vec::new(),
             mask_unsorted: false,
@@ -3962,26 +3961,24 @@ impl Lod {
         let mask_ms = mask_start.elapsed().as_secs_f32() * 1000.0;
         drop(p);
         if mask_ms > 2.0 {
-            type Worst = (Option<Instant>, f32, usize, (usize, bool), [f32; 6], (u64, f32, f32));
-            static LAST: std::sync::Mutex<Worst> = std::sync::Mutex::new((None, 0.0, 0, (0, false), [0.0; 6], (0, 0.0, 0.0)));
+            type Worst = (Option<Instant>, f32, usize, (usize, bool), [f32; 6], f32);
+            static LAST: std::sync::Mutex<Worst> = std::sync::Mutex::new((None, 0.0, 0, (0, false), [0.0; 6], 0.0));
             let mut last = LAST.lock().unwrap();
             if mask_ms > last.1 {
-                (last.1, last.2, last.3, last.4, last.5) = (mask_ms, self.mask_redone, self.mask_window, self.mask_parts, self.mask_land);
+                (last.1, last.2, last.3, last.4, last.5) = (mask_ms, self.mask_redone, self.mask_window, self.mask_parts, self.mask_slowest);
             }
             if last.0.is_none_or(|t| t.elapsed().as_secs() >= 1) {
                 let p = last.4;
                 log::info!(
-                    "lod mask: {:.2} ms, {} columns redone, {} window columns set{} (the most since the last line); ms take {:.2}, window {:.2}, columns {:.2}, fades {:.2}, disc {:.2}, upload {:.2}; terrain column asked {} times, {:.2} ms; slowest queued column {:.2} ms",
+                    "lod mask: {:.2} ms, {} columns redone, {} window columns set{} (the most since the last line); ms take {:.2}, window {:.2}, columns {:.2}, fades {:.2}, disc {:.2}, upload {:.2}; slowest queued column {:.2} ms",
                     last.1,
                     last.2,
                     last.3.0,
                     if last.3.1 { " (window made anew)" } else { "" },
                     p[0], p[1], p[2], p[3], p[4], p[5],
-                    last.5.0,
-                    last.5.1,
-                    last.5.2
+                    last.5
                 );
-                *last = (Some(Instant::now()), 0.0, 0, (0, false), [0.0; 6], (0, 0.0, 0.0));
+                *last = (Some(Instant::now()), 0.0, 0, (0, false), [0.0; 6], 0.0);
             }
         }
         self.flight_tick(cam, view);
@@ -5306,8 +5303,6 @@ impl Lod {
         let info = [low as u32, layers as u32 | if per_cube { PER_CUBE } else { 0 }];
         // chiacraft (turnback-eye 12-07, probe): ms of take, window, changed columns, fades, disc, upload.
         self.mask_parts = [0.0; 6];
-        super::world::LAND_ASKED.store(0, std::sync::atomic::Ordering::Relaxed);
-        super::world::LAND_NS.store(0, std::sync::atomic::Ordering::Relaxed);
         let mut slowest = 0f32;
         let mask_t = Instant::now();
         let changed = world.take_changed_columns();
@@ -5571,11 +5566,7 @@ impl Lod {
         // shape and colour cross-fade in rather than switch on one frame. Only for what loading
         // brings in (`take_changed_columns`), not a window made anew.
         self.mask_parts[2] = mask_t.elapsed().as_secs_f32() * 1000.0;
-        self.mask_land = (
-            super::world::LAND_ASKED.load(std::sync::atomic::Ordering::Relaxed),
-            super::world::LAND_NS.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1e6,
-            slowest,
-        );
+        self.mask_slowest = slowest;
         let mask_t = Instant::now();
         if !fade.is_zero() {
             for i in taken {
