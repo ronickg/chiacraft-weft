@@ -146,6 +146,32 @@ pub fn thinned_by_share(
     (((random >> 24) & 4095) as i32) < share_taken(grade, share, f, x, z, height)
 }
 
+/// chiacraft (far-tree-cover, 12-07): what a mod's thinning hook costs (riverside_trees ~15 ms a
+/// site, LOD all-in): calls and their total, every 4096 calls; each call over 5 ms counted, and the
+/// first 8 of those and every 64th logged with its place.
+fn share_hook_timed(took: std::time::Duration, x: i32, z: i32) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static N: AtomicU64 = AtomicU64::new(0);
+    static US: AtomicU64 = AtomicU64::new(0);
+    static SLOW: AtomicU64 = AtomicU64::new(0);
+    let us = took.as_micros() as u64;
+    let total = US.fetch_add(us, Relaxed) + us;
+    if us >= 5000 {
+        let slow = SLOW.fetch_add(1, Relaxed) + 1;
+        if slow <= 8 || slow.is_multiple_of(64) {
+            log::info!("thin share hook: {:.1} ms at {x} {z} (slow call {slow})", us as f64 / 1e3);
+        }
+    }
+    let n = N.fetch_add(1, Relaxed) + 1;
+    if n.is_multiple_of(4096) {
+        log::info!(
+            "thin share hook: {n} calls, {:.3} ms a call, {} over 5 ms",
+            total as f64 / n as f64 / 1e3,
+            SLOW.load(Relaxed)
+        );
+    }
+}
+
 /// chiacraft (far-tree-cover, 12-06): the share (Q12, 0 to 4096) `thinned_by_share` takes away at
 /// (`x`, `z`) on ground `height` high, for the far tiles' tree cover (`lod::forest::Forest::cover`).
 pub fn share_taken(
@@ -159,7 +185,9 @@ pub fn share_taken(
     let mut s = grade.map_or(0, |g| g.share(f, x, z, height));
     if let Some((owner, cb)) = share {
         let mut a = abi::ThinShareArgs { seed: f.seed, continent_scale: f.continent_scale, x, z, ground: height, share: 0 };
+        let t = std::time::Instant::now();
         crate::host::invoke(owner, cb, &mut a);
+        share_hook_timed(t.elapsed(), x, z);
         s = s.saturating_add(a.share);
     }
     s.clamp(0, 4096)
