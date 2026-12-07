@@ -4720,6 +4720,9 @@ impl CubeTable {
     /// in its bucket and its fading twin. The whole cube holds the tight box `cull` tests and sees at
     /// least its sides, so this is never under what the GPU writes.
     fn frustum_bound(&self, planes: &[Vec4; 4], cam_cube: IVec3, cam_frac: Vec3) -> Vec<u32> {
+        // chiacraft (lod-flight, 12-07, review #8): its own part of a slow frame's update (every fast-flight
+        // frame on a GPU without drawIndirectCount counts as turned).
+        let _p = crate::diag::part("frustum bound");
         let mut out = vec![0u32; self.per_bucket.len()];
         for e in &self.entries {
             if e.bucket == u32::MAX {
@@ -4793,7 +4796,13 @@ impl CubeTable {
 }
 
 /// How far the camera may go in a frame for what the last one saw to still say anything.
-const OCCLUSION_MOVE: f64 = 8.0;
+/// chiacraft (lod-flight, 12-07, review #8): `core:occlusion_move` (32; upstream 8). The test grows each
+/// box by the move (`OcclusionView::moved`), so a longer move only tests more loosely. At 8, 20x flight
+/// (218-432 blocks/s) at 30-40 fps passed it every frame: occlusion off, everything in view drawn, the
+/// frame slower and the next move longer.
+fn occlusion_move() -> f64 {
+    crate::config::try_by_name("core:occlusion_move").map_or(32.0, crate::config::get)
+}
 
 /// Occlusion culling on the GPU, by the depth of the frame before: the cubes it shows to be behind
 /// something get no draw. A cube wrongly left out is back the frame after, since it then isn't in
@@ -4960,7 +4969,7 @@ impl Occlusion {
     fn next_frame(&mut self, view_proj: Mat4, pos: DVec3) -> Option<(Mat4, DVec3)> {
         self.now = Some((view_proj, pos));
         self.last
-            .filter(|l| self.on && (l.1 - pos).length() < OCCLUSION_MOVE)
+            .filter(|l| self.on && (l.1 - pos).length() < occlusion_move())
     }
 
     /// The size of the depth kept and how many levels it has.

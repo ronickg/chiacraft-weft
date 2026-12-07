@@ -903,11 +903,29 @@ pub const PLANTS: usize = 3;
 pub const FOREST: usize = 4;
 const PARTS: usize = 5;
 
+/// chiacraft (lod-flight, 12-07, review #2): `core:lod_mesh_pool` (on): the tiles the GPU made are meshed
+/// on a small pool of their own (`MADE_THREADS`, below normal), finishing before starting. On the shared
+/// `background` FIFO they waited behind every tile start queued before them (up to `IN_FLIGHT`, ~6 ms
+/// each) and the server's generation: 0.5-0.7 s p50 between Read and MeshStart (IDEAS, bands), when the
+/// mesh itself takes a few ms. Off: `background`, as before. (The timing report's "busy on meshes"
+/// share still counts against `background`'s threads.)
+fn made_pool() -> &'static rayon::ThreadPool {
+    static POOL: crate::Pool = crate::Pool::new();
+    if config::try_by_name("core:lod_mesh_pool").is_some_and(|id| config::get(id) == 0.0) {
+        return background();
+    }
+    crate::pool(&POOL, "far mesh", MADE_THREADS, true)
+}
+
+/// The far mesh pool's threads: enough to keep up with the GPU's tiles (a mesh is a few ms), few enough
+/// to leave the bulk pools theirs on a Mac's or a phone's cores.
+const MADE_THREADS: usize = 3;
+
 /// What came back for `job`, meshed on a worker.
 pub fn made(job: LodJob, mut words: Vec<u32>) {
     trace::step(job.key, "gpu-made", 0, false);
     timing::stamp(job.key, timing::Stage::Read);
-    background().spawn(move || {
+    made_pool().spawn(move || {
         let busy = timing::start();
         timing::stamp(job.key, timing::Stage::MeshStart);
         if !job.still_wanted() {
