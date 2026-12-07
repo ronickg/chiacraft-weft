@@ -2865,3 +2865,7 @@ block.base.brown_bed = Brown Bed
 block.base.green_bed = Green Bed
 block.base.red_bed = Red Bed
 block.base.black_bed = Black Bed
+
+# Snow at once (snow.rs, join-stall 12-07)
+config.base.snow_at_once = Snow lies at once
+config.base.snow_at_once.tooltip = Land seen for the first time gets its whole snow cover at once (and a player's surroundings when they arrive), instead of a layer at a time; later snowfall and melt stay gradual
