@@ -31,6 +31,9 @@ fn far_pack(c: vec4<u32>) -> u32 {
     return c.x | (c.y << 8u) | (c.z << 16u) | (c.w << 24u);
 }
 
+// chiacraft (far-tree-cover): the coarse tiles' canopy colour, its leaves' mean times this.
+const FAR_CANOPY_SHADE: f32 = 0.7;
+
 fn far_color(block: u32, biome: u32, palette: u32) -> u32 {
     // chiacraft (far-tree-cover): the palette's third word is the cover table's start, so the
     // states begin at `palette + 3`; a state's second word holds its tint kind in the low 16 bits.
@@ -90,8 +93,10 @@ fn far_corner(x: i32, z: i32, palette: u32, job: u32, k: u32) -> FarSample {
             let k = smoothstep(0.05, 0.35, f32(w & 255u) / 255.0);
             tall = clamp(y + i32(round(crowns * k)), -32766, 32766);
             let a = vec4<f32>(far_rgba(land));
+            // A canopy seen from afar is darker than its leaves' mean: the crowns shade each
+            // other and the gaps (the finer tiles' forests read dark, fd1/ftcdiag1 17.0 s).
             let b = vec4<f32>(far_rgba(far_color(u32(leaves), u32(c.biome), palette)));
-            land = far_pack(vec4<u32>(round(mix(a, vec4(b.rgb, a.a), k))));
+            land = far_pack(vec4<u32>(round(mix(a, vec4(b.rgb * FAR_CANOPY_SHADE, a.a), k))));
         }
     }
     return FarSample(tall, land, surface, u32(c.biome));

@@ -143,13 +143,26 @@ pub fn thinned_by_share(
     if grade.is_none() && share.is_none() {
         return false;
     }
+    (((random >> 24) & 4095) as i32) < share_taken(grade, share, f, x, z, height)
+}
+
+/// chiacraft (far-tree-cover, 12-06): the share (Q12, 0 to 4096) `thinned_by_share` takes away at
+/// (`x`, `z`) on ground `height` high, for the far tiles' tree cover (`lod::forest::Forest::cover`).
+pub fn share_taken(
+    grade: Option<&Grade>,
+    share: Option<(ModId, abi::Callback)>,
+    f: &weft_noise::fixed::Fields,
+    x: i32,
+    z: i32,
+    height: i32,
+) -> i32 {
     let mut s = grade.map_or(0, |g| g.share(f, x, z, height));
     if let Some((owner, cb)) = share {
         let mut a = abi::ThinShareArgs { seed: f.seed, continent_scale: f.continent_scale, x, z, ground: height, share: 0 };
         crate::host::invoke(owner, cb, &mut a);
         s = s.saturating_add(a.share);
     }
-    (((random >> 24) & 4095) as i32) < s.clamp(0, 4096)
+    s.clamp(0, 4096)
 }
 
 /// Where a feature on a grid may stand.

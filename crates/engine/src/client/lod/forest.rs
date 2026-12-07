@@ -93,6 +93,9 @@ pub(super) struct Forest {
     input: std::sync::Arc<BakeInput>,
     dim: u32,
     scatter: Vec<Scatter>,
+    /// chiacraft (far-tree-cover): `Shapes`'s sample sites and the seed (`cover`).
+    sites: Sites,
+    seed: u64,
 }
 
 /// chiacraft (far-tree-cover): a biome's tree cover on the coarsest far tiles (`Forest::cover`).
@@ -115,7 +118,12 @@ pub(super) struct TileForest {
 /// part of `Forest::new` (1.5 s on the 5090, 2.9 s on the laptop, jc_c: the whole of the entry's
 /// one long frame). They need no textures, so they are made in the background (`Shapes::start`)
 /// and the far land waits for them while the world opens. Indexed by feature, then biome.
-pub(super) struct Shapes(Vec<Vec<Option<Vec<Voxels>>>>);
+pub(super) struct Shapes(Vec<Vec<Option<Vec<Voxels>>>>, Sites);
+
+/// chiacraft (far-tree-cover): the sample sites `Shapes::new` found: biome, root (above the
+/// ground) and the ground's block, kept to weigh each scatter's tree cover by how many of its
+/// starts its thinning keeps (`Forest::cover`).
+type Sites = Vec<(u32, IVec3, u32)>;
 
 impl Shapes {
     /// `Shapes::new` on the background pool.
@@ -133,7 +141,7 @@ impl Shapes {
     fn new(c: &Content, dim: u32, seed: u64) -> Self {
         // An imported world's land carries its own trees and draws none of ours (`instances`).
         if super::imported(dim) {
-            return Shapes(Vec::new());
+            return Shapes(Vec::new(), Vec::new());
         }
         let def = &c.dims[dim as usize];
         // Mod callbacks can inspect their actual substrate. Take representative surface sites
@@ -221,7 +229,7 @@ impl Shapes {
                 .collect();
             out.push(per_biome);
         }
-        Shapes(out)
+        Shapes(out, sites)
     }
 }
 
@@ -243,6 +251,7 @@ impl Forest {
         let mut raw: FxHashMap<u32, [RawFace; 6]> = FxHashMap::default();
         let def = &c.dims[dim as usize];
         let leaves = c.components.id("leaves");
+        let sites = shapes.1;
         let mut shapes = shapes.0;
         for (feature, f) in def.features.iter().enumerate() {
             let Some((spacing, chance)) = f.impostor_grid() else { continue };
@@ -339,7 +348,7 @@ impl Forest {
             }
         }
         let input = std::sync::Arc::new(BakeInput { models, raw });
-        let forest = Self { input, dim, scatter };
+        let forest = Self { input, dim, scatter, sites, seed };
         let rx = forest.rebake(tints);
         (forest, rx)
     }
@@ -361,20 +370,53 @@ impl Forest {
         let mut open = vec![1.0f32; c.biomes.len()];
         let mut tops = vec![(0.0f32, 0.0f32); c.biomes.len()];
         let mut leaf_votes: Vec<FxHashMap<u32, f32>> = vec![FxHashMap::default(); c.biomes.len()];
+        let def = &c.dims[self.dim as usize];
+        let fields = def.fields(self.seed);
         for rule in &self.scatter {
             let cell = (rule.spacing * rule.spacing) as f32;
+            let f = &def.features[rule.feature];
             for (b, biome) in rule.biomes.iter().enumerate() {
                 let Some(biome) = biome else { continue };
                 let models: Vec<&Model> = biome.trees.iter().flatten().collect();
                 if models.is_empty() || biome.chance <= 0.0 {
                     continue;
                 }
+                // How many of its starts the scatter keeps in this biome, at the sample sites
+                // there: its fit, its thinning (a cherry grove's patches, a forest's clearings)
+                // and its share (the treeline, the slopes), as `instances` keeps them.
+                let kept = {
+                    let here: Vec<_> = self.sites.iter().filter(|s| s.0 == b as u32).collect();
+                    if here.is_empty() {
+                        1.0
+                    } else {
+                        here.iter()
+                            .map(|&&(_, p, ground)| {
+                                let fits = (f.y[0]..=f.y[1]).contains(&p.y)
+                                    && (f.fit.over_water || def.sea_level().is_none_or(|sea| p.y > sea))
+                                    && f.fit.ground.is_none_or(|m| c.matchers.has(m, ground));
+                                if !fits {
+                                    return 0.0;
+                                }
+                                let thin = f.thin.as_ref().map_or(1.0, |t| {
+                                    if t.applies_in(c, b as u32) && t.mask.value(&fields, p.x * 16, p.z * 16) > 0 {
+                                        if t.keep == 0 { 0.0 } else { 1.0 / t.keep as f32 }
+                                    } else {
+                                        1.0
+                                    }
+                                });
+                                let share = crate::features::share_taken(f.grade.as_ref(), f.thin_share, &fields, p.x, p.z, p.y - 1);
+                                thin * (1.0 - share as f32 / 4096.0)
+                            })
+                            .sum::<f32>()
+                            / here.len() as f32
+                    }
+                };
                 let area = models
                     .iter()
                     .map(|m| std::f32::consts::PI * (m.canopy_radius * m.canopy_radius) as f32)
                     .sum::<f32>()
                     / models.len() as f32;
-                let share = (biome.chance * area / cell).min(1.0);
+                let share = (biome.chance * kept * area / cell).min(1.0);
                 open[b] *= 1.0 - share;
                 for m in &models {
                     let w = share / models.len() as f32;
