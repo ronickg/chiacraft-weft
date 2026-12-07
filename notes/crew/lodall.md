@@ -23,9 +23,11 @@ then single). Most are read live; the pool ones (`lod_start_pool`, `lod_far_prio
 | 11 | claude/near-threads | 7bb1ba913 | 9e35dfa0d | Mesh once (local_decfb9aa) |
 | 12 | claude/mesh-once (not proven yet) | 6971b9f5c | 7ad6010f7 | Mesh once |
 | 13 | claude/lod-flight (holds lod-flight-19 ee2035356) | 78137d320 | f9b48adea | Far uploads (local_b6bda661) |
+| 14 | (revert of #3, farpress out) | - | 31767ac61 | Manager's call |
+| 15 | claude/lod-backpressure (LOD study #3) | 46033e2de | ca1f60816 | Far uploads |
 
 Already in dev, so not merged: claude/server-load 499f1b452, snow-at-once 9cd264b0a, claude/prepass-cost (rtx-parity's).
-Waiting: claude/lod-backpressure (Far uploads, local_b6bda661), its per-preset rename; farwater-beds after Near LOD smooth's fwb_ns3 gate.
+Waiting: farwater-beds (Far land cost's; new head with core:far_water_depth / core:far_water_beds coming) after its fwb_ns3 gate. Not taken: farwater-bedcolor 6e2f93caa (not gated).
 Left out: farwater-beds 9e3de52b9 (owner unknown; conflicts in terrain.wgsl / world.wgsl), until its owner says ready.
 
 Conflicts resolved (both sides kept): every `notes/ENGINE_CHANGES.md` row (union); `client/lod.rs` (coarsen's `cut`
@@ -47,6 +49,7 @@ probe, handover's `solid_fade`, saved-guess's `check_dropped_cover`, new fields 
 | flight loading 0aaeefb5a (farstart / lod-flight) | `core:lod_upload_floor_ms=0`, `core:lod_mesh_pool=0`, `core:eye_marks_few=0`, `core:occlusion_move=0`, `core:tints_cleared=0` | 1.0; 1; 1; 32; 1 |
 | frame target (lod-flight-19) | `core:frame_target_auto=0` | 1 |
 | end-batch budget (lod-flight) | already off: `core:end_batch_budget` | 0 |
+| back-pressure (lod-backpressure) | `core:lod_fine_throttle=0`, `core:lod_cover_first=0`, `core:lod_cull_moving=0`; speed rule `core:lod_fine_speed` (0 from Medium up and in scripted runs; 40 at Low/Phone via base video::apply; pass 40 to test it) | 1; 1; 20; 0 |
 | horizon cull | `core:lod_horizon=0` (2 = draw all, count hides) | 1 |
 | per-cube handover (lod-handover) | `core:lod_cube_handover=0` | 1 |
 | first fade from fog (lod-handover) | `core:lod_first_fade_ms=0` | 500 |
