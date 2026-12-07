@@ -1145,6 +1145,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // Near cubes made nearest the view's centre now first, and jobs for places left behind
         // dropped on the way (`client::terrain` `left_behind`), live.
         number("core:cube_queue_near", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (saved-guess, 12-07): a cube the client made itself goes once the server says it
+        // has its own there (`client::terrain` `In::Saved`), the far land standing in till that comes;
+        // off keeps the guess drawn till then (an imported world's 20x flight: our formula's peaks).
+        number("core:drop_saved_guesses", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (saved-guess, 12-07): how many cubes past a player's view the server tells it which
+        // cubes it has saved (`server::load::send_far`), so the client doesn't make them itself first; 0 as before.
+        number("core:saved_ahead", ck::INT, 2.0, 0.0, 2.0, 1.0),
         // How far ahead (ms of the flight) the loading queues look (`client::lod::ahead`; 0: none), live.
         number("core:load_ahead_ms", ck::INT, 400.0, 0.0, 1000.0, 50.0),
         // How long a far tile fades into its finer or coarser level, and far tiles thin out over

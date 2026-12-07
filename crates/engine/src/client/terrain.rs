@@ -523,6 +523,37 @@ pub static CUBES_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
 pub static CUBES_MADE: AtomicU64 = AtomicU64::new(0);
 pub static CUBES_MADE_GONE: AtomicU64 = AtomicU64::new(0);
 
+/// chiacraft (saved-guess, 12-07): cubes made here that the server then said it has its own of
+/// (`In::Saved`), and how many of them were dropped (`core:drop_saved_guesses`).
+pub static SAVED_GUESSES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// `core:drop_saved_guesses` (on; off keeps a wrong guess drawn till the server's cube comes).
+fn drop_saved_guesses() -> bool {
+    crate::config::try_by_name("core:drop_saved_guesses").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// Counts `wrong` guesses (`SAVED_GUESSES`) and logs the totals at most every 5 s while they grow.
+fn note_saved_guesses(wrong: u64, dropped: bool) {
+    if wrong == 0 {
+        return;
+    }
+    SAVED_GUESSES[0].fetch_add(wrong, Ordering::Relaxed);
+    if dropped {
+        SAVED_GUESSES[1].fetch_add(wrong, Ordering::Relaxed);
+    }
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap();
+    if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+        *last = Some(std::time::Instant::now());
+        log::info!(
+            target: "load",
+            "saved guesses: {} cubes made here where the server has its own, {} dropped for the far land till it comes",
+            SAVED_GUESSES[0].load(Ordering::Relaxed),
+            SAVED_GUESSES[1].load(Ordering::Relaxed)
+        );
+    }
+}
+
 /// `core:cube_queue_near` (on; off is upstream's FIFO with no dropping).
 /// chiacraft (lod-ab N2): how often `release_held` looks.
 const RELEASE_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
@@ -890,9 +921,40 @@ impl Terrain {
             }
             In::SpaceLanded(frame) => self.landings.push(frame),
             In::Saved(list) => {
+                let drop = drop_saved_guesses();
+                let mut wrong = 0;
+                let mut dropped = Vec::new();
                 for p in list {
                     self.saved.insert(p);
+                    // chiacraft (saved-guess, 12-07): a cube made here before the server said it
+                    // has its own there is a wrong guess (an imported world's: our terrain
+                    // formula's mountain where Minecraft's lake is), and it stayed drawn till the
+                    // server's came, which at 20x it often never did before the camera got there
+                    // (`server::load::send_far`'s 256 a tick against ~800 a row of view). It goes
+                    // now; the far land stands in for it till the server's cube comes.
+                    if self.server.contains(&p) || !self.cubes.contains_key(&p) {
+                        continue;
+                    }
+                    wrong += 1;
+                    if drop {
+                        self.cubes.remove(&p);
+                        self.conn.remove(&p);
+                        self.held_since.remove(&p);
+                        let early = self.early.remove(&p).is_some();
+                        if !self.held.remove(&p) || early {
+                            self.out.push(Out::Unload(p));
+                        }
+                        dropped.push(IVec2::new(p.x, p.z));
+                    }
                 }
+                if !dropped.is_empty() {
+                    // Capped: with the far land off nothing takes them.
+                    let mut q = super::lod::DROPPED_GUESSES.lock().unwrap();
+                    if q.len() < 1 << 16 {
+                        q.extend(dropped);
+                    }
+                }
+                note_saved_guesses(wrong, drop);
             }
             In::Edits { edits, all } => {
                 self.whole |= !all;
@@ -1908,5 +1970,35 @@ impl Terrain {
                 self.emit(n);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod saved_guess_tests {
+    use super::*;
+
+    /// chiacraft (saved-guess, 12-07): a cube made here goes when the server says it has its own
+    /// there; one the server sent stays.
+    #[test]
+    fn a_saved_notice_drops_the_guess_not_the_servers() {
+        let (tx, _rx) = unbounded();
+        let mut t = Terrain::new(Arc::new(AtomicU64::new(0)), tx);
+        let (guess, theirs) = (IVec3::new(3, 4, 5), IVec3::new(3, 5, 5));
+        t.cubes.insert(guess, Arc::new(Cube::uniform(1, 0)));
+        t.cubes.insert(theirs, Arc::new(Cube::uniform(1, 0)));
+        t.server.insert(theirs);
+        t.handle(In::Saved(vec![guess, theirs]));
+        assert!(!t.cubes.contains_key(&guess) && t.saved.contains(&guess));
+        assert!(t.cubes.contains_key(&theirs));
+        assert!(
+            t.out
+                .iter()
+                .any(|o| matches!(o, Out::Unload(p) if *p == guess))
+        );
+        assert!(
+            !t.out
+                .iter()
+                .any(|o| matches!(o, Out::Unload(p) if *p == theirs))
+        );
     }
 }

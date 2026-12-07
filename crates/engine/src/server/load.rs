@@ -714,6 +714,13 @@ pub(super) fn send_far(
     let def = &c.dims[p.dim as usize];
     let center = view.center;
     let in_view = |q: IVec3| view.loaded(def, q);
+    // chiacraft (saved-guess, 12-07): told about `saved_ahead()` cubes past the view too (the
+    // margin both ends keep, `sync::send_cubes`' `keep` and `client::terrain`'s): the client's view
+    // runs ahead of the one the server has by a tick or two, and what it was not told about it
+    // made from the formula (an imported world's 20x flight: our mountain where its lake is).
+    // Only those in view are sent; the rest wait in `to_send_far` till they are.
+    let told = view.grown(saved_ahead());
+    let in_told = |q: IVec3| told.loaded(def, q);
     // A view it has not been told about yet is told at once, before `send_cubes` sends any of its
     // cubes this tick: the client generates what it is not told about, and a cube it generated
     // where the server has its own (open sky over a cave) gave its light to the server's cubes.
@@ -721,17 +728,17 @@ pub(super) fn send_far(
         p.announced_view = Some(view);
         let mut new: Vec<IVec3> = dim
             .modified()
-            .filter(|&q| in_view(q) && !p.announced.contains(&q))
+            .filter(|&q| in_told(q) && !p.announced.contains(&q))
             .collect();
         if let Some(s) = storage {
             // chiacraft (join-speed): only the regions the view touches are looked at (`saved_in`).
-            let (lo_y, hi_y) = view.loaded_y(def);
-            let lo = IVec3::new(center.x - view.radius, lo_y, center.z - view.radius);
-            let hi = IVec3::new(center.x + view.radius, hi_y, center.z + view.radius);
+            let (lo_y, hi_y) = told.loaded_y(def);
+            let lo = IVec3::new(center.x - told.radius, lo_y, center.z - told.radius);
+            let hi = IVec3::new(center.x + told.radius, hi_y, center.z + told.radius);
             let announced = &p.announced;
             new.extend(
                 super::storage_lock::lock(s, super::storage_lock::Site::SavedIn)
-                    .saved_in(p.dim, lo, hi, |q| in_view(q) && !announced.contains(&q)),
+                    .saved_in(p.dim, lo, hi, |q| in_told(q) && !announced.contains(&q)),
             );
         }
         new.sort_unstable_by_key(|q| (q.x, q.y, q.z));
@@ -746,9 +753,17 @@ pub(super) fn send_far(
         }
     }
     let mut n = 0;
+    // chiacraft (saved-guess): told about ahead of the view, kept for when it is in it.
+    let mut ahead = Vec::new();
     while n < FAR_PER_TICK {
         let Some(pos) = p.to_send_far.pop() else { break };
-        if p.sent.contains(&pos) || !in_view(pos) {
+        if p.sent.contains(&pos) {
+            continue;
+        }
+        if !in_view(pos) {
+            if in_told(pos) {
+                ahead.push(pos);
+            }
             continue;
         }
         let cube = match dim.snapshot(pos) {
@@ -773,6 +788,19 @@ pub(super) fn send_far(
             p.provisional.insert(pos);
         }
     }
+    // The farthest wait first in line from the end (nearest last).
+    if !ahead.is_empty() {
+        ahead.reverse();
+        p.to_send_far.splice(0..0, ahead);
+    }
+}
+
+/// chiacraft (saved-guess, 12-07): `core:saved_ahead`, cubes past the view a player is told the
+/// saved ones of (`send_far`); at most 2, the margin both ends keep those they were told of in.
+fn saved_ahead() -> i32 {
+    crate::config::try_by_name("core:saved_ahead")
+        .map_or(2, |id| crate::config::get(id) as i32)
+        .clamp(0, 2)
 }
 
 /// `core:load_queue`, on unless set off (chiacraft, `load_queue`).
