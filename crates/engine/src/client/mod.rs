@@ -1998,6 +1998,9 @@ impl Client {
         self.tell_entry_progress();
         self.watch_landing();
         drop(p);
+        // chiacraft (lod-flight, 12-07): the update's steps between the named parts are parts
+        // too, so a slow frame names all of its update.
+        let p = crate::diag::part("controls and effects");
         self.world.log_light_census();
         // The frame that receives the welcome may include time spent loading.
         let dt = if !was_joined && self.joined { 0.0 } else { dt };
@@ -2023,6 +2026,7 @@ impl Client {
         if self.pressed_without_helm(input, "core:inventory") && input.captured {
             self.conn.send(ToServer::OpenInventory);
         }
+        drop(p);
         let p = crate::diag::part("physics, camera, act");
         let moved_for = self.step_physics(input, dt);
         // Where the camera goes by: placed before the physics step, the body would trail it by
@@ -2037,10 +2041,12 @@ impl Client {
         let p = crate::diag::part("entities");
         self.animate_entities(dt);
         drop(p);
+        let p = crate::diag::part("motion, chipping");
         if moved_for != 0.0 {
             self.motion_effects(moved_for);
         }
         self.chip_block(dt);
+        drop(p);
         let p = crate::diag::part("particles");
         self.particles.update(dt as f32);
         drop(p);
@@ -3181,6 +3187,7 @@ impl Client {
     }
 
     fn upload_meshes(&mut self, gpu: &mut dyn Backend, textures: &GameTextures) {
+        let p = crate::diag::part("textures and tint tiles");
         self.preload_block_textures(gpu, textures);
         cube_times::tick();
         let center: IVec3 = (self.player.pos.floor().as_ivec3()) >> 4;
@@ -3192,6 +3199,7 @@ impl Client {
         if std::mem::take(&mut self.world.tints_changed) {
             self.render.set_biome_table(gpu, self.world.biome_tints());
         }
+        drop(p);
         let p = crate::diag::part("tints");
         for (col, tints) in self
             .world
@@ -3200,6 +3208,7 @@ impl Client {
             self.render.upload_tints(gpu, col, &tints);
         }
         drop(p);
+        let p = crate::diag::part("view and glow");
         if self.has_world() && self.terrain_view != (center, self.view_radius) {
             self.terrain_view = (center, self.view_radius);
             let _ = self
@@ -3208,6 +3217,7 @@ impl Client {
                 .send(terrain::In::View { center, radius: self.view_radius });
         }
         self.update_glow(crate::content::content());
+        drop(p);
         // Start the terrain jobs before updating the visibility data on the render thread.
         // Enough jobs that meshing keeps up at 50 frames per second too (results are taken once
         // a frame), not only at hundreds.
@@ -3218,11 +3228,13 @@ impl Client {
         let p = crate::diag::part("solid cells");
         self.render.update_solid(gpu, &self.world, center);
         drop(p);
+        let p = crate::diag::part("eye and lights");
         self.world.set_eye(center.y);
         let (bodies, epoch) = self.world.body_glow();
         let entities = self.world.glow.sources();
         self.render
             .set_body_lights(bodies.iter().chain(entities.iter().map(|(p, l)| (p, l))), epoch + self.world.glow.epoch);
+        drop(p);
         // Edits and what is around the player go right away.
         let p = crate::diag::part("uploads near (no budget)");
         let (now, later) = self.world.take_meshes(center);
@@ -3233,6 +3245,7 @@ impl Client {
         }
         self.meshes.extend(later);
         drop(p);
+        let p = crate::diag::part("pit log");
         // chiacraft (lod-ab, 12-01, `core:pit_log`): the sky rectangles at view 32. Every 6th frame,
         // the exposed top cubes within 24 columns (the 20x rectangles were 10-15 columns ahead): marked drawn but with no mesh, or none of it in
         // the cube table, is a gap the CPU made; all there means the GPU's draws lose it.
@@ -3309,6 +3322,7 @@ impl Client {
                 );
             }
         }
+        drop(p);
         let _p = crate::diag::part("uploads (budget)");
         // Uploads too, oldest first; the rest wait for the next frame (dropped if their cube
         // changed or left meanwhile).

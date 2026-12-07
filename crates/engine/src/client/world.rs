@@ -130,6 +130,11 @@ pub struct ClientWorld {
     /// (`column_shown`), or rising made loaded ground flicker to distant terrain.
     eye: i32,
     changed_columns: FxHashSet<IVec2>,
+    /// chiacraft (lod-flight, 12-07, `core:end_batch_budget`): a loading batch's cubes still to be
+    /// made ready (with whether each is new air), taken a budget at a time (`settle`): one batch's
+    /// thousands, all in its frame, made the longest cold-flight frames. In `settling` while queued.
+    settle: std::collections::VecDeque<(IVec3, bool)>,
+    settling: FxHashSet<IVec3>,
 }
 
 struct Batch {
@@ -414,6 +419,8 @@ impl ClientWorld {
             range: (0, -1),
             eye: 0,
             changed_columns: FxHashSet::default(),
+            settle: Default::default(),
+            settling: FxHashSet::default(),
             fast_leaves: crate::app::api::fast_leaves(),
         }
     }
@@ -816,6 +823,8 @@ impl ClientWorld {
         self.tints_new.clear();
         self.tint_gen = self.tint_gen.wrapping_add(1);
         self.batches.clear();
+        self.settle.clear();
+        self.settling.clear();
         self.body_glow.clear();
         self.body_glow_epoch += 1;
         self.glow = Default::default();
@@ -836,13 +845,16 @@ impl ClientWorld {
         });
     }
 
-    pub fn end_batch(&mut self) {
+    /// Ends the open batch. `carry`: a loading batch's cubes go to `settle` instead of all now
+    /// (`core:end_batch_budget`; the caller passes it only for batches nothing waits on).
+    pub fn end_batch(&mut self, carry: bool) {
         // Freed on a worker: a step of the view unloads thousands, a good part of a frame's time.
         if !self.unloaded.is_empty() {
             let unloaded = std::mem::take(&mut self.unloaded);
             crate::background().spawn(move || drop(unloaded));
         }
         let Some(mut b) = self.open.take() else { return };
+        let p = crate::diag::part("end batch: members");
         // A resend remeshes only what reads a changed block: light resends after an edit
         // reach far more cubes than the edit does.
         let resent = std::mem::take(&mut b.resent);
@@ -866,13 +878,12 @@ impl ClientWorld {
             .collect();
         members.par_sort_unstable_by_key(|p| p.to_array());
         members.dedup();
-        // Each looks at the 26 around it: on every core, a batch while loading has thousands.
         // Air that was not there before had no mesh and never has one: nothing to do (half of
         // what loads is sky).
         let mut fresh = std::mem::take(&mut b.fresh);
         fresh.par_sort_unstable_by_key(|p| p.to_array());
         let cubes = &self.cubes;
-        let todo: Vec<(IVec3, Option<bool>)> = members
+        let tagged: Vec<(IVec3, bool)> = members
             .par_iter()
             .with_min_len(PAR_MIN)
             .map(|&p| {
@@ -880,9 +891,22 @@ impl ClientWorld {
                     && fresh
                         .binary_search_by_key(&p.to_array(), |f| f.to_array())
                         .is_ok();
-                (p, (!new_air).then(|| self.neighbors_known(p)))
+                (p, new_air)
             })
             .collect();
+        drop(p);
+        let carry = carry && !(b.update && b.whole);
+        if carry {
+            for (p, new_air) in tagged {
+                if self.settling.insert(p) {
+                    self.settle.push_back((p, new_air));
+                }
+            }
+            return;
+        }
+        let _p = crate::diag::part("end batch: ready");
+        // Each looks at the 26 around it: on every core, a batch while loading has thousands.
+        let todo = self.knowns(tagged);
         for (p, known) in todo {
             let Some(known) = known else {
                 self.mark_shown(p);
@@ -897,6 +921,38 @@ impl ClientWorld {
         if b.update && b.whole && !b.members.is_empty() {
             self.batches.push(b);
         }
+    }
+
+    /// Whether the 26 around each are known, on every core; `None` for new air.
+    fn knowns(&self, tagged: Vec<(IVec3, bool)>) -> Vec<(IVec3, Option<bool>)> {
+        tagged
+            .into_par_iter()
+            .with_min_len(PAR_MIN)
+            .map(|(p, new_air)| (p, (!new_air).then(|| self.neighbors_known(p))))
+            .collect()
+    }
+
+    /// Makes queued cubes ready (`settle`) for `budget`, a slice at a time; true once none wait.
+    pub fn settle(&mut self, budget: Duration) -> bool {
+        const SLICE: usize = 512;
+        let start = Instant::now();
+        while !self.settle.is_empty() && start.elapsed() < budget {
+            let n = SLICE.min(self.settle.len());
+            let slice: Vec<(IVec3, bool)> = self
+                .settle
+                .drain(..n)
+                .filter(|(p, _)| self.settling.remove(p) && self.cubes.contains_key(p))
+                .collect();
+            for (p, known) in self.knowns(slice) {
+                let Some(known) = known else {
+                    self.mark_shown(p);
+                    continue;
+                };
+                cause(4, || self.bump(p));
+                self.set_ready(p, known);
+            }
+        }
+        self.settle.is_empty()
     }
 
     /// Versions come from one counter so a mesh job of a removed cube can never match a new cube
