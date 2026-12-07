@@ -1201,6 +1201,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (farevict): far-tile face memory in MiB; 0 by the GPU (`world_render::lod_face_bytes`:
         // a sixteenth of its memory, 192 MiB to 2 GiB; 512 where unknown; 192 on a phone).
         number("core:lod_face_mb", ck::INT, 0.0, 0.0, 8192.0, 64.0),
+        // chiacraft (farpress, 12-07, LOD study #3): over this speed (blocks a second; 0 off) far land past the
+        // finest band is asked a level coarser and tiles refining covered land wait while the queue is full
+        // (`client::lod::fast`): coarse cover first at 20x. Only Low and the Phone preset set it (Manager 12-07:
+        // never coarser at Max/Ultra; base `video::apply`), so off by default but on a phone.
+        number("core:lod_fast_speed", ck::INT, if phone { 40.0 } else { 0.0 }, 0.0, 1000.0, 5.0),
         // chiacraft (lod-block-ring): blocks past the cubes' end within which distant terrain is
         // level 0, 1-block cells (`client::lod` `block_ring`); 0 off. Off on a phone (android-shaders,
         // 12-04): at its view the band lies in the fog (ring 96/48/32/0 flown on the 5090 at a
