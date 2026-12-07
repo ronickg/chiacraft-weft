@@ -4384,7 +4384,12 @@ impl Lod {
                 self.frontier.clear();
                 self.transitions.clear();
             }
+            // chiacraft (farrec, 12-07): the frame thread's share of a far re-pick and its frontier, in
+            // `update split` (`--log frame=debug`).
+            let part = crate::diag::part("lod pick");
             let mut needed = self.pick(selection, heights, normal);
+            drop(part);
+            let part = crate::diag::part("lod frontier");
             if released {
                 self.release_zoom(|key| render.remove_lod(key));
             }
@@ -4403,6 +4408,7 @@ impl Lod {
                 self.transitions.clear();
                 self.frontier = next.into_iter().collect();
             }
+            drop(part);
             needed.extend(&self.frontier);
             for (&parent, fade) in &self.transitions {
                 needed.insert(parent);
@@ -4456,6 +4462,7 @@ impl Lod {
             render.lod_morph.clear();
             self.trim_grounds();
             if !hidden {
+                let _part = crate::diag::part("lod draw frontier");
                 self.draw_frontier(now, &mut render.lod_draw);
                 // chiacraft (lod-morph): the fading fine tiles' height grids (`morph_grid`).
                 for fade in self.transitions.values() {

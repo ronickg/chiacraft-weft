@@ -163,6 +163,22 @@ pub fn thread_cpu_ns() -> u64 {
     0
 }
 
+/// chiacraft (farrec, 12-07): the frame's own helpers for far tiles' draw records (`WorldRenderer::draw`,
+/// `core:far_records_parallel`): a few threads above normal priority that nothing else queues on, so the
+/// frame never waits behind loading (the shared pool held it 20-70 ms, 11-04).
+pub fn far_records() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        rayon::ThreadPoolBuilder::new()
+            .num_threads((cores / 4).clamp(2, 4))
+            .thread_name(|i| format!("far records {i}"))
+            .start_handler(|_| set_priority(PRIORITY_ABOVE_NORMAL))
+            .build()
+            .expect("far records")
+    })
+}
+
 /// The pool for bulk work queued by the thousand (generating and saving cubes). Work that
 /// something waits for (region ticks, path searches, meshing) runs on the global pool: queued
 /// behind a full generation backlog there, a tick or a frame waited for all of it.

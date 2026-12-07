@@ -278,6 +278,127 @@ impl Camera {
 /// tested by it, `core:tight_cull`).
 type DrawRecord = (u8, u8, u32, DrawIndexedArgs, [i32; 4], Vec3, super::mesher::Bounds);
 
+/// chiacraft (farrec, 12-07): a run of far draw records: (see-through, kind, layer, page), the order
+/// `draw` puts them in (opaque first), and its records with their boxes.
+type FarKey = (bool, u8, u8, u32);
+type FarBucket = (FarKey, Vec<(DrawRecord, [i32; 6])>);
+/// One fading tile's morph grid and the (bucket, index) of each record it drew.
+type FarMorph = (Vec<(u32, u32)>, std::sync::Arc<[i32]>);
+
+/// chiacraft (farrec): far tiles a chunk of `far_records`' work takes (`core:far_records_parallel`; fewer
+/// tiles than this stay on the frame thread).
+const FAR_CHUNK: usize = 256;
+
+/// chiacraft (farrec): `core:far_records_parallel`, far tiles' draw records made in chunks on `far_records`
+/// (on); off: all on the frame thread, as before (the same records either way).
+fn far_records_parallel() -> bool {
+    crate::config::try_by_name("core:far_records_parallel").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (farrec): what the far tiles drew, per frame (`WorldRenderer::lod_drawn` and the rest).
+#[derive(Default)]
+struct FarSums {
+    drawn: u64,
+    drawn_level: [u64; 8],
+    drawn_kind: [u64; 3],
+    giveup_kind: [u64; 3],
+    horizon_quads: u64,
+    mask_level: [u64; 8],
+    coverable_level: [u64; 8],
+}
+
+/// chiacraft (farrec): one chunk of far tiles' draw records, by run, in the order its tiles came.
+#[derive(Default)]
+struct FarChunk {
+    buckets: Vec<FarBucket>,
+    /// The bucket the last record went to (a tile's records mostly share one).
+    last: usize,
+    /// Where the current tile's records went (bucket, index), for its morph slot (`mark`).
+    cur: Vec<(u32, u32)>,
+    /// A fading tile's records and its height grid: its morph slot is set in `join`, in tile order.
+    morphs: Vec<FarMorph>,
+    sums: FarSums,
+}
+
+impl FarChunk {
+    /// A new tile begins.
+    fn mark(&mut self) {
+        self.cur.clear();
+    }
+
+    fn push(&mut self, r: (DrawRecord, [i32; 6])) {
+        let key = (r.0.1 == 2, r.0.0, r.0.1, r.0.2);
+        let b = if self.buckets.get(self.last).is_some_and(|b| b.0 == key) {
+            self.last
+        } else if let Some(b) = self.buckets.iter().position(|b| b.0 == key) {
+            b
+        } else {
+            self.buckets.push((key, Vec::new()));
+            self.buckets.len() - 1
+        };
+        self.last = b;
+        self.cur.push((b as u32, self.buckets[b].1.len() as u32));
+        self.buckets[b].1.push(r);
+    }
+
+    /// The chunks as one list of runs in draw order, each near to far (ties in tile order, as the one
+    /// stable sort over every record did), the fading tiles' grids in slot order (the first
+    /// `MORPH_MASK` in tile order get one) and the counts summed.
+    fn join(mut chunks: Vec<FarChunk>, parallel: bool) -> (Vec<FarBucket>, Vec<std::sync::Arc<[i32]>>, FarSums) {
+        use crate::gpu_layout::lod_draw::{MORPH_MASK, MORPH_SHIFT};
+        let mut sums = FarSums::default();
+        let mut morphs: Vec<std::sync::Arc<[i32]>> = Vec::new();
+        for c in &mut chunks {
+            let s = &c.sums;
+            sums.drawn += s.drawn;
+            sums.horizon_quads += s.horizon_quads;
+            for k in 0..8 {
+                sums.drawn_level[k] += s.drawn_level[k];
+                sums.mask_level[k] += s.mask_level[k];
+                sums.coverable_level[k] += s.coverable_level[k];
+            }
+            for k in 0..3 {
+                sums.drawn_kind[k] += s.drawn_kind[k];
+                sums.giveup_kind[k] += s.giveup_kind[k];
+            }
+            for (recs, grid) in std::mem::take(&mut c.morphs) {
+                if morphs.len() >= MORPH_MASK as usize {
+                    continue;
+                }
+                morphs.push(grid);
+                let slot = (morphs.len() as i32) << MORPH_SHIFT;
+                for (b, i) in recs {
+                    c.buckets[b as usize].1[i as usize].0.4[3] |= slot;
+                }
+            }
+        }
+        let mut keys: Vec<FarKey> = chunks
+            .iter()
+            .flat_map(|c| c.buckets.iter().map(|b| b.0))
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let mut out: Vec<FarBucket> = keys.into_iter().map(|k| (k, Vec::new())).collect();
+        for c in chunks {
+            for (key, recs) in c.buckets {
+                let b = out.binary_search_by(|o| o.0.cmp(&key)).expect("every key was collected");
+                if out[b].1.is_empty() {
+                    out[b].1 = recs;
+                } else {
+                    out[b].1.extend(recs);
+                }
+            }
+        }
+        let near_first = |b: &mut FarBucket| b.1.sort_by_key(|d| d.0.5.length_squared().to_bits());
+        if parallel {
+            crate::far_records().install(|| out.par_iter_mut().for_each(near_first));
+        } else {
+            out.iter_mut().for_each(near_first);
+        }
+        (out, morphs, sums)
+    }
+}
+
 /// A mapped buffer written from every core, each record by one.
 #[derive(Clone, Copy)]
 struct Mapped(*mut u8);
@@ -3805,7 +3926,6 @@ impl WorldRenderer {
         // neighbor as high only where the neighbor's pixels may give way to cubes (`lod_mask`).
         // Layer 0 its ground (kind 3, 6 or 7 as above), 1 its forest, 2 its see-through surfaces.
         let lod_span = crate::diag::span("world/lod horizon");
-        let mut lod: Vec<(DrawRecord, [i32; 6])> = Vec::new();
         self.lod_drawn = 0;
         self.lod_drawn_level = [0; 8];
         self.lod_drawn_kind = [0; 3];
@@ -3942,15 +4062,20 @@ impl WorldRenderer {
             self.lod_horizon_time
                 .set((ms, worker_ms, runs, frames + 1, uncut));
         }
-        // chiacraft (lod-morph): the height grids this frame's fading tiles slide by, a slot each.
-        let mut morphs: Vec<std::sync::Arc<[i32]>> = Vec::new();
         drop(lod_span);
-        let lod_span = crate::diag::span("world/lod tiles");
-        for &(key, fade) in &self.lod_draw {
-            let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
-            let behind_hill = self
-                .lod_hidden
-                .as_ref()
+        // chiacraft (farrec, 12-07, R1 of reports/cpu-offload-status-2026-12-07.md): each far tile's draw
+        // records, made by `tile` into a `FarChunk`; with `core:far_records_parallel` in chunks on their own
+        // small pool (`crate::far_records`), not the shared one (a loading worker held the frame 20-70 ms,
+        // 11-04), then joined per run (kind, layer, page) without the global sort: the same records in the
+        // same order as before (each run near to far, ties in `lod_draw`'s order).
+        let tiles = &self.lod;
+        let hidden_set = self.lod_hidden.as_ref();
+        let morph_grids = &self.lod_morph;
+        let forest = self.lod_extra.is_some();
+        let tile = |key: super::lod::TileKey, fade: f32, out: &mut FarChunk| {
+            let hidden = hidden_set;
+            let Some(&(a, counts, (y0, y1), spill)) = tiles.get(&key) else { return };
+            let behind_hill = hidden
                 .is_some_and(|c| c.hidden.contains(&key));
             let o = key.origin();
             let half = Vec3::new(key.size() as f32, (y1 - y0) as f32, key.size() as f32) / 2.0;
@@ -3959,7 +4084,7 @@ impl WorldRenderer {
                 .iter()
                 .all(|pl| pl.dot(center.extend(1.0)) > -(half + Vec3::new(spill as f32, 0.0, spill as f32)).length())
             {
-                continue;
+                return;
             }
             let lo = [o.x - cam_cube.x * 16, y0 - cam_cube.y * 16, o.y - cam_cube.z * 16];
             let size = key.size();
@@ -4033,26 +4158,21 @@ impl WorldRenderer {
                     })
                     .count();
                 let level = (key.level as usize).min(7);
-                self.lod_mask_level[level] += quads as u64;
-                self.lod_coverable_level[level] += (quads as u64 * held as u64) / (n * n) as u64;
+                out.sums.mask_level[level] += quads as u64;
+                out.sums.coverable_level[level] += (quads as u64 * held as u64) / (n * n) as u64;
             }
-            let mut data = crate::gpu_layout::lod_draw_data(key.level, fade);
-            if fade > 0.0
-                && fade < 1.0
-                && morphs.len() < crate::gpu_layout::lod_draw::MORPH_MASK as usize
-                && let Some(grid) = self.lod_morph.get(&key)
-            {
-                morphs.push(grid.clone());
-                data |= (morphs.len() as i32) << crate::gpu_layout::lod_draw::MORPH_SHIFT;
-            }
+            let data = crate::gpu_layout::lod_draw_data(key.level, fade);
+            // chiacraft (farrec): a fading tile's grid takes its morph slot when the chunks are joined (`FarChunk::morphs`).
+            let morph = if fade > 0.0 && fade < 1.0 { morph_grids.get(&key) } else { None };
             let origin = [o.x / 16 - cam_cube.x - pad, -cam_cube.y, o.y / 16 - cam_cube.z - pad, data];
             use super::lod::{ALWAYS, BESIDE_CUBES, FOREST, PLANTS, SURFACE};
             let level = (key.level as usize).min(7);
             // `plants`: far plants, the cutouts with clear texels to leave out, stay on `fs_lod` (kind 3)
             // wherever the tile is: `fs_lod_open` has no discard (12-04).
+            out.mark();
             let mut draw = |layer: u8, s: u32, len: u32, plants: bool| {
-                self.lod_drawn += len as u64;
-                self.lod_drawn_level[level] += len as u64;
+                out.sums.drawn += len as u64;
+                out.sums.drawn_level[level] += len as u64;
                 let args =
                     DrawIndexedArgs { indices: len * 6, instances: 1, first_index: 0, vertex_offset: (s * 4) as i32, first_instance: 0 };
                 if layer == 0 && covered {
@@ -4061,22 +4181,22 @@ impl WorldRenderer {
                 // A tile behind nearer far land: its ground, see-through surfaces and plants (a
                 // forest's crowns may stand over its tops, so they stay).
                 if behind_hill && layer != 1 {
-                    self.lod_horizon_quads += len as u64;
+                    out.sums.horizon_quads += len as u64;
                     if horizon_mode == 1 {
                         return;
                     }
                 }
                 let kind = if layer == 0 && !plants { ground_kind } else { 3 };
                 if let Some(k) = lod_depth_slot(kind).filter(|_| layer == 0) {
-                    self.lod_drawn_kind[k] += len as u64;
+                    out.sums.drawn_kind[k] += len as u64;
                     if giveup_of.as_ref().is_none_or(|g| g(&bounds)) {
-                        self.lod_giveup_kind[k] += len as u64;
+                        out.sums.giveup_kind[k] += len as u64;
                     }
                     if skip_kinds & (1 << k) != 0 {
                         return;
                     }
                 }
-                lod.push(((kind, layer, a.page, args, origin, center, super::mesher::WHOLE_CUBE), bounds));
+                out.push(((kind, layer, a.page, args, origin, center, super::mesher::WHOLE_CUBE), bounds));
             };
             let groups = counts[ALWAYS].iter().zip(seen).chain(
                 counts[BESIDE_CUBES]
@@ -4094,17 +4214,48 @@ impl WorldRenderer {
             if counts[PLANTS][0] > 0 {
                 draw(0, plants_at, counts[PLANTS][0], true);
             }
-            if counts[FOREST][0] > 0 && self.lod_extra.is_some() {
+            if counts[FOREST][0] > 0 && forest {
                 draw(1, plants_at + counts[PLANTS][0], counts[FOREST][0], false);
             }
-        }
-        drop(lod_span);
-        let lod_span = crate::diag::span("world/lod sort");
-        // What is opaque first; see-through surfaces after all of it, in `draw_translucent`.
-        lod.sort_by_key(|d| (d.0.1 == 2, d.0.0, d.0.1, d.0.2, d.0.5.length_squared().to_bits()));
-        let (lod, lod_bounds): (Vec<DrawRecord>, Vec<[i32; 6]>) = lod.into_iter().unzip();
-        let lods = lod.len() as u32;
-        drop(lod_span);
+            if let Some(grid) = morph {
+                out.morphs.push((std::mem::take(&mut out.cur), grid.clone()));
+            }
+        };
+        let span = crate::diag::span("world/far records");
+        let parallel = far_records_parallel() && self.lod_draw.len() >= FAR_CHUNK;
+        let chunks: Vec<FarChunk> = if parallel {
+            crate::far_records().install(|| {
+                self.lod_draw
+                    .par_chunks(FAR_CHUNK)
+                    .map(|c| {
+                        let mut out = FarChunk::default();
+                        for &(key, fade) in c {
+                            tile(key, fade, &mut out);
+                        }
+                        out
+                    })
+                    .collect()
+            })
+        } else {
+            let mut out = FarChunk::default();
+            for &(key, fade) in &self.lod_draw {
+                tile(key, fade, &mut out);
+            }
+            vec![out]
+        };
+        drop(span);
+        let span = crate::diag::span("world/far sort");
+        let (buckets, morphs, sums) = FarChunk::join(chunks, parallel);
+        drop(span);
+        self.lod_drawn = sums.drawn;
+        self.lod_drawn_level = sums.drawn_level;
+        self.lod_drawn_kind = sums.drawn_kind;
+        self.lod_giveup_kind = sums.giveup_kind;
+        self.lod_horizon_quads = sums.horizon_quads;
+        self.lod_mask_level = sums.mask_level;
+        self.lod_coverable_level = sums.coverable_level;
+        // What is opaque first; see-through surfaces after all of it, in `draw_translucent` (`FarChunk::join`).
+        let lods = buckets.iter().map(|b| b.1.len()).sum::<usize>() as u32;
         let n = opaque + lods + trans.len() as u32;
         let (gpu_draws, gpu_faces) = self.table.drawn_last(gpu, frame.slot);
         // Read back from the GPU: garbage before it has written them.
@@ -4225,16 +4376,33 @@ impl WorldRenderer {
                 }
             });
         drop(span);
-        let span = crate::diag::span("world/write lod");
-        for (j, d) in lod.iter().enumerate() {
-            put(opaque + j as u32, d);
+        // chiacraft (farrec): each run's records and boxes from where the runs before it end; the runs
+        // written side by side on `far_records` when `core:far_records_parallel` is on.
+        let span = crate::diag::span("world/far write");
+        let mut far_starts = Vec::with_capacity(buckets.len());
+        let mut at = 0u32;
+        for b in &buckets {
+            far_starts.push(at);
+            at += b.1.len() as u32;
+        }
+        let boxes = Mapped(gpu.mapped(obuf)[n as usize * 16..(n + 2 * lods) as usize * 16].as_mut_ptr());
+        let write = |(b, &from): (&FarBucket, &u32)| {
+            for (i, (d, bx)) in b.1.iter().enumerate() {
+                let j = (from as usize) + i;
+                put(opaque + j as u32, d);
+                // SAFETY: `boxes` holds 2 vec4s for each of the `lods` records, and every j below `lods` is written once.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bytemuck::cast_slice::<i32, u8>(&bx[..3]).as_ptr(), boxes.at(j * 32), 12);
+                    std::ptr::copy_nonoverlapping(bytemuck::cast_slice::<i32, u8>(&bx[3..]).as_ptr(), boxes.at(j * 32 + 16), 12);
+                }
+            }
+        };
+        if parallel {
+            crate::far_records().install(|| buckets.par_iter().zip(far_starts.par_iter()).for_each(write));
+        } else {
+            buckets.iter().zip(far_starts.iter()).for_each(write);
         }
         drop(span);
-        let boxes = &mut gpu.mapped(obuf)[n as usize * 16..(n + 2 * lods) as usize * 16];
-        for (j, b) in lod_bounds.iter().enumerate() {
-            boxes[j * 32..j * 32 + 12].copy_from_slice(bytemuck::cast_slice(&b[..3]));
-            boxes[j * 32 + 16..j * 32 + 28].copy_from_slice(bytemuck::cast_slice(&b[3..]));
-        }
         for (j, d) in trans.iter().enumerate() {
             put(opaque + lods + j as u32, d);
         }
@@ -4252,19 +4420,17 @@ impl WorldRenderer {
             }
             start += t;
         }
-        let surfaces = lod.iter().position(|d| d.1 == 2).unwrap_or(lod.len());
-        for (j, d) in lod.iter().enumerate() {
-            if j == surfaces {
-                self.translucent = runs.len();
+        // chiacraft (farrec): a run per bucket (they differ in kind, layer or page); see-through ones from
+        // `self.translucent`, as the records' own order had it.
+        let mut surfaces = None;
+        for (b, &from) in buckets.iter().zip(&far_starts) {
+            let (see_through, kind, layer, page) = b.0;
+            if see_through && surfaces.is_none() {
+                surfaces = Some(runs.len());
             }
-            match runs.last_mut() {
-                Some(r) if (r.0, r.1, r.2) == (d.0, d.1, d.2) && j != surfaces => r.4 += 1,
-                _ => runs.push((d.0, d.1, d.2, opaque + j as u32, 1)),
-            }
+            runs.push((kind, layer, page, opaque + from, b.1.len() as u32));
         }
-        if surfaces == lod.len() {
-            self.translucent = runs.len();
-        }
+        self.translucent = surfaces.unwrap_or(runs.len());
         for (j, d) in trans.iter().enumerate() {
             // Fading ones (kind 2 and 3) run as kinds 4 and 5, like the opaque ones.
             let kind = if d.0 & 2 != 0 { 4 + (d.0 & 1) } else { d.0 };
