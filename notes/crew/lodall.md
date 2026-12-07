@@ -25,6 +25,8 @@ then single). Most are read live; the pool ones (`lod_start_pool`, `lod_far_prio
 | 13 | claude/lod-flight (holds lod-flight-19 ee2035356) | 78137d320 | f9b48adea | Far uploads (local_b6bda661) |
 | 14 | (revert of #3, farpress out) | - | 31767ac61 | Manager's call |
 | 15 | claude/lod-backpressure (LOD study #3) | 46033e2de | ca1f60816 | Far uploads |
+| 16 | (fix) lod-flight's `settling` renamed `batch_settling` | - | 63958b8a0 | lodall |
+| 17 | claude/lod-morph (on lodstack; LOD study #5a/#5b) | c14686581 | bdda838e1 | Far height morph / Noise speed (local_4c6f53c0) |
 
 Already in dev, so not merged: claude/server-load 499f1b452, snow-at-once 9cd264b0a, claude/prepass-cost (rtx-parity's).
 Waiting: farwater-beds bef5a6814 (Far land cost's: 9e3de52b9 + off switches `core:far_water_depth=0`, `core:far_water_beds=0`, both on by default, set at launch and clear run\cache\lod) after its fwb_ns3 gate. Not taken: farwater-bedcolor 6e2f93caa (not gated).
@@ -50,6 +52,7 @@ probe, handover's `solid_fade`, saved-guess's `check_dropped_cover`, new fields 
 | frame target (lod-flight-19) | `core:frame_target_auto=0` | 1 |
 | end-batch budget (lod-flight) | already off: `core:end_batch_budget` | 0 |
 | back-pressure (lod-backpressure) | `core:lod_fine_throttle=0`, `core:lod_cover_first=0`, `core:lod_cull_moving=0`; speed rule `core:lod_fine_speed` (0 from Medium up and in scripted runs; 40 at Low/Phone via base video::apply; pass 40 to test it) | 1; 1; 20; 0 |
+| height morph (lod-morph) | `core:lod_morph=0` (live), `core:lod_prefilter=0` (tiles made after: set at launch, clear the far cache) | 1; 1 |
 | horizon cull | `core:lod_horizon=0` (2 = draw all, count hides) | 1 |
 | per-cube handover (lod-handover) | `core:lod_cube_handover=0` | 1 |
 | first fade from fog (lod-handover) | `core:lod_first_fade_ms=0` | 500 |
