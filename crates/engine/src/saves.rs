@@ -636,6 +636,9 @@ pub struct Storage {
     /// on the 5090 at 22,844 region files (lc9), and every 10 ticks `send_far` walked all
     /// 8.7 million of them for the few in view. One bit per cube of the region (`region_of`).
     saved: FxHashMap<(u32, IVec3), [u64; ENTRIES / 64]>,
+    /// chiacraft (headers-async, 12-07): regions whose headers are being read off the lock
+    /// (`saved_in_known`, put in with `header_read`).
+    headers_pending: FxHashSet<(u32, IVec3)>,
     /// Blocks of missing mods or packages in loaded cubes: (dimension, cube) to (block index,
     /// world id), so saving the cube writes their real names back while they are untouched.
     unknown: FxHashMap<(u32, IVec3), Vec<(usize, u32)>>,
@@ -1058,6 +1061,35 @@ fn mask_of(lengths: impl Iterator<Item = u32>) -> [u64; ENTRIES / 64] {
 }
 
 /// The saved-cube bits of the region file at `path`, from its header (none if it can't be read).
+/// chiacraft (headers-async): which cubes of a region were saved, one bit each (`region_of`).
+pub type SavedMask = [u64; ENTRIES / 64];
+
+/// chiacraft (headers-async): the region holding cube `cube`.
+pub fn region_at(cube: IVec3) -> IVec3 {
+    cube.div_euclid(IVec3::splat(REGION))
+}
+
+/// chiacraft (headers-async): a region file's saved bits from its header, read without the
+/// storage lock (`Storage::saved_in_known`); none if it cannot be read.
+pub fn read_header(path: &Path) -> SavedMask {
+    read_region_mask(path)
+}
+
+/// The cubes of region `r` set in `mask`, inside `lo..=hi` and kept by `keep`, onto `out`.
+fn saved_of(r: IVec3, mask: &SavedMask, lo: IVec3, hi: IVec3, keep: &mut impl FnMut(IVec3) -> bool, out: &mut Vec<IVec3>) {
+    for (w, &bits) in mask.iter().enumerate() {
+        let mut bits = bits;
+        while bits != 0 {
+            let i = w * 64 + bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let q = cube_in_region(r, i);
+            if q.cmpge(lo).all() && q.cmple(hi).all() && keep(q) {
+                out.push(q);
+            }
+        }
+    }
+}
+
 fn read_region_mask(path: &Path) -> [u64; ENTRIES / 64] {
     let mut raw = vec![0u8; ENTRIES * 8];
     if File::open(path)
@@ -1182,6 +1214,7 @@ impl Storage {
             dim_dirs,
             on_disk,
             saved: FxHashMap::default(),
+            headers_pending: FxHashSet::default(),
             unknown: FxHashMap::default(),
             last_written: FxHashMap::default(),
             lod,
@@ -1338,19 +1371,54 @@ impl Storage {
         let mut out = Vec::new();
         for r in regions {
             let mask = *self.saved_mask(dim, r);
-            for (w, &bits) in mask.iter().enumerate() {
-                let mut bits = bits;
-                while bits != 0 {
-                    let i = w * 64 + bits.trailing_zeros() as usize;
-                    bits &= bits - 1;
-                    let q = cube_in_region(r, i);
-                    if q.cmpge(lo).all() && q.cmple(hi).all() && keep(q) {
-                        out.push(q);
+            saved_of(r, &mask, lo, hi, &mut keep, &mut out);
+        }
+        out
+    }
+
+    /// chiacraft (headers-async, 12-07): `saved_in` that reads no header under the lock. The
+    /// saved cubes of the regions whose headers are known; the regions of the box whose headers
+    /// are not (`waiting`); and of those, the ones nobody reads yet, nearest `near` first, to be
+    /// read off the lock (`read_header`) and put in (`header_read`). A cold disk cache made one
+    /// `saved_in` hold the lock 5.3 s on the 5090's imported world (slA2) with the spawn's loads
+    /// and the server's tick behind it.
+    pub fn saved_in_known(
+        &mut self,
+        dim: u32,
+        lo: IVec3,
+        hi: IVec3,
+        near: IVec3,
+        mut keep: impl FnMut(IVec3) -> bool,
+    ) -> (Vec<IVec3>, Vec<IVec3>, Vec<(IVec3, PathBuf)>) {
+        let (rlo, rhi) = (region_at(lo), region_at(hi));
+        let (mut out, mut waiting, mut to_read) = (Vec::new(), Vec::new(), Vec::new());
+        for y in rlo.y..=rhi.y {
+            for z in rlo.z..=rhi.z {
+                for x in rlo.x..=rhi.x {
+                    let r = IVec3::new(x, y, z);
+                    let key = (dim, r);
+                    if !self.saved.contains_key(&key) && !self.regions.contains_key(&key) && self.region_exists(dim, r) {
+                        waiting.push(r);
+                        if self.headers_pending.insert(key) {
+                            to_read.push((r, self.region_path(dim, r)));
+                        }
+                        continue;
                     }
+                    let mask = *self.saved_mask(dim, r);
+                    saved_of(r, &mask, lo, hi, &mut keep, &mut out);
                 }
             }
         }
-        out
+        let nr = region_at(near);
+        to_read.sort_by_key(|(r, _)| (*r - nr).length_squared());
+        (out, waiting, to_read)
+    }
+
+    /// chiacraft (headers-async): a header read off the lock (`saved_in_known`) put in, unless
+    /// something read it under the lock meanwhile (a save: its bits are newer).
+    pub fn header_read(&mut self, dim: u32, r: IVec3, mask: SavedMask) {
+        self.headers_pending.remove(&(dim, r));
+        self.saved.entry((dim, r)).or_insert(mask);
     }
 
     /// chiacraft: keeps only the saved far runs near `centers` (chunk columns and view radius)
@@ -2180,6 +2248,30 @@ mod tests {
         assert_eq!(set, vec![0, 63, 64, 300, ENTRIES - 1]);
         assert_eq!(read_region_mask(&dir.join("r.9.9.9.bin")), [0; ENTRIES / 64]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// chiacraft (headers-async): a header read off the lock names the same cubes `saved_in`'s
+    /// scan does, and one a save read meanwhile is not replaced by it.
+    #[test]
+    fn a_header_read_off_the_lock_names_the_saved_cubes() {
+        assert_eq!(region_at(IVec3::new(-1, 7, 8)), IVec3::new(-1, 0, 1));
+        let r = IVec3::new(-1, 0, 2);
+        let mut mask: SavedMask = [0; ENTRIES / 64];
+        for i in [0, 65, ENTRIES - 1] {
+            mask[i / 64] |= 1 << (i % 64);
+        }
+        let (lo, hi) = (r * REGION, r * REGION + IVec3::splat(REGION - 1));
+        let mut all = Vec::new();
+        saved_of(r, &mask, lo, hi, &mut |_| true, &mut all);
+        let want: Vec<IVec3> = [0, 65, ENTRIES - 1]
+            .iter()
+            .map(|&i| cube_in_region(r, i))
+            .collect();
+        assert_eq!(all, want);
+        // A box that leaves the last cube out, and a `keep` that drops the first.
+        let mut some = Vec::new();
+        saved_of(r, &mask, lo, hi - IVec3::ONE, &mut |q| q != want[0], &mut some);
+        assert_eq!(some, vec![want[1]]);
     }
 
     #[test]

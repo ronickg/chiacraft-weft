@@ -724,7 +724,8 @@ pub(super) fn send_far(
     // A view it has not been told about yet is told at once, before `send_cubes` sends any of its
     // cubes this tick: the client generates what it is not told about, and a cube it generated
     // where the server has its own (open sky over a cave) gave its light to the server's cubes.
-    if tick % 10 == 0 || p.announced.is_empty() || p.announced_view != Some(view) {
+    // chiacraft (headers-async): looked at every tick while headers it waits on are being read.
+    if tick % 10 == 0 || p.announced.is_empty() || p.announced_view != Some(view) || !p.headers_wait.is_empty() {
         p.announced_view = Some(view);
         let mut new: Vec<IVec3> = dim
             .modified()
@@ -736,10 +737,25 @@ pub(super) fn send_far(
             let lo = IVec3::new(center.x - told.radius, lo_y, center.z - told.radius);
             let hi = IVec3::new(center.x + told.radius, hi_y, center.z + told.radius);
             let announced = &p.announced;
-            new.extend(
-                super::storage_lock::lock(s, super::storage_lock::Site::SavedIn)
-                    .saved_in(p.dim, lo, hi, |q| in_told(q) && !announced.contains(&q)),
-            );
+            if headers_async() {
+                // chiacraft (headers-async, 12-07): headers not read yet are read off the tick and
+                // the lock; till theirs are in, cubes within a cube of those regions wait
+                // (`sync::send_cubes`, and below), so what the client made there meanwhile is
+                // dropped (`In::Saved`) before any of the server's cubes beside it come.
+                let (cubes, waiting, to_read) =
+                    super::storage_lock::lock(s, super::storage_lock::Site::SavedIn)
+                        .saved_in_known(p.dim, lo, hi, center, |q| in_told(q) && !announced.contains(&q));
+                new.extend(cubes);
+                p.headers_wait = waiting.into_iter().collect();
+                for (r, path) in to_read {
+                    read_header_later(s, p.dim, r, path);
+                }
+            } else {
+                new.extend(
+                    super::storage_lock::lock(s, super::storage_lock::Site::SavedIn)
+                        .saved_in(p.dim, lo, hi, |q| in_told(q) && !announced.contains(&q)),
+                );
+            }
         }
         new.sort_unstable_by_key(|q| (q.x, q.y, q.z));
         new.dedup();
@@ -760,7 +776,7 @@ pub(super) fn send_far(
         if p.sent.contains(&pos) {
             continue;
         }
-        if !in_view(pos) {
+        if !in_view(pos) || near_headers_wait(&p.headers_wait, pos) {
             if in_told(pos) {
                 ahead.push(pos);
             }
@@ -792,6 +808,77 @@ pub(super) fn send_far(
     if !ahead.is_empty() {
         ahead.reverse();
         p.to_send_far.splice(0..0, ahead);
+    }
+}
+
+/// chiacraft (headers-async, 12-07): whether cube `pos` is within a cube of a region whose header
+/// is still being read (`Player::headers_wait`): light crosses at most one cube (15 < 16 blocks),
+/// so only those could take light from a cube the client made where the server has its own.
+pub(super) fn near_headers_wait(wait: &FxHashSet<IVec3>, pos: IVec3) -> bool {
+    if wait.is_empty() {
+        return false;
+    }
+    let (lo, hi) = (crate::saves::region_at(pos - IVec3::ONE), crate::saves::region_at(pos + IVec3::ONE));
+    (lo.y..=hi.y).any(|y| (lo.z..=hi.z).any(|z| (lo.x..=hi.x).any(|x| wait.contains(&IVec3::new(x, y, z)))))
+}
+
+/// `core:headers_async`, read once (chiacraft, headers-async).
+fn headers_async() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::try_by_name("core:headers_async").is_none_or(|id| crate::config::get(id) != 0.0))
+}
+
+/// A region header to read off the lock (`read_header_later`).
+struct HeaderJob {
+    storage: std::sync::Weak<Mutex<Storage>>,
+    dim: u32,
+    r: IVec3,
+    path: std::path::PathBuf,
+}
+
+/// chiacraft (headers-async, 12-07): reads region `r`'s header on the header threads (four: a
+/// cold file opens in 35-70 ms on the 5090, I/O bound) and puts it in under the lock, in the
+/// order asked (nearest first). Logs each batch once the queue runs empty.
+fn read_header_later(storage: &Arc<Mutex<Storage>>, dim: u32, r: IVec3, path: std::path::PathBuf) {
+    static TX: std::sync::OnceLock<crossbeam_channel::Sender<HeaderJob>> = std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = crossbeam_channel::unbounded::<HeaderJob>();
+        for i in 0..4 {
+            let rx = rx.clone();
+            let _ = std::thread::Builder::new()
+                .name(format!("region headers {i}"))
+                .spawn(move || {
+                    while let Ok(job) = rx.recv() {
+                        let t = Instant::now();
+                        let mask = crate::saves::read_header(&job.path);
+                        let ms = t.elapsed().as_secs_f64() * 1e3;
+                        if let Some(s) = job.storage.upgrade() {
+                            super::storage_lock::lock(&s, super::storage_lock::Site::HeaderRead).header_read(job.dim, job.r, mask);
+                        }
+                        note_header(ms, rx.is_empty());
+                    }
+                });
+        }
+        tx
+    });
+    let _ = tx.send(HeaderJob { storage: Arc::downgrade(storage), dim, r, path });
+}
+
+/// The header threads' batch so far: (headers, since, slowest ms).
+static HEADER_BATCH: std::sync::Mutex<Option<(u32, Instant, f64)>> = std::sync::Mutex::new(None);
+
+fn note_header(ms: f64, last: bool) {
+    let mut b = HEADER_BATCH.lock().unwrap();
+    let e = b.get_or_insert((0, Instant::now() - Duration::from_secs_f64(ms / 1e3), 0.0));
+    e.0 += 1;
+    e.2 = e.2.max(ms);
+    if last {
+        let (n, since, max) = b.take().expect("just set");
+        log::info!(
+            target: "load",
+            "region headers: {n} read off the storage lock in {:.0} ms (slowest {max:.0} ms)",
+            since.elapsed().as_secs_f64() * 1e3
+        );
     }
 }
 
@@ -833,4 +920,22 @@ fn load_pool() -> Option<&'static rayon::ThreadPool> {
     let n =
         *N.get_or_init(|| crate::config::try_by_name("core:load_pool").map_or(2, |id| crate::config::get(id).clamp(0.0, 16.0) as usize));
     (n > 0).then(|| crate::pool(&POOL, "server load", n, true))
+}
+
+#[cfg(test)]
+mod headers_tests {
+    use super::*;
+
+    /// chiacraft (headers-async): a cube is held back while a region within a cube of it waits
+    /// for its header (light crosses at most one cube), and only then.
+    #[test]
+    fn cubes_beside_a_region_still_read_wait() {
+        let wait: FxHashSet<IVec3> = [IVec3::new(1, 0, 0)].into_iter().collect();
+        assert!(near_headers_wait(&wait, IVec3::new(8, 3, 3)), "in it");
+        assert!(near_headers_wait(&wait, IVec3::new(7, 3, 3)), "the cube beside it");
+        assert!(near_headers_wait(&wait, IVec3::new(7, -1, 8)), "a corner away");
+        assert!(!near_headers_wait(&wait, IVec3::new(6, 3, 3)), "two cubes away");
+        assert!(!near_headers_wait(&wait, IVec3::new(17, 3, 3)), "two cubes past it");
+        assert!(!near_headers_wait(&FxHashSet::default(), IVec3::new(8, 3, 3)));
+    }
 }
