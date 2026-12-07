@@ -1067,6 +1067,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // shades (and traces) each of their pixels once (`WorldRenderer::depth_prepass`). The same
         // picture. Live; on by default, 0 to compare.
         number("core:depth_prepass", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // The pack's frame look (`client::frame_look`) drawn again only when what it reads changed:
+        // at once on a jump, else every few frames while things move, and kept while they stand
+        // (sky-on-change, 12-05). The same picture. Live; on by default, 0 to compare.
+        number("core:frame_look_keep", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
+        // Entities hidden behind what the screen showed a few frames ago (the depth pyramid's
+        // read-back, `world_render::hiz_cpu`) neither posed nor drawn; with sun shadows they still
+        // cast theirs (entity-cull, 12-06). The same picture. Live; on by default, 0 to compare.
+        number("core:entity_occlusion", ck::BOOL, 1.0, 0.0, 1.0, 1.0),
         // chiacraft (farcost, 12-04): distant terrain's depth laid first, before the world's pass, so
         // its pixels are shaded once each: far hills drew over each other with the pack's whole far
         // light (hv7imp at Medium, 1080p: flat far pixels took 80-90% off distant terrain's share of

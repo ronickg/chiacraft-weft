@@ -357,6 +357,8 @@ pub struct Posed {
     pub build: (u32, u32),
     pub layers: [Instance; MAX_LAYERS],
     pub layer_count: usize,
+    /// chiacraft (entity-cull): hidden from the camera, posed for the sun's shadow map alone.
+    pub shadow_only: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -2042,7 +2044,11 @@ impl Models {
         }
         let mut first = base as u32;
         for (e, &n) in entities.iter().zip(&counts) {
-            self.queue(e.kind, first, e.layers[..e.layer_count].iter().copied());
+            if e.shadow_only {
+                self.queue_shadow(e.kind, first, e.layers[..e.layer_count].iter().copied());
+            } else {
+                self.queue(e.kind, first, e.layers[..e.layer_count].iter().copied());
+            }
             first += n as u32;
         }
         self.counts = counts;

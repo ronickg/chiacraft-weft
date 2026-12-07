@@ -748,7 +748,7 @@ impl Sky {
             // (later frames keep the last one, as after the sky was seen): the world shader has it
             // as a constant (`gpu_layout::Bake::frame_look`), so `scene.frame_look.x` is never 0 there.
             if self.frame_look.scene[0] == 0.0 {
-                self.frame_look.frame(gpu, buf, scene, None);
+                self.frame_look.frame(gpu, buf, scene, None, bytemuck::cast_slice(&self.list));
             }
             list.pipeline(pipe);
             list.bind(bind::sky::OBJECTS, buf);
@@ -1073,7 +1073,7 @@ impl Sky {
         self.cloud_shadow
             .frame(gpu, self.cloud_shadow_wanted, buf, scene, clouds);
         let soft_clouds = clouds.filter(|&i| self.list[i as usize].ids[0] != u32::MAX);
-        self.frame_look.frame(gpu, buf, scene, soft_clouds);
+        self.frame_look.frame(gpu, buf, scene, soft_clouds, bytemuck::cast_slice(&self.list));
         match clouds.filter(|&i| self.list[i as usize].ids[0] != u32::MAX) {
             Some(first_instance) => self.soft.record(buf, scene, first_instance),
             None => self
