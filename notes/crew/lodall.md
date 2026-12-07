@@ -32,9 +32,11 @@ then single). Most are read live; the pool ones (`lod_start_pool`, `lod_far_prio
 | 20 | farwater-beds (far water depth + imported lake beds; Manager: in between rounds, near-smooth = la2) | bef5a6814 | e6272e23d | Far land cost |
 | 21 | claude/forest-floor (fast-forward; far forest floor, SDK surface_cover_floor, ABI: every mod rebuilt) | e9871baa8 | e9871baa8 | Near/far handover |
 | 22 | claude/headers-async (region headers off the storage lock) | c367dc46f | d9d51f713 | Mesh once |
+| 23 | claude/mem-diag (memory and upload-memory lines at `--log alloc=debug`; live-byte count always on) | 5c15d92e3 | 92e04ea7f | Far uploads |
+| 24 | claude/turnback-eye again (mask_budget 679c53636, range remap with cube handover 22af98df2, land_cache 829436de0; te4: worst update_mask 447.8 → 28.3 ms) | 829436de0 | c614ff901 | Turn-back + eye |
 
 Already in dev, so not merged: claude/server-load 499f1b452, snow-at-once 9cd264b0a, claude/prepass-cost (rtx-parity's).
-Not taken: farwater-bedcolor 6e2f93caa (not gated); turnback-eye's core:mask_budget (22af98df2) until its te4 numbers.
+Not taken: farwater-bedcolor 6e2f93caa (not gated).
 
 Conflicts resolved (both sides kept): every `notes/ENGINE_CHANGES.md` row (union); `client/lod.rs` (coarsen's `cut`
 probe, handover's `solid_fade`, saved-guess's `check_dropped_cover`, new fields side by side); `world_render.rs`
@@ -67,6 +69,7 @@ probe, handover's `solid_fade`, saved-guess's `check_dropped_cover`, new fields 
 | prepass cubes (far-ground-draw) | `core:prepass_cubes=0` (2 = old path); on/off only shows with `rt_shadows=0 rt_reflections=0` | 1 desktop, 0 Apple/Android |
 | near-threads | `core:finish_ready_first=0`, `core:mesh_lead_order=0` (read once); `finish_threads`/`warm_threads` stay 0 | 1; 1 |
 | mesh-once | `core:remesh_settle_ms=0` | 200 |
+| mask budget (turnback-eye) | `core:mask_budget=0` (all columns each frame, as before), `core:land_cache=0` | 1 ms; 1 |
 | headers-async | `core:headers_async=0` (read once at launch; headers read under the storage lock, as before) | 1 |
 | forest-floor | `core:far_forest_floor=0` (every far tile made again) | 1 |
 | farwater-beds | `core:far_water_depth=0` (flat far water, the job palette word's top bit), `core:far_water_beds=0` (imported lakes not over their saved bed); set at launch and clear run\cache\lod | 1; 1 |
@@ -76,7 +79,7 @@ Not switchable: far-tree-cover's grove slots on patch corners (dcfed6056, a rule
 (`lod cut:` with `core:hole_log=1`, `lod hide:`, `lod mask`, `saved guesses ...`, `far trees: ...`).
 
 Bisect halves: A = far pick (view-all, fardist, farpath, farevict, turn-free, coarsen, handover, first fade, horizon,
-turn-back keep, tree cover, farwater-beds, forest floor); B = loading (farstart pools, flight loading, frame target, saved-guess, near-threads,
+turn-back keep, mask budget, tree cover, farwater-beds, forest floor); B = loading (farstart pools, flight loading, frame target, saved-guess, near-threads,
 mesh-once, prepass cubes, headers-async).
 
 ## Checks (Mac)
@@ -84,6 +87,7 @@ mesh-once, prepass cubes, headers-async).
 - 63958b8a0: `cargo check --workspace --all-targets` and clippy (maccheck.sh): no errors. Merge fix found by the check: lod-flight's end-batch `settling` set and mesh-once's `settling` map collided in `ClientWorld`; lod-flight's is now `batch_settling`.
 - e6272e23d (after farwater-beds): all-targets check clean; shader check 32 ok, 0 FAIL. farwater-beds conflicts: the far job's level word (bit 8 = CPU groves) and palette word (top bit = flat water) are separate words, both kept; the water face uses far-tree-cover's `far_water()` with the depth; `fs_lod_surface` keeps handover's `first_fade` on both its depth and plain returns.
 - e9871baa8 (forest-floor): all-targets check clean; shader check 32 ok, 0 FAIL.
+- c614ff901 (mem-diag, turnback 829436de0): all-targets check and clippy clean (no shader change).
 - Rounds: la1 runs on 1b138b6df (built before forest-floor came); la2 redeploys tree all at the head first, so la2..la5 run with forest floor. dev moved to 2523f2637 (near-grass glow, no LOD code): alldev stays daf3c17b5 for the rounds; dev is merged into lodall only before the final merge-back.
 - Shader check `tester-tools/shadercheck-lodall` (pack shaders as composed, engine world.wgsl plain + traced, terrain.wgsl erode on/off via naga): 32 ok, 0 FAIL.
 
