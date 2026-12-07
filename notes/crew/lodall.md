@@ -28,9 +28,10 @@ then single). Most are read live; the pool ones (`lod_start_pool`, `lod_far_prio
 | 16 | (fix) lod-flight's `settling` renamed `batch_settling` | - | 63958b8a0 | lodall |
 | 17 | claude/lod-morph (on lodstack; LOD study #5a/#5b) | c14686581 | bdda838e1 | Far height morph / Noise speed (local_4c6f53c0) |
 | 18 | claude/turnback-eye again (mask_short + mask probe) | a76abe412 | 62935cb39 | Turn-back + eye |
+| 19 | claude/lod-handover again (per-cube mask early exit, under core:mask_short) | d03280134 | 28dc634f8 | Near/far handover |
 
 Already in dev, so not merged: claude/server-load 499f1b452, snow-at-once 9cd264b0a, claude/prepass-cost (rtx-parity's).
-Waiting: farwater-beds bef5a6814 (Far land cost's: 9e3de52b9 + off switches `core:far_water_depth=0`, `core:far_water_beds=0`, both on by default, set at launch and clear run\cache\lod) after its fwb_ns3 gate. Not taken: farwater-bedcolor 6e2f93caa (not gated).
+Waiting: farwater-beds bef5a6814 (Far land cost's: 9e3de52b9 + off switches `core:far_water_depth=0`, `core:far_water_beds=0`, both on by default, set at launch and clear run\cache\lod) after its fwb_ns3 gate. Not taken: farwater-bedcolor 6e2f93caa (not gated); turnback-eye's core:mask_budget (22af98df2) until its te4 numbers.
 Left out: farwater-beds 9e3de52b9 (owner unknown; conflicts in terrain.wgsl / world.wgsl), until its owner says ready.
 
 Conflicts resolved (both sides kept): every `notes/ENGINE_CHANGES.md` row (union); `client/lod.rs` (coarsen's `cut`
@@ -58,7 +59,7 @@ probe, handover's `solid_fade`, saved-guess's `check_dropped_cover`, new fields 
 | per-cube handover (lod-handover) | `core:lod_cube_handover=0` | 1 |
 | first fade from fog (lod-handover) | `core:lod_first_fade_ms=0` | 500 |
 | saved-guess | `core:saved_ahead=0`, `core:drop_saved_guesses=0` | 2; 1 |
-| turn-back keep (turnback-eye) | `core:hide_keep=0`, `core:pit_once=0`, `core:mask_short=0` (only acts with `core:lod_cube_handover=0`: the per-cube branch never reads it) | 1; 1; 1 |
+| turn-back keep (turnback-eye) | `core:hide_keep=0`, `core:pit_once=0`, `core:mask_short=0` (both mask branches since handover d03280134) | 1; 1; 1 |
 | far tree cover | `core:far_tree_layer=0` (new tiles), `core:far_grove_wait=0`, `core:far_tree_cover=0` (also the layer) | 1; 1; 1 |
 | prepass cubes (far-ground-draw) | `core:prepass_cubes=0` (2 = old path); on/off only shows with `rt_shadows=0 rt_reflections=0` | 1 desktop, 0 Apple/Android |
 | near-threads | `core:finish_ready_first=0`, `core:mesh_lead_order=0` (read once); `finish_threads`/`warm_threads` stay 0 | 1; 1 |
