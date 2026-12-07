@@ -783,6 +783,38 @@ const OPS: &[(&str, &str, Run)] = &[
         weft_sdk::info!("tk hash at {x} {z} r {r}: {h:016x} blocks {n} solid {solid}");
         Ok(format!("hash {h:016x} blocks {n} solid {solid}"))
     }),
+    // far-tree-cover (12-07): what column (x, z)'s ground is at each generation stage, to tell
+    // where coarse far tiles (the terrain's own surface rules) and finer ones (the generated
+    // blocks) part: "x z height biome | terrain top | final ground (first non-plant, non-tree from
+    // above) at y | first block from above".
+    ("surf", "<x:int> <z:int>", |w, cmd, _, _| {
+        static OVERWORLD: Dimension = Dimension::named("base:overworld");
+        let (x, z): (i32, i32) = (int(cmd, "x")?, int(cmd, "z")?);
+        let seed = w.seed();
+        let c = OVERWORLD.column(seed, x, z);
+        let biome = name_of(ek::BIOME, c.biome);
+        let terrain = block_name(OVERWORLD.generation(seed, abi::stage::UNDERGROUND).read([x, c.height, z]));
+        let g = OVERWORLD.generation(seed, abi::stage::POST_PROCESS);
+        let skip = |n: &str| {
+            n.ends_with(":air") || n.contains("leaves") || n.contains("log") || n.contains("grass") && !n.contains("grass_block")
+                || n.contains("flower") || n.contains("fern") || n.contains("bush") || n.contains("snow[") || n.ends_with(":snow")
+        };
+        let mut first = "";
+        let (mut gy, mut ground) = (i32::MIN, "");
+        for y in (c.height - 16..=c.height + 64).rev() {
+            let n = block_name(g.read([x, y, z]));
+            if first.is_empty() && !n.ends_with(":air") {
+                first = n;
+            }
+            if !skip(n) {
+                (gy, ground) = (y, n);
+                break;
+            }
+        }
+        let line = format!("{x} {z} {} {biome} | terrain {terrain} | ground {ground} at {gy} | first {first}", c.height);
+        weft_sdk::info!("tk surf {line}");
+        Ok(line)
+    }),
     ("get", "<pos:pos>", |w, cmd, _, _| Ok(block_name(w.block(pos(cmd, "pos")?)).to_string())),
     // The highest block of column (x, z) that isn't air, and the three under it: "x z y top under under under"
     // (Far view, 11-05: which surface the cubes at the view's edge have, against those further in).

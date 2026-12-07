@@ -59,8 +59,12 @@ const FAR_BIOME_WORDS: u32 = 8u;
 const FAR_TREE_GROVE: f32 = 4.0;
 // Grove slots per tile side: one every two cells, on the samples at even corners, so a level's
 // slots are every other one of the level below's (nested: a grove keeps its place, hash and
-// variant when its tile changes level, only its magnification doubles).
+// variant when its tile changes level, only its magnification doubles, up to its cap).
 const FAR_TREE_SLOTS: u32 = 16u;
+// The most a grove is magnified (ftc9: at 8x, on coarse tiles near the camera, groves were flat
+// plates wider than the slopes under them). Past it a coarser level's groves are fewer, not wider:
+// far enough out that a grove is a few pixels, and the canopy colour stays as the ground's shade.
+const FAR_TREE_MAG_MAX: f32 = 2.0;
 // chiacraft (far-colour): how much of a riser is its top block's side (a finer tile's risers,
 // 16-block cells at level 4, are a few blocks tall: one of the top's side, the rest filler).
 const FAR_RISER_TOP: f32 = 0.3;
@@ -390,13 +394,23 @@ fn far_trees(t: u32, job: u32, step: i32, palette: u32) {
             continue;
         }
         // A grove model spans `FAR_TREE_GROVE` scatter cells; magnified to the slot's two cells,
-        // wider but as tall (as `instances`' coarse groves).
-        let magnification = f32(2 * step) / (FAR_TREE_GROVE * f32(spacing));
+        // wider but as tall (as `instances`' coarse groves), at most `FAR_TREE_MAG_MAX`.
+        let magnification = min(f32(2 * step) / (FAR_TREE_GROVE * f32(spacing)), FAR_TREE_MAG_MAX);
+        let radius = f32(word >> 24u) * magnification;
+        // The grove stands on the tile's own surface under it: the lowest of the surface's heights
+        // a radius out along x and z (the mesh's lines to the next samples), so on a slope its
+        // downhill side doesn't float (ftc9's plates) and its uphill side sinks into the ground.
+        let reach = min(radius / f32(step), 1.0);
+        var base = f32(a.y);
+        for (var d = 0u; d < 4u; d++) {
+            let n = array<i32, 4>(-1, 1, -i32(FAR_LOD_SIDE), i32(FAR_LOD_SIDE))[d];
+            base = min(base, mix(f32(a.y), f32(far_y(u32(i32(i) + n))), reach));
+        }
         let r = FAR_LOD_TREES_AT + 4u + at * 4u;
         // x/z in sixteenths of a step (`vs_forest_far`).
         outp[r] = (x * 16u) | ((z * 16u) << 16u);
-        outp[r + 1u] = (bitcast<u32>(a.y + 1) & 65535u) | (((word >> 16u) & 255u) << 16u);
-        outp[r + 2u] = bitcast<u32>(f32(word >> 24u) * magnification);
+        outp[r + 1u] = (bitcast<u32>(i32(floor(base)) + 1) & 65535u) | (((word >> 16u) & 255u) << 16u);
+        outp[r + 2u] = bitcast<u32>(radius);
         outp[r + 3u] = (word & 65535u) | (min(a.biome + 1u, 65535u) << 16u);
     }
 }
