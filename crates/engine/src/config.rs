@@ -1216,6 +1216,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-flight, 12-07, review #10): a new column's tint slot is cleared until its blend comes,
         // and blends go nearest first (`client::world::tints_cleared`), live.
         number("core:tints_cleared", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-flight, 12-07, review #19): the loading budgets fit one frame at the fps cap or the
+        // display's refresh, not a fixed 16 ms (`client::frame_target`), live.
+        number("core:frame_target_auto", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // How long a made near cube waits for a neighbour still to come before it is shown without
         // it, the neighbour's side drawn as open for now (`client::terrain` `release_held`; 0: waits
         // until it comes), live.
