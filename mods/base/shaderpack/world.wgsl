@@ -3757,20 +3757,35 @@ fn fs_lod_far_water(in: VOut) -> @location(0) vec4<f32> {
 // one of `FOREST_VIEWS` x `FOREST_ELEVATIONS` views. Its yaw and elevation in `blend` and `size`.
 @vertex
 fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
-    let f = (vi / 4u) * 4u;
+    let data = u32(origins[ii].w);
+    let scale = exp2(f32((data >> LOD_DRAW_SCALE_SHIFT) & LOD_DRAW_SCALE_MASK));
+    return forest_vertex((vi / 4u) * 4u, vi % 4u, origins[ii].xyz, scale, (data & LOD_DRAW_FADE_MASK) + 1u);
+}
+
+// chiacraft (far-tree-cover #9, 12-07): a GPU-made far tile's groves (the engine's `far_trees`),
+// after its samples, six vertices a grove, x/z in sixteenths of the tile's step; its fade as
+// `vs_lod_far`'s.
+@vertex
+fn vs_forest_far(@builtin(vertex_index) vi: u32) -> VOut {
+    let tri = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
+    let f = FAR_TILE_TREES_AT + 4u + (vi / 6u) * 4u;
+    let fade = select(u32(clamp((far_draw.fade + 1.0) / 3.0, 0.0, 1.0) * f32(LOD_DRAW_FADE_MASK)) + 1u, 0u, far_draw.fade > 1.0);
+    return forest_vertex(f, tri[vi % 6u], far_draw.cube, f32(far_draw.step) / 16.0, fade);
+}
+
+// A tree record's quad corner `c`, its fade as `lod_faded` reads `kind.z` (0: none).
+fn forest_vertex(f: u32, c: u32, cube: vec3<i32>, scale: f32, fade: u32) -> VOut {
     let xz = records[f];
     let y = records[f + 1u];
     let radius = bitcast<f32>(records[f + 2u]);
-    let data = u32(origins[ii].w);
-    let scale = exp2(f32((data >> LOD_DRAW_SCALE_SHIFT) & LOD_DRAW_SCALE_MASK));
     let half = vec3(radius, f32(y >> 16u) * 0.5, radius);
     let center = vec3(f32(xz & 65535u) * scale, f32(i32(y << 16u) >> 16u) + half.y - 0.125, f32(xz >> 16u) * scale);
-    let rel = finish(center, vec4<i32>(origins[ii].xyz, 0)).xyz;
+    let rel = finish(center, vec4<i32>(cube, 0)).xyz;
     let normal = normalize(-rel / half);
     let yaw = atan2(normal.x, select(1.0, normal.z, dot(normal.xz, normal.xz) > 1e-12));
     let right = vec3(cos(yaw), 0.0, -sin(yaw));
     let up = cross(normal, right);
-    let corner = array<vec2<f32>, 4>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0))[vi % 4u];
+    let corner = array<vec2<f32>, 4>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0))[c];
     let offset = (right * corner.x + up * corner.y) * sqrt(3.0) * half;
     var out: VOut;
     out.rel = rel + offset;
@@ -3779,7 +3794,7 @@ fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     out.layer = records[f + 3u] & 0xffffu;
     // The tree's biome + 1 (the engine's `instance_atlas`, 0 unknown) for `snow_cover`, as `slot_biome` puts it.
     out.slot = (records[f + 3u] >> 16u) << 16u;
-    out.pos = vec3<f32>((origins[ii].xyz + g.cam_cube.xyz) * 16) + center + offset;
+    out.pos = vec3<f32>((cube + g.cam_cube.xyz) * 16) + center + offset;
     out.dist = length(out.rel);
     // Lit as a crown's top: the sun's side of it is what a far tree shows from above and around.
     out.normal = vec3(0.0, 1.0, 0.0);
@@ -3791,7 +3806,7 @@ fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     let pi = 3.14159265;
     out.blend = fract(yaw / (2.0 * pi) + 1.0) * f32(FOREST_VIEWS);
     out.size = (asin(clamp(normal.y, -1.0, 1.0)) / pi + 0.5) * f32(FOREST_ELEVATIONS - 1u);
-    out.kind = vec4(TINT_FOLIAGE, 1u, (data & LOD_DRAW_FADE_MASK) + 1u, 0u);
+    out.kind = vec4(TINT_FOLIAGE, 1u, fade, 0u);
     return out;
 }
 

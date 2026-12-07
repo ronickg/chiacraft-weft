@@ -22,6 +22,10 @@ struct FarSample {
 
 var<workgroup> far_solid_count: atomic<u32>;
 var<workgroup> far_water_count: atomic<u32>;
+// chiacraft (far-tree-cover #9, 12-07): the coarse tiles' tree layer (`far_trees`): which samples
+// the biome's trees may stand on (set by `far_corner`), and how many groves the tile has.
+var<workgroup> far_tree_ok: array<u32, FAR_LOD_SAMPLES>;
+var<workgroup> far_tree_count: atomic<u32>;
 
 fn far_rgba(c: u32) -> vec4<u32> {
     return (vec4(c) >> vec4(0u, 8u, 16u, 24u)) & vec4(255u);
@@ -48,8 +52,13 @@ fn far_side(block: u32, biome: u32, palette: u32) -> u32 {
 }
 
 const FAR_STATE_WORDS: u32 = 4u;
-// chiacraft (far-colour): the biome table's words (`far_description`): cover, leaves, ceiling.
-const FAR_BIOME_WORDS: u32 = 3u;
+// chiacraft (far-colour): the biome table's words (`far_description`): cover, leaves, ceiling;
+// (far-tree-cover #9) the tree layer's main scatter (kept, spacing) and its four grove models.
+const FAR_BIOME_WORDS: u32 = 8u;
+// chiacraft (far-tree-cover #9): a grove model's scatter cells per side (`forest::GROVE`).
+const FAR_TREE_GROVE: f32 = 4.0;
+// Grove slots per tile side: one every two cells, centred on a sample.
+const FAR_TREE_SLOTS: u32 = 16u;
 // chiacraft (far-colour): how much of a riser is its top block's side (a finer tile's risers,
 // 16-block cells at level 4, are a few blocks tall: one of the top's side, the rest filler).
 const FAR_RISER_TOP: f32 = 0.3;
@@ -165,6 +174,13 @@ fn far_corner(x: i32, z: i32, palette: u32, job: u32, k: u32) -> FarSample {
             // Trees on a slope hide its risers as much as its tops.
             side = mix(side, crown, k);
         }
+        // chiacraft (far-tree-cover #9): with the tree layer its groves stand on the ground here
+        // (`far_trees`), so the sample keeps the ground's height; the canopy colour stays as the
+        // shade under them (the finer tiles' `forest.shadow`).
+        if desc[at + 3u] != 0 {
+            tall = y;
+            far_tree_ok[k] = 1u;
+        }
     }
     // Over the sea the word is the water's (its alpha 32-254); on land the risers' colour with
     // alpha 0, so `lod_far` tells them apart by the alpha.
@@ -219,6 +235,7 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
     for (var k = t; k < FAR_LOD_SAMPLES; k += 256u) {
         let x = jobs[job] + (i32(k % FAR_LOD_SIDE) - 1) * step;
         let z = jobs[job + 1u] + (i32(k / FAR_LOD_SIDE) - 1) * step;
+        far_tree_ok[k] = 0u;
         let sample = far_corner(x, z, palette, job, k);
         let at = FAR_LOD_SCRATCH + k * 3u;
         outp[at] = (bitcast<u32>(sample.y) & 65535u) | (sample.biome << 16u);
@@ -227,7 +244,7 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
     }
     // chiacraft (gpu-land tiles, `core:terrain_check`): the word after the tile's (`far_lod`).
     if (land_differs) {
-        let c = FAR_LOD_SCRATCH + FAR_LOD_SAMPLES * 3u;
+        let c = FAR_LOD_TILE;
         outp[c] = 1u;
         outp[c + 1u] = bitcast<u32>(land_diff.x);
         outp[c + 2u] = bitcast<u32>(land_diff.y);
@@ -236,6 +253,7 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
     if t == 0u {
         atomicStore(&far_solid_count, FAR_LOD_CELLS * FAR_LOD_CELLS);
         atomicStore(&far_water_count, 0u);
+        atomicStore(&far_tree_count, 0u);
     }
     storageBarrier();
     workgroupBarrier();
@@ -311,8 +329,14 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
             }
         }
     }
+    far_trees(t, job, step, palette);
     workgroupBarrier();
     if t == 0u {
+        // chiacraft (far-tree-cover #9): the tree layer's draw (`vs_forest_far`, six vertices a grove).
+        outp[FAR_LOD_TREES_AT] = min(atomicLoad(&far_tree_count), FAR_LOD_TREES) * 6u;
+        outp[FAR_LOD_TREES_AT + 1u] = 1u;
+        outp[FAR_LOD_TREES_AT + 2u] = 0u;
+        outp[FAR_LOD_TREES_AT + 3u] = 0u;
         outp[0] = atomicLoad(&far_solid_count) * 6u;
         outp[1] = 1u;
         outp[2] = 0u;
@@ -321,6 +345,57 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
         outp[5] = 1u;
         outp[6] = FAR_LOD_SOLID_MAX * 6u;
         outp[7] = 0u;
+    }
+}
+
+// chiacraft (far-tree-cover #9, 12-07): the coarse tiles' trees as groves, as the finer tiles draw
+// theirs (`lod::Forest::instances`: a grove model per patch, magnified to the patch), so a forest
+// reads as a dark, bumpy mass and not a smooth canopy colour (ftc6: the left hill's forest was
+// missing as a layer). One slot every two cells, centred on a sample; a slot whose sample the
+// biome's trees stand on keeps a grove as often as its main scatter keeps its starts (its
+// thinning, treeline: `Forest::cover`'s `kept`). Written as forest records after the samples.
+fn far_trees(t: u32, job: u32, step: i32, palette: u32) {
+    let table = u32(desc[palette + 2u]);
+    if table == 0u {
+        return;
+    }
+    for (var s = t; s < FAR_TREE_SLOTS * FAR_TREE_SLOTS; s += 256u) {
+        let x = 2u * (s % FAR_TREE_SLOTS) + 1u;
+        let z = 2u * (s / FAR_TREE_SLOTS) + 1u;
+        let i = (z + 1u) * FAR_LOD_SIDE + x + 1u;
+        if far_tree_ok[i] == 0u {
+            continue;
+        }
+        let a = far_sample(i);
+        let row = table + a.biome * FAR_BIOME_WORDS;
+        let main = u32(desc[row + 3u]);
+        let spacing = (main >> 8u) & 255u;
+        let wx = jobs[job] + i32(x) * step;
+        let wz = jobs[job + 1u] + i32(z) * step;
+        let h = fmix(bitcast<u32>(wx) * 0x9E3779B1u ^ fmix(bitcast<u32>(wz) ^ 0x2545F491u));
+        if spacing == 0u || (h & 255u) >= (main & 255u) {
+            continue;
+        }
+        var word = 0u;
+        for (var v = 0u; v < 4u && word == 0u; v++) {
+            word = u32(desc[row + 4u + ((h >> 8u) + v) % 4u]);
+        }
+        if word == 0u {
+            continue;
+        }
+        let at = atomicAdd(&far_tree_count, 1u);
+        if at >= FAR_LOD_TREES {
+            continue;
+        }
+        // A grove model spans `FAR_TREE_GROVE` scatter cells; magnified to the slot's two cells,
+        // wider but as tall (as `instances`' coarse groves).
+        let magnification = f32(2 * step) / (FAR_TREE_GROVE * f32(spacing));
+        let r = FAR_LOD_TREES_AT + 4u + at * 4u;
+        // x/z in sixteenths of a step (`vs_forest_far`).
+        outp[r] = (x * 16u) | ((z * 16u) << 16u);
+        outp[r + 1u] = (bitcast<u32>(a.y + 1) & 65535u) | (((word >> 16u) & 255u) << 16u);
+        outp[r + 2u] = bitcast<u32>(f32(word >> 24u) * magnification);
+        outp[r + 3u] = (word & 65535u) | (min(a.biome + 1u, 65535u) << 16u);
     }
 }
 

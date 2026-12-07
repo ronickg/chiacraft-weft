@@ -106,6 +106,12 @@ pub(super) struct TreeCover {
     /// The crowns' mean top above the ground, blocks.
     pub top: i32,
     pub leaves: Option<u32>,
+    /// chiacraft (far-tree-cover #9, 12-07): the biome's main scatter for the coarse tiles' tree
+    /// layer (`terrain.wgsl` `far_trees`): the share of its starts kept, its spacing and its grove
+    /// models (atlas model, height, radius, all at `GROVE` scale).
+    pub kept: f32,
+    pub spacing: i32,
+    pub groves: [Option<(u32, i32, i32)>; VARIANTS],
 }
 
 pub(super) struct TileForest {
@@ -373,6 +379,8 @@ impl Forest {
         let mut open = vec![1.0f32; c.biomes.len()];
         let mut tops = vec![(0.0f32, 0.0f32); c.biomes.len()];
         let mut leaf_votes: Vec<FxHashMap<u32, f32>> = vec![FxHashMap::default(); c.biomes.len()];
+        // chiacraft (far-tree-cover #9): the scatter with the most trees standing, per biome.
+        let mut main = vec![0.0f32; c.biomes.len()];
         let def = &c.dims[self.dim as usize];
         let fields = def.fields(self.seed);
         for rule in &self.scatter {
@@ -441,6 +449,13 @@ impl Forest {
                 // Heights and leaves weighed by how many trees of the scatter stand (not its
                 // share, which saturates: a forest's few cherry groves outvoted its oaks, ftc6).
                 let weight = starts * silhouette;
+                if weight > main[b] && biome.groves.iter().any(Option::is_some) {
+                    main[b] = weight;
+                    let o = &mut out[b];
+                    o.kept = kept;
+                    o.spacing = rule.spacing;
+                    o.groves = biome.groves.map(|g| g.map(|m| (m.atlas, m.height, m.radius)));
+                }
                 for m in &models {
                     let w = weight / models.len() as f32;
                     tops[b].0 += w * m.height as f32;
@@ -927,6 +942,18 @@ fn keep_coverage(mips: &mut [Vec<u8>], atlas: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// chiacraft (far-tree-cover #9): the coarse tiles' tree layer magnifies a grove model as these
+    /// make it (`GROVE` cells a side) and reads the biome table as `lod::far_description` writes it
+    /// (cover, leaves, ceiling, the main scatter, then a word per grove variant).
+    #[test]
+    fn far_trees_match_the_groves() {
+        let terrain = include_str!("../../../assets/shaders/terrain.wgsl");
+        assert!(terrain.contains(&format!("const FAR_TREE_GROVE: f32 = {GROVE}.0;")));
+        assert!(terrain.contains(&format!("const FAR_BIOME_WORDS: u32 = {}u;", 4 + VARIANTS)));
+        assert!(terrain.contains("word = u32(desc[row + 4u + ((h >> 8u) + v) % 4u]);"));
+        assert_eq!(VARIANTS, 4);
+    }
 
     /// chiacraft (terrain-wins): a tree record keeps its atlas and its biome apart, and the shaders
     /// read them so (`vs_forest`).

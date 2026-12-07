@@ -8,7 +8,8 @@ use weft_render::*;
 use crate::client::lod::TileKey;
 use crate::gpu_layout::terrain::{binding, far_lod as layout};
 
-pub(in crate::client) const TILE_WORDS: u32 = layout::SCRATCH + layout::SAMPLES * 3;
+// chiacraft (far-tree-cover #9): with the tree layer after the samples (`layout::TILE`).
+pub(in crate::client) const TILE_WORDS: u32 = layout::TILE;
 pub(super) const TILE_BYTES: u64 = TILE_WORDS as u64 * 4;
 /// chiacraft (gpu-land tiles, `core:terrain_check`): a tile buffer's word after its own, set when
 /// one of its samples' GPU landform differs from its CPU-made height (`terrain.wgsl` `lod_far`).
@@ -17,6 +18,8 @@ const CHECK_BYTES: u64 = 16;
 #[derive(Default)]
 pub(in crate::client) struct FarLod {
     pipes: Option<[PipelineId; 2]>,
+    /// chiacraft (far-tree-cover #9, 12-07): the tiles' groves (`vs_forest_far`, `fs_forest`).
+    trees: Option<PipelineId>,
     tiles: FxHashMap<TileKey, BufferId>,
     /// chiacraft: with its CPU-made features' heights (`terrain_gpu::tile_custom`).
     build: Vec<(TileKey, BufferId, Vec<i32>)>,
@@ -34,6 +37,9 @@ impl FarLod {
             for p in old {
                 gpu.destroy_pipeline(p);
             }
+        }
+        if let Some(old) = self.trees.take() {
+            gpu.destroy_pipeline(old);
         }
         if ["vs_lod_far", "fs_lod_far", "fs_lod_far_water"]
             .iter()
@@ -65,6 +71,23 @@ impl FarLod {
                 }
             },
             Err(e) => log::warn!("far LOD ground: {e}"),
+        }
+        if self.pipes.is_some() && ["vs_forest_far", "fs_forest"].iter().all(|&entry| shader.module.entry_points.iter().any(|e| e.name == entry)) {
+            match gpu.create_pipeline(&PipelineDesc {
+                label: "far lod trees",
+                shader,
+                vertex: "vs_forest_far",
+                fragment: Some("fs_forest"),
+                color: Some(crate::post::world_format()),
+                depth: Some(DepthState { write: true, compare: Compare::GreaterEqual }),
+                blend: Blend::None,
+                cull_back: false,
+                topology: Topology::Triangles,
+                motion: crate::post::motion(),
+            }) {
+                Ok(p) => self.trees = Some(p),
+                Err(e) => log::warn!("far LOD trees: {e}"),
+            }
         }
     }
 
@@ -217,6 +240,32 @@ impl FarLod {
         self.draw_with(list, draw, camera, water, pipes[water as usize], bind);
     }
 
+    /// chiacraft (far-tree-cover #9, 12-07): the tiles' groves (`terrain.wgsl` `far_trees`), after
+    /// their ground; none drawn where a tile made none (its draw counts 0).
+    pub fn draw_trees(
+        &self,
+        list: &mut CommandList,
+        draw: &[(TileKey, f32)],
+        camera: IVec3,
+        bind: impl FnOnce(&mut CommandList, PipelineId, BufferId),
+    ) {
+        let Some(pipe) = self.trees else { return };
+        if self.pipes.is_none() {
+            return;
+        }
+        let Some(&buffer) = self.tiles.values().next() else { return };
+        use crate::gpu_layout::bind::world as b;
+        bind(list, pipe, buffer);
+        for &(key, fade) in draw {
+            let Some(&buffer) = self.tiles.get(&key) else { continue };
+            let o = key.origin();
+            let cube = IVec3::new(o.x / 16, 0, o.y / 16) - camera;
+            list.bind(b::RECORDS, buffer);
+            list.push_constants(&[cube.x, cube.y, cube.z, 1 << key.level, fade.to_bits() as i32, 0, 0, 0]);
+            list.push(Cmd::DrawIndirect { buffer, offset: u64::from(layout::TREES_AT) * 4, count: 1 });
+        }
+    }
+
     pub fn draw_with(
         &self,
         list: &mut CommandList,
@@ -256,6 +305,9 @@ impl FarLod {
             for pipe in pipes {
                 gpu.destroy_pipeline(pipe);
             }
+        }
+        if let Some(pipe) = self.trees.take() {
+            gpu.destroy_pipeline(pipe);
         }
     }
 }

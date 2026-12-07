@@ -832,7 +832,7 @@ impl TileTerrain {
         Some((Self { forest, cover, description, custom, land, faces, ctm, signature: hash.finish(), stone, detail_margin, fill }, atlases))
     }
 
-    fn far_description(&self, c: &Content, dim: u32, textures: &super::textures::GameTextures) -> Vec<i32> {
+    fn far_description(&self, c: &Content, dim: u32, textures: &super::textures::GameTextures, forest_tex: &[u32]) -> Vec<i32> {
         let terrain = c.dims[dim as usize]
             .terrain
             .as_ref()
@@ -908,6 +908,20 @@ impl TileTerrain {
                 words.push(share | top << 8);
                 words.push(t.leaves.map_or(-1, |s| s as i32));
                 words.push(ceiling);
+                // chiacraft (far-tree-cover #9, 12-07): the tree layer's (`terrain.wgsl`
+                // `far_trees`): the share of the main scatter's starts kept (0-255) and its spacing
+                // << 8; then its four grove models, each its atlas's texture index, height << 16 and
+                // radius << 24 (0: none). All 0 with the layer off or no atlases yet.
+                let layer = far_tree_layer_on() && !forest_tex.is_empty() && t.spacing > 0;
+                let kept = (t.kept.clamp(0.0, 1.0) * 255.0).round() as i32;
+                words.push(if layer { kept | t.spacing.clamp(0, 255) << 8 } else { 0 });
+                for g in t.groves {
+                    let word = g.filter(|_| layer).and_then(|(atlas, height, radius)| {
+                        let tex = *forest_tex.get(atlas as usize)?;
+                        (tex < 0xffff).then(|| (tex | (height.clamp(1, 255) as u32) << 16 | (radius.clamp(1, 255) as u32) << 24) as i32)
+                    });
+                    words.push(word.unwrap_or(0));
+                }
             }
         }
         words
@@ -2570,6 +2584,12 @@ fn far_tree_cover_on() -> bool {
     config::try_by_name("core:far_tree_cover").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (far-tree-cover #9, 12-07): `core:far_tree_layer`, the coarsest far tiles' trees drawn
+/// as groves (`terrain.wgsl` `far_trees`), not only their canopy's colour. Needs the cover on.
+fn far_tree_layer_on() -> bool {
+    far_tree_cover_on() && config::try_by_name("core:far_tree_layer").is_none_or(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft: `core:lod_merge`, on unless set off (the old one-column-per-cell draw kept for A/B).
 fn merge_on() -> bool {
     config::try_by_name("core:lod_merge").is_none_or(|id| config::get(id) != 0.0)
@@ -3732,6 +3752,8 @@ impl Lod {
             }
         }
         if let (Some(compute), Some(terrain)) = (far_compute, &self.terrain) {
+            // chiacraft (far-tree-cover #9): the forest atlases' texture indices, for the tree layer.
+            let forest_tex = render.forest_texture_indices();
             render.far_lod.prepare(
                 gpu,
                 early,
@@ -3741,7 +3763,7 @@ impl Lod {
                 terrain.custom.len(),
                 // chiacraft (gpu-land tiles): far tiles take the land's CPU heights (`describe_tiles`).
                 false,
-                || terrain.far_description(c, dim, textures),
+                || terrain.far_description(c, dim, textures, &forest_tex),
             );
         }
         render.release_empty_pages(gpu);

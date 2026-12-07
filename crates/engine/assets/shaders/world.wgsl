@@ -1026,22 +1026,36 @@ fn lod_fade_visible(fade: f32, pixel: vec2<f32>) -> bool {
 
 @vertex
 fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
-    let f = (vi / 4u) * 4u;
+    let data = u32(origins[ii].w);
+    let scale = exp2(f32((data >> LOD_DRAW_SCALE_SHIFT) & LOD_DRAW_SCALE_MASK));
+    let fade = f32(data & LOD_DRAW_FADE_MASK) / f32(LOD_DRAW_FADE_MASK) * 3.0 - 1.0;
+    return forest_vertex((vi / 4u) * 4u, vi % 4u, origins[ii].xyz, scale, fade);
+}
+
+// chiacraft (far-tree-cover #9, 12-07): a GPU-made far tile's groves (`terrain.wgsl` `far_trees`),
+// after its samples, six vertices a grove, x/z in sixteenths of the tile's step.
+@vertex
+fn vs_forest_far(@builtin(vertex_index) vi: u32) -> VOut {
+    let tri = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
+    let f = FAR_TILE_TREES_AT + 4u + (vi / 6u) * 4u;
+    return forest_vertex(f, tri[vi % 6u], far_draw.cube, f32(far_draw.step) / 16.0, far_draw.fade);
+}
+
+// A tree record's quad corner `c` (upstream Weft's `vs_forest`, chiacraft: shared with `vs_forest_far`).
+fn forest_vertex(f: u32, c: u32, cube: vec3<i32>, scale: f32, fade: f32) -> VOut {
     let xz = records[f];
     let y = records[f + 1u];
     let radius = bitcast<f32>(records[f + 2u]);
-    let data = u32(origins[ii].w);
-    let scale = exp2(f32((data >> LOD_DRAW_SCALE_SHIFT) & LOD_DRAW_SCALE_MASK));
     // Records keep tile-local x/z, signed ground height, model height, horizontal radius and atlas.
     let half = vec3(radius, f32(y >> 16u) * 0.5, radius);
     let center = vec3(f32(xz & 65535u) * scale, f32(i32(y << 16u) >> 16u) + half.y - 0.125, f32(xz >> 16u) * scale);
-    let rel = finish(center, vec4<i32>(origins[ii].xyz, 0)).xyz;
+    let rel = finish(center, vec4<i32>(cube, 0)).xyz;
     // Select the view in object space. Coarse groves are wider but keep their physical height.
     let normal = normalize(-rel / half);
     let yaw = atan2(normal.x, select(1.0, normal.z, dot(normal.xz, normal.xz) > 1e-12));
     let right = vec3(cos(yaw), 0.0, -sin(yaw));
     let up = cross(normal, right);
-    let corner = array<vec2<f32>, 4>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0))[vi % 4u];
+    let corner = array<vec2<f32>, 4>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0))[c];
     let offset = (right * corner.x + up * corner.y) * sqrt(3.0) * half;
     var out: VOut;
     out.rel = rel + offset;
@@ -1049,7 +1063,7 @@ fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     out.uv = corner * vec2(0.5, -0.5) + 0.5;
     // chiacraft (terrain-wins): the high 16 bits are the tree's biome + 1 (`instance_atlas`).
     out.layer = records[f + 3u] & 0xffffu;
-    out.backed = bitcast<u32>(f32(data & LOD_DRAW_FADE_MASK) / f32(LOD_DRAW_FADE_MASK) * 3.0 - 1.0);
+    out.backed = bitcast<u32>(fade);
     out.light = vec4(1.0, 0.0, 0.0, 0.0);
     out.color = vec3(1.0);
     out.glow = 0xffffffffu;

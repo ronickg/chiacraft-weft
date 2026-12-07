@@ -3060,6 +3060,15 @@ impl WorldRenderer {
             }
             self.forest_textures.push((tex, gpu.texture_index(tex)));
         }
+        // chiacraft (far-tree-cover #9): the coarse tiles' tree layer names them by texture index
+        // in the far description (`forest_texture_indices`): made again for the next tiles.
+        self.far_lod.invalidate_description(gpu);
+    }
+
+    /// chiacraft (far-tree-cover #9, 12-07): each forest atlas's texture index, by model, for the
+    /// coarse tiles' tree layer (`lod::far_description`).
+    pub(super) fn forest_texture_indices(&self) -> Vec<u32> {
+        self.forest_textures.iter().map(|t| t.1).collect()
     }
 
     /// chiacraft (lod-ab, 11-28): forest atlas `i` baked again (the biome colours changed), written
@@ -4154,6 +4163,9 @@ impl WorldRenderer {
         if let Some((_, obuf, ..)) = self.buffers {
             self.far_lod
                 .draw(list, &self.lod_draw, cam_cube, false, |list, pipe, records| self.bind_run(list, pipe, records, obuf));
+            // chiacraft (far-tree-cover #9): their groves.
+            self.far_lod
+                .draw_trees(list, &self.lod_draw, cam_cube, |list, pipe, records| self.bind_run(list, pipe, records, obuf));
         }
     }
 
