@@ -2600,17 +2600,64 @@ const GROVE_SLOW: Duration = Duration::from_millis(1500);
 /// a quarter of the cores, 1 to 4 (ftc14: on one thread a tile's groves came 5-22 s late, a mod's
 /// per-site thinning hook costs milliseconds a grove).
 type GroveJob = (Arc<TileTerrain>, TileKey, Alive);
-type Groves = (Sender<GroveJob>, Receiver<(TileKey, Vec<[u32; 4]>)>);
+/// chiacraft (far-tree-cover, 12-07): the groves' jobs, taken nearest the camera first and those in
+/// view before those behind it (`grove_rank`), not in the order sent (ftc21far1: after a teleport the
+/// threads made the last place's tiles, still wanted for `ALIVE_GRACE`, while the new view's waited).
+#[derive(Default)]
+struct GroveQueue {
+    jobs: parking_lot::Mutex<Vec<GroveJob>>,
+    more: parking_lot::Condvar,
+}
+type Groves = (GroveQueue, Receiver<(TileKey, Vec<[u32; 4]>)>);
+
+/// Where the camera is and looks, for `grove_rank`: x, z, forward x, z (flat), half the horizontal FOV.
+static GROVE_VIEW: parking_lot::Mutex<(f64, f64, f64, f64, f64)> = parking_lot::Mutex::new((0.0, 0.0, 0.0, -1.0, std::f64::consts::PI));
+
+fn grove_view(camera: &super::world_render::Camera) {
+    let f = camera.forward();
+    let flat = glam::DVec2::new(f.x as f64, f.z as f64).normalize_or(glam::DVec2::new(0.0, -1.0));
+    let half_v = (camera.fov as f64).to_radians() / 2.0;
+    let half_h = (half_v.tan() * 16.0 / 9.0).atan();
+    *GROVE_VIEW.lock() = (camera.pos.x, camera.pos.z, flat.x, flat.y, half_h);
+}
+
+/// A tile's place in the groves' queue (lower first): its nearest distance, four times that and more
+/// when it is wholly outside the horizontal view (its own width as margin).
+fn grove_rank(key: TileKey, view: (f64, f64, f64, f64, f64)) -> f64 {
+    let p = glam::DVec2::new(view.0, view.1);
+    let (near, _) = key.distance(p);
+    let size = key.size() as f64;
+    let to = key.origin().as_dvec2() + glam::DVec2::splat(size / 2.0) - p;
+    let d = to.length();
+    if d <= size {
+        return near;
+    }
+    let margin = (size * 0.71 / d).atan();
+    let angle = (to / d).dot(glam::DVec2::new(view.2, view.3)).clamp(-1.0, 1.0).acos();
+    if angle <= view.4 + margin { near } else { near * 4.0 + 4096.0 }
+}
+
 fn far_groves() -> &'static Groves {
     static GROVES: std::sync::OnceLock<Groves> = std::sync::OnceLock::new();
     GROVES.get_or_init(|| {
-        let (jobs, inbox) = crossbeam_channel::unbounded::<GroveJob>();
         let (out, results) = crossbeam_channel::unbounded();
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 4).clamp(1, 4);
         for i in 0..threads {
-            let (inbox, out) = (inbox.clone(), out.clone());
+            let out = out.clone();
             let _ = std::thread::Builder::new().name(format!("far groves {i}")).spawn(move || {
-                for (terrain, key, alive) in inbox.iter() {
+                let queue = &far_groves().0;
+                loop {
+                    let ((terrain, key, alive), behind) = {
+                        let mut jobs = queue.jobs.lock();
+                        while jobs.is_empty() {
+                            queue.more.wait(&mut jobs);
+                        }
+                        let view = *GROVE_VIEW.lock();
+                        let best = (0..jobs.len())
+                            .min_by(|&a, &b| grove_rank(jobs[a].1, view).total_cmp(&grove_rank(jobs[b].1, view)))
+                            .unwrap_or(0);
+                        (jobs.swap_remove(best), jobs.len())
+                    };
                     let cut = !alive.read().contains(&key);
                     let queued = grove_job_taken(key, cut);
                     if cut {
@@ -2619,7 +2666,7 @@ fn far_groves() -> &'static Groves {
                     let t = Instant::now();
                     let waited = t.duration_since(queued);
                     if waited >= GROVE_SLOW {
-                        log::info!("far trees: tile {key:?} groves waited {} ms in the queue ({} behind it)", waited.as_millis(), inbox.len());
+                        log::info!("far trees: tile {key:?} groves waited {} ms in the queue ({behind} behind it)", waited.as_millis());
                     }
                     let trees = terrain.forest.far_records(content(), key);
                     let took = t.elapsed();
@@ -2646,7 +2693,7 @@ fn far_groves() -> &'static Groves {
             });
         }
         log::info!("far trees: {threads} grove threads");
-        (jobs, results)
+        (GroveQueue::default(), results)
     })
 }
 
@@ -2666,7 +2713,13 @@ fn send_groves(terrain: Arc<TileTerrain>, key: TileKey, alive: Alive) {
         }
         jobs.insert(key, (Instant::now(), false));
     }
-    let _ = far_groves().0.send((terrain, key, alive));
+    let queue = &far_groves().0;
+    let mut jobs = queue.jobs.lock();
+    // One per tile: a newer one (its ground made again) takes the older's place.
+    jobs.retain(|j| j.1 != key);
+    jobs.push((terrain, key, alive));
+    drop(jobs);
+    queue.more.notify_one();
 }
 
 /// A thread takes tile `key`'s job (`cut`: dropped, its tile no longer wanted): when it was queued.
@@ -2861,6 +2914,12 @@ pub struct Lod {
     /// since when: they don't replace a tile already covering their place till then (`showable`),
     /// at most `GROVE_WAIT`.
     grove_wait: FxHashMap<TileKey, Instant>,
+    /// chiacraft (far-tree-cover, 12-07): far tiles uploaded before their groves, and since when
+    /// each has been drawn without them (`frontier`): the bare time, logged (`groves_bare_log`).
+    groves_missing: FxHashSet<TileKey>,
+    bare_since: FxHashMap<TileKey, Instant>,
+    bare_ms: Vec<u32>,
+    uploaded_without: u32,
     /// Far tiles whose groves came before their ground was uploaded (`grove_wait` skips them).
     groves_early: FxHashSet<TileKey>,
     /// Far tiles shown at the cap without their groves, since when (logged when they come).
@@ -3018,6 +3077,10 @@ impl Lod {
             refill: std::collections::VecDeque::new(),
             ready: FxHashMap::default(),
             grove_wait: FxHashMap::default(),
+            groves_missing: FxHashSet::default(),
+            bare_since: FxHashMap::default(),
+            bare_ms: Vec::new(),
+            uploaded_without: 0,
             groves_early: FxHashSet::default(),
             groves_capped: FxHashMap::default(),
             cached_heights: cache::Heights::default(),
@@ -3584,6 +3647,15 @@ impl Lod {
         for (key, trees) in far_groves().1.try_iter() {
             // Groves often beat their tile's ground through the upload queue: noted, so its upload
             // doesn't wait for groves already in (ftc13: most of the 52 "the cap" lines).
+            self.groves_missing.remove(&key);
+            if let Some(since) = self.bare_since.remove(&key) {
+                let ms = since.elapsed().as_millis() as u32;
+                if ms >= 1000 {
+                    log::info!("far trees: tile {key:?} drawn without its groves for {ms} ms");
+                }
+                self.bare_ms.push(ms);
+                self.groves_bare_log(false);
+            }
             if let Some(capped) = self.groves_capped.remove(&key) {
                 log::info!("far trees: tile {key:?} groves in {} ms after the cap", capped.elapsed().as_millis());
             }
@@ -3625,11 +3697,26 @@ impl Lod {
                 !late
             });
         }
+        if !self.groves_missing.is_empty() {
+            let now = Instant::now();
+            let (ready, frontier, since) = (&self.ready, &self.frontier, &mut self.bare_since);
+            self.groves_missing.retain(|key| {
+                if !ready.contains_key(key) {
+                    since.remove(key);
+                    return false;
+                }
+                if frontier.contains(key) {
+                    since.entry(*key).or_insert(now);
+                }
+                true
+            });
+        }
         // chiacraft (lod-ab fast flight, 11-29): what finished waits in `inbox`, uploaded most
         // needed first (shown or wanted now, then near the camera, then coarse), not in the order
         // workers finished: flying fast, tiles for places already behind came first and used the
         // frame's upload budget while holes in view waited.
         trace::camera(glam::DVec2::new(cam.x, cam.z));
+        grove_view(camera);
         if self.baking.is_none() {
             self.inbox.extend(self.done.1.try_iter());
             if self.inbox.len() > 1 {
@@ -3716,6 +3803,13 @@ impl Lod {
                 }
                 Ok(BuiltTile::Far(key, custom, trees)) => {
                     far_built += 1;
+                    if trees && !self.groves_early.contains(&key) {
+                        if self.groves_missing.len() >= 4096 {
+                            self.groves_missing.clear();
+                        }
+                        self.groves_missing.insert(key);
+                        self.uploaded_without += 1;
+                    }
                     if trees && grove_wait_on() && !self.groves_early.remove(&key) {
                         self.grove_wait.insert(key, Instant::now());
                         // Its job dropped while it was cut a moment (`grove_job_taken`): again now.
@@ -5052,6 +5146,26 @@ impl Lod {
             }
         }
         true
+    }
+
+    /// chiacraft (far-tree-cover, 12-07): how long far tiles were drawn without their groves, every 8
+    /// such tiles (`all`: whatever there is): of the tiles uploaded before their groves, how many
+    /// were drawn bare, and for how long (median, 90th percentile, worst). The goal is none.
+    fn groves_bare_log(&mut self, all: bool) {
+        if self.bare_ms.is_empty() || !all && !self.bare_ms.len().is_multiple_of(8) {
+            return;
+        }
+        let mut ms = self.bare_ms.clone();
+        ms.sort_unstable();
+        let at = |q: f64| ms[((ms.len() - 1) as f64 * q).round() as usize];
+        log::info!(
+            "far trees: {} tiles drawn without their groves of {} uploaded before them: median {} ms, p90 {} ms, worst {} ms",
+            ms.len(),
+            self.uploaded_without,
+            at(0.5),
+            at(0.9),
+            at(1.0)
+        );
     }
 
     fn cover(&self, key: TileKey, needed: &FxHashSet<TileKey>, shown: &mut Vec<TileKey>) -> bool {
