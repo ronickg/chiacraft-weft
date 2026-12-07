@@ -161,6 +161,9 @@ pub struct Player {
     /// The view `announced` was last brought up to: a new one is told about before any of its
     /// cubes go (`load::send_far`).
     announced_view: Option<View>,
+    /// chiacraft (headers-async, 12-07): regions of the told view whose headers are still being
+    /// read (`load::send_far`): no cube within a cube of one goes till it is in (`sync::send_cubes`).
+    headers_wait: FxHashSet<IVec3>,
     to_send_far: Vec<IVec3>,
     known: FxHashSet<u64>,
     known_blocks: FxHashMap<u64, (crate::net::BlockView, bool)>,
@@ -802,6 +805,7 @@ impl Server {
                 provisional: FxHashSet::default(),
                 announced: FxHashSet::default(),
                 announced_view: None,
+                headers_wait: FxHashSet::default(),
                 to_send_far: Vec::new(),
                 known: FxHashSet::default(),
                 known_blocks: FxHashMap::default(),
@@ -1758,6 +1762,7 @@ impl Server {
             p.provisional.clear();
             p.announced.clear();
             p.announced_view = None;
+            p.headers_wait.clear();
             p.to_send_far.clear();
             p.gen_done = None;
             p.unsent.clear();

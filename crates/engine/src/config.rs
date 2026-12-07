@@ -1281,6 +1281,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // copying the LOD runs a rebuild shares without the storage lock (`saves::unshare_runs`).
         number("core:load_pool", ck::INT, 2.0, 0.0, 16.0, 1.0),
         number("core:save_unshare", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (headers-async, 12-07, no page): region headers a view needs read off the server's
+        // tick and the storage lock, its cubes held back till theirs are in (`load::send_far`); off,
+        // read under the lock as before. Read once.
+        number("core:headers_async", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (load-priority, 12-06): a worker passes over a queued cube whose column's starts another
         // worker is working out and takes the next best (`features::skip_busy`: the server's generation queue and the client's finish queue), read once.
         number("core:load_skip_busy", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
