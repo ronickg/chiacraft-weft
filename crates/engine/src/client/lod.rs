@@ -129,6 +129,16 @@ fn guess_quads(level: u32) -> usize {
 /// the rest is room for fades (old and new tiles both held) and start-up overlap, so no upload fails.
 const SELECT_SHARE: f64 = 0.8;
 
+/// chiacraft (view-all, 12-06): `core:lod_all_around` (on): far-tile detail by distance all around the camera,
+/// the same in every direction (`LodView::area_faced`): each tile split as if the camera faced it, the frustum
+/// only ordering what is asked first (`pick`). Off: split by the screen area each tile covers now, as before:
+/// only tiles in the frustum split, so behind and beside the camera only the coarsest roots were wanted, and a
+/// turn asked that side's fine tiles (and their trees) from scratch (Turn stutter 12-06: 886 new tiles a turn;
+/// Ronald: "flying around in mc and dh and looking around etc is all perfect no popin").
+fn all_around() -> bool {
+    config::try_by_name("core:lod_all_around").is_none_or(|id| config::get(id) != 0.0)
+}
+
 fn split_keep() -> f64 {
     config::try_by_name("core:lod_split_keep").map_or(0.125, |id| config::get(id).max(0.0))
 }
@@ -2551,6 +2561,15 @@ fn saved_memory() -> Option<usize> {
     (mb > 0.0).then(|| mb as usize * (1 << 20))
 }
 
+/// Whether the box touches the inside of all four planes (`world_render::projection_planes`).
+fn in_planes(min: glam::Vec3, max: glam::Vec3, planes: &[glam::Vec4; 4]) -> bool {
+    let center = (min + max) * 0.5;
+    let half = (max - min) * 0.5;
+    planes
+        .iter()
+        .all(|plane| plane.dot(center.extend(1.0)) + plane.truncate().abs().dot(half) >= 0.0)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct LodView {
     pos: DVec3,
@@ -2574,14 +2593,29 @@ impl LodView {
     }
 
     fn area(self, min: glam::Vec3, max: glam::Vec3, planes: &[glam::Vec4; 4]) -> f64 {
-        let center = (min + max) * 0.5;
-        let half = (max - min) * 0.5;
-        if !planes
-            .iter()
-            .all(|plane| plane.dot(center.extend(1.0)) + plane.truncate().abs().dot(half) >= 0.0)
-        {
+        if !in_planes(min, max, planes) {
             return 0.0;
         }
+        self.span_area(min, max)
+    }
+
+    /// chiacraft (view-all, 12-06): the screen area the box would cover with the camera turned to face
+    /// it (its middle at the screen's middle), same lens: the same split rule in every direction
+    /// (`core:lod_all_around`). Points ahead have clip w = forward · p, as in `projection`'s last row.
+    fn area_faced(self, min: glam::Vec3, max: glam::Vec3) -> f64 {
+        let m = self.projection;
+        let (fx, fy) = (m.row(0).truncate().length(), m.row(1).truncate().length());
+        let center = (min + max) * 0.5;
+        let forward = if center.length_squared() > 1e-6 { center.normalize() } else { m.row(3).truncate().normalize_or(glam::Vec3::NEG_Z) };
+        let right = forward.cross(glam::Vec3::Y);
+        let right = if right.length_squared() > 1e-6 { right.normalize() } else { glam::Vec3::X };
+        let up = right.cross(forward);
+        let faced = Mat4::from_cols((right * fx).extend(0.0), (up * fy).extend(0.0), glam::Vec4::W, forward.extend(0.0)).transpose();
+        LodView { projection: faced, ..self }.span_area(min, max)
+    }
+
+    /// The screen share of the box's projection under `projection`, clipped to the screen (no frustum test).
+    fn span_area(self, min: glam::Vec3, max: glam::Vec3) -> f64 {
         const NEAR: f32 = 0.05;
         let corners: [_; 8] = std::array::from_fn(|corner| {
             let at = glam::Vec3::new([min.x, max.x][corner & 1], [min.y, max.y][(corner >> 1) & 1], [min.z, max.z][corner >> 2]);
@@ -2684,6 +2718,9 @@ pub struct Lod {
     /// Tiles wanted, nearest first (the coarser first among tiles as near; chiacraft, lod-ab 11-29), and the view that selected them.
     wanted: Vec<TileKey>,
     wanted_at: Option<LodView>,
+    /// chiacraft (view-all, 12-06): the view being picked stands where the last one stood (within 2
+    /// blocks): a turn in place, whose splits `select_in` keeps.
+    turn_hold: bool,
     /// chiacraft (converge, 12-04): when the view last moved (not `similar` to `wanted_at`), and
     /// whether the pick since is the still one (`STILL_PICK`, no split hysteresis).
     moved_at: Instant,
@@ -2830,6 +2867,7 @@ impl Lod {
             wanted: Vec::new(),
             made_quads: FxHashMap::default(),
             wanted_at: None,
+            turn_hold: false,
             moved_at: Instant::now(),
             still_pick: false,
             remembered: FxHashMap::default(),
@@ -3602,6 +3640,7 @@ impl Lod {
             {
                 self.remembered.clear();
             }
+            self.turn_hold = self.wanted_at.is_some_and(|v| v.pos.distance_squared(selection.pos) < 2.0 * 2.0);
             self.wanted_at = Some(selection);
             let d = &c.dims[dim as usize];
             let heights = ((d.min_cube_y as f64 * 16.0).max(i16::MIN as f64), (d.max_cube_y as f64 * 16.0 + 16.0).min(i16::MAX as f64));
@@ -4494,13 +4533,29 @@ impl Lod {
     }
 
     fn select(&self, view: LodView, heights: (f64, f64)) -> FxHashSet<TileKey> {
+        self.select_in(view, heights, all_around())
+    }
+
+    /// `select` with the split rule chosen: `all` splits by `LodView::area_faced` (the same in every
+    /// direction), else by the screen area each tile covers now (only tiles in the frustum split).
+    fn select_in(&self, view: LodView, heights: (f64, f64), all: bool) -> FxHashSet<TileKey> {
         let top = CELLS << self.max_level;
         let p = glam::DVec2::new(view.pos.x, view.pos.z);
         let reach = view.reach as f64;
         let (lo, hi) = (((p - reach) / top as f64).floor().as_ivec2(), ((p + reach) / top as f64).floor().as_ivec2());
         let planes = super::world_render::projection_planes(view.projection);
         // Allow overlap from slopes, walls and conservative height envelopes.
-        let budget = (view.tiles_per_screen * 8.0).ceil().max(16.0) as usize;
+        // chiacraft (view-all, 12-06): all around, the screens it takes to look round: the full turn over
+        // the lens's width, and a quarter more for the land below the lens's lower edge (the memory caps
+        // below still hold the quads).
+        let around = if all {
+            let fx = view.projection.row(0).truncate().length().max(1e-3) as f64;
+            (std::f64::consts::TAU / (2.0 * (1.0 / fx).atan())).clamp(1.0, 8.0) * 1.25
+        } else {
+            1.0
+        };
+        let budget = (view.tiles_per_screen * 8.0 * around).ceil().max(16.0) as usize;
+        let area = |min: glam::Vec3, max: glam::Vec3| if all { view.area_faced(min, max) } else { view.area(min, max, &planes) };
         let mut tree = FxHashSet::default();
         let mut queue = BinaryHeap::new();
         let near_first = near_first();
@@ -4525,7 +4580,7 @@ impl Lod {
                 (min, max)
             };
             let (min, max) = bounds(heights);
-            let possible = view.area(min, max, &planes);
+            let possible = area(min, max);
             if possible == 0.0 {
                 return None;
             }
@@ -4541,7 +4596,7 @@ impl Lod {
                 return (near_first && at_camera && possible > 1.0).then_some((false, possible.to_bits(), key));
             };
             let (min, max) = bounds((low as f64, high as f64));
-            let sampled = view.area(min, max, &planes);
+            let sampled = area(min, max);
             // Drawn bounds prioritize visible geometry. An unsampled peak remains eligible within
             // the conservative height envelope, below visible geometry that exceeds its budget.
             if sampled > 1.0 { Some((true, sampled.to_bits(), key)) } else { (possible > 1.0).then_some((false, possible.to_bits(), key)) }
@@ -4607,7 +4662,9 @@ impl Lod {
         while let Some((_, _, key)) = queue.pop() {
             let children = key.children().map(|child| in_range(child).then_some(child));
             let count = children.iter().flatten().count();
-            let limit = if split_now.contains(&key) { roomy } else { budget };
+            // chiacraft (view-all, 12-06): turning in place (`turn_hold`), a tile split now stays split
+            // whatever the tile count (the memory cap below still holds): a turn never coarsens resident detail.
+            let limit = if split_now.contains(&key) { if all && self.turn_hold { usize::MAX } else { roomy } } else { budget };
             // chiacraft (lod-block-ring): in the ring past the cubes a tile on screen splits down to
             // level 0 (1-block cells) over the budget, so the first tiles past the cubes are as fine
             // as they are (lc13: level 1-2 there at fov 70, their crowns 2-4-block boxes).
@@ -4667,7 +4724,8 @@ impl Lod {
             return FxHashSet::default();
         }
         let (mut needed, wide) = match normal {
-            Some(wide) if !view.similar(wide) => (self.select(view, heights), Some(self.select(wide, heights))),
+            // Zoomed: the zoom's own detail where it looks (frustum), the normal lens's all around.
+            Some(wide) if !view.similar(wide) => (self.select_in(view, heights, false), Some(self.select(wide, heights))),
             _ => (self.select(normal.unwrap_or(view), heights), None),
         };
         let p = glam::DVec2::new(view.pos.x, view.pos.z);
@@ -4745,8 +4803,23 @@ impl Lod {
         let stretch = (p, lead);
         // chiacraft (N4): tiles over what the screen shows first, among the rest (`feedback`).
         let seen = feedback::tiles(self.max_level);
+        // chiacraft (view-all, 12-06): with detail all around (`core:lod_all_around`), the frustum orders the
+        // asking: tiles in view (by the conservative height envelope) before those behind or beside.
+        let planes = super::world_render::projection_planes(view.projection);
+        let all = all_around();
+        let behind = |key: &TileKey| -> u64 {
+            if !all {
+                return 0;
+            }
+            let o = key.origin();
+            let size = key.size() as f64;
+            let min = (DVec3::new(o.x as f64, heights.0, o.y as f64) - view.pos).as_vec3();
+            let max = (DVec3::new(o.x as f64 + size, heights.1, o.y as f64 + size) - view.pos).as_vec3();
+            u64::from(!in_planes(min, max, &planes))
+        };
         self.wanted.sort_by_cached_key(|key| {
             let unseen = (!seen.is_empty() && !seen.contains(key)) as u64;
+            let behind = behind(key);
             let distance = if near_first { ahead_distance(*key, stretch) } else { key.distance(p).0 }.to_bits();
             let cached_leaf = self.cached_heights.contains_key(key)
                 && needed.contains(key)
@@ -4762,9 +4835,9 @@ impl Lod {
             } else if cached_leaf {
                 (1, 0, key.level as u64, distance)
             } else if near_first {
-                (2, unseen, distance, coarse as u64)
+                (2 + behind, unseen, distance, coarse as u64)
             } else {
-                (2, unseen, coarse as u64, distance)
+                (2 + behind, unseen, coarse as u64, distance)
             }
         });
         needed
@@ -5323,10 +5396,42 @@ mod tests {
         settle(&mut lod, view, heights);
         let original = lod.pick(view, heights, None);
         let back = LodView { projection: view.projection * Mat4::from_rotation_y(std::f32::consts::PI), ..view };
+        // chiacraft (view-all, 12-06): split by distance all around (`core:lod_all_around`, on), a turn
+        // keeps the very same tiles; only by the frustum did the view behind want others.
+        assert!(!lod.select_in(view, heights, false).is_subset(&lod.select_in(back, heights, false)));
         let away = lod.pick(back, heights, None);
-        assert!(!original.is_subset(&away));
+        assert_eq!(away, original);
         assert!(original.iter().all(|key| lod.remembered.contains_key(key)));
         assert_eq!(lod.pick(view, heights, None), original);
+    }
+
+    /// chiacraft (view-all, 12-06): the faced rule splits alike in every direction: tiles at the same
+    /// distance ahead and behind the camera end at the same level.
+    #[test]
+    fn all_around_splits_alike_ahead_and_behind() {
+        let lod = Lod::new(unbounded().0, PathBuf::new(), None);
+        let view = selection(70.0, 1080, 4096);
+        let heights = (0.0, 256.0);
+        let mut lod = lod;
+        lod.max_level = 7;
+        let tiles = lod.select_in(view, heights, true);
+        let level_at = |x: f64, z: f64| {
+            tiles
+                .iter()
+                .filter(|k| k.level == 0 || !k.children().iter().any(|c| tiles.contains(c)))
+                .find(|k| {
+                    let o = k.origin();
+                    let s = k.size() as f64;
+                    (o.x as f64..o.x as f64 + s).contains(&x) && (o.y as f64..o.y as f64 + s).contains(&z)
+                })
+                .map(|k| k.level)
+        };
+        for d in [300.0, 900.0, 2000.0] {
+            let ahead = level_at(0.5, -d);
+            assert!(ahead.is_some());
+            assert_eq!(ahead, level_at(0.5, d), "at {d} blocks");
+            assert_eq!(ahead, level_at(d, 0.5), "at {d} blocks, to the side");
+        }
     }
 
     #[test]

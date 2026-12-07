@@ -1160,6 +1160,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-ab, 12-01): a far tile split now stays split up to this share over the split budget
         // (`client::lod` `select`); 0: no gap, as before.
         number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),
+        // chiacraft (view-all, 12-06): far-tile detail by distance all around the camera, the frustum only
+        // ordering what is asked first (`client::lod::all_around`); off: only tiles in view split, as before.
+        number("core:lod_all_around", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-block-ring): blocks past the cubes' end within which distant terrain is
         // level 0, 1-block cells (`client::lod` `block_ring`); 0 off. Off on a phone (android-shaders,
         // 12-04): at its view the band lies in the fog (ring 96/48/32/0 flown on the 5090 at a
