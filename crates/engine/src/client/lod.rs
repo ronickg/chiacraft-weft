@@ -4360,6 +4360,8 @@ impl Lod {
         let world = &*world;
         // chiacraft (near cubes, 11-30, debug): `core:pit_log`.
         let pit = super::world::ClientWorld::pit_log();
+        // chiacraft (turnback-eye 12-07, #7): `core:mask_short`.
+        let short = crate::config::try_by_name("core:mask_short").is_none_or(|id| crate::config::get(id) != 0.0);
         let (ready, wanted) = (&self.ready, &self.wanted);
         let set = |mask: &mut Vec<u32>, col: IVec2| {
             let i = slot(col);
@@ -4408,7 +4410,9 @@ impl Lod {
                 if ground || surface {
                     let first = low + word as i32 * 32;
                     for y in first..=high.min(first + 31) {
-                        above |= world.cube_shown(IVec3::new(col.x, y, col.y));
+                        if !(above && short) {
+                            above |= world.cube_shown(IVec3::new(col.x, y, col.y));
+                        }
                         if above {
                             shown |= 1 << (y - first);
                         }
