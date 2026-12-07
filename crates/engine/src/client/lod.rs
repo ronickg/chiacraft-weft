@@ -139,6 +139,13 @@ fn trim_recent() -> Duration {
         .map_or(Duration::from_millis(3000), |id| Duration::from_millis(config::get(id).max(0.0) as u64))
 }
 
+/// chiacraft (lod-handover, 12-07): `core:lod_first_fade_ms`, how long a tile shown for the first
+/// time takes to come out of the fog (0: at once, as before).
+fn first_fade_len() -> Duration {
+    config::try_by_name("core:lod_first_fade_ms")
+        .map_or(Duration::from_millis(500), |id| Duration::from_millis(config::get(id).max(0.0) as u64))
+}
+
 fn fade_len() -> Duration {
     config::try_by_name("core:lod_fade_ms").map_or(LOD_FADE, |id| Duration::from_millis(config::get(id).max(0.0) as u64))
 }
@@ -2759,6 +2766,9 @@ pub struct Lod {
     stale: FxHashSet<TileKey>,
     /// A coarse tile and the complete finer cover sharing its dither.
     transitions: FxHashMap<TileKey, Fade>,
+    /// chiacraft (lod-handover, 12-07): tiles shown with nothing to fade from (no coarser or finer
+    /// tile of theirs shown before), and when: they come out of the fog (`draw_frontier`).
+    first_shown: FxHashMap<TileKey, Instant>,
     solid: Vec<TileKey>,
     frontier: FxHashSet<TileKey>,
     hidden: bool,
@@ -2867,6 +2877,7 @@ impl Lod {
             edits_dim: u32::MAX,
             stale: FxHashSet::default(),
             transitions: FxHashMap::default(),
+            first_shown: FxHashMap::default(),
             solid: Vec::new(),
             frontier: FxHashSet::default(),
             hidden: false,
@@ -3864,17 +3875,53 @@ impl Lod {
             self.transitions
                 .insert(parent, Fade { fine, refining, start });
         }
+        // chiacraft (lod-handover, 12-07): a tile new to the shown set that no fade brings in (as a
+        // refining child or a coarsening parent) would appear in one frame: it comes out of the fog.
+        let first = first_fade_len();
+        self.first_shown
+            .retain(|k, t| now - *t < first && next.contains(k));
+        if !first.is_zero() {
+            for &key in next.difference(&self.frontier) {
+                let fading_in =
+                    self.transitions
+                        .iter()
+                        .any(|(&parent, fade)| if fade.refining { fade.fine.contains(&key) } else { parent == key });
+                if !fading_in {
+                    self.first_shown.insert(key, now);
+                }
+            }
+        }
         self.solid.clear();
         self.solid.extend(solid);
         self.frontier = next;
     }
 
+    /// chiacraft (lod-handover, 12-07): a tile's fade value with its first fade (`first_shown`):
+    /// 1 + how far it has got, under 2 (2: shown whole).
+    fn solid_fade(&self, key: TileKey, now: Instant) -> f32 {
+        match self.first_shown.get(&key) {
+            Some(&t) => {
+                let p = (now - t).as_secs_f32() / first_fade_len().as_secs_f32().max(1e-3);
+                if p >= 1.0 { 2.0 } else { 1.0 + p.clamp(0.0, 0.99) }
+            }
+            None => 2.0,
+        }
+    }
+
     fn draw_frontier(&self, now: Instant, out: &mut Vec<(TileKey, f32)>) {
         if self.transitions.is_empty() {
-            out.extend(self.frontier.iter().map(|&key| (key, 2.0)));
+            out.extend(
+                self.frontier
+                    .iter()
+                    .map(|&key| (key, self.solid_fade(key, now))),
+            );
             return;
         }
-        out.extend(self.solid.iter().map(|&key| (key, 2.0)));
+        out.extend(
+            self.solid
+                .iter()
+                .map(|&key| (key, self.solid_fade(key, now))),
+        );
         for (&parent, fade) in &self.transitions {
             let progress = ((now - fade.start).as_secs_f32() / fade_len().as_secs_f32().max(1e-3)).min(1.0);
             let detail = if fade.refining { progress } else { 1.0 - progress };

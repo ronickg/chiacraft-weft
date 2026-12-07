@@ -1221,6 +1221,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // cubes or is ground itself (`Lod::update_mask`), so the rest of a half-drawn column
         // still shows its tile (the "bed of nails" after a /tp). 0 = by column, as before.
         number("core:lod_cube_handover", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-handover, 12-07): a far tile shown for the first time, with no coarser or
+        // finer tile of its own to fade from (the reach's edge, after a /tp), comes out of the fog
+        // colour over this many ms (`Lod::draw_frontier`). 0 = at once, as before.
+        number("core:lod_first_fade_ms", ck::INT, 500.0, 0.0, 3000.0, 50.0),
         number("core:hide_reach", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 11-30): cubes either way of a column's ground asked first (`client::terrain`
         // `band_of`); 0 is a test of `band_sky`'s correction (its guesses wrong under trees), live.
