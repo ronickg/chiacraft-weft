@@ -2747,6 +2747,9 @@ pub struct Lod {
     hide_logged: Option<Instant>,
     /// chiacraft (turnback-eye, 12-07): columns `update_mask` redid last frame (`lod mask` log).
     mask_redone: usize,
+    /// chiacraft (turnback-eye, 12-07): columns `update_mask` set last frame for its window (made
+    /// anew on a range or view change, or moved with the camera), and whether it was made anew.
+    mask_window: (usize, bool),
     /// chiacraft (lod-ab N3, 11-29): columns whose ground the cubes just took (their mask slot) and
     /// since when: far tiles there thin out over `fade_len` in a dither the cubes' pixels complement,
     /// a byte each after the layers (`fade_words`; 255 done).
@@ -2883,6 +2886,7 @@ impl Lod {
             hide_logged: None,
             hide_seen: (0, Instant::now()),
             mask_redone: 0,
+            mask_window: (0, false),
             fading: FxHashMap::default(),
             churn: [0; 10],
             churn_logged: None,
@@ -3337,14 +3341,21 @@ impl Lod {
         let mask_ms = mask_start.elapsed().as_secs_f32() * 1000.0;
         drop(p);
         if mask_ms > 2.0 {
-            static LAST: std::sync::Mutex<(Option<Instant>, f32, usize)> = std::sync::Mutex::new((None, 0.0, 0));
+            type Worst = (Option<Instant>, f32, usize, (usize, bool));
+            static LAST: std::sync::Mutex<Worst> = std::sync::Mutex::new((None, 0.0, 0, (0, false)));
             let mut last = LAST.lock().unwrap();
             if mask_ms > last.1 {
-                (last.1, last.2) = (mask_ms, self.mask_redone);
+                (last.1, last.2, last.3) = (mask_ms, self.mask_redone, self.mask_window);
             }
             if last.0.is_none_or(|t| t.elapsed().as_secs() >= 1) {
-                log::info!("lod mask: {:.2} ms, {} columns redone (the most since the last line)", last.1, last.2);
-                *last = (Some(Instant::now()), 0.0, 0);
+                log::info!(
+                    "lod mask: {:.2} ms, {} columns redone, {} window columns set{} (the most since the last line)",
+                    last.1,
+                    last.2,
+                    last.3.0,
+                    if last.3.1 { " (window made anew)" } else { "" }
+                );
+                *last = (Some(Instant::now()), 0.0, 0, (0, false));
             }
         }
         self.flight_tick(cam, view);
@@ -4345,6 +4356,7 @@ impl Lod {
         let info = [low as u32, layers as u32];
         let changed = world.take_changed_columns();
         self.mask_redone = changed.len();
+        self.mask_window = (0, false);
         let world = &*world;
         // chiacraft (near cubes, 11-30, debug): `core:pit_log`.
         let pit = super::world::ClientWorld::pit_log();
@@ -4426,6 +4438,7 @@ impl Lod {
                     set(&mut self.mask, col);
                 }
             }
+            self.mask_window = ((w * w) as usize, true);
             self.mask_changed = true;
         } else if center != self.center {
             let old = self.center;
@@ -4441,6 +4454,7 @@ impl Lod {
                         }
                         let (c, _) = set(&mut self.mask, col);
                         self.mask_changed |= c;
+                        self.mask_window.0 += 1;
                     }
                 }
             }
