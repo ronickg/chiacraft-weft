@@ -1,0 +1,70 @@
+# lodall: every LOD / far-land / flight change in one branch (12-07)
+
+Owner: "LOD all-in (builder)". Ronald, 12-07: "get in all the code changes and test with all of them, then fix and
+improve what's not working, instead of one feature at a time." Branch `lodall`, cut from dev `daf3c17b5`.
+Each feature has its own setting, so ONE exe switches any piece off at launch with `--config` (bisect: halves first,
+then single). Most are read live; the pool ones (`lod_start_pool`, `lod_far_priority`, `lod_mesh_pool`,
+`load_pool`) and `mesh_lead_order` are read once, so set them at launch, never by `set_config` mid-run.
+
+## Merge order (first-parent commits on lodall)
+
+| # | branch | head merged | lodall commit | owner (session id) |
+|---|---|---|---|---|
+| 1 | claude/lod-coarsen (on lodstack 34b5709ac, which holds farpath 577a3c039, fardist, farevict, view-all) | 9b80bde3d | 7fab9271b | Near/far handover (local_7fdd66f8) for coarsen; Far land cost (local_8148fd76) for lodstack |
+| 2 | lodturn | 77404d9e1 | db381861d | Far land cost |
+| 3 | lodpress | cd5a8c4de | df620ac96 | Far land cost |
+| 4 | farstart (holds lod-flight's 0aaeefb5a) | 7d9144ffa | cea8103c8 | Far land cost |
+| 5 | claude/horizon-cull | 33d1e2446 | 3c40a9372 | Phone speed (local_66c127a8) |
+| 6 | claude/lod-handover | e13bf6fa8 | 74864b4ae | Near/far handover |
+| 7 | claude/saved-guess | 1f04fb66a | 3c1a1d66f | Near/far handover |
+| 8 | claude/turnback-eye | 2a6d80d67 | 620d88912 | Turn-back + eye (local_cb6c3eaa) |
+| 9 | claude/far-tree-cover | 79cff21ff | d63c2f378 | Far tree cover (local_75b98e22) |
+| 10 | claude/far-ground-draw (prepass_cubes) | c3fe54ad6 | 02f1621eb | Far ground draw (local_aa9d0ebc) |
+| 11 | claude/near-threads | 7bb1ba913 | 9e35dfa0d | Mesh once (local_decfb9aa) |
+| 12 | claude/mesh-once (not proven yet) | 6971b9f5c | 7ad6010f7 | Mesh once |
+| 13 | claude/lod-flight (holds lod-flight-19 ee2035356) | 78137d320 | f9b48adea | Far uploads (local_b6bda661) |
+
+Already in dev, so not merged: claude/server-load 499f1b452, snow-at-once 9cd264b0a, claude/prepass-cost (rtx-parity's).
+Left out: farwater-beds 9e3de52b9 (owner unknown; conflicts in terrain.wgsl / world.wgsl), until its owner says ready.
+
+Conflicts resolved (both sides kept): every `notes/ENGINE_CHANGES.md` row (union); `client/lod.rs` (coarsen's `cut`
+probe, handover's `solid_fade`, saved-guess's `check_dropped_cover`, new fields side by side); `world_render.rs`
+`upload_far_lod` (far-tree-cover's `cpu_trees` signature, farevict's `lod_face_bytes()` cap); `client/world.rs`
+(near-order's lead sort runs over the order without mesh-once's `held` cubes; both structs' fields).
+
+## Settings: the off switch for each piece (default in brackets)
+
+| piece (branch) | off with | default |
+|---|---|---|
+| view-all (lodstack) | `core:lod_all_around=0` | 1 |
+| farpath (lodstack) | `core:lod_path_ms=0` | 3000 |
+| fardist (lodstack) | `core:lod_by_distance=0` (bands: `core:lod_unit`, `core:lod_base`, 0 = by reach) | 1 |
+| farevict (lodstack) | `core:lod_keep_spares=0`; `core:lod_face_mb=192` = dev's fixed cap | 1; 0 (GPU/16) |
+| coarsen fade (lod-coarsen) | `core:lod_coarsen_fade=0`, `core:lod_fade_min_frames=0` | 1; 15 |
+| turn-free (lodturn) | `core:lod_turn_free=0` | 1 |
+| farpress (lodpress) | `core:lod_fast_speed=0` (already 0 on desktop; 40 at Low/Phone) | 0 desktop |
+| farstart | `core:lod_start_pool=0`, `core:lod_far_priority=0` (read at start) | 1; 1 |
+| flight loading 0aaeefb5a (farstart / lod-flight) | `core:lod_upload_floor_ms=0`, `core:lod_mesh_pool=0`, `core:eye_marks_few=0`, `core:occlusion_move=0`, `core:tints_cleared=0` | 1.0; 1; 1; 32; 1 |
+| frame target (lod-flight-19) | `core:frame_target_auto=0` | 1 |
+| end-batch budget (lod-flight) | already off: `core:end_batch_budget` | 0 |
+| horizon cull | `core:lod_horizon=0` (2 = draw all, count hides) | 1 |
+| per-cube handover (lod-handover) | `core:lod_cube_handover=0` | 1 |
+| first fade from fog (lod-handover) | `core:lod_first_fade_ms=0` | 500 |
+| saved-guess | `core:saved_ahead=0`, `core:drop_saved_guesses=0` | 2; 1 |
+| turn-back keep (turnback-eye) | `core:hide_keep=0`, `core:pit_once=0` | 1; 1 |
+| far tree cover | `core:far_tree_layer=0` (new tiles), `core:far_grove_wait=0`, `core:far_tree_cover=0` (also the layer) | 1; 1; 1 |
+| prepass cubes (far-ground-draw) | `core:prepass_cubes=0` (2 = old path); on/off only shows with `rt_shadows=0 rt_reflections=0` | 1 desktop, 0 Apple/Android |
+| near-threads | `core:finish_ready_first=0`, `core:mesh_lead_order=0` (read once); `finish_threads`/`warm_threads` stay 0 | 1; 1 |
+| mesh-once | `core:remesh_settle_ms=0` | 200 |
+| (dev) snow-at-once, server-load | `base:snow_at_once=0`; `core:save_unshare=0`, `core:load_pool=0` | on |
+
+Not switchable: far-tree-cover's grove slots on patch corners (dcfed6056, a rule change in lod/forest.rs); probes and logs
+(`lod cut:` with `core:hole_log=1`, `lod hide:`, `lod mask`, `saved guesses ...`, `far trees: ...`).
+
+Bisect halves: A = far pick (view-all, fardist, farpath, farevict, turn-free, coarsen, handover, first fade, horizon,
+turn-back keep, tree cover); B = loading (farstart pools, flight loading, frame target, saved-guess, near-threads,
+mesh-once, prepass cubes).
+
+## Results
+
+(filled in as the 5090 runs land)
