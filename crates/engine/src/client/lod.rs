@@ -2585,6 +2585,10 @@ fn far_tree_cover_on() -> bool {
     config::try_by_name("core:far_tree_cover").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (far-tree-cover, 12-07): the longest a far tile waits for its groves before it shows
+/// without them (`Lod::showable`), logged when hit.
+const GROVE_WAIT: Duration = Duration::from_millis(1500);
+
 /// chiacraft (far-tree-cover, 12-07): GPU-made far tiles' groves, made on the CPU by the finer
 /// tiles' rule (`Forest::far_records`) on a thread of their own, after the tile's ground was sent:
 /// jobs in, (tile, groves) out, written into the tile's trees region when they come
@@ -2783,6 +2787,10 @@ pub struct Lod {
     refill: std::collections::VecDeque<(usize, Vec<Vec<u8>>)>,
     /// Drawn height bounds guide priorities, never conservative visibility bounds.
     ready: FxHashMap<TileKey, ReadyTile>,
+    /// chiacraft (far-tree-cover, 12-07): far tiles uploaded whose CPU groves haven't come yet, and
+    /// since when: they don't replace a tile already covering their place till then (`showable`),
+    /// at most `GROVE_WAIT`.
+    grove_wait: FxHashMap<TileKey, Instant>,
     /// chiacraft (ringbudget, 12-03): each tile's quads as last meshed, uploaded or not, so the
     /// lod memory line can say what the wanted set would take (a ring past the cubes overflowed the
     /// budget on the import: fc3b/fc3c).
@@ -2935,6 +2943,7 @@ impl Lod {
             rebaking: None,
             refill: std::collections::VecDeque::new(),
             ready: FxHashMap::default(),
+            grove_wait: FxHashMap::default(),
             cached_heights: cache::Heights::default(),
             cache_misses: FxHashSet::default(),
             memory_min_level: 0,
@@ -3495,8 +3504,25 @@ impl Lod {
         self.zooming = zooming;
         let mut far_built = 0;
         // chiacraft (far-tree-cover, 12-07): far tiles' groves made since (`far_groves`), into their tiles.
+        // Only for tiles still wanted or shown: a tile cut since gets none, and none are kept for it.
         for (key, trees) in far_groves().1.try_iter() {
-            render.set_far_trees(gpu, key, trees);
+            self.grove_wait.remove(&key);
+            if self.ready.contains_key(&key) || self.alive.read().contains(&key) {
+                render.set_far_trees(gpu, key, trees);
+            }
+        }
+        if !self.grove_wait.is_empty() {
+            let ready = &self.ready;
+            self.grove_wait.retain(|key, since| {
+                if !ready.contains_key(key) {
+                    return false;
+                }
+                let late = since.elapsed() >= GROVE_WAIT;
+                if late {
+                    log::info!("far trees: tile {key:?} shown without its groves after {} ms (the cap)", GROVE_WAIT.as_millis());
+                }
+                !late
+            });
         }
         // chiacraft (lod-ab fast flight, 11-29): what finished waits in `inbox`, uploaded most
         // needed first (shown or wanted now, then near the camera, then coarse), not in the order
@@ -3589,6 +3615,9 @@ impl Lod {
                 }
                 Ok(BuiltTile::Far(key, custom, trees)) => {
                     far_built += 1;
+                    if trees {
+                        self.grove_wait.insert(key, Instant::now());
+                    }
                     if !render.upload_far_lod(gpu, key, custom, trees) {
                         if self.free_standins(Some(key), render, |r| r.lod_budget_used() <= ROOM_SHARE) == 0 {
                             self.memory_pressure(key, |k| render.remove_lod(k));
@@ -4893,6 +4922,30 @@ impl Lod {
         needed
     }
 
+    /// chiacraft (far-tree-cover, 12-07): whether a ready tile may be drawn. One still waiting for its
+    /// groves (`grove_wait`) isn't while a whole tile above it, or its four children, stand in (the
+    /// Manager: no tree pops at a level change); with none, its ground shows first.
+    fn showable(&self, key: TileKey) -> bool {
+        let whole = |k: &TileKey| self.ready.contains_key(k) && !self.grove_wait.contains_key(k);
+        if !self.ready.contains_key(&key) {
+            return false;
+        }
+        if !self.grove_wait.contains_key(&key) {
+            return true;
+        }
+        if key.level > 0 && key.children().iter().all(whole) {
+            return false;
+        }
+        let mut up = key;
+        while up.level < self.max_level {
+            up = up.parent();
+            if whole(&up) {
+                return false;
+            }
+        }
+        true
+    }
+
     fn cover(&self, key: TileKey, needed: &FxHashSet<TileKey>, shown: &mut Vec<TileKey>) -> bool {
         let start = shown.len();
         if key.level > 0 {
@@ -4906,12 +4959,12 @@ impl Lod {
             if required && complete {
                 return true;
             }
-            if !required && !self.ready.contains_key(&key) && children.iter().all(|k| self.ready.contains_key(k)) {
+            if !required && !self.showable(key) && children.iter().all(|&k| self.showable(k)) {
                 shown.extend(children);
                 return true;
             }
         }
-        if self.ready.contains_key(&key) {
+        if self.showable(key) {
             // A complete cached leaf cover needs no intermediate meshes. Only replace partial
             // coverage with a parent when a branch really is missing.
             shown.truncate(start);

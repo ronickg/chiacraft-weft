@@ -136,8 +136,10 @@ impl FarLod {
         match self.tiles.get(&key) {
             Some(&buffer) if self.cpu_trees.contains(&key) => write_trees(gpu, buffer, &trees),
             Some(_) => {}
+            // Its ground is on its way (the caller checked the tile is wanted); kept till `add`,
+            // dropped by `remove`. Bounded all the same over a long flight.
             None => {
-                if self.early_trees.len() >= 4096 {
+                if self.early_trees.len() >= 1024 {
                     self.early_trees.clear();
                 }
                 self.early_trees.insert(key, trees);
@@ -147,6 +149,7 @@ impl FarLod {
 
     pub fn remove(&mut self, key: TileKey) {
         self.cpu_trees.remove(&key);
+        self.early_trees.remove(&key);
         if let Some(old) = self.tiles.remove(&key) {
             self.retired.push(old);
         }
