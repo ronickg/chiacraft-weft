@@ -362,6 +362,42 @@ impl CoverCache {
     }
 }
 
+/// chiacraft (farkept): `core:far_records_kept` (off until measured) and `core:far_giveup_probe` (on).
+fn far_records_kept() -> bool {
+    crate::config::try_by_name("core:far_records_kept").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+fn far_giveup_probe() -> bool {
+    crate::config::try_by_name("core:far_giveup_probe").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (farkept, 12-07, option A of `far-records-r2-design-1207.md`): what a far tile's records
+/// were made from; while every one stays the same, so do its records but for the camera offset.
+#[derive(Clone, Copy, PartialEq)]
+struct KeptInputs {
+    alloc: (u32, u32),
+    ys: (i32, i32, i32),
+    counts: super::lod::Counts,
+    fade: u32,
+    ground_kind: u8,
+    covered: bool,
+    behind: bool,
+    seen: [bool; 6],
+    near_cubes: bool,
+}
+
+/// chiacraft (farkept): a far tile's draw records with `origin` in cubes from the world's (not the
+/// camera's) and what they added to the counts. Its `center` and box are the frame's.
+struct KeptTile {
+    inputs: KeptInputs,
+    recs: Vec<(u8, u8, u32, DrawIndexedArgs, [i32; 4])>,
+    drawn: u64,
+    kind: [u64; 3],
+    horizon: u64,
+}
+
+/// chiacraft (farkept): the settings every kept record was made under; a change starts over.
+type KeptGlobals = (bool, i32, u32, bool, bool, bool);
+
 /// chiacraft (farrec): what the far tiles drew, per frame (`WorldRenderer::lod_drawn` and the rest).
 #[derive(Default)]
 struct FarSums {
@@ -376,6 +412,7 @@ struct FarSums {
     /// whose cached cover differed from a fresh one.
     cover_scans: u64,
     cover_wrong: u64,
+    kept_hits: u64,
 }
 
 /// chiacraft (farrec): one chunk of far tiles' draw records, by run, in the order its tiles came.
@@ -391,6 +428,9 @@ struct FarChunk {
     sums: FarSums,
     /// chiacraft (farrec2): cover tests made this frame, for `CoverCache` once the chunks are joined.
     cover_new: Vec<(super::lod::TileKey, CoverEntry)>,
+    /// chiacraft (farkept): tiles whose records were made anew this frame, for `lod_kept`; and how many
+    /// were reused.
+    kept_new: Vec<(super::lod::TileKey, KeptTile)>,
 }
 
 impl FarChunk {
@@ -427,6 +467,7 @@ impl FarChunk {
             sums.horizon_quads += s.horizon_quads;
             sums.cover_scans += s.cover_scans;
             sums.cover_wrong += s.cover_wrong;
+            sums.kept_hits += s.kept_hits;
             for k in 0..8 {
                 sums.drawn_level[k] += s.drawn_level[k];
                 sums.mask_level[k] += s.mask_level[k];
@@ -984,6 +1025,9 @@ pub struct WorldRenderer {
     /// (`Lod::update_mask`), for `lod_cover`.
     pub lod_mask_dirty: (Vec<IVec2>, bool),
     lod_cover: CoverCache,
+    /// chiacraft (farkept): `KeptTile`s by tile (`core:far_records_kept`), and the settings they were made under.
+    lod_kept: FxHashMap<super::lod::TileKey, KeptTile>,
+    lod_kept_globals: Option<KeptGlobals>,
     /// Distant terrain tiles (`lod`): their quads (in `faces`, four words like a face), counts per
     /// part and side, the heights they span and how far past the tile they reach; the ones to draw
     /// this frame and their fade; and the columns whose cubes show
@@ -1363,6 +1407,8 @@ impl WorldRenderer {
             lod_mask_cpu: (Vec::new(), (IVec2::ZERO, 0)),
             lod_mask_dirty: (Vec::new(), true),
             lod_cover: CoverCache::default(),
+            lod_kept: FxHashMap::default(),
+            lod_kept_globals: None,
             lod: FxHashMap::default(),
             lod_quads: 0,
             lod_draw: Vec::new(),
@@ -4098,7 +4144,8 @@ impl WorldRenderer {
         let fade_from = cubes_end.map(|e| e - band as f64);
         // As `occlusion.wgsl`'s `hidden` (the box grown by how far the camera moved, its corners through
         // the last frame's matrix): whether it gives up on a box, judged here for the probe.
-        let giveup_of = last_frame.map(|l| {
+        // chiacraft (farkept, `core:far_giveup_probe`): only the `lod` log line reads it.
+        let giveup_of = last_frame.filter(|_| far_giveup_probe() || split_probe).map(|l| {
             let moved = (cam.pos - l.1).as_vec3();
             let grow = Vec3::splat(moved.length() + 0.5);
             move |b: &[i32; 6]| {
@@ -4238,6 +4285,23 @@ impl WorldRenderer {
                 c.forget(&dirty);
             }
         }
+        // chiacraft (farkept): records kept per tile, while the settings they were made under hold.
+        let kept = far_records_kept() && !split_probe;
+        {
+            let globals: KeptGlobals = (
+                self.lod_extra.is_some(),
+                horizon_mode as i32,
+                skip_kinds as u32,
+                cull_covered,
+                open,
+                end,
+            );
+            if !kept || self.lod_kept_globals != Some(globals) || self.lod_kept.len() > 2 * self.lod.len() + 4096 {
+                self.lod_kept.clear();
+            }
+            self.lod_kept_globals = kept.then_some(globals);
+        }
+        let kept_tiles = &self.lod_kept;
         let cover_entries = &self.lod_cover.entries;
         let tiles = &self.lod;
         let hidden_set = self.lod_hidden.as_ref();
@@ -4353,6 +4417,41 @@ impl WorldRenderer {
             let extent = half + Vec3::ONE + Vec3::new(spill as f32, 0.0, spill as f32);
             let seen = seen_sides(center - extent, center + extent);
             let pad = if key.level == 0 { crate::gpu_layout::lod_face::DETAIL_PAD as i32 / 16 } else { 0 };
+            // chiacraft (farkept, `core:far_records_kept`): the same inputs as when last made, the same records
+            // moved by the camera (a fading tile with a morph grid is made each frame: its fade changes anyway).
+            let inputs = KeptInputs {
+                alloc: (a.page, a.offset),
+                ys: (y0, y1, spill),
+                counts,
+                fade: fade.to_bits(),
+                ground_kind,
+                covered,
+                behind: behind_hill,
+                seen,
+                near_cubes,
+            };
+            let keep = kept && !(fade > 0.0 && fade < 1.0 && morph_grids.contains_key(&key));
+            if keep && let Some(k) = kept_tiles.get(&key).filter(|k| k.inputs == inputs) {
+                let level = (key.level as usize).min(7);
+                out.sums.kept_hits += 1;
+                out.sums.drawn += k.drawn;
+                out.sums.drawn_level[level] += k.drawn;
+                out.sums.horizon_quads += k.horizon;
+                let gives_up = k.kind.iter().any(|&n| n > 0) && giveup_of.as_ref().is_some_and(|g| g(&bounds));
+                for (slot, &n) in k.kind.iter().enumerate() {
+                    out.sums.drawn_kind[slot] += n;
+                    if gives_up {
+                        out.sums.giveup_kind[slot] += n;
+                    }
+                }
+                out.mark();
+                for &(kind, layer, page, args, o) in &k.recs {
+                    let origin = [o[0] - cam_cube.x, o[1] - cam_cube.y, o[2] - cam_cube.z, o[3]];
+                    out.push(((kind, layer, page, args, origin, center, super::mesher::WHOLE_CUBE), bounds));
+                }
+                return;
+            }
+            let before = keep.then_some((out.sums.drawn, out.sums.drawn_kind, out.sums.horizon_quads));
             if split_probe && ground_kind == 3 && !covered {
                 let quads: u32 = counts[ALWAYS]
                     .iter()
@@ -4430,6 +4529,20 @@ impl WorldRenderer {
             if counts[FOREST][0] > 0 && forest {
                 draw(1, plants_at + counts[PLANTS][0], counts[FOREST][0], false);
             }
+            if let Some((drawn, kind, horizon)) = before {
+                let recs = out
+                    .cur
+                    .iter()
+                    .map(|&(b, i)| {
+                        let r = &out.buckets[b as usize].1[i as usize].0;
+                        let o = r.4;
+                        (r.0, r.1, r.2, r.3, [o[0] + cam_cube.x, o[1] + cam_cube.y, o[2] + cam_cube.z, o[3]])
+                    })
+                    .collect();
+                let kind = std::array::from_fn(|slot| out.sums.drawn_kind[slot] - kind[slot]);
+                let k = KeptTile { inputs, recs, drawn: out.sums.drawn - drawn, kind, horizon: out.sums.horizon_quads - horizon };
+                out.kept_new.push((key, k));
+            }
             if let Some(grid) = morph {
                 out.morphs.push((std::mem::take(&mut out.cur), grid.clone()));
             }
@@ -4462,6 +4575,10 @@ impl WorldRenderer {
             .iter_mut()
             .flat_map(|c| std::mem::take(&mut c.cover_new))
             .collect();
+        let kept_new: Vec<_> = chunks
+            .iter_mut()
+            .flat_map(|c| std::mem::take(&mut c.kept_new))
+            .collect();
         let (buckets, morphs, sums) = FarChunk::join(chunks, parallel);
         drop(span);
         let span = crate::diag::span("world/far cover");
@@ -4469,6 +4586,25 @@ impl WorldRenderer {
             self.lod_cover.insert(key, e);
         }
         drop(span);
+        if kept {
+            let span = crate::diag::span("world/far kept");
+            for (key, k) in kept_new {
+                self.lod_kept.insert(key, k);
+            }
+            drop(span);
+            static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+            let mut last = LAST.lock().unwrap();
+            if last.is_none_or(|t| t.elapsed().as_secs() >= 5) {
+                *last = Some(std::time::Instant::now());
+                log::debug!(
+                    target: "frame",
+                    "far kept: {} of {} tiles reused, {} kept",
+                    sums.kept_hits,
+                    self.lod_draw.len(),
+                    self.lod_kept.len()
+                );
+            }
+        }
         if cover_check {
             static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
             let mut last = LAST.lock().unwrap();

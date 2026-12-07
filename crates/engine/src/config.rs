@@ -696,6 +696,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // logs where they differ.
         number("core:far_cover_cache", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:far_cover_check", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (farkept, 12-07): a far tile's draw records kept while its inputs stay the same, the camera
+        // offset added at the write (off until measured); and the Hi-Z give-up count of the `lod` log line made
+        // every frame (on, as before) or only with `core:gpu_probes`.
+        number("core:far_records_kept", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        number("core:far_giveup_probe", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (farwater-depth, 12-06): far water carries its depth over the ground and draws the
         // bed under it lit as near water's (`client::lod::water_depth`); off: one flat colour, as before.
         // Far tiles made after a change only (set at launch, far cache cleared, for an A/B).
