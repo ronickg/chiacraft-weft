@@ -684,6 +684,8 @@ impl App {
             log::error!("{e}; this run plays without an account, keyed by name");
         }
         crate::config::load(&self.opts.run_dir);
+        // chiacraft (gate-cache-probe): before the first warm.
+        weft_render::crumb::set_cache_probe(crate::settings::compile_cache_probe());
         if self.opts.no_vsync {
             crate::config::override_for_run("core:vsync", "false");
         }
@@ -4189,6 +4191,8 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     // NVIDIA Reflex: the frame starts here (it may sleep first, so input is read as late as it
     // can be), in the mode the settings say; the backend marks its submit and present itself.
     r.gpu.set_low_latency(crate::settings::reflex());
+    // chiacraft (gate-cache-probe): live, for the warms behind.
+    weft_render::crumb::set_cache_probe(crate::settings::compile_cache_probe());
     r.gpu
         .latency_mark(weft_render::LatencyMark::SimulationStart);
     report_latency(r);

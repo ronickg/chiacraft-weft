@@ -1232,6 +1232,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (horizon cull, 12-06): leave out far tiles that nearer far land hides
         // (`world_render::horizon`), live: 1 on (the same picture), 0 off, 2 drawn but counted.
         number("core:lod_horizon", ck::INT, 1.0, 0.0, 2.0, 1.0),
+        // chiacraft (gate-cache-probe, 12-07): a warm asks the driver's cache for each pipeline first,
+        // and one found there starts without waiting for memory (`weft_render::crumb::cache_probe`),
+        // live; 0: every one waits its turn as before.
+        number("core:compile_cache_probe", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 12-01): a far tile split now stays split up to this share over the split budget
         // (`client::lod` `select`); 0: no gap, as before.
         number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),
