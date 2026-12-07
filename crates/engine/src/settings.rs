@@ -424,6 +424,18 @@ pub fn swapchain_images() -> u32 {
     number("core:swapchain_images").clamp(0.0, 5.0) as u32
 }
 
+/// chiacraft (host-alloc, 12-07): count the Vulkan driver's CPU memory (`core:vk_host_alloc`, a
+/// diagnostic, off; read when the renderer starts).
+pub fn vk_host_alloc() -> bool {
+    number("core:vk_host_alloc") > 0.5
+}
+
+/// chiacraft (host-alloc, 12-07): mimalloc's purge delay 0 for the run (`core:alloc_purge`,
+/// Windows only, off; read at start).
+pub fn alloc_purge() -> bool {
+    number("core:alloc_purge") > 0.5
+}
+
 /// The world's opaque depth prepass while it traces (`core:depth_prepass`), live.
 pub fn depth_prepass() -> bool {
     number("core:depth_prepass") > 0.5
