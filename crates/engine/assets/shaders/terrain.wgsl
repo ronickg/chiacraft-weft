@@ -236,7 +236,10 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
         land = FAR_LOD_SAMPLES;
     }
     let job = params.cubes * (4u + params.custom * FAR_LOD_SAMPLES + land);
-    let step = 1 << u32(jobs[job + 2u]);
+    // chiacraft (far-tree-cover, 12-07): the level word's bit 8, the CPU wrote the tile's groves.
+    let level = u32(jobs[job + 2u]);
+    let step = 1 << (level & 255u);
+    let cpu_trees = (level >> 8u) != 0u;
     let palette = u32(jobs[job + 3u]);
     for (var k = t; k < FAR_LOD_SAMPLES; k += 256u) {
         let x = jobs[job] + (i32(k % FAR_LOD_SIDE) - 1) * step;
@@ -335,14 +338,18 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
             }
         }
     }
-    far_trees(t, job, step, palette);
+    if !cpu_trees {
+        far_trees(t, job, step, palette);
+    }
     workgroupBarrier();
-    if t == 0u {
+    if t == 0u && !cpu_trees {
         // chiacraft (far-tree-cover #9): the tree layer's draw (`vs_forest_far`, six vertices a grove).
         outp[FAR_LOD_TREES_AT] = min(atomicLoad(&far_tree_count), FAR_LOD_TREES) * 6u;
         outp[FAR_LOD_TREES_AT + 1u] = 1u;
         outp[FAR_LOD_TREES_AT + 2u] = 0u;
         outp[FAR_LOD_TREES_AT + 3u] = 0u;
+    }
+    if t == 0u {
         outp[0] = atomicLoad(&far_solid_count) * 6u;
         outp[1] = 1u;
         outp[2] = 0u;

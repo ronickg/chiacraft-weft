@@ -3215,8 +3215,17 @@ impl WorldRenderer {
         (self.lod_bytes_except(key) + add) as f64 / LOD_FACE_BYTES as f64
     }
 
-    pub(super) fn upload_far_lod(&mut self, gpu: &mut dyn Backend, key: super::lod::TileKey, custom: Vec<i32>) -> bool {
-        if self.lod_bytes_except(key) + far_lod::TILE_BYTES as usize > LOD_FACE_BYTES || !self.far_lod.add(gpu, key, custom) {
+    pub(super) fn upload_far_lod(&mut self, gpu: &mut dyn Backend, key: super::lod::TileKey, custom: Vec<i32>, trees: Option<Vec<[u32; 4]>>) -> bool {
+        // chiacraft (far-tree-cover, 12-07): CPU-made groves name their model; the draw wants its
+        // atlas's texture index (as `upload_lod`'s forest records). Before the atlases, the GPU's.
+        let trees = trees.filter(|_| !self.forest_textures.is_empty()).map(|mut trees| {
+            for r in &mut trees {
+                let tex = self.forest_textures.get((r[3] & 0xffff) as usize).map_or(0, |t| t.1);
+                r[3] = tex & 0xffff | r[3] & 0xffff_0000;
+            }
+            trees
+        });
+        if self.lod_bytes_except(key) + far_lod::TILE_BYTES as usize > LOD_FACE_BYTES || !self.far_lod.add(gpu, key, custom, trees) {
             return false;
         }
         self.remove_cpu_lod(key);

@@ -517,12 +517,14 @@ impl Forest {
         rx
     }
 
+    /// The tile's trees and groves. `tile`: its samples and heights (a CPU-meshed tile); none for a
+    /// GPU-made far tile, whose ground is then read from the terrain formula at each site (chiacraft,
+    /// far-tree-cover 12-07: one rule at every level, so the groves agree at the handover).
     pub(super) fn instances(
         &self,
         c: &Content,
         key: TileKey,
-        words: &[u32],
-        heights: &[[i32; super::GRID]; super::GRID],
+        tile: Option<(&[u32], &[[i32; super::GRID]; super::GRID])>,
         columns: &Columns,
     ) -> TileForest {
         let mut result = TileForest { instances: Vec::new(), shadow: [[0; super::GRID]; super::GRID], y: (i32::MAX, i32::MIN) };
@@ -536,6 +538,7 @@ impl Forest {
         let def = &c.dims[self.dim as usize];
         for rule in &self.scatter {
             if !rule.template
+                && let Some((words, _)) = tile
                 && !words.chunks_exact(WORDS).any(|w| {
                     rule.biomes
                         .get((w[1] & 0xffff) as usize)
@@ -547,7 +550,16 @@ impl Forest {
             let f = &def.features[rule.feature];
             let fields = def.fields(rule.seed ^ f.salt);
             // A coarse tile samples at most one grove per terrain cell, even at the horizon.
-            let groups = if step / 2 < rule.spacing { 1 } else { GROVE << (step / (GROVE * rule.spacing)).max(1).ilog2() };
+            // chiacraft (far-tree-cover, 12-07): a GPU-made far tile (no `tile`) one per two cells or
+            // more, always groves (a far tile's trees region holds `far_lod::TREES`): its patches,
+            // 4 x spacing times a power of two as the finer tiles', are every other one of theirs.
+            let groups = if tile.is_none() {
+                GROVE << ((2 * step) as u32).div_ceil((GROVE * rule.spacing) as u32).max(1).next_power_of_two().ilog2()
+            } else if step / 2 < rule.spacing {
+                1
+            } else {
+                GROVE << (step / (GROVE * rule.spacing)).max(1).ilog2()
+            };
             let stride = groups * rule.spacing;
             let end = origin + IVec2::splat(key.size() - 1);
             // Refine only patches containing saved columns. An edited forest then uses
@@ -630,16 +642,23 @@ impl Forest {
                     let Some(b) = rule.biomes.get(col.biome as usize).and_then(Option::as_ref) else { continue };
                     (b.trees[variant(random, rule.template, b.trees.len())], start.pos.y, col.biome as u32)
                 } else {
-                    let biome = words[k + 1] & 0xffff;
+                    let (biome, base, water, ground) = if let Some((words, heights)) = tile {
+                        let surface = words[k + 2];
+                        if surface >> 16 == 0 && surface != 0 && !f.fit.over_caves {
+                            continue;
+                        }
+                        (words[k + 1] & 0xffff, super::column(heights, cell.x, cell.y) + 1, surface >> 16 != 0, words[k] >> 16)
+                    } else {
+                        let Some(col) = def.column(seed, site.x, site.y) else { continue };
+                        let water = def.sea_level().is_some_and(|sea| col.height < sea);
+                        (col.biome, col.height + 1, water, def.surface_block(seed, site.x, site.y))
+                    };
                     let Some(b) = rule.biomes.get(biome as usize).and_then(Option::as_ref) else { continue };
-                    let base = super::column(heights, cell.x, cell.y) + 1;
-                    let surface = words[k + 2];
-                    let blocked = if surface >> 16 != 0 { !f.fit.over_water } else { surface != 0 && !f.fit.over_caves };
-                    if blocked
+                    if water && !f.fit.over_water
                         || !(f.y[0]..=f.y[1]).contains(&base)
                         || f.fit
                             .ground
-                            .is_some_and(|m| !c.matchers.has(m, words[k] >> 16))
+                            .is_some_and(|m| !c.matchers.has(m, ground))
                     {
                         continue;
                     }
@@ -669,9 +688,22 @@ impl Forest {
                 let radius = model.radius as f32 * magnification;
                 let offset = model.canopy_center.as_vec2() * magnification;
                 let canopy = (model.canopy_radius as f32 * magnification).min(margin as f32 - offset.abs().max_element());
-                if canopy > 0.0 {
+                if canopy > 0.0
+                    && let Some((_, heights)) = tile
+                {
                     result.shade(local.as_vec2() + offset, step, canopy, base + model.height, heights);
                 }
+                // A far tile's grove stands on the lowest ground a radius out along x and z, so on a
+                // slope its downhill side doesn't float (`terrain.wgsl` `far_trees`, ftc9).
+                let base = if tile.is_none() && groups > 1 {
+                    let r = radius.round() as i32;
+                    [(r, 0), (-r, 0), (0, r), (0, -r)]
+                        .into_iter()
+                        .filter_map(|(dx, dz)| def.column(seed, site.x + dx, site.y + dz))
+                        .fold(base, |b, col| b.min(col.height + 1 - f.fit.buried))
+                } else {
+                    base
+                };
                 if local.min_element() < 0 || local.max_element() >= key.size() || result.instances.len() >= super::MAX_QUADS {
                     continue;
                 }
@@ -687,6 +719,20 @@ impl Forest {
             }
         }
         result
+    }
+}
+
+impl Forest {
+    /// chiacraft (far-tree-cover, 12-07): a GPU-made far tile's groves by `instances`' own rule, its
+    /// ground from the terrain formula, as `vs_forest_far` reads them (x/z in sixteenths of a step).
+    pub(super) fn far_records(&self, c: &Content, key: TileKey) -> Vec<[u32; 4]> {
+        let (scale, step) = (key.scale() as u32, 1u32 << key.level);
+        let mut out = self.instances(c, key, None, &Columns::default()).instances;
+        for r in &mut out {
+            let (x, z) = (r[0] & 0xffff, r[0] >> 16);
+            r[0] = (x * scale * 16 / step) | ((z * scale * 16 / step) << 16);
+        }
+        out
     }
 }
 

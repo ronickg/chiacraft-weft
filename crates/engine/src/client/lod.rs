@@ -41,8 +41,9 @@ enum BuiltTile {
     Meshed(Arc<LodMesh>),
     /// chiacraft (lod-ab fast flight): no longer wanted when a worker came to it, not made.
     Dropped(TileKey),
-    /// chiacraft: with its samples' CPU-made heights.
-    Far(TileKey, Vec<i32>),
+    /// chiacraft: with its samples' CPU-made heights; (far-tree-cover, 12-07) its groves, made on
+    /// the CPU by the finer tiles' rule (`Forest::far_records`), none with the tree layer off.
+    Far(TileKey, Vec<i32>, Option<Vec<[u32; 4]>>),
 }
 
 type TileResult = Result<BuiltTile, TileKey>;
@@ -1284,7 +1285,7 @@ fn mesh(
             states
         });
     let cover: Option<cover::Colors> = None;
-    let mut forest = terrain.forest.instances(c, key, words, &h, columns);
+    let mut forest = terrain.forest.instances(c, key, Some((words, &h)), columns);
     let mut detail = (key.level == 0).then(|| detail::Detail::new(snapshot));
     let generated = detail
         .as_mut()
@@ -2584,6 +2585,29 @@ fn far_tree_cover_on() -> bool {
     config::try_by_name("core:far_tree_cover").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (far-tree-cover, 12-07): what the far tiles' CPU-made groves cost (`Forest::far_records`),
+/// logged every 256 tiles: tiles, groves a tile, ms a tile (mean, worst).
+fn far_trees_timed(groves: usize, took: Duration) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static N: AtomicU64 = AtomicU64::new(0);
+    static GROVES: AtomicU64 = AtomicU64::new(0);
+    static US: AtomicU64 = AtomicU64::new(0);
+    static WORST: AtomicU64 = AtomicU64::new(0);
+    let us = took.as_micros() as u64;
+    GROVES.fetch_add(groves as u64, Relaxed);
+    US.fetch_add(us, Relaxed);
+    WORST.fetch_max(us, Relaxed);
+    let n = N.fetch_add(1, Relaxed) + 1;
+    if n % 256 == 0 {
+        log::info!(
+            "far trees: {n} tiles, {:.0} groves a tile, {:.2} ms a tile (worst {:.2})",
+            GROVES.load(Relaxed) as f64 / n as f64,
+            US.load(Relaxed) as f64 / n as f64 / 1e3,
+            WORST.load(Relaxed) as f64 / 1e3
+        );
+    }
+}
+
 /// chiacraft (far-tree-cover #9, 12-07): `core:far_tree_layer`, the coarsest far tiles' trees drawn
 /// as groves (`terrain.wgsl` `far_trees`), not only their canopy's colour. Needs the cover on.
 fn far_tree_layer_on() -> bool {
@@ -3132,7 +3156,7 @@ impl Lod {
             .iter()
             .map(|r| match r {
                 Ok(BuiltTile::Meshed(m)) => m.key,
-                Ok(BuiltTile::Dropped(k)) | Ok(BuiltTile::Far(k, _)) | Err(k) => *k,
+                Ok(BuiltTile::Dropped(k)) | Ok(BuiltTile::Far(k, ..)) | Err(k) => *k,
             })
             .collect();
         self.made_cells
@@ -3458,7 +3482,7 @@ impl Lod {
                 let rank = |r: &TileResult| {
                     let key = match r {
                         Ok(BuiltTile::Meshed(m)) => m.key,
-                        Ok(BuiltTile::Far(key, _) | BuiltTile::Dropped(key)) => *key,
+                        Ok(BuiltTile::Far(key, ..) | BuiltTile::Dropped(key)) => *key,
                         Err(key) => *key,
                     };
                     let shown = frontier.contains(&key) || wanted.contains(&key);
@@ -3476,7 +3500,7 @@ impl Lod {
         {
             let key = match &result {
                 Ok(BuiltTile::Meshed(m)) => m.key,
-                Ok(BuiltTile::Far(key, _) | BuiltTile::Dropped(key)) => *key,
+                Ok(BuiltTile::Far(key, ..) | BuiltTile::Dropped(key)) => *key,
                 Err(key) => *key,
             };
             self.pending.remove(&key);
@@ -3531,9 +3555,9 @@ impl Lod {
                     }
                     ReadyTile { y: m.y, quads: m.quads.len(), last_used: self.generation, far: false }
                 }
-                Ok(BuiltTile::Far(key, custom)) => {
+                Ok(BuiltTile::Far(key, custom, trees)) => {
                     far_built += 1;
-                    if !render.upload_far_lod(gpu, key, custom) {
+                    if !render.upload_far_lod(gpu, key, custom, trees) {
                         if self.free_standins(Some(key), render, |r| r.lod_budget_used() <= ROOM_SHARE) == 0 {
                             self.memory_pressure(key, |k| render.remove_lod(k));
                         }
@@ -4946,8 +4970,14 @@ impl Lod {
                 };
                 if far && key.level >= FAR_LEVEL && columns.is_empty() && edits.is_empty() {
                     let custom = tile_custom(true);
+                    let trees = far_tree_layer_on().then(|| {
+                        let t = Instant::now();
+                        let trees = terrain.forest.far_records(content(), key);
+                        far_trees_timed(trees.len(), t.elapsed());
+                        trees
+                    });
                     trace::step(key, "far-made", 0, false);
-                    let _ = done.send(Ok(BuiltTile::Far(key, custom)));
+                    let _ = done.send(Ok(BuiltTile::Far(key, custom, trees)));
                     timing::busy(false, busy);
                     return;
                 }

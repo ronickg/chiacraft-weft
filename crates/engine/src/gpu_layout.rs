@@ -355,7 +355,9 @@ pub mod terrain {
             /// draw (4 words), then up to `TREES` groves, 4 words each as the finer tiles' forest
             /// records (`terrain.wgsl` `far_trees`, `world.wgsl` `vs_forest_far`), x/z in steps.
             TREES_AT = SCRATCH + SAMPLES * 3,
-            TREES = 256,
+            /// 512 (Far land, 12-07): CPU-made groves (`lod::Forest::far_records`) are one a patch of
+            /// two cells or more per scatter, 256 a scatter at most, and a biome may have two.
+            TREES = 512,
             /// The tile's words: what its buffer holds and the far land's budget counts.
             TILE = SCRATCH + SAMPLES * 3 + 4 + TREES * 4,
         }

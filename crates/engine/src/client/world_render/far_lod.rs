@@ -22,7 +22,8 @@ pub(in crate::client) struct FarLod {
     trees: Option<PipelineId>,
     tiles: FxHashMap<TileKey, BufferId>,
     /// chiacraft: with its CPU-made features' heights (`terrain_gpu::tile_custom`).
-    build: Vec<(TileKey, BufferId, Vec<i32>)>,
+    /// Tiles to make: key, buffer, CPU-made heights, whether the CPU wrote its groves (`add`).
+    build: Vec<(TileKey, BufferId, Vec<i32>, bool)>,
     retired: Vec<BufferId>,
     jobs: Vec<(BufferId, u32)>,
     description: Option<BufferId>,
@@ -95,7 +96,9 @@ impl FarLod {
         self.pipes.is_some()
     }
 
-    pub fn add(&mut self, gpu: &mut dyn Backend, key: TileKey, custom: Vec<i32>) -> bool {
+    /// A tile to make. `trees`: its groves made on the CPU (`lod::Forest::far_records`), atlases as
+    /// texture indices: written into its trees region here, and `lod_far` leaves that region alone.
+    pub fn add(&mut self, gpu: &mut dyn Backend, key: TileKey, custom: Vec<i32>, trees: Option<Vec<[u32; 4]>>) -> bool {
         // chiacraft (gpu-land tiles): read back too under `core:terrain_check` (its check word).
         let check = crate::client::terrain_gpu::checking() && crate::client::terrain_gpu::gpu_land_tiles_on();
         let (bytes, extra) = if check { (TILE_BYTES + CHECK_BYTES, usage::READBACK) } else { (TILE_BYTES, 0) };
@@ -103,7 +106,15 @@ impl FarLod {
         if let Some(old) = self.tiles.insert(key, buffer) {
             self.retired.push(old);
         }
-        self.build.push((key, buffer, custom));
+        let cpu_trees = trees.is_some();
+        if let Some(trees) = trees {
+            let n = trees.len().min(layout::TREES as usize);
+            let mut words = Vec::with_capacity(4 + n * 4);
+            words.extend_from_slice(&[n as u32 * 6, 1, 0, 0]);
+            words.extend(trees[..n].iter().flatten());
+            gpu.write_buffer(buffer, u64::from(layout::TREES_AT) * 4, bytemuck::cast_slice(&words));
+        }
+        self.build.push((key, buffer, custom, cpu_trees));
         true
     }
 
@@ -147,7 +158,7 @@ impl FarLod {
     ) {
         self.read_checks(gpu);
         self.build
-            .retain(|(key, buffer, _)| self.tiles.get(key) == Some(buffer));
+            .retain(|(key, buffer, ..)| self.tiles.get(key) == Some(buffer));
         if self.build.is_empty() {
             return;
         }
@@ -164,10 +175,12 @@ impl FarLod {
         let land_words = if mode != 0 { layout::SAMPLES as usize } else { 0 };
         let stride = 4 + custom * layout::SAMPLES as usize + land_words;
         let mut all = vec![0i32; self.build.len() * stride];
-        for (i, (key, _, heights)) in self.build.iter().enumerate() {
+        for (i, (key, _, heights, cpu_trees)) in self.build.iter().enumerate() {
             let o = key.origin();
             let r = i * stride;
-            all[r..r + 4].copy_from_slice(&[o.x, o.y, key.level as i32, palette as i32]);
+            // chiacraft (far-tree-cover, 12-07): the level word's bit 8, the CPU wrote the groves.
+            let level = key.level as i32 | i32::from(*cpu_trees) << 8;
+            all[r..r + 4].copy_from_slice(&[o.x, o.y, level, palette as i32]);
             crate::client::terrain_gpu::place_job(&mut all, r + 4, stride - 4, land_words, heights);
         }
         let jobs = crate::gpu_layout::frame_buffer(gpu, &mut self.jobs, slot, all.len() as u32, 4, usage::STORAGE, "far LOD jobs");
@@ -180,7 +193,7 @@ impl FarLod {
         early.bind(binding::JOBS, jobs);
         log::debug!(target: "load", "far lod dispatch {} tiles", self.build.len());
         let check = mode == 3;
-        for (index, (key, buffer, _)) in self.build.drain(..).enumerate() {
+        for (index, (key, buffer, ..)) in self.build.drain(..).enumerate() {
             if check {
                 early.push(Cmd::FillBuffer { buffer, offset: TILE_BYTES, size: CHECK_BYTES, value: 0 });
                 early.push(Cmd::Barrier);
