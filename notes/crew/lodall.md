@@ -37,6 +37,7 @@ then single). Most are read live; the pool ones (`lod_start_pool`, `lod_far_prio
 | 25 | recspans (fast-forward; record-per-frame spans at `--log frame=debug`, diagnostics only) | 23936f8d5 | 23936f8d5 | Far land cost |
 | 26 | claude/turnback-eye again (core:land_cache and its probe dropped: te5a, 0 terrain asks in 98 slow mask frames) | bf9925ca4 | b7fa41e03 | Turn-back + eye |
 | 27 | farrec (far draw records built in parallel on a 2-4 thread pool, bucketed, no global sort; spans renamed world/far records, far sort, far write) | 33495bcb5 | 6d71ce685 | Far draw records |
+| 28 | farrec2 (fast-forward; far tiles' cover test kept per tile, re-run only over changed mask columns; span world/far cover) | de2044d11 | de2044d11 | Far draw records |
 
 Already in dev, so not merged: claude/server-load 499f1b452, snow-at-once 9cd264b0a, claude/prepass-cost (rtx-parity's).
 Not taken: farwater-bedcolor 6e2f93caa (not gated).
@@ -74,6 +75,7 @@ probe, handover's `solid_fade`, saved-guess's `check_dropped_cover`, new fields 
 | mesh-once | `core:remesh_settle_ms=0` | 200 |
 | mask budget (turnback-eye) | `core:mask_budget=0` (all columns each frame, as before) | 1 ms |
 | farrec | `core:far_records_parallel=0` (records back on the frame thread) | 1 |
+| farrec2 | `core:far_cover_cache=0` (old cover test every frame); debug `core:far_cover_check=1` runs both and logs wrong ones | 1; 0 |
 | headers-async | `core:headers_async=0` (read once at launch; headers read under the storage lock, as before) | 1 |
 | forest-floor | `core:far_forest_floor=0` (every far tile made again) | 1 |
 | farwater-beds | `core:far_water_depth=0` (flat far water, the job palette word's top bit), `core:far_water_beds=0` (imported lakes not over their saved bed); set at launch and clear run\cache\lod | 1; 1 |
@@ -92,7 +94,7 @@ mesh-once, prepass cubes, headers-async, farrec).
 - e6272e23d (after farwater-beds): all-targets check clean; shader check 32 ok, 0 FAIL. farwater-beds conflicts: the far job's level word (bit 8 = CPU groves) and palette word (top bit = flat water) are separate words, both kept; the water face uses far-tree-cover's `far_water()` with the depth; `fs_lod_surface` keeps handover's `first_fade` on both its depth and plain returns.
 - e9871baa8 (forest-floor): all-targets check clean; shader check 32 ok, 0 FAIL.
 - c614ff901 (mem-diag, turnback 829436de0): all-targets check and clippy clean (no shader change).
-- 6d71ce685 (farrec): all-targets check and clippy clean. Proof round la6 (A X X A, X = far_records_parallel=0, WARM tf_ours, alone, pack off) runs after la5's all_around set.
+- 6d71ce685 (farrec): all-targets check and clippy clean. Proof round la6 (A X X A, X = far_records_parallel=0, WARM tf_ours, alone, pack off) runs after la5's all_around set; then la7 (X = far_cover_cache=0) and one la7chk arm (far_cover_check=1). de2044d11 (farrec2): check and clippy clean.
 - Rounds: la1 runs on 1b138b6df (built before forest-floor came); la2 redeploys tree all at the head first, so la2..la5 run with forest floor. dev moved to 2523f2637 (near-grass glow, no LOD code): alldev stays daf3c17b5 for the rounds; dev is merged into lodall only before the final merge-back.
 - Shader check `tester-tools/shadercheck-lodall` (pack shaders as composed, engine world.wgsl plain + traced, terrain.wgsl erode on/off via naga): 32 ok, 0 FAIL.
 
