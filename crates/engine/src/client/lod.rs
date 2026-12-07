@@ -889,15 +889,25 @@ impl TileTerrain {
                     .map(color_word),
             );
         }
-        // chiacraft (far-tree-cover): two words a biome: the share under crowns (0-255) and the
-        // crowns' top above the ground (blocks) << 8; the leaves' state (-1: none).
-        if !cover.is_empty() {
+        // chiacraft (far-tree-cover): three words a biome: the share under crowns (0-255) and the
+        // crowns' top above the ground (blocks) << 8; the leaves' state (-1: none); (far-colour,
+        // 12-07) the highest ground its rules give it (`i32::MAX`: no ceiling), so `lod_far` weighs
+        // a band like the beach (up to a block over the sea) by the share of a cell under it.
+        if !c.biomes.is_empty() {
             words[palette + 2] = words.len() as i32;
-            for t in &cover {
+            for b in 0..c.biomes.len() {
+                let t = cover.get(b).copied().unwrap_or_default();
                 let share = (t.share.clamp(0.0, 1.0) * 255.0).round() as i32;
                 let top = if t.leaves.is_some() { t.top.clamp(0, 255) } else { 0 };
+                let mut rules = terrain.rules.iter().filter(|r| r.biome == b as u32).peekable();
+                let ceiling = if rules.peek().is_none() {
+                    i32::MAX
+                } else {
+                    rules.map(|r| r.height.1).max().filter(|&h| h < FAR_NO_CEILING).unwrap_or(i32::MAX)
+                };
                 words.push(share | top << 8);
                 words.push(t.leaves.map_or(-1, |s| s as i32));
+                words.push(ceiling);
             }
         }
         words
@@ -2553,6 +2563,9 @@ fn cells_l1() -> bool {
 
 /// chiacraft (far-tree-cover, 12-06): `core:far_tree_cover`, on unless set off: the coarsest far
 /// tiles (`FAR_LEVEL` and up, made on the GPU) draw a canopy where trees grow (`forest::Forest::cover`).
+/// chiacraft (far-colour): a rule's height bound at or over this is no ceiling.
+const FAR_NO_CEILING: i32 = 1 << 15;
+
 fn far_tree_cover_on() -> bool {
     config::try_by_name("core:far_tree_cover").is_none_or(|id| config::get(id) != 0.0)
 }

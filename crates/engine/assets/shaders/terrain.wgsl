@@ -48,6 +48,8 @@ fn far_side(block: u32, biome: u32, palette: u32) -> u32 {
 }
 
 const FAR_STATE_WORDS: u32 = 4u;
+// chiacraft (far-colour): the biome table's words (`far_description`): cover, leaves, ceiling.
+const FAR_BIOME_WORDS: u32 = 3u;
 // chiacraft (far-colour): how much of a riser is its top block's side (a finer tile's risers,
 // 16-block cells at level 4, are a few blocks tall: one of the top's side, the rest filler).
 const FAR_RISER_TOP: f32 = 0.3;
@@ -65,6 +67,20 @@ fn far_riser(s: FarSample) -> vec4<f32> {
         return vec4<f32>(far_rgba(s.water));
     }
     return vec4<f32>(far_rgba(s.land));
+}
+
+// chiacraft (far-colour): how much of a cell spanning heights `lo..=hi` corner `s`'s top holds:
+// all of it (1), or for a biome with a ceiling (a band: the beach) the share under it.
+fn far_held(s: FarSample, palette: u32, lo: i32, hi: i32) -> f32 {
+    let table = u32(desc[palette + 2u]);
+    if table == 0u || s.biome >= 65535u || hi <= lo {
+        return 1.0;
+    }
+    let ceiling = desc[table + s.biome * FAR_BIOME_WORDS + 2u];
+    if ceiling == 2147483647 {
+        return 1.0;
+    }
+    return clamp(f32(ceiling + 1 - lo) / f32(hi - lo), 0.05, 1.0);
 }
 
 fn far_wet(s: FarSample) -> bool {
@@ -133,7 +149,7 @@ fn far_corner(x: i32, z: i32, palette: u32, job: u32, k: u32) -> FarSample {
     let rim = vec4<f32>(far_rgba(far_side(u32(top), u32(c.biome), palette)));
     var side = mix(fill, rim, FAR_RISER_TOP) * vec4(vec3(FAR_RISER_SHADE), 1.0);
     if cover != 0u && surface == 0u && c.biome >= 0 && ((u32(desc[palette + 3u + u32(top) * FAR_STATE_WORDS + 1u]) >> 16u) & 1u) == 1u {
-        let at = cover + u32(c.biome) * 2u;
+        let at = cover + u32(c.biome) * FAR_BIOME_WORDS;
         let w = u32(desc[at]);
         let leaves = desc[at + 1u];
         let crowns = f32((w >> 8u) & 255u);
@@ -233,7 +249,19 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
         let c = far_sample(i + stride);
         let d = far_sample(i + stride + 1u);
         let h = far_top(a.y + b.y + c.y + d.y);
-        var color = far_pack((far_rgba(a.land) + far_rgba(b.land) + far_rgba(c.land) + far_rgba(d.land) + vec4(2u)) / 4u);
+        // chiacraft (far-colour, 12-07): each corner's top weighed by the share of the cell it
+        // holds: a corner in a height band (the beach, up to a block over the sea) only as much
+        // of the cell as lies under the band's ceiling. A corner at the shore painted a quarter
+        // of a 32-64 block cell up a hill sand, where the finer tiles had a beach a few wide.
+        let lo = min(min(a.y, b.y), min(c.y, d.y));
+        let hi = max(max(a.y, b.y), max(c.y, d.y));
+        let wa = far_held(a, palette, lo, hi);
+        let wb = far_held(b, palette, lo, hi);
+        let wc = far_held(c, palette, lo, hi);
+        let wd = far_held(d, palette, lo, hi);
+        let sum = vec4<f32>(far_rgba(a.land)) * wa + vec4<f32>(far_rgba(b.land)) * wb
+            + vec4<f32>(far_rgba(c.land)) * wc + vec4<f32>(far_rgba(d.land)) * wd;
+        var color = far_pack(vec4<u32>(round(sum / max(wa + wb + wc + wd, 1e-3))));
         // chiacraft (far-colour, 12-07): a slope's risers. A finer tile draws a hill in steps whose
         // sides (dirt, stone) fill much of it from far off, where this top was the top block's
         // colour alone: a hill was sand or pale green here and red-brown in the finer tiles.
