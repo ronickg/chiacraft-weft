@@ -1375,6 +1375,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // its lowest shown cube is found (all above are shown anyway; `|=` asked every layer, 129 at
         // view 64). The same mask. 0 = before.
         number("core:mask_short", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (turnback-eye 12-07, #7): ms a frame the far mask may spend redoing columns
+        // (nearest first, from a queue; a range change shifts its bits). 0 = all at once, as before.
+        number("core:mask_budget", ck::FLOAT, 1.0, 0.0, 8.0, 0.25),
+        // chiacraft (turnback-eye 12-07, #7): the far mask's "land under the view" test keeps each
+        // column's terrain height instead of asking the terrain every time. 0 = before.
+        number("core:land_cache", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 11-30): cubes either way of a column's ground asked first (`client::terrain`
         // `band_of`); 0 is a test of `band_sky`'s correction (its guesses wrong under trees), live.
         number("core:band_margin", ck::INT, 2.0, 0.0, 4.0, 1.0),

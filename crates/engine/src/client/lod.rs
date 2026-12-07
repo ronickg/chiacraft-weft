@@ -453,6 +453,16 @@ fn hide_reach() -> bool {
 /// (`remembered`). Off: as before, every 16-block step of `covered_reach` (many a second in flight
 /// and while the cubes fill in at a stop) cleared them and re-picked, so a turn after a flight asked
 /// that side again and it popped.
+/// chiacraft (turnback-eye, lod code review 12-07 #7): `core:mask_budget` (ms a frame, 1). The far
+/// mask's columns are redone from a queue, nearest first, until the frame's budget is spent (at least
+/// 16), and a change of its height range shifts the bits it holds instead of asking every column
+/// again; columns come into the window as not shown (far tiles stand in) until their turn. 0: as
+/// before, every changed column and the whole window at once (te2a0: 224-421 ms frames at view 64).
+fn mask_budget() -> Option<Duration> {
+    let ms = crate::config::try_by_name("core:mask_budget").map_or(1.0, crate::config::get);
+    (ms > 0.0).then(|| Duration::from_secs_f64(ms as f64 / 1000.0))
+}
+
 fn hide_keep() -> bool {
     crate::config::try_by_name("core:hide_keep").is_none_or(|id| crate::config::get(id) != 0.0)
 }
@@ -3306,6 +3316,16 @@ pub struct Lod {
     /// anew on a range or view change, or moved with the camera), and whether it was made anew.
     mask_window: (usize, bool),
     mask_parts: [f32; 6],
+    /// chiacraft (turnback-eye 12-07, probe): this frame's asks of the terrain's column by the mask
+    /// (count, ms) and its slowest column (ms).
+    mask_land: (u64, f32, f32),
+    /// chiacraft (turnback-eye 12-07, `core:mask_budget`): columns waiting to be redone in the far
+    /// mask (whether their change fades the tiles out), in the order taken (nearest last), whether
+    /// that order needs sorting again, and the centre it was sorted for.
+    mask_pending: FxHashMap<IVec2, bool>,
+    mask_order: Vec<IVec2>,
+    mask_unsorted: bool,
+    mask_sorted_at: Option<IVec2>,
     /// chiacraft (lod-ab N3, 11-29): columns whose ground the cubes just took (their mask slot) and
     /// since when: far tiles there thin out over `fade_len` in a dither the cubes' pixels complement,
     /// a byte each after the layers (`fade_words`; 255 done).
@@ -3473,6 +3493,11 @@ impl Lod {
             mask_redone: 0,
             mask_window: (0, false),
             mask_parts: [0.0; 6],
+            mask_land: (0, 0.0, 0.0),
+            mask_pending: FxHashMap::default(),
+            mask_order: Vec::new(),
+            mask_unsorted: false,
+            mask_sorted_at: None,
             fading: FxHashMap::default(),
             churn: [0; 10],
             churn_logged: None,
@@ -3937,28 +3962,26 @@ impl Lod {
         let mask_ms = mask_start.elapsed().as_secs_f32() * 1000.0;
         drop(p);
         if mask_ms > 2.0 {
-            type Worst = (Option<Instant>, f32, usize, (usize, bool), [f32; 6]);
-            static LAST: std::sync::Mutex<Worst> = std::sync::Mutex::new((None, 0.0, 0, (0, false), [0.0; 6]));
+            type Worst = (Option<Instant>, f32, usize, (usize, bool), [f32; 6], (u64, f32, f32));
+            static LAST: std::sync::Mutex<Worst> = std::sync::Mutex::new((None, 0.0, 0, (0, false), [0.0; 6], (0, 0.0, 0.0)));
             let mut last = LAST.lock().unwrap();
             if mask_ms > last.1 {
-                (last.1, last.2, last.3, last.4) = (mask_ms, self.mask_redone, self.mask_window, self.mask_parts);
+                (last.1, last.2, last.3, last.4, last.5) = (mask_ms, self.mask_redone, self.mask_window, self.mask_parts, self.mask_land);
             }
             if last.0.is_none_or(|t| t.elapsed().as_secs() >= 1) {
                 let p = last.4;
                 log::info!(
-                    "lod mask: {:.2} ms, {} columns redone, {} window columns set{} (the most since the last line); ms take {:.2}, window {:.2}, columns {:.2}, fades {:.2}, disc {:.2}, upload {:.2}",
+                    "lod mask: {:.2} ms, {} columns redone, {} window columns set{} (the most since the last line); ms take {:.2}, window {:.2}, columns {:.2}, fades {:.2}, disc {:.2}, upload {:.2}; terrain column asked {} times, {:.2} ms; slowest queued column {:.2} ms",
                     last.1,
                     last.2,
                     last.3.0,
                     if last.3.1 { " (window made anew)" } else { "" },
-                    p[0],
-                    p[1],
-                    p[2],
-                    p[3],
-                    p[4],
-                    p[5]
+                    p[0], p[1], p[2], p[3], p[4], p[5],
+                    last.5.0,
+                    last.5.1,
+                    last.5.2
                 );
-                *last = (Some(Instant::now()), 0.0, 0, (0, false), [0.0; 6]);
+                *last = (Some(Instant::now()), 0.0, 0, (0, false), [0.0; 6], (0, 0.0, 0.0));
             }
         }
         self.flight_tick(cam, view);
@@ -5246,6 +5269,19 @@ impl Lod {
         self.hide_held
     }
 
+    /// chiacraft (turnback-eye 12-07): queues `col` to be redone in the far mask (`core:mask_budget`).
+    /// (Fields, not `&mut self`: `update_mask`'s `set` holds `ready` and `wanted`.)
+    fn mask_queue(q: (&mut FxHashMap<IVec2, bool>, &mut Vec<IVec2>, &mut bool), col: IVec2, fades: bool) {
+        match q.0.entry(col) {
+            std::collections::hash_map::Entry::Occupied(mut e) => *e.get_mut() |= fades,
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(fades);
+                q.1.push(col);
+                *q.2 = true;
+            }
+        }
+    }
+
     fn update_mask(
         &mut self,
         gpu: &mut dyn weft_render::Backend,
@@ -5270,6 +5306,9 @@ impl Lod {
         let info = [low as u32, layers as u32 | if per_cube { PER_CUBE } else { 0 }];
         // chiacraft (turnback-eye 12-07, probe): ms of take, window, changed columns, fades, disc, upload.
         self.mask_parts = [0.0; 6];
+        super::world::LAND_ASKED.store(0, std::sync::atomic::Ordering::Relaxed);
+        super::world::LAND_NS.store(0, std::sync::atomic::Ordering::Relaxed);
+        let mut slowest = 0f32;
         let mask_t = Instant::now();
         let changed = world.take_changed_columns();
         self.mask_redone = changed.len();
@@ -5376,13 +5415,76 @@ impl Lod {
         let mut taken = Vec::new();
         self.mask_parts[0] = mask_t.elapsed().as_secs_f32() * 1000.0;
         let mask_t = Instant::now();
-        if half != self.half || self.mask.get(header..header + info.len()) != Some(&info) {
+        let budget = mask_budget();
+        let same_window = half == self.half && self.mask.len() >= header + info.len();
+        if same_window && budget.is_some() && self.mask[header..header + info.len()] != info {
+            // chiacraft (turnback-eye 12-07, `core:mask_budget`): the range moved (the eye crossed a
+            // cube, or the view's height did): the layer bits are shifted to the new range, not asked
+            // again of every column this frame; every column is queued to be redone, nearest first.
+            let (old_low, old_layers) = (self.mask[header] as i32, self.mask[header + 1] as usize);
+            let old_fades = header + info.len() + (w * w) as usize * old_layers;
+            let old = std::mem::take(&mut self.mask);
+            self.mask = vec![0; fades_at + fade_words];
+            self.mask[..header].copy_from_slice(&old[..header]);
+            self.mask[header..header + info.len()].copy_from_slice(&info);
+            if let Some(f) = old.get(old_fades..old_fades + fade_words) {
+                self.mask[fades_at..].copy_from_slice(f);
+            } else {
+                self.mask[fades_at..].fill(u32::MAX);
+                self.fading.clear();
+            }
+            let shift = low - old_low;
+            // Per cube (lod-handover's `core:lod_cube_handover`, where it is), a bit is that cube's
+            // own: layers not held before are 0 (the tile stands in until the column's turn).
+            let per_cube = crate::config::try_by_name("core:lod_cube_handover").is_some_and(|id| crate::config::get(id) != 0.0);
+            let top = (high - low + 1).max(0) as usize;
+            for i in 0..(w * w) as usize {
+                let from = &old[header + 2 + i * old_layers..header + 2 + (i + 1) * old_layers];
+                // Bit b of the new column is old bit b + shift; over the old top, shown if any was
+                // (per cube: not).
+                let any = !per_cube && from.iter().any(|&v| v != 0);
+                let bit = |b: i64| -> u32 {
+                    if b < 0 {
+                        0
+                    } else if (b as usize) < old_layers * 32 {
+                        from[b as usize / 32] >> (b as usize % 32) & 1
+                    } else {
+                        u32::from(any)
+                    }
+                };
+                let to = &mut self.mask[header + 2 + i * layers..header + 2 + (i + 1) * layers];
+                for (k, word) in to.iter_mut().enumerate() {
+                    let b0 = (k * 32) as i64 + shift as i64;
+                    // Inside the old bits: a word or two shifted; at either end, bit by bit.
+                    let mut v = if b0 >= 0 && b0 as usize + 32 <= old_layers * 32 {
+                        let (q, r) = (b0 as usize / 32, b0 as usize % 32);
+                        if r == 0 { from[q] } else { from[q] >> r | from[q + 1] << (32 - r) }
+                    } else {
+                        (0..32).fold(0u32, |v, j| v | bit(b0 + j) << j)
+                    };
+                    let left = top.saturating_sub(k * 32);
+                    if left < 32 {
+                        v &= (1u32 << left) - 1;
+                    }
+                    *word = v;
+                }
+            }
+            for z in -half..=half {
+                for x in -half..=half {
+                    Self::mask_queue((&mut self.mask_pending, &mut self.mask_order, &mut self.mask_unsorted), center + IVec2::new(x, z), false);
+                }
+            }
+            self.mask_window = ((w * w) as usize, true);
+            self.mask_changed = true;
+        } else if half != self.half || self.mask.get(header..header + info.len()) != Some(&info) {
             self.half = half;
             self.mask = vec![0; fades_at + fade_words];
             self.mask[header..header + info.len()].copy_from_slice(&info);
             self.mask[fades_at..].fill(u32::MAX);
             self.fading.clear();
             self.center = center;
+            self.mask_pending.clear();
+            self.mask_order.clear();
             for z in -half..=half {
                 for x in -half..=half {
                     let col = center + IVec2::new(x, z);
@@ -5391,7 +5493,8 @@ impl Lod {
             }
             self.mask_window = ((w * w) as usize, true);
             self.mask_changed = true;
-        } else if center != self.center {
+        }
+        if center != self.center {
             let old = self.center;
             self.center = center;
             for z in -half..=half {
@@ -5403,8 +5506,19 @@ impl Lod {
                             let i = slot(col);
                             self.mask[fades_at + i / 4] |= 255 << ((i % 4) * 8);
                         }
-                        let (c, _) = set(&mut self.mask, col);
-                        self.mask_changed |= c;
+                        if budget.is_some() {
+                            // Not known yet: the far tiles stand in (as for a column not loaded)
+                            // until its turn in the queue.
+                            let i = slot(col);
+                            self.mask[i / 32] &= !(1 << (i % 32));
+                            self.mask[words + i / 32] &= !(1 << (i % 32));
+                            self.mask[header + 2 + i * layers..header + 2 + (i + 1) * layers].fill(0);
+                            Self::mask_queue((&mut self.mask_pending, &mut self.mask_order, &mut self.mask_unsorted), col, false);
+                            self.mask_changed = true;
+                        } else {
+                            let (c, _) = set(&mut self.mask, col);
+                            self.mask_changed |= c;
+                        }
                         self.mask_window.0 += 1;
                     }
                 }
@@ -5412,17 +5526,56 @@ impl Lod {
         }
         self.mask_parts[1] = mask_t.elapsed().as_secs_f32() * 1000.0;
         let mask_t = Instant::now();
-        for col in changed {
-            if inside(col, center) {
+        if let Some(budget) = budget {
+            for col in changed {
+                Self::mask_queue((&mut self.mask_pending, &mut self.mask_order, &mut self.mask_unsorted), col, true);
+            }
+            // Nearest first: sorted farthest first, taken from the end.
+            if self.mask_sorted_at != Some(center) || self.mask_unsorted {
+                let c = center;
+                self.mask_order.sort_unstable_by_key(|col| std::cmp::Reverse((*col - c).abs().max_element()));
+                self.mask_sorted_at = Some(center);
+                self.mask_unsorted = false;
+            }
+            let start = Instant::now();
+            let mut done = 0usize;
+            while let Some(col) = self.mask_order.pop() {
+                let Some(fades) = self.mask_pending.remove(&col) else { continue };
+                if !inside(col, center) {
+                    continue;
+                }
+                let one = Instant::now();
                 let (c, t) = set(&mut self.mask, col);
+                slowest = slowest.max(one.elapsed().as_secs_f32() * 1000.0);
                 self.mask_changed |= c;
-                taken.extend(t);
+                if fades {
+                    taken.extend(t);
+                }
+                done += 1;
+                // Checked every column: one can take ~0.5 ms (te4b: 64 columns in 28 ms checked every 16).
+                if done >= 16 && start.elapsed() >= budget {
+                    break;
+                }
+            }
+            self.mask_redone = done;
+        } else {
+            for col in changed {
+                if inside(col, center) {
+                    let (c, t) = set(&mut self.mask, col);
+                    self.mask_changed |= c;
+                    taken.extend(t);
+                }
             }
         }
         // chiacraft (lod-ab N3): far tiles thin out over columns just taken, so a cube column's
         // shape and colour cross-fade in rather than switch on one frame. Only for what loading
         // brings in (`take_changed_columns`), not a window made anew.
         self.mask_parts[2] = mask_t.elapsed().as_secs_f32() * 1000.0;
+        self.mask_land = (
+            super::world::LAND_ASKED.load(std::sync::atomic::Ordering::Relaxed),
+            super::world::LAND_NS.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1e6,
+            slowest,
+        );
         let mask_t = Instant::now();
         if !fade.is_zero() {
             for i in taken {
@@ -5532,10 +5685,11 @@ impl Lod {
                     .sum();
                 log::info!(
                     target: "weft_engine::client::lod",
-                    "lod mask: {} of {cols} columns ground shown, {} surface, {layer_bits} cube layers; range {low}..={high}, centre {center}, cam y {:.0}",
+                    "lod mask: {} of {cols} columns ground shown, {} surface, {layer_bits} cube layers; range {low}..={high}, centre {center}, cam y {:.0}; {} columns queued",
                     bits(0),
                     bits(1),
-                    cam.y
+                    cam.y,
+                    self.mask_pending.len()
                 );
             }
             render.set_lod_mask(gpu, &self.mask);
