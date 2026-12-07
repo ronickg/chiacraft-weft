@@ -169,7 +169,8 @@ fn tick(w: &World) {
                         }
                     }
                 }
-                seen.filled.insert(player, if left == 0 { PASSES } else { passes + 1 });
+                seen.filled
+                    .insert(player, if left == 0 { PASSES } else { passes + 1 });
                 if done > 0 {
                     weft_sdk::info!(
                         "snow: a player's reach covered at once (pass {}): {done} columns in {:.1} ms, {left} not seen yet",
