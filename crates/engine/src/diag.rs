@@ -522,7 +522,18 @@ impl Reporter {
                 .iter()
                 .map(|(k, v)| format!("{k} {v:.1}"))
                 .collect();
-            log::debug!(target: "frame", "slow frame {:.1} ms: cpu {}, between frames {:.1} | gpu {} | update {}", s.frame_ms, cpu.join(", "), s.gap_ms, gpu.join(", "), parts.join(", "));
+            // chiacraft (turn-stutter, 12-06): with `core:gpu_probes`, that GPU frame's probes over
+            // 2 ms each, the steps inside its parts (a turn's 45 ms "pre_world": which step).
+            let probes: Vec<String> = if s.stamps.iter().any(|t| t.is_some()) && s.gpu.len() == s.stamps.len() + 2 {
+                s.stamps
+                    .iter()
+                    .zip(&s.gpu[1..])
+                    .filter_map(|(t, &v)| t.filter(|_| v >= 2.0).map(|n| format!("{n} {v:.1}")))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            log::debug!(target: "frame", "slow frame {:.1} ms: cpu {}, between frames {:.1} | gpu {} | update {}{}", s.frame_ms, cpu.join(", "), s.gap_ms, gpu.join(", "), parts.join(", "), if probes.is_empty() { String::new() } else { format!(" | probes {}", probes.join(", ")) });
         }
         self.frames += 1;
         self.frame_sum += s.frame_ms as f64;

@@ -4032,9 +4032,11 @@ impl WorldRenderer {
         if last_frame.is_some() && n > 0 {
             self.occlusion.test(early, vbuf, obuf, ibuf, n);
         }
+        crate::diag::probe(early, "occlusion_test");
         if let Some(pipe) = self.occlusion.cull_pipe() {
             self.table.cull(gpu, early, frame.slot, pipe, vbuf, depths);
         }
+        crate::diag::probe(early, "cull");
         let groups = self.table.groups();
         // The counts are two frames old: after a big turn or move since, they may be far too few,
         // so that frame draws every record (as without the cap).
