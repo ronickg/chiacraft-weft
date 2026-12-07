@@ -1142,6 +1142,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // How long a far tile fades into its finer or coarser level, and far tiles thin out over
         // a column the cubes just took (`client::lod` `fade_len`; 0: switched at once), live.
         number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),
+        // chiacraft (lod-coarsen, 12-07): a coarser tile taking over from finer ones always fades
+        // over them (`client::lod` `change_frontier`), also where they covered only part of it (at
+        // the reach's edge, after holes): there the finer tiles and their trees went in one frame
+        // (ftc10, a row of horizon trees cut to bare hills). 0 = only whole groups fade, as before.
+        number("core:lod_coarsen_fade", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-coarsen, 12-07): a fade between far tiles lasts at least this many frames
+        // as well as `core:lod_fade_ms` (at 30 fps 250 ms is 7 frames). 0 = by time only.
+        number("core:lod_fade_min_frames", ck::INT, 15.0, 0.0, 60.0, 1.0),
         // chiacraft (lod-ab, 12-01): debug, off: far tiles shown again within 2 s of leaving (`client::lod` `flap_log`).
         number("core:lod_flap_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (farcost, 12-04): debug: 0 keeps the far tiles but draws none of them, live, to

@@ -193,8 +193,34 @@ fn trim_recent() -> Duration {
 }
 
 fn fade_len() -> Duration {
-    config::try_by_name("core:lod_fade_ms").map_or(LOD_FADE, |id| Duration::from_millis(config::get(id).max(0.0) as u64))
+    let time = config::try_by_name("core:lod_fade_ms").map_or(LOD_FADE, |id| Duration::from_millis(config::get(id).max(0.0) as u64));
+    // chiacraft (lod-coarsen, 12-07): `core:lod_fade_min_frames`, at least that many frames of the
+    // smoothed frame time (`FRAME_US`, set by `Lod::update`), so a slow frame rate still fades.
+    let frames = config::try_by_name("core:lod_fade_min_frames")
+        .map_or(15.0, config::get)
+        .max(0.0) as u32;
+    let frame = Duration::from_micros(FRAME_US.load(std::sync::atomic::Ordering::Relaxed));
+    if time.is_zero() { time } else { time.max(frame.saturating_mul(frames)) }
 }
+
+/// chiacraft (lod-coarsen, 12-07): the smoothed frame time in µs for `fade_len`'s frame floor
+/// (each frame capped at 100 ms: one hitch doesn't stretch every fade).
+static FRAME_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (lod-coarsen, 12-07): `core:lod_coarsen_fade`.
+fn coarsen_fade() -> bool {
+    config::try_by_name("core:lod_coarsen_fade").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (lod-coarsen, 12-07, `core:hole_log`): why far tiles left the picture in one frame.
+const CUT_WHY: [&str; 6] = [
+    "coarsen over part of the parent (coarsen fade off)",
+    "coarsen under a fading ancestor",
+    "coarsen reversing a refine that had just begun",
+    "dropped with nothing shown in its place",
+    "fading tile not made (let go while it fades)",
+    "shown tile remade in place (a stale tile's new quads)",
+];
 /// Extra face records kept on the GPU when a tile leaves the selected tree (32 MiB).
 const SPARE_QUADS: usize = (32 << 20) / 16;
 /// chiacraft (lod-ab fast flight, 11-29): `make_room` keeps the far-tile budget under this
@@ -2870,6 +2896,14 @@ pub struct Lod {
     /// A coarse tile and the complete finer cover sharing its dither.
     transitions: FxHashMap<TileKey, Fade>,
     solid: Vec<TileKey>,
+    /// chiacraft (lod-coarsen, 12-07): the last `update`, for the frame time (`FRAME_US`).
+    last_update: Option<Instant>,
+    /// chiacraft (lod-coarsen, 12-07, `core:hole_log`): far tiles that left the picture in one
+    /// frame, by `CUT_WHY`, since the last log line, and lines written so far (one per tile, the
+    /// first `CUT_LINES`, then a count a second).
+    cuts: [u32; 6],
+    cut_lines: u32,
+    cut_logged: Option<Instant>,
     frontier: FxHashSet<TileKey>,
     hidden: bool,
     /// chiacraft (lod-ab, 12-01, `core:lod_flap_log`): when each tile last left the shown set.
@@ -2978,6 +3012,10 @@ impl Lod {
             edits_dim: u32::MAX,
             stale: FxHashSet::default(),
             transitions: FxHashMap::default(),
+            last_update: None,
+            cuts: [0; 6],
+            cut_lines: 0,
+            cut_logged: None,
             solid: Vec::new(),
             frontier: FxHashSet::default(),
             hidden: false,
@@ -3611,6 +3649,10 @@ impl Lod {
             {
                 self.fine_shown_ms.push(t.elapsed().as_secs_f32() * 1000.0);
             }
+            // chiacraft (lod-coarsen, 12-07, `core:hole_log`): a shown tile's quads swapped at once.
+            if self.ready.contains_key(&key) && self.frontier.contains(&key) && super::world::ClientWorld::hole_log() {
+                self.cut(5, key, Instant::now());
+            }
             self.ready.insert(key, tile);
             if far_built >= FAR_TILES_PER_FRAME || upload_start.elapsed() >= upload_budget {
                 break;
@@ -3697,6 +3739,13 @@ impl Lod {
                 .wanted_at
                 .is_none_or(|previous| !selection.similar(previous));
         let now = Instant::now();
+        // chiacraft (lod-coarsen, 12-07): the frame time `fade_len`'s frame floor reads.
+        if let Some(last) = self.last_update {
+            let dt = (now - last).as_micros().min(100_000) as u64;
+            let old = FRAME_US.load(std::sync::atomic::Ordering::Relaxed);
+            FRAME_US.store(if old == 0 { dt } else { (old * 7 + dt) / 8 }, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.last_update = Some(now);
         if changed {
             self.dirty = false;
             // After a cut to the opposite view, its resident detail can show in the first frame.
@@ -3713,7 +3762,9 @@ impl Lod {
             {
                 self.remembered.clear();
             }
-            self.turn_hold = self.wanted_at.is_some_and(|v| v.pos.distance_squared(selection.pos) < 2.0 * 2.0);
+            self.turn_hold = self
+                .wanted_at
+                .is_some_and(|v| v.pos.distance_squared(selection.pos) < 2.0 * 2.0);
             self.wanted_at = Some(selection);
             let d = &c.dims[dim as usize];
             let heights = ((d.min_cube_y as f64 * 16.0).max(i16::MIN as f64), (d.max_cube_y as f64 * 16.0 + 16.0).min(i16::MAX as f64));
@@ -3796,6 +3847,18 @@ impl Lod {
             render.lod_draw.clear();
             if !hidden {
                 self.draw_frontier(now, &mut render.lod_draw);
+            }
+            // chiacraft (lod-coarsen, 12-07, `core:hole_log`): a fading tile let go mid-fade.
+            if !self.transitions.is_empty() && super::world::ClientWorld::hole_log() {
+                let gone: Vec<TileKey> = self
+                    .transitions
+                    .iter()
+                    .flat_map(|(&parent, fade)| std::iter::once(parent).chain(fade.fine.iter().copied()))
+                    .filter(|k| !self.ready.contains_key(k))
+                    .collect();
+                for key in gone {
+                    self.cut(4, key, now);
+                }
             }
         }
         if let (Some(compute), Some(terrain)) = (far_compute, &self.terrain) {
@@ -3930,6 +3993,8 @@ impl Lod {
                     .push(key);
             }
         }
+        let log_cuts = super::world::ClientWorld::hole_log();
+        let mut dropped = Vec::new();
         for &key in self.frontier.difference(&next) {
             if let Some(parent) = ancestor(key, &|k| next.contains(k)) {
                 groups
@@ -3937,7 +4002,18 @@ impl Lod {
                     .or_insert_with(|| (false, Vec::new()))
                     .1
                     .push(key);
+            } else if log_cuts
+                && !old.contains_key(&key)
+                && !next
+                    .iter()
+                    .any(|n| n.level < key.level && ancestor(*n, &|k| *k == key).is_some())
+            {
+                // chiacraft (lod-coarsen, 12-07): neither a coarser nor a finer tile takes its place.
+                dropped.push(key);
             }
+        }
+        for key in dropped {
+            self.cut(3, key, now);
         }
         for (parent, fade) in old
             .iter()
@@ -3953,9 +4029,19 @@ impl Lod {
         groups.sort_unstable_by_key(|(k, _)| std::cmp::Reverse(k.level));
         for (parent, (refining, fine)) in groups {
             // At the inner/outer radius only part of the parent may belong to either view.
-            if fine.iter().map(|&k| area(k)).sum::<u64>() != area(parent)
-                || ancestor(parent, &|k| self.transitions.contains_key(k)).is_some()
-            {
+            // chiacraft (lod-coarsen, 12-07, `core:lod_coarsen_fade`): a coarser tile still fades in
+            // over the finer ones that leave, which stay drawn in the dither's complement until it
+            // has; where they never covered it, it comes in through the dither from nothing.
+            if fine.iter().map(|&k| area(k)).sum::<u64>() != area(parent) && (refining || !coarsen_fade()) {
+                if !refining && log_cuts {
+                    self.cut(0, parent, now);
+                }
+                continue;
+            }
+            if ancestor(parent, &|k| self.transitions.contains_key(k)).is_some() {
+                if !refining && log_cuts {
+                    self.cut(1, parent, now);
+                }
                 continue;
             }
             let start = match old.get(&parent) {
@@ -3964,6 +4050,9 @@ impl Lod {
                 None => now,
             };
             if now - start >= fade_len() {
+                if !refining && log_cuts {
+                    self.cut(2, parent, now);
+                }
                 continue;
             }
             if refining {
@@ -3979,6 +4068,37 @@ impl Lod {
         self.solid.clear();
         self.solid.extend(solid);
         self.frontier = next;
+    }
+
+    /// chiacraft (lod-coarsen, 12-07, `core:hole_log`): a far tile that left the picture in one
+    /// frame, and why (`CUT_WHY`): a line per tile for the first `CUT_LINES`, then a count a second.
+    fn cut(&mut self, why: usize, key: TileKey, now: Instant) {
+        const CUT_LINES: u32 = 200;
+        self.cuts[why] += 1;
+        if self.cut_lines < CUT_LINES {
+            self.cut_lines += 1;
+            let far = self
+                .wanted_at
+                .map_or(0.0, |v| key.distance(glam::DVec2::new(v.pos.x, v.pos.z)).0);
+            log::info!("lod cut: L{} {} {} {:.0} blocks away: {}", key.level, key.x, key.z, far, CUT_WHY[why]);
+        }
+        if self
+            .cut_logged
+            .is_none_or(|t| now - t >= Duration::from_secs(1))
+        {
+            let c = self.cuts;
+            log::info!(
+                "lod cuts (1 s+): {} part, {} under fading, {} reversed, {} dropped, {} not made, {} remade",
+                c[0],
+                c[1],
+                c[2],
+                c[3],
+                c[4],
+                c[5]
+            );
+            self.cuts = [0; 6];
+            self.cut_logged = Some(now);
+        }
     }
 
     fn draw_frontier(&self, now: Instant, out: &mut Vec<(TileKey, f32)>) {
@@ -4852,7 +4972,11 @@ impl Lod {
                 .ready
                 .get(&key)
                 .map(|t| (t.y.0 as f64, t.y.1 as f64))
-                .or_else(|| self.cached_heights.get(&key).map(|&(l, h)| (l as f64, h as f64)))
+                .or_else(|| {
+                    self.cached_heights
+                        .get(&key)
+                        .map(|&(l, h)| (l as f64, h as f64))
+                })
                 .unwrap_or(heights);
             let dy = (low - view.pos.y).max(view.pos.y - high).max(0.0);
             (flat * flat + dy * dy).sqrt()
@@ -5627,7 +5751,10 @@ mod tests {
         let back = LodView { projection: view.projection * Mat4::from_rotation_y(std::f32::consts::PI), ..view };
         // chiacraft (view-all, 12-06): split by distance all around (`core:lod_all_around`, on), a turn
         // keeps the very same tiles; only by the frustum did the view behind want others.
-        assert!(!lod.select_in(view, heights, false).is_subset(&lod.select_in(back, heights, false)));
+        assert!(
+            !lod.select_in(view, heights, false)
+                .is_subset(&lod.select_in(back, heights, false))
+        );
         let away = lod.pick(back, heights, None);
         assert_eq!(away, original);
         assert!(original.iter().all(|key| lod.remembered.contains_key(key)));
@@ -5832,6 +5959,19 @@ mod tests {
         assert!(fine.iter().all(|k| before[k] == 0.25));
         lod.change_frontier(coarse, middle);
         assert_eq!(draw(&lod, middle), before);
+
+        // chiacraft (lod-coarsen, 12-07, `core:lod_coarsen_fade`): finer tiles covering only part
+        // of the coarser one that takes over still fade out over it (ftc10's horizon trees).
+        let part: FxHashSet<_> = children.into_iter().skip(1).collect();
+        lod.transitions.clear();
+        lod.frontier = part.clone();
+        lod.change_frontier([parent].into_iter().collect(), start);
+        let mut out = Vec::new();
+        lod.draw_frontier(middle, &mut out);
+        let out: FxHashMap<_, _> = out.into_iter().collect();
+        assert_eq!(out.len(), part.len() + 1);
+        assert_eq!(out[&parent], -0.75);
+        assert!(part.iter().all(|k| out[k] == 0.25));
     }
 
     #[test]
