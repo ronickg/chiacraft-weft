@@ -83,6 +83,8 @@ pub struct ClientWorld {
     order: Vec<IVec3>,
     order_center: IVec3,
     order_size: usize,
+    /// chiacraft (near-order, review #3): the camera and lead points `order` was scored for.
+    order_points: (glam::DVec2, glam::DVec2),
     in_flight: FxHashSet<IVec3>,
     tx: Sender<MeshResult>,
     rx: Receiver<MeshResult>,
@@ -389,6 +391,7 @@ impl ClientWorld {
             order: Vec::new(),
             order_center: IVec3::ZERO,
             order_size: 0,
+            order_points: Default::default(),
             in_flight: FxHashSet::default(),
             tx,
             rx,
@@ -1537,15 +1540,29 @@ impl ClientWorld {
         if self.in_flight.len() >= max_in_flight {
             return;
         }
-        let moved = (center - self.order_center).abs().max_element() > 1;
+        // chiacraft (near-order, LOD code review #3, `core:mesh_lead_order`): near cubes meshed by
+        // the same one score as the finish queue (distance to the stretch from the camera to the
+        // lead point, `terrain_gpu::cube_score`) plus their height off the camera's, so at speed
+        // the cubes ahead go before the ones beside and behind. Sorted again also when the lead
+        // point moved a cube. Off: plain distance from the player, as before.
+        let lead = mesh_lead_order() && !self.bounded;
+        let points = if lead { super::lod::ahead::points() } else { Default::default() };
+        let moved = (center - self.order_center).abs().max_element() > 1
+            || (lead && self.order_points.1.distance(points.1) > 16.0);
         if moved || self.order.is_empty() || self.ready.len() > self.order_size + self.order_size / 4 + 64 {
             // chiacraft (M0, `core:load_times`): how often the order is sorted again, over how many.
             let _sorting = super::cube_times::on().then(|| SortTimer(std::time::Instant::now(), self.ready.len()));
             self.order.clear();
             self.order.extend(self.ready.iter().copied());
-            self.order
-                .par_sort_unstable_by_key(|p| std::cmp::Reverse((*p - center).length_squared()));
-            (self.order_center, self.order_size) = (center, self.ready.len());
+            if lead {
+                self.order.par_sort_unstable_by_key(|p| {
+                    std::cmp::Reverse(super::terrain_gpu::cube_score(*p, points) + 16 * (p.y - center.y).abs() as i64)
+                });
+            } else {
+                self.order
+                    .par_sort_unstable_by_key(|p| std::cmp::Reverse((*p - center).length_squared()));
+            }
+            (self.order_center, self.order_size, self.order_points) = (center, self.ready.len(), points);
         }
         let mut take = max_in_flight - self.in_flight.len();
         let mut start = Vec::with_capacity(take);
@@ -1584,13 +1601,16 @@ impl ClientWorld {
                 (pos, around, s.version, s.hidden, glow_around(glow, pos))
             })
             .collect();
+        // Structures (`bounded`) are meshed around their own origin: their own order, as before.
+        let lead = mesh_lead_order() && !self.bounded;
+        let points = if lead && !urgent { super::lod::ahead::points() } else { Default::default() };
         for (pos, around, version, hidden, glow) in jobs {
             let tx = self.tx.clone();
             let filler = self.filler;
             let ctm = super::ctm::current();
             let pool = if urgent { crate::meshing_urgent() } else { crate::meshing() };
             let busy = if urgent { super::cube_times::MESH_URGENT } else { super::cube_times::MESH };
-            pool.spawn(move || {
+            let run = move || {
                 super::cube_times::busy(busy, || {
                     super::cube_times::stamp(pos, super::cube_times::Stage::MeshStart);
                     let t = std::time::Instant::now();
@@ -1608,7 +1628,29 @@ impl ClientWorld {
                     super::cube_times::stamp(pos, super::cube_times::Stage::Meshed);
                     let _ = tx.send(MeshResult { pos, version, mesh });
                 })
-            });
+            };
+            // chiacraft (near-order, LOD code review #3, `core:mesh_lead_order`): the loading
+            // queue's jobs go into one heap scored as the finish queue (`MESH_QUEUE`), and each
+            // task spawned runs the best queued when it starts, not its own: a cube ahead that
+            // became ready no longer waits behind thousands spawned before it. Off, or urgent: as
+            // before.
+            if urgent || !lead {
+                pool.spawn(run);
+            } else {
+                let seq = MESH_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let score = super::terrain_gpu::cube_score(pos, points);
+                MESH_QUEUE.lock().unwrap().push(MeshQueued { score, seq, pos, run: Box::new(run) });
+                pool.spawn(|| {
+                    let job = {
+                        let mut heap = MESH_QUEUE.lock().unwrap();
+                        super::terrain_gpu::rescore(&mut heap, &MESH_SCORED, |m| m.pos, |m| &mut m.score);
+                        heap.pop()
+                    };
+                    if let Some(job) = job {
+                        (job.run)();
+                    }
+                });
+            }
         }
     }
 
@@ -2264,4 +2306,42 @@ fn blend_tints(around: &TintAround, tints: Option<&[u32]>) -> Box<ColumnTints> {
         }
     }
     out
+}
+
+/// chiacraft (near-order, review #3): a loading-queue mesh job waiting for a meshing task, best
+/// (lowest score, then oldest) first.
+struct MeshQueued {
+    score: i64,
+    seq: u64,
+    pos: IVec3,
+    run: Box<dyn FnOnce() + Send>,
+}
+
+impl PartialEq for MeshQueued {
+    fn eq(&self, o: &Self) -> bool {
+        (self.score, self.seq) == (o.score, o.seq)
+    }
+}
+impl Eq for MeshQueued {}
+impl PartialOrd for MeshQueued {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for MeshQueued {
+    // A max-heap: the lowest score, then the lowest number, is the greatest.
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (o.score, o.seq).cmp(&(self.score, self.seq))
+    }
+}
+
+static MESH_QUEUE: std::sync::Mutex<std::collections::BinaryHeap<MeshQueued>> =
+    std::sync::Mutex::new(std::collections::BinaryHeap::new());
+static MESH_SCORED: std::sync::Mutex<Option<super::terrain_gpu::Stretch>> = std::sync::Mutex::new(None);
+static MESH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (near-order, review #3): `core:mesh_lead_order`, on unless set off, read once.
+pub(super) fn mesh_lead_order() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:mesh_lead_order").is_none_or(|id| crate::config::get(id) != 0.0))
 }

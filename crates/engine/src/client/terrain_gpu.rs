@@ -1451,8 +1451,14 @@ fn unpack_warm() -> u32 {
 }
 
 /// The warm pool's threads (`core:unpack_warm` 2): as many as the unpacking pool's.
+/// chiacraft (near-threads, 12-06): `core:warm_threads` sets it apart (0, default: the unpacking
+/// pool's): at 20x view 32 the 4 were 100 % busy (c28, 5090 pack off).
 pub fn warm_threads() -> usize {
-    unpack_threads()
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| match crate::config::by_name("core:warm_threads").map_or(0, |id| crate::config::get(id) as usize) {
+        0 => unpack_threads(),
+        n => n.clamp(1, 64),
+    })
 }
 
 fn warming() -> &'static rayon::ThreadPool {
@@ -1726,7 +1732,7 @@ static FINISH_SEQ: AtomicU64 = AtomicU64::new(0);
 /// chiacraft (unpack order U1, `core:queue_rescore`): how far (blocks) either end of the stretch
 /// moves before a waiting queue's scores are worked out again.
 const RESCORE_BLOCKS: f64 = 16.0;
-type Stretch = (glam::DVec2, glam::DVec2);
+pub(super) type Stretch = (glam::DVec2, glam::DVec2);
 static UNPACK_SCORED: std::sync::Mutex<Option<Stretch>> = std::sync::Mutex::new(None);
 static FINISH_SCORED: std::sync::Mutex<Option<Stretch>> = std::sync::Mutex::new(None);
 
@@ -1734,7 +1740,7 @@ static FINISH_SCORED: std::sync::Mutex<Option<Stretch>> = std::sync::Mutex::new(
 /// `RESCORE_BLOCKS` or more since they were (`core:queue_rescore`); a score taken when the cube
 /// came back is a place the camera has left at 20x within ~0.1 s. Off: kept as pushed, as before.
 /// Only the order changes.
-fn rescore<T: Ord>(
+pub(super) fn rescore<T: Ord>(
     heap: &mut std::collections::BinaryHeap<T>,
     scored: &std::sync::Mutex<Option<Stretch>>,
     pos: impl Fn(&T) -> IVec3,
@@ -1782,6 +1788,31 @@ fn pop_finishing() -> Option<Finishing> {
     // few, the first whose column is free goes; the ones passed over go back. All busy: the best.
     let mut passed = Vec::new();
     let mut taken = None;
+    if finish_ready_first() {
+        // chiacraft (near-threads, IDEAS:31, `core:finish_ready_first`): of the best 64, the first
+        // whose column's starts are made already (nothing to work out or wait for), else the first
+        // whose starts nobody is working out (this task works them out), else the best (waits).
+        let c = content();
+        let mut free = None;
+        while passed.len() < READY_LOOK
+            && let Some(f) = heap.pop()
+        {
+            let (d, s, x, z) = (f.job.dim, f.job.seed, f.job.pos.x, f.job.pos.z);
+            if crate::features::starts_ready(c, d, s, x, z) {
+                taken = Some(f);
+                break;
+            }
+            if free.is_none() && !crate::features::starts_busy(c, d, s, x, z) {
+                free = Some(passed.len());
+            }
+            passed.push(f);
+        }
+        if taken.is_none() && !passed.is_empty() {
+            taken = Some(passed.remove(free.unwrap_or(0)));
+        }
+        heap.extend(passed);
+        return taken;
+    }
     while passed.len() < crate::features::SKIP_LOOK
         && let Some(f) = heap.pop()
     {
@@ -1796,6 +1827,15 @@ fn pop_finishing() -> Option<Finishing> {
     let taken = taken.or_else(|| passed.next());
     heap.extend(passed);
     taken
+}
+
+/// How many of the best queued cubes `pop_finishing` looks through for one ready to finish.
+const READY_LOOK: usize = 64;
+
+/// chiacraft (near-threads, IDEAS:31): `core:finish_ready_first`, on unless set off, read once.
+fn finish_ready_first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::by_name("core:finish_ready_first").is_none_or(|id| crate::config::get(id) != 0.0))
 }
 
 /// chiacraft (U1): `core:queue_rescore` and `core:readback_copy`, read once.

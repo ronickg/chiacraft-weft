@@ -895,6 +895,8 @@ const MAX_BUDGET: f64 = 0.005;
 /// chiacraft (v64-speed): with more meshes than this waiting, uploads take this share of the rest
 /// of a frame, up to `UPLOAD_MAX`: only a frame far over the target gets more than `MAX_BUDGET`.
 const UPLOAD_BACKLOG: usize = 512;
+/// chiacraft (near-order, review #3): with more meshes than this waiting, uploads go nearest the lead first.
+const UPLOAD_SORT_OVER: usize = 256;
 const UPLOAD_SHARE: f64 = 0.2;
 const UPLOAD_MAX: f64 = 0.012;
 
@@ -3292,6 +3294,15 @@ impl Client {
                 let g = gpu.gpu_times();
                 log::debug!(target: "frame", "slow prepare uploads {ms:.1} ms: last GPU frame {:.1} ms ({})", g.iter().sum::<f32>(), g.iter().map(|v| format!("{v:.1}")).collect::<Vec<_>>().join(" "));
             }
+        }
+        // chiacraft (near-order, LOD code review #3, `core:mesh_lead_order`): with more than a few
+        // hundred waiting, nearest the stretch from the camera to the lead point first (the finish
+        // queue's score), not oldest first: at speed the oldest are often behind the camera.
+        if self.meshes.len() > UPLOAD_SORT_OVER && world::mesh_lead_order() {
+            let points = lod::ahead::points();
+            self.meshes
+                .make_contiguous()
+                .sort_by_cached_key(|r| terrain_gpu::cube_score(r.pos, points));
         }
         let start = Instant::now();
         while start.elapsed() < self.upload_budget {
