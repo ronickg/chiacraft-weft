@@ -1243,6 +1243,19 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // Far tiles over what the screen showed a few frames ago asked first (a small read-back of
         // the depth pyramid, `client::world_render::Occlusion::read_feedback`), live.
         number("core:lod_feedback", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-backpressure, 12-07, study #3: Voxy, DH, Cesium): far tiles finer than one level past the
+        // cubes' reach (`client::lod::backpressure`) asked fewer a frame as the queue fills, `32 * (1 - pending/256)^2`, live.
+        number("core:lod_fine_throttle", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // Above this camera speed (blocks a second; 0: never) nothing finer than one level coarser than the
+        // tiles just past the cubes' reach is asked, live.
+        number("core:lod_fast_speed", ck::FLOAT, 40.0, 0.0, 400.0, 5.0),
+        // Coarse cover first: tiles that would leave a hole (nothing drawn over them, no made parent) asked
+        // ahead of every finer tile, live.
+        number("core:lod_cover_first", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // Above this camera speed (blocks a second; 0: never) finer tiles that would be off screen or behind
+        // when they arrive (the camera moved on by its velocity times the measured ask-to-made time) are not
+        // asked (Cesium's cullRequestsWhileMoving), live.
+        number("core:lod_cull_moving", ck::FLOAT, 20.0, 0.0, 400.0, 5.0),
         // chiacraft (lod-ab, testkit only, no page): the leg a script measures in flight (`client::lod::flight`;
         // 0: none), live.
         number("core:flight_measure", ck::INT, 0.0, 0.0, 99.0, 1.0),
