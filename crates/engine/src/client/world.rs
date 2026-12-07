@@ -124,10 +124,6 @@ pub struct ClientWorld {
     /// `take_changed_columns` with `core:pit_once` on (None off: read per call, as before), not two
     /// config lookups by name per column.
     pit_switches: Option<(bool, bool)>,
-    /// chiacraft (turnback-eye 12-07, `core:land_cache`): the terrain's land height (cube y; `i32::MIN`
-    /// none) by column and seed, for `column_shown`'s "land under the view" test.
-    land_heights: std::sync::Mutex<FxHashMap<IVec2, i32>>,
-    land_seed: std::sync::atomic::AtomicU64,
     /// Heights the view spans (`terrain::Out::Range`), and columns whose cubes changed what
     /// is shown since `take_changed_columns`.
     range: (i32, i32),
@@ -410,8 +406,6 @@ impl ClientWorld {
             batches: Vec::new(),
             open: None,
             pit_switches: None,
-            land_heights: std::sync::Mutex::new(FxHashMap::default()),
-            land_seed: std::sync::atomic::AtomicU64::new(0),
             range: (0, -1),
             eye: 0,
             changed_columns: FxHashSet::default(),
@@ -499,28 +493,10 @@ impl ClientWorld {
         let c = crate::content::content();
         let def = &c.dims[self.dim as usize];
         let land_below = || {
-            through || {
-                // chiacraft (turnback-eye 12-07, probe): calls to the terrain's column and their time.
-                let ask = || {
-                    let t = std::time::Instant::now();
-                    let h = def
-                        .column(seed, col.x * 16 + 8, col.y * 16 + 8)
-                        .map_or(i32::MIN, |c| c.height >> 4);
-                    LAND_ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    LAND_NS.fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
-                    h
-                };
-                let h = if land_cache() {
-                    let mut m = self.land_heights.lock().unwrap();
-                    if self.land_seed.swap(seed, std::sync::atomic::Ordering::Relaxed) != seed || m.len() > 1 << 20 {
-                        m.clear();
-                    }
-                    *m.entry(col).or_insert_with(ask)
-                } else {
-                    ask()
-                };
-                h != i32::MIN && h < lo
-            }
+            through
+                || def
+                    .column(seed, col.x * 16 + 8, col.y * 16 + 8)
+                    .is_some_and(|c| c.height >> 4 < lo)
         };
         let see = |p: u32| p == AIR || through && c.states[p as usize].layer == weft_abi::RenderLayer::Translucent;
         let clear = |s: &Slot| match s.cube.uniform_state() {
@@ -1858,18 +1834,6 @@ struct Seen {
     /// Ground, but with air in it: the cube under it shows through it, so it must be here and drawn.
     open: bool,
 }
-
-/// chiacraft (turnback-eye 12-07, probe): `column_shown`'s asks of the terrain's column (count, ns),
-/// read and reset by `lod::update_mask` for its `lod mask:` line.
-/// chiacraft (turnback-eye 12-07, lod code review #7): `core:land_cache` (on). `column_shown` asks
-/// the terrain for a column's land height once and keeps it (te4a: columns of ~0.4 ms each in the
-/// far mask). 0 = asked each time, as before.
-fn land_cache() -> bool {
-    crate::config::try_by_name("core:land_cache").is_none_or(|id| crate::config::get(id) != 0.0)
-}
-
-pub static LAND_ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static LAND_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// chiacraft (turnback-eye, lod code review 12-07 #7, the part lod-flight's `core:eye_marks_few` leaves):
 /// `core:pit_once` (on): `pit_switches`.
