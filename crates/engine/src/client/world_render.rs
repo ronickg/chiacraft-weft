@@ -21,10 +21,31 @@ const FACE_WORDS: u32 = 4;
 const QUAD_WORDS: u32 = 8;
 const PAGE_BYTES: u64 = 64 << 20;
 /// upstream Weft: bound LOD geometry independently of the full-detail terrain faces sharing its pool.
+/// chiacraft (farevict, 12-07, LOD study #2): upstream's fixed 192 MiB, now the floor of `lod_face_bytes`.
 const LOD_FACE_BYTES: usize = 192 << 20;
+/// chiacraft (farevict, 12-07, LOD study #2): the far-tile face memory, `core:lod_face_mb`, or with 0 by the
+/// GPU: a sixteenth of its own memory (`core:gpu_memory_mb`, Vulkan), 192 MiB to 2 GiB (the 5090's 32 GB
+/// 2 GiB, a 6 GB laptop 384 MiB), 512 MiB where it is not known (Metal), upstream's 192 MiB on a phone.
+/// Pages are taken as tiles need them, so a bigger cap costs memory only when the view asks for more.
+/// Upstream's 192 MiB for every GPU held far detail down (far_detail 6 and 8 dropped, 11-xx) and freed
+/// land the camera would fly back over.
+pub(super) fn lod_face_bytes() -> usize {
+    let read = |name: &str| crate::config::try_by_name(name).map_or(0.0, crate::config::get);
+    let set = read("core:lod_face_mb");
+    if set > 0.0 {
+        return ((set as usize) << 20).max(64 << 20);
+    }
+    if cfg!(target_os = "android") {
+        return LOD_FACE_BYTES;
+    }
+    match read("core:gpu_memory_mb") as usize {
+        0 => 512 << 20,
+        mb => ((mb / 16) << 20).clamp(LOD_FACE_BYTES, 2048 << 20),
+    }
+}
 /// chiacraft (ringbudget): the far-tile budget in quads, for lod.rs's log.
 pub(super) fn lod_budget_quads() -> usize {
-    LOD_FACE_BYTES / (FACE_WORDS as usize * 4)
+    lod_face_bytes() / (FACE_WORDS as usize * 4)
 }
 /// How far from the camera, in blocks, translucent quads are kept sorted far to near. Past that
 /// overlaps are too small to tell.
@@ -3085,7 +3106,7 @@ impl WorldRenderer {
             self.remove_lod(key);
             return true;
         }
-        if self.lod_bytes_except(key) + quads.len() * (FACE_WORDS as usize * 4) > LOD_FACE_BYTES {
+        if self.lod_bytes_except(key) + quads.len() * (FACE_WORDS as usize * 4) > lod_face_bytes() {
             return false;
         }
         let Some(a) = self.faces.try_alloc(gpu, quads.len() as u32) else { return false };
@@ -3196,18 +3217,18 @@ impl WorldRenderer {
     /// chiacraft (lod-ab): the share of the far-tile budget in use; lod.rs lowers its memory
     /// floor again only while it is under half.
     pub(super) fn lod_budget_used(&self) -> f64 {
-        (self.lod_quads * (FACE_WORDS as usize * 4) + self.far_lod.bytes()) as f64 / LOD_FACE_BYTES as f64
+        (self.lod_quads * (FACE_WORDS as usize * 4) + self.far_lod.bytes()) as f64 / lod_face_bytes() as f64
     }
 
     /// chiacraft (lod-ab fast flight, 11-29): the share of the far-tile budget a tile of
     /// `quads` (a GPU-made far tile when `far`) would take, replacing what `key` holds now.
     pub(super) fn lod_share_after(&self, key: super::lod::TileKey, quads: usize, far: bool) -> f64 {
         let add = if far { far_lod::TILE_BYTES as usize } else { quads * (FACE_WORDS as usize * 4) };
-        (self.lod_bytes_except(key) + add) as f64 / LOD_FACE_BYTES as f64
+        (self.lod_bytes_except(key) + add) as f64 / lod_face_bytes() as f64
     }
 
     pub(super) fn upload_far_lod(&mut self, gpu: &mut dyn Backend, key: super::lod::TileKey, custom: Vec<i32>) -> bool {
-        if self.lod_bytes_except(key) + far_lod::TILE_BYTES as usize > LOD_FACE_BYTES || !self.far_lod.add(gpu, key, custom) {
+        if self.lod_bytes_except(key) + far_lod::TILE_BYTES as usize > lod_face_bytes() || !self.far_lod.add(gpu, key, custom) {
             return false;
         }
         self.remove_cpu_lod(key);

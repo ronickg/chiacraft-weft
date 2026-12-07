@@ -1176,6 +1176,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // (DH's MEDIUM 192 / 2 up to 2048 blocks of far view, its HIGH 256 / 2.2 past it).
         number("core:lod_unit", ck::INT, 0.0, 0.0, 2048.0, 32.0),
         number("core:lod_base", ck::FLOAT, 0.0, 0.0, 4.0, 0.1),
+        // chiacraft (farevict, 12-07, LOD study #2): far tiles no longer wanted stay until the far memory is 75%
+        // full, oldest used first (`client::lod` `trim`); off: a few spares by count, as before.
+        number("core:lod_keep_spares", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farevict): far-tile face memory in MiB; 0 by the GPU (`world_render::lod_face_bytes`:
+        // a sixteenth of its memory, 192 MiB to 2 GiB; 512 where unknown; 192 on a phone).
+        number("core:lod_face_mb", ck::INT, 0.0, 0.0, 8192.0, 64.0),
         // chiacraft (lod-block-ring): blocks past the cubes' end within which distant terrain is
         // level 0, 1-block cells (`client::lod` `block_ring`); 0 off. Off on a phone (android-shaders,
         // 12-04): at its view the band lies in the fog (ring 96/48/32/0 flown on the 5090 at a

@@ -200,6 +200,15 @@ const SPARE_QUADS: usize = (32 << 20) / 16;
 /// chiacraft (lod-ab fast flight, 11-29): `make_room` keeps the far-tile budget under this
 /// share, so an upload never finds it full.
 const ROOM_SHARE: f64 = 0.85;
+/// chiacraft (farevict, 12-07, LOD study #2): with `keep_spares`, spares go only over this share of the
+/// far memory (Voxy's `NodeCleaner`, 75%).
+const EVICT_SHARE: f64 = 0.75;
+
+/// chiacraft (farevict): `core:lod_keep_spares` (on): far tiles no longer wanted stay until the far memory is
+/// over `EVICT_SHARE` (`trim`); off: a few spares by count and quads, as before.
+fn keep_spares() -> bool {
+    !cfg!(test) && config::try_by_name("core:lod_keep_spares").is_none_or(|id| config::get(id) != 0.0)
+}
 /// After this far below the cave mouth the diffuse sky is gone.
 const CAVE_LIGHT_REACH: i32 = 15;
 
@@ -4125,7 +4134,13 @@ impl Lod {
         } else {
             (self.wanted.len(), SPARE_QUADS / 2)
         };
-        if count <= limit && quads <= spare_quads {
+        // chiacraft (farevict, 12-07, LOD study #2): `core:lod_keep_spares` (on): spares stay until the far
+        // memory is over `EVICT_SHARE`, oldest used first, as Voxy's last-drawn cleaner (75%): land flown
+        // over is still there on the way back (the count kept to 16 times the wanted set, for the map).
+        let keep_spares = keep_spares() && self.memory_retry.is_none() && self.memory_min_level == 0;
+        let most = 16 * self.wanted.len().max(64);
+        let over = |render: &super::world_render::WorldRenderer, count: usize| render.lod_budget_used() > EVICT_SHARE || count > most;
+        if if keep_spares { !over(&*render, count) } else { count <= limit && quads <= spare_quads } {
             return;
         }
         spare.sort_unstable();
@@ -4138,7 +4153,7 @@ impl Lod {
             self.churn[6] += 1;
             quads -= size;
             count -= 1;
-            if count <= limit && quads <= spare_quads {
+            if if keep_spares { !over(&*render, count) } else { count <= limit && quads <= spare_quads } {
                 break;
             }
         }
