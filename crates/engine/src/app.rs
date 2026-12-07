@@ -2621,8 +2621,7 @@ impl Running {
             }
             return;
         }
-        let Some(OpeningWorld::Streaming { mut conn, server, dir, skin, chat_history, world, identity }) = self.opening_world.take()
-        else {
+        let Some(OpeningWorld::Streaming { mut conn, server, dir, skin, chat_history, world, identity }) = self.opening_world.take() else {
             return;
         };
         // chiacraft (view-cold): the view now, not the one read when the world started opening
