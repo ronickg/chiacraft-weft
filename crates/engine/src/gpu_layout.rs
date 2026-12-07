@@ -475,6 +475,10 @@ pub mod terrain {
 ",
             "@group(1) @binding(2) var<storage, read_write> outp: array<u32>;
 ",
+            "// chiacraft (far-slab): per far tile made this frame its height range (`lod_far`).
+",
+            "@group(1) @binding(3) var<storage, read_write> far_range: array<i32>;
+",
             "struct Params {
     cubes: u32,
     custom: u32,
@@ -492,6 +496,8 @@ pub mod terrain {
         pub const DESC: u32 = 0;
         pub const JOBS: u32 = 1;
         pub const OUT: u32 = 2;
+        /// chiacraft (far-slab, 12-07): the far tiles' height ranges, read back (`far_lod`).
+        pub const RANGE: u32 = 3;
     }
 }
 
@@ -2070,24 +2076,26 @@ fn far_sloped(index: u32, dir: u32) -> bool {
 }
 
 // The top of the sample at a far top's corner (`corner` 0 or 1 each way, as `CORNERS`).
-fn far_corner_top(face: u32, corner: vec3<f32>) -> f32 {
+// chiacraft (far-slab, 12-07): `base`, the tile's first word in `records` (its slot in the slab).
+fn far_corner_top(base: u32, face: u32, corner: vec3<f32>) -> f32 {
     let x = (face & 31u) + u32(corner.x);
     let z = ((face >> 5u) & 31u) + u32(corner.z);
     let i = (z + 1u) * FAR_TILE_SIDE + x + 1u;
-    return f32(bitcast<i32>(records[FAR_TILE_SCRATCH + i * 3u] << 16u) >> 16u) + 1.0;
+    return f32(bitcast<i32>(records[base + FAR_TILE_SCRATCH + i * 3u] << 16u) >> 16u) + 1.0;
 }
 
 // The ground's normal at a far top's corner (cells `step` wide), from the samples either side of it
 // each way (a tile keeps a sample past its edge all round), so the light runs smoothly over the
 // slopes: lit by each triangle's own normal, the far hills showed their facets (lod-ab fsb_slope).
-fn far_corner_normal(face: u32, corner: vec3<f32>, step: f32) -> vec3<f32> {
+fn far_corner_normal(base: u32, face: u32, corner: vec3<f32>, step: f32) -> vec3<f32> {
     let x = (face & 31u) + u32(corner.x);
     let z = ((face >> 5u) & 31u) + u32(corner.z);
     let i = (z + 1u) * FAR_TILE_SIDE + x + 1u;
-    let east = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i + 1u) * 3u] << 16u) >> 16u);
-    let west = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i - 1u) * 3u] << 16u) >> 16u);
-    let south = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i + FAR_TILE_SIDE) * 3u] << 16u) >> 16u);
-    let north = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i - FAR_TILE_SIDE) * 3u] << 16u) >> 16u);
+    let s = base + FAR_TILE_SCRATCH;
+    let east = f32(bitcast<i32>(records[s + (i + 1u) * 3u] << 16u) >> 16u);
+    let west = f32(bitcast<i32>(records[s + (i - 1u) * 3u] << 16u) >> 16u);
+    let south = f32(bitcast<i32>(records[s + (i + FAR_TILE_SIDE) * 3u] << 16u) >> 16u);
+    let north = f32(bitcast<i32>(records[s + (i - FAR_TILE_SIDE) * 3u] << 16u) >> 16u);
     return normalize(vec3(west - east, 2.0 * step, north - south));
 }
 ";

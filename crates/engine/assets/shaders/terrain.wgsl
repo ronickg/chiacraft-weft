@@ -26,6 +26,11 @@ var<workgroup> far_water_count: atomic<u32>;
 // the biome's trees may stand on (set by `far_corner`), and how many groves the tile has.
 var<workgroup> far_tree_ok: array<u32, FAR_LOD_SAMPLES>;
 var<workgroup> far_tree_count: atomic<u32>;
+// chiacraft (far-slab, 12-07): the tile's drawn height range and how far its groves reach past
+// its sides, for the CPU's frustum test (`far_range`, `far_lod::FarLod::draw`).
+var<workgroup> far_lo: atomic<i32>;
+var<workgroup> far_hi: atomic<i32>;
+var<workgroup> far_spread: atomic<i32>;
 
 fn far_rgba(c: u32) -> vec4<u32> {
     return (vec4(c) >> vec4(0u, 8u, 16u, 24u)) & vec4(255u);
@@ -246,7 +251,7 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
     // chiacraft (far-tree-cover, 12-07): the level word's bit 8, the CPU wrote the tile's groves.
     let level = u32(jobs[job + 2u]);
     let step = 1 << (level & 255u);
-    let cpu_trees = (level >> 8u) != 0u;
+    let cpu_trees = ((level >> 8u) & 1u) != 0u;
     // chiacraft (farwater-depth): the palette word's top bit asks for flat water (`core:far_water_depth` off).
     let palette = u32(jobs[job + 3u]) & 0x7FFFFFFFu;
     let flat_water = (u32(jobs[job + 3u]) >> 31u) != 0u;
@@ -272,6 +277,9 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
         atomicStore(&far_solid_count, FAR_LOD_CELLS * FAR_LOD_CELLS);
         atomicStore(&far_water_count, 0u);
         atomicStore(&far_tree_count, 0u);
+        atomicStore(&far_lo, 32767);
+        atomicStore(&far_hi, -32768);
+        atomicStore(&far_spread, 0);
     }
     storageBarrier();
     workgroupBarrier();
@@ -291,6 +299,8 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
         // of a 32-64 block cell up a hill sand, where the finer tiles had a beach a few wide.
         let lo = min(min(a.y, b.y), min(c.y, d.y));
         let hi = max(max(a.y, b.y), max(c.y, d.y));
+        atomicMin(&far_lo, lo);
+        atomicMax(&far_hi, hi + 1);
         let wa = far_held(a, palette, lo, hi);
         let wb = far_held(b, palette, lo, hi);
         let wc = far_held(c, palette, lo, hi);
@@ -348,6 +358,7 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
                 // under it lit as near water's (`fs_lod_far_water`).
                 let deep = select(clamp(sea - (ya + yb + yc + yd) / 4, 1, 15), 0, flat_water);
                 far_face(FAR_LOD_HEADER + at * FAR_LOD_WORDS, x, z, 3u, sea - deep, sea, wet, a.biome);
+                atomicMax(&far_hi, sea);
             }
         }
     }
@@ -371,6 +382,15 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
         outp[5] = 1u;
         outp[6] = FAR_LOD_SOLID_MAX * 6u;
         outp[7] = 0u;
+        // chiacraft (far-slab, 12-07): the level word's bits 16-31, where this tile's range goes + 1.
+        let range = level >> 16u;
+        if range != 0u {
+            let at = (range - 1u) * 4u;
+            far_range[at] = atomicLoad(&far_lo);
+            far_range[at + 1u] = atomicLoad(&far_hi);
+            far_range[at + 2u] = atomicLoad(&far_spread);
+            far_range[at + 3u] = 1;
+        }
     }
 }
 
@@ -432,6 +452,14 @@ fn far_trees(t: u32, job: u32, step: i32, palette: u32) {
         outp[r + 1u] = (bitcast<u32>(i32(floor(base)) + 1) & 65535u) | (((word >> 16u) & 255u) << 16u);
         outp[r + 2u] = bitcast<u32>(radius);
         outp[r + 3u] = (word & 65535u) | (min(a.biome + 1u, 65535u) << 16u);
+        // chiacraft (far-slab): the grove's quad turns to the camera (`forest_vertex`), so it may
+        // reach sqrt(3) times its larger half-size from its centre every way.
+        let half = f32((word >> 16u) & 255u) * 0.5;
+        let reach_out = i32(ceil(1.75 * max(half, radius)));
+        let middle = i32(floor(base)) + 1 + i32(half);
+        atomicMax(&far_hi, middle + reach_out + 1);
+        atomicMin(&far_lo, middle - reach_out - 1);
+        atomicMax(&far_spread, reach_out);
     }
 }
 

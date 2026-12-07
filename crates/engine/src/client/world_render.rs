@@ -992,6 +992,9 @@ pub struct WorldRenderer {
     /// forest atlases (`set_forest`), and its sun-shadow tiles (unused here: our packs' cascades
     /// draw `lod_draw`).
     pub(super) far_lod: far_lod::FarLod,
+    /// chiacraft (far-slab, 12-07): this frame's view for the far tiles' frustum test
+    /// (`core:far_slab`), set in `draw` for `draw_translucent` too.
+    far_cull: Option<far_lod::FarCull>,
     forest_textures: Vec<(TextureId, u32)>,
     pub(super) lod_shadow_tiles: Vec<(super::lod::TileKey, f32)>,
     pub(super) lod_shadow_hole: i32,
@@ -1356,6 +1359,7 @@ impl WorldRenderer {
             lod_draw: Vec::new(),
             lod_morph: FxHashMap::default(),
             far_lod,
+            far_cull: None,
             forest_textures: Vec::new(),
             lod_shadow_tiles: Vec::new(),
             lod_shadow_hole: 0,
@@ -4757,13 +4761,15 @@ impl WorldRenderer {
             self.emit(list, 0..firsts);
         }
         self.emit(list, firsts..self.translucent);
-        // upstream Weft's GPU-made far tiles (`far_lod`).
+        // upstream Weft's GPU-made far tiles (`far_lod`); chiacraft (far-slab): those in view.
+        self.far_cull = far_lod::slab_on().then(|| far_lod::FarCull { planes: frustum_planes(view_proj), cam_cube, cam_frac });
         if let Some((_, obuf, ..)) = self.buffers {
+            let cull = self.far_cull.as_ref();
             self.far_lod
-                .draw(list, &self.lod_draw, cam_cube, false, |list, pipe, records| self.bind_run(list, pipe, records, obuf));
+                .draw(list, &self.lod_draw, cam_cube, cull, false, |list, pipe, records| self.bind_run(list, pipe, records, obuf));
             // chiacraft (far-tree-cover #9): their groves.
             self.far_lod
-                .draw_trees(list, &self.lod_draw, cam_cube, |list, pipe, records| self.bind_run(list, pipe, records, obuf));
+                .draw_trees(list, &self.lod_draw, cam_cube, cull, |list, pipe, records| self.bind_run(list, pipe, records, obuf));
         }
     }
 
@@ -4778,7 +4784,7 @@ impl WorldRenderer {
         if let Some((_, origins, ..)) = self.buffers {
             let cam_cube = crate::world::cube_of(camera.pos.floor().as_ivec3());
             self.far_lod
-                .draw(list, &self.lod_draw, cam_cube, true, |list, pipe, records| self.bind_run(list, pipe, records, origins));
+                .draw(list, &self.lod_draw, cam_cube, self.far_cull.as_ref(), true, |list, pipe, records| self.bind_run(list, pipe, records, origins));
         }
         let n = self.runs.len();
         if self.buffers.is_some() && self.translucent < n {
