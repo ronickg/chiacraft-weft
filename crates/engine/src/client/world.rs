@@ -1305,7 +1305,12 @@ impl ClientWorld {
         if !tint_thread() {
             // As before: the frame thread blends on the shared pool and waits for it.
             if let Some(w) = self.tint_worker.take() {
-                self.tints_dirty.extend((w.out > 0).then(|| self.columns.keys().copied()).into_iter().flatten());
+                self.tints_dirty.extend(
+                    (w.out > 0)
+                        .then(|| self.columns.keys().copied())
+                        .into_iter()
+                        .flatten(),
+                );
             }
         } else if self.tint_worker.is_none() {
             self.tint_worker = TintWorker::start();
