@@ -1213,6 +1213,31 @@ const OPS: &[(&str, &str, Run)] = &[
         let list: Vec<String> = biomes.iter().map(|(n, k)| format!("{n}={k}")).collect();
         Ok(format!("{} | crystals {in_cave} {elsewhere}", list.join(" ")))
     }),
+    ("ground", "<r:int>", |w, cmd, _, me| {
+        // chiacraft (forest-floor, 12-07): the ground block of every column within `r` of the
+        // player (the first solid block down from 100 over the player to 150 under it, under plants, leaves and
+        // logs), counted by name, and the biomes of those blocks: a forest floor's share in real
+        // chunks, against far terrain's (`decor::far_floor`, the "far forest floor" log line).
+        let r: i32 = int(cmd, "r")?;
+        let (leaves, logs): (Tag, Tag) = (Tag::named("leaves"), Tag::named("logs"));
+        let mut blocks: std::collections::BTreeMap<&str, u32> = Default::default();
+        let mut biomes: std::collections::BTreeMap<&str, u32> = Default::default();
+        for z in me[2] - r..me[2] + r {
+            for x in me[0] - r..me[0] + r {
+                for y in (me[1] - 150..=me[1] + 100).rev() {
+                    let s = w.block([x, y, z]);
+                    if s == 0 || leaves.on_block(s) || logs.on_block(s) || !block_info(s).is_some_and(|i| i.solid()) {
+                        continue;
+                    }
+                    *blocks.entry(block_name(s)).or_default() += 1;
+                    *biomes.entry(name_of(ek::BIOME, w.biome([x, y, z]))).or_default() += 1;
+                    break;
+                }
+            }
+        }
+        let list = |m: &std::collections::BTreeMap<&str, u32>| m.iter().map(|(n, k)| format!("{n}={k}")).collect::<Vec<_>>().join(" ");
+        Ok(format!("{} | {}", list(&blocks), list(&biomes)))
+    }),
     ("turn", "<r:float> <yaw:float>", |w, cmd, player, me| {
         // Every creature within `r` of the player faces `yaw` degrees (0 faces -z, 90 -x): side-on
         // shots and aimed hits on long animals (the hitbox check, `animals_core::bodies`).

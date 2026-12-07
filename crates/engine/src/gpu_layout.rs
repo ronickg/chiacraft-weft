@@ -150,6 +150,14 @@ shared! {
         /// chiacraft (lod-ab step 2b): `FILLED_LEAVES` whose word-1 slot is its biome and tint
         /// kind (`lod_leaf_table`), tinted from the live biome table, not a baked colour.
         TABLE_LEAVES = 3,
+        /// chiacraft (forest-floor, 12-07, `core:far_forest_floor`): a far top face with floor
+        /// patches (leaf litter, moss, dirt) over part of its ground (`lod_set_floor`): the tint
+        /// field from `FLOOR` up is the floor's share in `FLOOR_LEVELS` steps (`FLOOR` + level - 1),
+        /// word 1's slot the floor's RGB565 gain, and the block light bits (lost, as on a grass
+        /// wall) the biome (8 bits) and whether the ground takes grass's tint (kind 1): the shader
+        /// tints the ground from the live table (the seasons) and mixes the floor in after.
+        FLOOR = 4,
+        FLOOR_LEVELS = 12,
         /// On a covered wall, the pattern texture uses the AO byte and block light bits.
         PATTERN_LOW_SHIFT = 24,
         PATTERN_MID_MASK = 63,
@@ -621,6 +629,19 @@ pub fn lod_set_gain(r: &mut [u32; 4], gain: u16) {
     r[0] &= !(tint::MASK << lod_face::TINT_SHIFT);
     r[1] = (r[1] & face::TEX_MASK) | (u32::from(gain) << face::BIOME_SHIFT);
     r[3] |= 1 << lod_face::COVER_SHIFT;
+}
+
+/// chiacraft (forest-floor, 12-07): `r`, a far top face, with floor patches (`lod_face::FLOOR`):
+/// `gain` the floor's colour over the ground texture's (RGB565, `lod_color_gain`), `level` its
+/// share in 1..=`FLOOR_LEVELS`, `biome` (under 256) and `grass` (the ground tinted as kind 1).
+pub fn lod_set_floor(r: &mut [u32; 4], gain: u16, level: u32, biome: u32, grass: bool) {
+    use lod_face as l;
+    debug_assert!(biome < 256 && (1..=l::FLOOR_LEVELS).contains(&level));
+    lod_set_gain(r, gain);
+    r[0] |= (l::FLOOR + level - 1) << l::TINT_SHIFT;
+    let bits = (biome & 255) | (grass as u32) << 8;
+    r[2] = (r[2] & !(63 << l::LIGHT_RG_SHIFT)) | (bits & 63) << l::LIGHT_RG_SHIFT;
+    r[3] = (r[3] & !(7 << l::LIGHT_B_SHIFT)) | (bits >> 6) << l::LIGHT_B_SHIFT;
 }
 
 fn face_dir_lod(word: u32) -> u32 {

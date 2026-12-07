@@ -341,6 +341,37 @@ impl FeatureBuilder<'_> {
         )
     }
 
+    /// chiacraft (forest-floor, 12-07): `surface_cover`, and with it the floor the decoration
+    /// lays over the ground (`floor`: seed, surface position, biome, ground state and the cell's
+    /// width in blocks; returns the floor block, 0 for none, and the share of the cell it covers).
+    /// The plant is then asked on the floor block where it covers the column whole.
+    pub fn surface_cover_floor(
+        self,
+        plant: impl Fn(u64, BlockPos, u32, u32) -> u32 + Send + Sync + 'static,
+        floor: impl Fn(u64, BlockPos, u32, u32, u32, f32) -> (u32, f32) + Send + Sync + 'static,
+    ) -> Self {
+        self.tag(abi::comp::feature::SURFACE_PROJECTION).set(
+            &f::SURFACE_COVER,
+            callback(move |a: &mut abi::SurfaceCoverArgs| {
+                for s in unsafe { std::slice::from_raw_parts_mut(a.samples, a.len) } {
+                    if s.ground == 0 {
+                        continue;
+                    }
+                    if s.floor == 0 {
+                        let (block, share) = floor(a.seed, s.surface, s.biome, s.ground, s.span.max(1), s.crowns.clamp(0.0, 1.0));
+                        if block != 0 && share > 0.0 {
+                            (s.floor, s.floor_share) = (block, share.min(1.0));
+                        }
+                    }
+                    if s.plant == 0 {
+                        let on = if s.floor != 0 && s.floor_share >= 1.0 { s.floor } else { s.ground };
+                        s.plant = plant(a.seed, s.surface, s.biome, on);
+                    }
+                }
+            }),
+        )
+    }
+
     /// chiacraft (finish pool S5b): for a feature after the trees (a decoration): whether it may
     /// write into the cube at `origin` (its lowest corner) of dimension `dim`, given the cube
     /// column's terrain columns (`Gen::columns`; none in a dimension without). Answer `true` when

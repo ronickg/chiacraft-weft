@@ -709,10 +709,11 @@ pub fn register(r: &mut Registry) {
     // chiacraft (finish pool F5): where decorate's time goes, timed in one cube in 16 (`decor_lap`).
     crate::developer::page(r.config(&decor::DECOR_LAP).bool(false));
     // Over the ground only into air (finish pool S5b: distant trees read as points).
-    // Its plants for distant terrain's level 0, from the same rolls (`decor::far_plant`, far-cover).
+    // Its plants for distant terrain's level 0, from the same rolls (`decor::far_plant`, far-cover),
+    // and its floor patches for the far ground's colour (`decor::far_floor`, forest-floor).
     r.decoration(decorate)
         .spares_trees()
-        .surface_cover(decor::far_plant);
+        .surface_cover_floor(decor::far_plant, decor::far_floor);
 }
 
 /// The test dimension: flat, bounded in height, nothing else.

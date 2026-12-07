@@ -3062,6 +3062,12 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
     // on a covered face: elsewhere the field is the tint kind, and kind 3 is water (fc3: far water
     // tinted as grass, a pale yellow bay).
     let table_leaves = covered && kind_raw == LOD_FACE_TABLE_LEAVES;
+    // chiacraft (forest-floor, 12-07): a far top with floor patches (`lod_set_floor`): its block
+    // light bits hold its biome and whether its ground is tinted as grass; its tint field the
+    // floor's share; word 1 the floor's colour.
+    let floor = covered && kind_raw >= LOD_FACE_FLOOR;
+    let floor_bits = ((w2 >> LOD_FACE_LIGHT_RG_SHIFT) & 63u) | (((w3 >> LOD_FACE_LIGHT_B_SHIFT) & 7u) << 6u);
+    let floor_grass = floor && (floor_bits >> 8u) != 0u;
     let kind = select(kind_raw, LOD_FACE_FILLED_LEAVES, table_leaves);
     let plant = partial && covered && kind == LOD_FACE_PLANT;
     // A far plant past where the tufts stop (`grass_reach`) stands as a far tuft instead (`FAR_TUFT_*`):
@@ -3149,7 +3155,7 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
     out.glow = 0xffffffffu;
     // No block shader; its biome for the snow lying (`snow_cover`), unless a merged far cell's
     // colour holds its place (`covered`).
-    out.slot = select(slot_biome(w1 >> FACE_BIOME_SHIFT), 0u, covered);
+    out.slot = select(select(slot_biome(w1 >> FACE_BIOME_SHIFT), 0u, covered), slot_biome(floor_bits & 255u), floor);
     out.overlay = 0u;
     // A little of the near blocks' corner shading: their slopes' sides darker than their tops.
     out.light = vec4(1.0, 0.0, 0.0, 0.0);
@@ -3161,7 +3167,7 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
     out.ao = mix(0.85, 0.95, clamp(out.normal.y, 0.0, 1.0)) * mix(0.55, 1.0, f32(a[c]) / 3.0);
     // Not traced: it is past the blocks the client keeps. Its tint kind, so far water is drawn as
     // water (and far leaves as leaves); z the tile's fade between detail levels + 1 (`lod_faded`).
-    let tint_kind = select(kind, 0u, covered);
+    let tint_kind = select(select(kind, 0u, covered), TINT_GRASS, floor_grass);
     // y: 1 (not traced), and 2 for a box part's face (`lod_hidden`).
     // A merged far cell of leaves (an imported world's trees: blocks, not the forest's crowns) is
     // covered, so without a mark it reached the fragment with no crown flag and none of the crowns'
@@ -3225,6 +3231,15 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
             if k != 0u {
                 tint = unpack_rgb(biomes[(rgb & 1023u) * g.extra.z + k - 1u]);
             }
+        }
+        // chiacraft (forest-floor, 12-07): the ground tinted from the live table (the seasons), the
+        // floor's colour mixed in after by its share, as the engine's `lod_floor_tint`.
+        if floor {
+            var ground = vec3(1.0);
+            if floor_grass {
+                ground = unpack_rgb(biomes[(floor_bits & 255u) * g.extra.z + TINT_GRASS - 1u]);
+            }
+            tint = mix(ground, tint, f32(kind_raw - LOD_FACE_FLOOR + 1u) / f32(LOD_FACE_FLOOR_LEVELS));
         }
         if grass_wall {
             out.ao = mix(out.ao, 1.0, 0.65);

@@ -1021,7 +1021,12 @@ impl TileTerrain {
         let t_faces = t0.elapsed();
         let (forest, atlases) = forest::Forest::new(c, dim, seed, &faces, textures, tints, shapes, &mut hash);
         let t_forest = t0.elapsed();
-        let cover = cover::Cover::new(c, dim, &faces, textures, &mut hash);
+        let mut cover = cover::Cover::new(c, dim, &faces, textures, &mut hash);
+        // chiacraft (forest-floor, 12-07): the floor hooks weight what lies thicker under crowns
+        // by each biome's tree cover, the same the coarse tiles' canopy draws.
+        if let Some(cover) = cover.as_mut() {
+            cover.set_crowns(forest.cover(c).iter().map(|t| t.ground.clamp(0.0, 1.0)).collect());
+        }
         log::debug!(
             target: "load",
             "distant terrain set up for {} states: describe {:.0} ms, faces {:.0} ms, forest {:.0} ms, cover {:.0} ms",
@@ -1058,6 +1063,10 @@ impl TileTerrain {
         // chiacraft (far-tree-cover, 12-06): each biome's tree cover (`forest::Forest::cover`) and
         // its leaves' colours, for the coarse tiles' canopy (`terrain.wgsl` `far_corner`).
         let cover = if far_tree_cover_on() { self.forest.cover(c) } else { Vec::new() };
+        let floors = match (&self.cover, far_forest_floor_on()) {
+            (Some(hooks), true) => hooks.biome_floors(c, dim),
+            _ => Vec::new(),
+        };
         let states = states.chain(cover.iter().filter_map(|t| t.leaves));
         let mut used = FxHashSet::default();
         let mut pixels = FxHashMap::default();
@@ -1132,6 +1141,19 @@ impl TileTerrain {
                         (tex < 0xffff).then(|| (tex | (height.clamp(1, 255) as u32) << 16 | (radius.clamp(1, 255) as u32) << 24) as i32)
                     });
                     words.push(word.unwrap_or(0));
+                }
+                // chiacraft (forest-floor, 12-07): the biome's floor (`Cover::biome_floors`): its colour
+                // (linear, alpha 255; 0: none) and the share of the ground it covers (0-255), mixed into
+                // a sample's top on ground trees may stand on (`terrain.wgsl` `far_corner`).
+                match floors.get(b).copied().flatten() {
+                    Some((rgb, share)) => {
+                        let [r, g, bl] = rgb
+                            .to_array()
+                            .map(|x| ((x.clamp(0.0, 1.0)).powf(2.2) * 255.0).round() as u8);
+                        words.push(i32::from_le_bytes([r, g, bl, 255]));
+                        words.push((share.clamp(0.0, 1.0) * 255.0).round() as i32);
+                    }
+                    None => words.extend([0, 0]),
                 }
             }
         }
@@ -1545,15 +1567,26 @@ fn mesh(
     // `decor::far_plant`) give a level-0 tile its cells' plant states, for its far plants below,
     // without generating its cubes. Not Weft's even tint from them, at any level (`vs_lod`'s
     // cover darkens the ground from the plants instead): the land looks as before the hook.
-    let plant_states = (key.level <= FAR_PLANT_LEVELS)
-        .then_some(terrain.cover.as_ref())
-        .flatten()
-        .map(|cover| {
-            let mut states = [[0u32; GRID]; GRID];
-            cover.colors(c, snapshot.seed, key, words, columns, Some(&mut states));
-            states
-        });
-    let cover: Option<cover::Colors> = None;
+    // chiacraft (forest-floor, 12-07): with `core:far_forest_floor`, up to `FAR_FLOOR_LEVELS` the
+    // same samples also give the cells' floor colour, the tops' (`cover`), from the hooks' floor.
+    let floor = far_forest_floor_on() && key.level <= FAR_FLOOR_LEVELS;
+    let mut plant_states = None;
+    let mut cover: Option<cover::Colors> = None;
+    if let Some(hooks) = terrain
+        .cover
+        .as_ref()
+        .filter(|_| key.level <= FAR_PLANT_LEVELS || floor)
+    {
+        let mut states = [[0u32; GRID]; GRID];
+        let want_states = key.level <= FAR_PLANT_LEVELS;
+        let colors = hooks.colors(c, snapshot.seed, key, words, columns, want_states.then_some(&mut states), floor);
+        if want_states {
+            plant_states = Some(states);
+        }
+        if floor {
+            cover = Some(colors);
+        }
+    }
     let mut forest = terrain.forest.instances(c, key, Some((words, &h)), columns);
     let mut detail = (key.level == 0).then(|| detail::Detail::new(snapshot));
     let generated = detail
@@ -1563,7 +1596,6 @@ fn mesh(
     let mut faces = Vec::new();
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
     let mut plant_mesh = Vec::new();
-    let mut cover = cover;
     // chiacraft (far-cover, 12-04): a far tile's plants, whether or not a feature gives the land
     // an even cover tint (Weft's `surface_cover` cells): one record a cell with a plant, which the
     // pack lays as a darker square on its ground past where the tufts stop (`vs_lod`'s cover). Up
@@ -1611,7 +1643,10 @@ fn mesh(
                 let top = detail::plant_record(c, IVec2::new(i, j), y, state, biome, ground_light(i, j, y, light), color, &mut plant_mesh);
                 if top > y {
                     hi = hi.max(top);
-                    *cell = None;
+                    // The floor's colour stays under a plant (forest-floor).
+                    if !floor {
+                        *cell = None;
+                    }
                 }
             }
         }
@@ -1620,6 +1655,18 @@ fn mesh(
         cover
             .as_ref()
             .and_then(|cells| cells[(i + 1) as usize][(j + 1) as usize])
+            .filter(|cell| cell.share == 0.0)
+    };
+    // chiacraft (forest-floor, 12-07): a cell's floor (`Cover::colors`' `floor`), for its top face
+    // (`lod_face::FLOOR`): its share in steps; none under the first half step, or for a ground
+    // tinted other than as grass (kind 1) or a biome past 255 (`lod_set_floor`'s bits).
+    let floor_of = |i: i32, j: i32, tint: u32, biome: u32| {
+        let cell = cover
+            .as_ref()
+            .and_then(|cells| cells[(i + 1) as usize][(j + 1) as usize])
+            .filter(|cell| cell.share > 0.0 && tint <= 1 && biome < 256)?;
+        let level = (cell.share.min(1.0) * lod_face::FLOOR_LEVELS as f32).round() as u8;
+        (level > 0).then_some(cover::Appearance { gain: cell.gain, pattern: None, floor: level })
     };
     // chiacraft (cave-sky, 12-03): how far a cave under a roof lies from an open cut, in blocks
     // through the cave's columns, up to the sky's reach. A sinkhole's shaft is wider below than
@@ -1685,7 +1732,9 @@ fn mesh(
                     ao: ao_bits(&h, i, j, 3, y),
                     light: lit,
                     part: ALWAYS,
-                    cover: plants(i, j).map(|cell| cover::Appearance { gain: cell.gain, pattern: None }),
+                    cover: plants(i, j)
+                        .map(|cell| cover::Appearance { gain: cell.gain, pattern: None, floor: 0 })
+                        .or_else(|| floor_of(i, j, tint, biome)),
                 });
             }
             (lo, hi) = (lo.min(y), hi.max(y + 1));
@@ -1879,7 +1928,7 @@ fn mesh(
                             ao: 0xFF,
                             light,
                             part,
-                            cover: Some(cover::Appearance { gain: cell.gain, pattern: Some(cell.pattern) }),
+                            cover: Some(cover::Appearance { gain: cell.gain, pattern: Some(cell.pattern), floor: 0 }),
                         });
                         bottom = end;
                     }
@@ -1918,7 +1967,9 @@ fn mesh(
     }
     let record = |f: &Face| {
         let mut q = quad(f.dir, f.at[0], f.at[1], f.at[2], (f.size[0], f.size[1], f.size[2]), f.tex, f.tint, f.biome, f.ao, f.light, scale);
-        if let Some(cover) = f.cover {
+        if let Some(cover) = f.cover.filter(|c| c.floor > 0) {
+            crate::gpu_layout::lod_set_floor(&mut q, cover.gain, cover.floor as u32, f.biome, f.tint == 1);
+        } else if let Some(cover) = f.cover {
             crate::gpu_layout::lod_set_gain(&mut q, cover.gain);
             if let Some(tex) = cover.pattern {
                 crate::gpu_layout::lod_set_cover_pattern(&mut q, tex);
@@ -2912,6 +2963,16 @@ fn far_tree_cover_on() -> bool {
     config::try_by_name("core:far_tree_cover").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (forest-floor, 12-07): `core:far_forest_floor`, on unless set off: the floor patches
+/// decorations lay over the ground (a forest's leaf litter, moss, dirt) colour far tiles' tops up
+/// to `FAR_FLOOR_LEVELS` (`Cover::colors`) and the GPU-made tiles' (`far_description`).
+fn far_forest_floor_on() -> bool {
+    config::try_by_name("core:far_forest_floor").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (forest-floor): the CPU-made levels whose tops take the floor's colour.
+const FAR_FLOOR_LEVELS: u32 = 4;
+
 /// chiacraft (far-tree-cover, 12-07): the longest a far tile waits for its groves before it shows
 /// without them (`Lod::showable`), logged when hit.
 const GROVE_WAIT: Duration = Duration::from_millis(1500);
@@ -3269,7 +3330,7 @@ pub struct Lod {
     /// they changed, so a tile made from older ones keeps nothing stale.
     merged: Arc<merge::Merged>,
     /// chiacraft (lod-ab step 2): `core:lod_merge` and `core:lod_crowns` as tiles were last made.
-    mesh_form: Option<(bool, bool, bool, bool, bool, bool, bool)>,
+    mesh_form: Option<(bool, bool, bool, bool, bool, bool, bool, bool)>,
     columns_version: u64,
     /// chiacraft: the cubes' reach (camera column, half width in blocks): merged cells are drawn
     /// only in tiles wholly past it (`wants_cells`), and the tiles made with or without them.
@@ -3894,12 +3955,12 @@ impl Lod {
         // chiacraft (lod-ab step 2): a setting that changes far tiles' meshes (`core:lod_merge`,
         // `core:lod_crowns`, `core:lod_leaf_table`) makes every tile again on its own; before, `lod_merge` took effect only
         // as tiles crossed the cubes' reach, so a still camera kept the old ones (fb1).
-        let form = (merge_on(), merge::crowns_on(), leaf_table(), box_runs_on(), cull_filled(), cells_l1(), far_tree_cover_on());
+        let form = (merge_on(), merge::crowns_on(), leaf_table(), box_runs_on(), cull_filled(), cells_l1(), far_tree_cover_on(), far_forest_floor_on());
         if self.mesh_form.is_some_and(|f| f != form) {
             // chiacraft (far-tree-cover): the GPU-made tiles' cover table is in their description.
             render.far_lod.invalidate_description(gpu);
             log::info!(
-                "lod: far tiles' settings changed (merge, crowns, leaf table, box runs, cull filled, cells at level 1, far tree cover) {form:?}: every tile made again"
+                "lod: far tiles' settings changed (merge, crowns, leaf table, box runs, cull filled, cells at level 1, far tree cover, forest floor) {form:?}: every tile made again"
             );
             self.merged.clear();
             self.stale.extend(self.ready.keys().copied());
@@ -6178,8 +6239,9 @@ impl Lod {
                     edit.spec(content()).hash(&mut hash);
                 }
                 let edits_hash = if edits.is_empty() { column_hash } else { hash.finish() };
-                let mut cache =
-                    cache::Entry::new(&dir, dim, seed, key, terrain.signature, edits_hash, cells, (crowns, leaf_table(), cull_filled(), pre));
+                let mut cache = cache::Entry::new(
+                    &dir, dim, seed, key, terrain.signature, edits_hash, cells, (crowns, leaf_table(), cull_filled(), pre, far_forest_floor_on()),
+                );
                 let loaded = cache.load(key);
                 timing::stamp(key, timing::Stage::Cached);
                 if let Some(mesh) = loaded {

@@ -1267,6 +1267,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (far-tree-cover, 12-06): the coarsest far tiles (made on the GPU) draw a canopy where
         // trees grow, at their crowns' height in their leaves' colour (`client::lod::far_tree_cover_on`), live.
         number("core:far_tree_cover", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (forest-floor, 12-07): far tiles' ground takes the floor patches decorations lay
+        // over it (a forest's leaf litter, moss, dirt), mixed by their share (`client::lod` `far_forest_floor_on`).
+        number("core:far_forest_floor", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-tree-cover #9, 12-07): with the cover on, the coarsest far tiles also draw their
         // trees as groves (`client::lod::far_tree_layer_on`); off, only the canopy's colour. New tiles.
         number("core:far_tree_layer", ck::BOOL, 1.0, 0.0, 1.0, 0.0),

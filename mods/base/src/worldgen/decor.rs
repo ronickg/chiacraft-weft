@@ -205,6 +205,37 @@ pub(super) fn far_plant(seed: u64, pos: BlockPos, b: u32, ground: u32) -> u32 {
     }
 }
 
+/// chiacraft (forest-floor, 12-07): the floor patch `decorate` lays over the column at `pos` (its
+/// ground's top block `ground`) for distant terrain: the block (`FLOOR`) and the share of a cell
+/// `span` blocks wide it covers. The same noise and rolls, without the shore test; the trees aren't
+/// known here, so the crown term (2x under crowns, 0.5x in the open) is weighed by `crowns`, the
+/// biome's share of ground under crowns (the far forest's tree cover, from above): a dense forest's
+/// floor is mostly the under-crown roll's, as its real chunks show. At `span` 1 the column's yes
+/// or no at that mean chance; wider, the patch noise eased into a share (its patches are some 6
+/// blocks across), so a coarse cell is the mean of its patchwork.
+pub(super) fn far_floor(seed: u64, pos: BlockPos, b: u32, ground: u32, span: u32, crowns: f32) -> (u32, f32) {
+    let (wx, wz) = (pos.x, pos.z);
+    let Some(floor) = FLOOR.on_biome(b) else { return (0, 0.0) };
+    if pos.y < SEA || !(PLANT_SOIL.on_block(ground) || SAND_TAG.on_block(ground)) {
+        return (0, 0.0);
+    }
+    // `decorate`'s roll: under 2x the cover, the cover 2x under crowns and 0.5x in the open.
+    let cover = FLOOR_COVER.on_biome(b).unwrap_or(0.0) as f64;
+    let t = crowns.clamp(0.0, 1.0) as f64;
+    let chance = t * (4.0 * cover).min(1.0) + (1.0 - t) * cover.min(1.0);
+    let fh = hash(seed ^ 0xF1C, wx as i64, 0, wz as i64);
+    let Some(f) = floor.pick(fh >> 32).filter(|&f| f != ground) else { return (0, 0.0) };
+    let v = fixed::perlin2(fixed::seed32(seed, 0xF1C0), wx * 16, wz * 16, 6 * 16);
+    if span <= 1 {
+        return if v > 0 && unit(fh) < chance { (f, 1.0) } else { (0, 0.0) };
+    }
+    // The patch noise's -4096..4096 over a ramp as wide as the cell is against the patches.
+    let width = span as f64 / 6.0;
+    let patch = (0.5 + v as f64 / 4096.0 / (2.0 * width)).clamp(0.0, 1.0);
+    let share = (patch * chance) as f32;
+    if share > 0.0 { (f, share) } else { (0, 0.0) }
+}
+
 /// Plants and Clay after the terrain and trees filled the cube.
 pub(super) fn decorate(g: &mut Gen) {
     let mut lap = lap::Lap::new(DECOR_LAP.get());

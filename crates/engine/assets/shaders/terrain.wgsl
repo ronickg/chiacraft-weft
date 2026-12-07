@@ -54,7 +54,7 @@ fn far_side(block: u32, biome: u32, palette: u32) -> u32 {
 const FAR_STATE_WORDS: u32 = 4u;
 // chiacraft (far-colour): the biome table's words (`far_description`): cover, leaves, ceiling;
 // (far-tree-cover #9) the tree layer's main scatter (kept, spacing) and its four grove models.
-const FAR_BIOME_WORDS: u32 = 8u;
+const FAR_BIOME_WORDS: u32 = 10u;
 // chiacraft (far-tree-cover #9): a grove model's scatter cells per side (`forest::GROVE`).
 const FAR_TREE_GROVE: f32 = 4.0;
 // Grove slots per tile side: one every two cells, on the samples at even corners, so a level's
@@ -165,6 +165,13 @@ fn far_corner(x: i32, z: i32, palette: u32, job: u32, k: u32) -> FarSample {
     var side = mix(fill, rim, FAR_RISER_TOP) * vec4(vec3(FAR_RISER_SHADE), 1.0);
     if cover != 0u && surface == 0u && c.biome >= 0 && ((u32(desc[palette + 3u + u32(top) * FAR_STATE_WORDS + 1u]) >> 16u) & 1u) == 1u {
         let at = cover + u32(c.biome) * FAR_BIOME_WORDS;
+        // chiacraft (forest-floor, 12-07): the biome's floor patches (leaf litter, moss, dirt) on its
+        // ground, mixed in by the share they cover (`Cover::biome_floors`), as the finer tiles' tops.
+        let floor = u32(desc[at + 8u]);
+        let floor_share = f32(desc[at + 9u]) / 255.0;
+        if floor != 0u && floor_share > 0.0 {
+            land = far_pack(vec4<u32>(round(mix(vec4<f32>(far_rgba(land)), vec4<f32>(far_rgba(floor)), floor_share))));
+        }
         let w = u32(desc[at]);
         let leaves = desc[at + 1u];
         let crowns = f32((w >> 8u) & 255u);

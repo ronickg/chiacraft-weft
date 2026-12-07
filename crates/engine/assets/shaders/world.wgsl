@@ -777,6 +777,21 @@ fn lod_tint_of(t: u32) -> vec3<f32> {
     return vec3(1.0);
 }
 
+// chiacraft (forest-floor, 12-07): a far top with floor patches (`lod_set_floor`): its ground
+// tinted from the live biome table (the seasons), the floor's colour (`gain`, RGB565) mixed in after
+// by its share (the tint field's level), as an RGB565 tint. Its block light bits hold the biome.
+fn lod_floor_tint(gain: u32, kind: u32, w2: u32, w3: u32) -> u32 {
+    let bits = ((w2 >> LOD_FACE_LIGHT_RG_SHIFT) & 63u) | (((w3 >> LOD_FACE_LIGHT_B_SHIFT) & 7u) << 6u);
+    var ground = vec3(1.0);
+    if (bits >> 8u) != 0u {
+        ground = unpack_rgb(biomes[(bits & 255u) * g.extra.z]);
+    }
+    let share = f32(kind - LOD_FACE_FLOOR + 1u) / f32(LOD_FACE_FLOOR_LEVELS);
+    let t = clamp(mix(ground, lod_tint_of(LOD_TINT_565 | (gain & 0xffffu)), share) / f32(LOD_FACE_COVER_GAIN), vec3(0.0), vec3(1.0));
+    let q = vec3<u32>(round(t * vec3(31.0, 63.0, 31.0)));
+    return LOD_TINT_565 | (q.x << 11u) | (q.y << 5u) | q.z;
+}
+
 // A far face's light bits (`lod_light`'s): sky, then red, green and blue, 3 bits each.
 fn lod_light_bits(w0: u32, w2: u32, w3: u32) -> u32 {
     let rg = (w2 >> LOD_FACE_LIGHT_RG_SHIFT) & 63u;
@@ -855,6 +870,8 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     // on a covered face: elsewhere the field is the tint kind, and kind 3 is water (fc3: far water
     // tinted as grass, a pale yellow bay).
     let table_leaves = covered && kind_raw == LOD_FACE_TABLE_LEAVES;
+    // chiacraft (forest-floor, 12-07): a far top with floor patches (`lod_set_floor`).
+    let floor = covered && kind_raw >= LOD_FACE_FLOOR;
     let kind = select(kind_raw, LOD_FACE_FILLED_LEAVES, table_leaves);
     let plant = partial && covered && kind == LOD_FACE_PLANT;
     // chiacraft: a merged far cell of leaves (whole, not a box part) is leaves, not a grass wall:
@@ -888,7 +905,7 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     out.clip.z -= abs(out.clip.z) * 0.00001;
     let fade = data & LOD_DRAW_FADE_MASK;
     out.rel = pos.xyz;
-    out.flags = (dir << LOD_DIR_SHIFT) | select(0u, LOD_BOX, partial) | select(0u, LOD_CUTOUT, (partial && covered) || cell_leaves);
+    out.flags = (dir << LOD_DIR_SHIFT) | select(0u, LOD_BOX, partial) | select(0u, LOD_CUTOUT, (partial && covered && !floor) || cell_leaves);
     out.flags |= sea_depth << LOD_SEA_SHIFT;
     let o = origin + g.cam_cube;
     let world = vec3<f32>(o.xyz * 16) + local + vec3(0.0, 0.125, 0.0);
@@ -918,6 +935,10 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
             if k != 0u {
                 tint_bits = LOD_TINT_RGB | (biomes[(rgb & 1023u) * g.extra.z + k - 1u] & 0xffffffu);
             }
+        }
+        if floor {
+            tint_bits = lod_floor_tint(rgb, kind_raw, w2, w3);
+            light &= 7u;
         }
         if grass_wall {
             // The texture represents the grass emerging from the lower step.

@@ -106,6 +106,10 @@ pub(super) struct Forest {
 pub(super) struct TreeCover {
     /// The share of the ground under crowns, 0 to 1.
     pub share: f32,
+    /// chiacraft (forest-floor, 12-07): the share of the ground under crowns seen from above (the
+    /// crowns' area, not `share`'s low-angle silhouette), from the same trees: for the floor
+    /// patches decorations lay thicker under crowns (`Cover::set_crowns`).
+    pub ground: f32,
     /// The crowns' mean top above the ground, blocks.
     pub top: i32,
     pub leaves: Option<u32>,
@@ -380,6 +384,7 @@ impl Forest {
         let leaves = c.components.id("leaves");
         let mut out = vec![TreeCover::default(); c.biomes.len()];
         let mut open = vec![1.0f32; c.biomes.len()];
+        let mut open_ground = vec![1.0f32; c.biomes.len()];
         let mut tops = vec![(0.0f32, 0.0f32); c.biomes.len()];
         let mut leaf_votes: Vec<FxHashMap<u32, f32>> = vec![FxHashMap::default(); c.biomes.len()];
         // chiacraft (far-tree-cover #9): the scatter with the most trees standing, per biome.
@@ -449,6 +454,12 @@ impl Forest {
                     share
                 );
                 open[b] *= 1.0 - share;
+                let area = models
+                    .iter()
+                    .map(|m| std::f32::consts::PI * (m.canopy_radius as f32).powi(2))
+                    .sum::<f32>()
+                    / models.len() as f32;
+                open_ground[b] *= (-starts * area).exp();
                 // Heights and leaves weighed by how many trees of the scatter stand (not its
                 // share, which saturates: a forest's few cherry groves outvoted its oaks, ftc6).
                 let weight = starts * silhouette;
@@ -476,6 +487,7 @@ impl Forest {
         }
         for (b, cover) in out.iter_mut().enumerate() {
             cover.share = 1.0 - open[b];
+            cover.ground = 1.0 - open_ground[b];
             if tops[b].1 > 0.0 {
                 cover.top = (tops[b].0 / tops[b].1).round() as i32;
             }
@@ -1006,7 +1018,7 @@ mod tests {
     fn far_trees_match_the_groves() {
         let terrain = include_str!("../../../assets/shaders/terrain.wgsl");
         assert!(terrain.contains(&format!("const FAR_TREE_GROVE: f32 = {GROVE}.0;")));
-        assert!(terrain.contains(&format!("const FAR_BIOME_WORDS: u32 = {}u;", 4 + VARIANTS)));
+        assert!(terrain.contains(&format!("const FAR_BIOME_WORDS: u32 = {}u;", 6 + VARIANTS)));
         assert!(terrain.contains("word = u32(desc[row + 4u + ((h >> 8u) + v) % 4u]);"));
         assert_eq!(VARIANTS, 4);
     }
