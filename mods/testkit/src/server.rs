@@ -793,11 +793,22 @@ const OPS: &[(&str, &str, Run)] = &[
         let seed = w.seed();
         let c = OVERWORLD.column(seed, x, z);
         let biome = name_of(ek::BIOME, c.biome);
-        let terrain = block_name(OVERWORLD.generation(seed, abi::stage::UNDERGROUND).read([x, c.height, z]));
+        let terrain = block_name(
+            OVERWORLD
+                .generation(seed, abi::stage::UNDERGROUND)
+                .read([x, c.height, z]),
+        );
         let g = OVERWORLD.generation(seed, abi::stage::POST_PROCESS);
         let skip = |n: &str| {
-            n.ends_with(":air") || n.contains("leaves") || n.contains("log") || n.contains("grass") && !n.contains("grass_block")
-                || n.contains("flower") || n.contains("fern") || n.contains("bush") || n.contains("snow[") || n.ends_with(":snow")
+            n.ends_with(":air")
+                || n.contains("leaves")
+                || n.contains("log")
+                || n.contains("grass") && !n.contains("grass_block")
+                || n.contains("flower")
+                || n.contains("fern")
+                || n.contains("bush")
+                || n.contains("snow[")
+                || n.ends_with(":snow")
         };
         let mut first = "";
         let (mut gy, mut ground) = (i32::MIN, "");
@@ -1230,12 +1241,19 @@ const OPS: &[(&str, &str, Run)] = &[
                         continue;
                     }
                     *blocks.entry(block_name(s)).or_default() += 1;
-                    *biomes.entry(name_of(ek::BIOME, w.biome([x, y, z]))).or_default() += 1;
+                    *biomes
+                        .entry(name_of(ek::BIOME, w.biome([x, y, z])))
+                        .or_default() += 1;
                     break;
                 }
             }
         }
-        let list = |m: &std::collections::BTreeMap<&str, u32>| m.iter().map(|(n, k)| format!("{n}={k}")).collect::<Vec<_>>().join(" ");
+        let list = |m: &std::collections::BTreeMap<&str, u32>| {
+            m.iter()
+                .map(|(n, k)| format!("{n}={k}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         Ok(format!("{} | {}", list(&blocks), list(&biomes)))
     }),
     ("turn", "<r:float> <yaw:float>", |w, cmd, player, me| {

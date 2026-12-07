@@ -3338,7 +3338,10 @@ impl WorldRenderer {
             return;
         }
         for r in &mut trees {
-            let tex = self.forest_textures.get((r[3] & 0xffff) as usize).map_or(0, |t| t.1);
+            let tex = self
+                .forest_textures
+                .get((r[3] & 0xffff) as usize)
+                .map_or(0, |t| t.1);
             r[3] = tex & 0xffff | r[3] & 0xffff_0000;
         }
         self.far_lod.set_trees(gpu, key, trees);
@@ -4104,15 +4107,8 @@ impl WorldRenderer {
         // chiacraft (lod-morph): then the fading tiles' height grids (`lod_draw` MORPH), from `g.ids.x`.
         let morph_at = n + 2 * lods + trans.len() as u32;
         let morph_vec4s = morphs.len() as u32 * crate::gpu_layout::lod_draw::MORPH_VEC4S;
-        let obuf = crate::gpu_layout::frame_buffer(
-            gpu,
-            &mut self.origins,
-            frame.slot,
-            morph_at + morph_vec4s,
-            16,
-            usage::STORAGE,
-            "origins",
-        );
+        let obuf =
+            crate::gpu_layout::frame_buffer(gpu, &mut self.origins, frame.slot, morph_at + morph_vec4s, 16, usage::STORAGE, "origins");
         {
             let grids = &mut gpu.mapped(obuf)[morph_at as usize * 16..(morph_at + morph_vec4s) as usize * 16];
             for (k, grid) in morphs.iter().enumerate() {
@@ -4346,8 +4342,8 @@ impl WorldRenderer {
         // depth is already laid: each pixel once.
         // chiacraft (far-ground-draw, 12-07): or while rastered with `core:prepass_cubes` 1, before the
         // far ground's depth (`depth_prepass`), which then fails early behind the near cubes.
-        self.prepass_now = self.pre_pipes.is_some()
-            && ((self.rt_traced() && crate::settings::depth_prepass()) || crate::settings::prepass_cubes() == 1);
+        self.prepass_now =
+            self.pre_pipes.is_some() && ((self.rt_traced() && crate::settings::depth_prepass()) || crate::settings::prepass_cubes() == 1);
         // chiacraft (farcost): distant terrain on its own depth, laid before the pass.
         // chiacraft (prepass-cost, 12-05): `core:lod_prepass` 2 lays the open and end tiles always and
         // tries only the tiles in the cubes' mask both ways (`LodPrepassAuto`): on the 5090 at Medium

@@ -67,7 +67,19 @@ pub const NO_WATER: u32 = u32::MAX;
 /// A column at `p` gone (`top` `u32::MAX`): drawn as the terrain says again.
 fn gone_column(p: IVec2) -> LodColumn {
     // chiacraft (farwater-beds, 12-06): no water of its own.
-    LodColumn { x: p.x, z: p.y, y: 0, top: u32::MAX, under: 0, light: 0, spans: Vec::new(), removed_scatter: Vec::new(), plant: 0, water: 0, water_y: 0 }
+    LodColumn {
+        x: p.x,
+        z: p.y,
+        y: 0,
+        top: u32::MAX,
+        under: 0,
+        light: 0,
+        spans: Vec::new(),
+        removed_scatter: Vec::new(),
+        plant: 0,
+        water: 0,
+        water_y: 0,
+    }
 }
 
 impl LodColumn {

@@ -264,7 +264,11 @@ pub(super) fn pre_descs(shader: &Shader) -> Vec<PipelineDesc<'_>> {
     // chiacraft (far-ground-draw, 12-07): with no pack, the engine's own `world.wgsl` has it too
     // (`core:prepass_cubes` with shaders off).
     let own = crate::packs::pack_source("world.wgsl").is_none()
-        && shader.module.entry_points.iter().any(|p| p.name == "fs_cutout_depth");
+        && shader
+            .module
+            .entry_points
+            .iter()
+            .any(|p| p.name == "fs_cutout_depth");
     if !own && !crate::packs::pack_uses("world.wgsl", "fs_cutout_depth") {
         return Vec::new();
     }
