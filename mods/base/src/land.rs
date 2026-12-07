@@ -600,7 +600,9 @@ type Frays = std::sync::Arc<[Option<(&'static str, &'static str)>; 256]>;
 fn fray_column(seed: u64, dimension: u32, f: &weft_sdk::noise::fixed::Fields, cols: &[Column; 256], ox: i32, oz: i32) -> Frays {
     static FRAYS: ColumnKept<Frays> = column_kept();
     kept(&FRAYS, (seed, dimension, ox, oz), || {
-        let (xs, zs): (Vec<i32>, Vec<i32>) = (0..256).map(|i| ((ox + i % 16) * 16, (oz + i / 16) * 16)).unzip();
+        let (xs, zs): (Vec<i32>, Vec<i32>) = (0..256)
+            .map(|i| ((ox + i % 16) * 16, (oz + i / 16) * 16))
+            .unzip();
         weft_sdk::noise::fixed::with_grid(&xs, &zs, || {
             std::sync::Arc::new(std::array::from_fn(|i| {
                 let h = cols[i].height;
@@ -900,7 +902,12 @@ mod deco_lap {
                 let parts: Vec<String> = (0..s.parts.len())
                     .map(|i| {
                         let ns = s.ns[i].load(Relaxed);
-                        format!("{} {:.2} {UNIT} ({:.0} %)", s.parts[i], ns as f64 / n as f64 / 1000.0, 100.0 * ns as f64 / total.max(1) as f64)
+                        format!(
+                            "{} {:.2} {UNIT} ({:.0} %)",
+                            s.parts[i],
+                            ns as f64 / n as f64 / 1000.0,
+                            100.0 * ns as f64 / total.max(1) as f64
+                        )
                     })
                     .collect();
                 let t = |i: usize| s.tally[i].load(Relaxed);
