@@ -2620,12 +2620,14 @@ fn far_groves() -> &'static Groves {
                     if took >= Duration::from_millis(250) {
                         let g = forest::last_grove_cost();
                         log::info!(
-                            "far trees: tile {key:?} groves made in {} ms ({} groves; {} patches, {} columns {} ms, thinning {} ms)",
+                            "far trees: tile {key:?} groves made in {} ms ({} groves; {} patches, {} columns {} ms, {} grounds {} ms, thinning {} ms)",
                             took.as_millis(),
                             trees.len(),
                             g.patches,
                             g.columns,
                             g.column_us / 1000,
+                            g.grounds,
+                            g.ground_us / 1000,
                             g.thin_us / 1000
                         );
                     }

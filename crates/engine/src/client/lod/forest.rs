@@ -31,9 +31,11 @@ pub(super) struct GroveCost {
     pub columns: u32,
     pub column_us: u64,
     pub thin_us: u64,
+    pub grounds: u32,
+    pub ground_us: u64,
 }
 thread_local! {
-    static GROVE_COST: std::cell::Cell<GroveCost> = const { std::cell::Cell::new(GroveCost { patches: 0, columns: 0, column_us: 0, thin_us: 0 }) };
+    static GROVE_COST: std::cell::Cell<GroveCost> = const { std::cell::Cell::new(GroveCost { patches: 0, columns: 0, column_us: 0, thin_us: 0, grounds: 0, ground_us: 0 }) };
 }
 fn grove_cost(f: impl FnOnce(&mut GroveCost)) {
     GROVE_COST.with(|c| {
@@ -668,27 +670,23 @@ impl Forest {
                         if surface >> 16 == 0 && surface != 0 && !f.fit.over_caves {
                             continue;
                         }
-                        (words[k + 1] & 0xffff, super::column(heights, cell.x, cell.y) + 1, surface >> 16 != 0, words[k] >> 16)
+                        (words[k + 1] & 0xffff, super::column(heights, cell.x, cell.y) + 1, surface >> 16 != 0, Some(words[k] >> 16))
                     } else {
+                        // chiacraft (far-tree-cover, 12-07): the ground block only once the cheap
+                        // tests pass, below (ftc17: the columns were all of a tile's 0.5-1 s).
                         let t = std::time::Instant::now();
                         let col = def.column(seed, site.x, site.y);
-                        let ground = col.as_ref().map(|_| def.surface_block(seed, site.x, site.y));
                         grove_cost(|g| {
                             g.patches += 1;
                             g.columns += 1;
                             g.column_us += t.elapsed().as_micros() as u64;
                         });
-                        let (Some(col), Some(ground)) = (col, ground) else { continue };
+                        let Some(col) = col else { continue };
                         let water = def.sea_level().is_some_and(|sea| col.height < sea);
-                        (col.biome, col.height + 1, water, ground)
+                        (col.biome, col.height + 1, water, None)
                     };
                     let Some(b) = rule.biomes.get(biome as usize).and_then(Option::as_ref) else { continue };
-                    if water && !f.fit.over_water
-                        || !(f.y[0]..=f.y[1]).contains(&base)
-                        || f.fit
-                            .ground
-                            .is_some_and(|m| !c.matchers.has(m, ground))
-                    {
+                    if water && !f.fit.over_water || !(f.y[0]..=f.y[1]).contains(&base) {
                         continue;
                     }
                     // chiacraft: thinned where it stands as the near starts are (`Thin::removes`,
@@ -704,6 +702,23 @@ impl Forest {
                     }
                     if thinned {
                         continue;
+                    }
+                    if let Some(m) = f.fit.ground {
+                        // chiacraft (far-tree-cover, 12-07): a GPU-made far tile's grove asks its
+                        // site's top block alone (`terrain::one_column`, as distant terrain's faces),
+                        // not its whole cube column's 256 (ftc17: 0.3 ms a patch, 1500 patches a tile).
+                        let ground = ground.unwrap_or_else(|| {
+                            let t = std::time::Instant::now();
+                            let g = crate::server::terrain::one_column(|| def.surface_block(seed, site.x, site.y));
+                            grove_cost(|c| {
+                                c.grounds += 1;
+                                c.ground_us += t.elapsed().as_micros() as u64;
+                            });
+                            g
+                        });
+                        if !c.matchers.has(m, ground) {
+                            continue;
+                        }
                     }
                     let model = if groups == 1 {
                         if unit(h.rotate_left(17)) >= b.chance as f64 {
