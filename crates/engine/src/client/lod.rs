@@ -2926,6 +2926,8 @@ pub struct Lod {
     /// chiacraft (lod-morph): each made tile's ground (`ground_grid`), for the fades' `morph_grid`;
     /// tiles let go of leave it at the next trim (`trim_grounds`).
     grounds: FxHashMap<TileKey, Arc<[i16]>>,
+    /// The most grounds held at once, logged (`load`) at each new 1024 (CPU memory: 2 KB each).
+    grounds_peak: usize,
     solid: Vec<TileKey>,
     frontier: FxHashSet<TileKey>,
     hidden: bool,
@@ -3038,6 +3040,7 @@ impl Lod {
             stale: FxHashSet::default(),
             transitions: FxHashMap::default(),
             grounds: FxHashMap::default(),
+            grounds_peak: 0,
             solid: Vec::new(),
             frontier: FxHashSet::default(),
             hidden: false,
@@ -4098,6 +4101,11 @@ impl Lod {
 
     /// chiacraft (lod-morph): lets go of the grounds of tiles no longer made (`grounds`).
     fn trim_grounds(&mut self) {
+        let n = self.grounds.len();
+        if n / 1024 > self.grounds_peak / 1024 {
+            log::debug!(target: "load", "lod morph grounds peak {n} tiles ({:.1} MB CPU)", (n * 2048) as f64 / 1048576.0);
+        }
+        self.grounds_peak = self.grounds_peak.max(n);
         if self.grounds.len() > self.ready.len() + 256 || !morph_on() && !self.grounds.is_empty() {
             let ready = &self.ready;
             let on = morph_on();
