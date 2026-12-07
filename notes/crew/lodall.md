@@ -46,6 +46,7 @@ then single). Most are read live; the pool ones (`lod_start_pool`, `lod_far_prio
 | 34 | claude/gate-cache-probe e79b3d3a6 (core:prepass_warm 1: the rastered cube depth prepass pipelines warmed behind (a reload's batch; after a world opens), never made on the main thread; la1's 11.5 s and 49 s frames) | e79b3d3a6 | 2f7ef3fc0 | Join shader wait |
 | 35 | farkept (far draw records kept per tile while their inputs hold, camera offset at push; Manager's option A) | 59d9f86c3 | 899099a0e | Far draw records |
 | 36 | claude/host-alloc (core:alloc_purge: mimalloc purge delay 0 on Windows, off; core:vk_host_alloc diagnostic, off) | 16a03a9f5 | e16042da2 | Far uploads |
+| 37 | claude/frame-passes (core:shadow_list_share 1: tint shadow pass reuses the near cascade's list, review 21; core:sort_far_step 4: translucent past 24 blocks re-sorted after 4 blocks of eye travel, review 22; rec: parts spans) | 3b744dfa9 | d6f8079cb | Frame passes |
 
 Already in dev, so not merged: claude/server-load 499f1b452, snow-at-once 9cd264b0a, claude/prepass-cost (rtx-parity's).
 Not taken: farwater-bedcolor 6e2f93caa (not gated).
@@ -88,6 +89,7 @@ probe, handover's `solid_fade`, saved-guess's `check_dropped_cover`, new fields 
 | gate cache probe | `core:compile_cache_probe=0` (every warm through the memory gate, as before) | 1 |
 | prepass warm | `core:prepass_warm=0` at launch only (`--config`; read at world open and reloads): prepass pipelines made on the main thread, as before | 1 |
 | farkept | `core:far_records_kept` is off by default (1 = kept); `core:far_giveup_probe=0` makes the Hi-Z give-up counts only with gpu_probes | 0; 1 |
+| frame-passes | `core:shadow_list_share=0` (walk every region again), `core:sort_far_step=0` (sort every frame; first switch if la2 shows water/glass sorted wrong far out) | 1; 4 |
 | host-alloc | both off by default: `core:alloc_purge=1` (read at start) and `core:vk_host_alloc=1` (diagnostic) turn them on | 0; 0 |
 | farrec2 | `core:far_cover_cache=0` (old cover test every frame); debug `core:far_cover_check=1` runs both and logs wrong ones | 1; 0 |
 | headers-async | `core:headers_async=0` (read once at launch; headers read under the storage lock, as before) | 1 |
@@ -114,6 +116,7 @@ mesh-once, prepass cubes, headers-async, farrec, farrec2, far-slab).
 - 2f7ef3fc0 (prepass warm): all-targets check clean, clippy no new warning. Tree allx (laptop pairs) redeployed at it.
 - 899099a0e (farkept): all-targets check clean, clippy no error. la5 gets la9 (A X X A, X = far_records_kept=1 + far_giveup_probe=0) and la9g (one arm, far_giveup_probe=0) after la8probe.
 - e16042da2 (host-alloc): all-targets check and clippy clean (ENGINE_CHANGES union). la5 gets la10purge (one arm, alloc_purge=1) after la9g.
+- d6f8079cb (frame-passes): clean auto-merge; owner's maccheck clean at e8d1878b8; all-targets check here pending. Owner's proof c52 (5090 Max+pack ABBA) and a 20x water/glass sort check still to come; laptop A1 put sort, near cull and groups each under 0.01 ms.
 - Rounds from 14:20 (Manager: arms waited up to 45 min each for a take): `rounds2.sh`; each chain holds the 5090 alone across arms (`chainlib.sh` `hold_arm`: a GL_BENCH take stating the next arm's need; held across arms while the next arm ends before the window's hard stop and within 7200 s of the take, else given back and taken again; `weft_run.sh` with GL_OUTER neither takes nor drops). 15:16: the first version stated 7200 s, which never fits a window (the noise repeat is always its first bench), restarted with its first wait kept (LA_BENCH_START); la1 runs its cold arms first. la1 resumes at wB2. wA1, wB1 and cA1's `clr` printed nothing: cmd's `if exist X a & b` puts b inside the if, so with no cache dir it said nothing (no cache = cold, as wanted); fixed in `chainlib.sh` with parentheses, an empty answer retried and else said `cache-unknown`. 15:30 la1 took the hold (cold arms first); 15:28's take had dropped at once (an EXIT trap set inside `hold_arm` fires at its return; traps now at the chain's top level).
 - Shader check `tester-tools/shadercheck-lodall` (pack shaders as composed, engine world.wgsl plain + traced, terrain.wgsl erode on/off via naga): 32 ok, 0 FAIL.
 
