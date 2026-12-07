@@ -374,6 +374,61 @@ pub mod ahead {
         let v = STATE.lock().unwrap().velocity;
         DVec2::new(v.x, v.z).length()
     }
+
+    /// chiacraft (lod-backpressure, 12-07): the smoothed velocity, blocks a second.
+    pub fn velocity() -> DVec3 {
+        STATE.lock().unwrap().velocity
+    }
+}
+
+/// chiacraft (lod-backpressure, 12-07, study #3 "back-pressure the detail, coarse cover first"):
+/// what `Lod::request` holds back while the queue is full or the camera is fast. Voxy asks for fewer
+/// new meshes as its queue fills (`50 * (1 - pending/4000)^2` a frame); Distant Horizons loads
+/// coarsest first and pauses generation in fast flight; Cesium drops requests that will be off screen
+/// when they arrive (`cullRequestsWhileMoving`). Methods only, no code taken.
+/// - `core:lod_fine_throttle`: tiles finer than one level past the cubes' reach ("fine") asked at
+///   most `FINE_PER_FRAME * (1 - pending/IN_FLIGHT)^2` a request; the coarser ones as before.
+/// - `core:lod_fine_speed`: above it, no fine tile is asked (their parents cover).
+/// - `core:lod_cover_first`: tiles that would leave a hole (not made, no made parent, not covered by
+///   made children) asked first, whatever their distance.
+/// - `core:lod_cull_moving`: above it, a tile that is not hole cover and would be off screen or behind
+///   when it arrives (the camera moved on by its velocity times the smoothed ask-to-made time) is not
+///   asked; asked again when the view brings it back.
+pub(super) mod backpressure {
+    use crate::config;
+
+    pub const FINE_PER_FRAME: f64 = 32.0;
+
+    fn get(name: &str, default: f64) -> f64 {
+        config::try_by_name(name).map_or(default, config::get)
+    }
+
+    pub fn throttle() -> bool {
+        get("core:lod_fine_throttle", 1.0) != 0.0
+    }
+
+    pub fn fine_speed() -> f64 {
+        get("core:lod_fine_speed", 0.0)
+    }
+
+    pub fn cover_first() -> bool {
+        get("core:lod_cover_first", 1.0) != 0.0
+    }
+
+    pub fn cull_speed() -> f64 {
+        get("core:lod_cull_moving", 20.0)
+    }
+
+    /// Whether the camera is faster than `limit` (blocks a second; 0: never).
+    pub fn fast(limit: f64) -> bool {
+        limit > 0.0 && super::ahead::speed() > limit
+    }
+
+    /// Fine tiles a request may ask with `pending` tiles in flight of `cap`.
+    pub fn fine_allowed(pending: usize, cap: usize) -> usize {
+        let free = 1.0 - (pending as f64 / cap.max(1) as f64).min(1.0);
+        (FINE_PER_FRAME * free * free).ceil() as usize
+    }
 }
 
 /// chiacraft (lod-ab, 12-02): `core:hide_reach` (on). Off, the far tiles' hole around the camera
@@ -3000,6 +3055,14 @@ pub struct Lod {
     made_back: u64,
     made_unwanted: u64,
     fine_shown_ms: Vec<f32>,
+    /// chiacraft (lod-backpressure, 12-07): the ask-to-made time (ms, smoothed) for `core:lod_cull_moving`'s
+    /// arrival guess; the heights `pick` was given; tiles `request` held back (fine throttle, too fast,
+    /// off screen on arrival) and asked as coarse cover first, for the churn log; and whether a tile was
+    /// held for speed (asked again once the camera slows).
+    arrive_ms: f64,
+    heights_at: (f64, f64),
+    held: [u64; 4],
+    held_fast: bool,
     /// chiacraft (lod-ab diagnostic): picks made and tiles new to the alive set since the last churn log.
     picks: u64,
     alive_new: u64,
@@ -3197,6 +3260,10 @@ impl Lod {
             made_back: 0,
             made_unwanted: 0,
             fine_shown_ms: Vec::new(),
+            arrive_ms: 500.0,
+            heights_at: (-64.0, 320.0),
+            held: [0; 4],
+            held_fast: false,
             dim: u32::MAX,
             seed: 0,
             shader,
@@ -3863,6 +3930,9 @@ impl Lod {
             let asked_at = self.asked_at.remove(&key);
             if matches!(result, Ok(BuiltTile::Meshed(_) | BuiltTile::Far(..))) {
                 self.made_back += 1;
+                if let Some(t) = asked_at {
+                    self.arrive_ms += (t.elapsed().as_secs_f64() * 1000.0 - self.arrive_ms) * 0.05;
+                }
                 if !self.frontier.contains(&key) && !self.alive.read().contains(&key) {
                     self.made_unwanted += 1;
                 }
@@ -4031,6 +4101,12 @@ impl Lod {
         } else {
             self.moved_at = Instant::now();
             self.still_pick = false;
+        }
+        // chiacraft (lod-backpressure): tiles held for speed are asked once the camera slows (a stop
+        // need not bring a new pick before the queue drains).
+        if self.held_fast && !backpressure::fast(backpressure::fine_speed()) {
+            self.held_fast = false;
+            self.dirty = true;
         }
         // chiacraft (lodturn, 12-07): all around the camera (`core:lod_all_around`) the pick has no direction: a turn
         // in place (same spot, lens, reach) keeps it and only takes the new view for the requests' order, instead of
@@ -5517,6 +5593,7 @@ impl Lod {
     }
 
     fn pick(&mut self, view: LodView, heights: (f64, f64), normal: Option<LodView>) -> FxHashSet<TileKey> {
+        self.heights_at = heights;
         self.max_level = (view.reach as u32)
             .next_power_of_two()
             .ilog2()
@@ -5709,7 +5786,61 @@ impl Lod {
         // Released zoom jobs may finish, but no longer occupy ordinary request slots.
         let retired = if self.zooming { 0 } else { self.zoom_only.len() };
         let wanted_len = self.wanted.len();
-        for (rank, &key) in self.wanted.iter().enumerate() {
+        // chiacraft (lod-backpressure, 12-07): coarse cover first, then the rest with the fine throttle,
+        // the speed limit and the arrival cull (`backpressure`).
+        let view = self.wanted_at;
+        let coarse = view.map_or(0, |view| {
+            let p = glam::DVec2::new(view.pos.x, view.pos.z);
+            self.wanted
+                .iter()
+                .filter(|k| k.distance(p).0 >= view.hide.max(0) as f64)
+                .map(|k| k.level + 1)
+                .min()
+                .unwrap_or(0)
+                .min(self.max_level)
+        });
+        let mut fine_left =
+            if backpressure::throttle() { backpressure::fine_allowed(self.pending.len(), IN_FLIGHT + retired) } else { usize::MAX };
+        let fast = backpressure::fast(backpressure::fine_speed());
+        let cull = view
+            .filter(|_| backpressure::fast(backpressure::cull_speed()))
+            .map(|view| {
+                let ahead = (ahead::velocity() * (self.arrive_ms / 1000.0)).clamp_length_max(2048.0);
+                (super::world_render::projection_planes(view.projection), view.pos + ahead)
+            });
+        let max_level = self.max_level;
+        // Nothing drawn over it: not made, not covered by made children, no made parent.
+        let hole = |ready: &FxHashMap<TileKey, ReadyTile>, key: TileKey| {
+            if ready.contains_key(&key) || key.level > 0 && key.children().iter().all(|k| ready.contains_key(k)) {
+                return false;
+            }
+            let mut up = key;
+            while up.level < max_level {
+                up = up.parent();
+                if ready.contains_key(&up) {
+                    return false;
+                }
+            }
+            true
+        };
+        let mut order: Vec<(usize, TileKey, bool)> = Vec::new();
+        if backpressure::cover_first() {
+            order.extend(
+                self.wanted
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &k)| k.level >= coarse && !self.pending.contains(&k) && hole(&self.ready, k))
+                    .map(|(rank, &k)| (rank, k, true)),
+            );
+        }
+        order.extend(
+            self.wanted
+                .iter()
+                .enumerate()
+                .map(|(rank, &k)| (rank, k, false)),
+        );
+        let heights = self.heights_at;
+        for (rank, key, cover) in order {
             if self.pending.len() >= IN_FLIGHT + retired {
                 break;
             }
@@ -5717,10 +5848,46 @@ impl Lod {
             if self.pending.contains(&key) || key.level < self.memory_min_level.min(self.max_level) {
                 continue;
             }
-            let again = self.stale.remove(&key);
+            let again = self.stale.contains(&key);
             if self.ready.contains_key(&key) && !again {
                 continue;
             }
+            let fine = key.level < coarse;
+            if cover {
+                self.held[3] += 1;
+            } else {
+                if fine && fast {
+                    self.held[1] += 1;
+                    self.held_fast = true;
+                    continue;
+                }
+                if fine && fine_left == 0 {
+                    self.held[0] += 1;
+                    continue;
+                }
+                if let Some((planes, at)) = &cull
+                    && !hole(&self.ready, key)
+                {
+                    let o = key.origin();
+                    let n = key.size() as f64;
+                    let margin = 16.0;
+                    let min = (DVec3::new(o.x as f64 - margin, heights.0, o.y as f64 - margin) - *at).as_vec3();
+                    let max = (DVec3::new(o.x as f64 + n + margin, heights.1, o.y as f64 + n + margin) - *at).as_vec3();
+                    let center = (min + max) * 0.5;
+                    let half = (max - min) * 0.5;
+                    if !planes
+                        .iter()
+                        .all(|plane| plane.dot(center.extend(1.0)) + plane.truncate().abs().dot(half) >= 0.0)
+                    {
+                        self.held[2] += 1;
+                        continue;
+                    }
+                }
+            }
+            if fine {
+                fine_left = fine_left.saturating_sub(1);
+            }
+            self.stale.remove(&key);
             self.churn[if again {
                 1
             } else if self.asked.insert(key) {
@@ -5847,6 +6014,15 @@ impl Lod {
                 std::mem::take(&mut self.picks),
                 std::mem::take(&mut self.alive_new),
                 self.alive_seen.len()
+            );
+            let h = std::mem::take(&mut self.held);
+            log::info!(
+                "lod back-pressure: fine held {} (throttle), {} (too fast), {} off screen on arrival; {} asked as coarse cover first; ask-to-made ~{:.0} ms",
+                h[0],
+                h[1],
+                h[2],
+                h[3],
+                self.arrive_ms
             );
         }
         if self.hide_probe.iter().any(|&n| n > 0) && self.hide_logged.is_none_or(|t| t.elapsed().as_secs() >= 10) {
