@@ -2738,6 +2738,13 @@ pub struct Lod {
     /// value with since when it stood.
     hide_held: i32,
     hide_seen: (i32, Instant),
+    /// chiacraft (turnback-eye, 12-07, probe): raw `hide` changes, held changes, the turn-back
+    /// tiles cleared by a `hide` change (times, tiles) and kept over one (times, tiles), logged
+    /// every 10 s as `lod hide:`; the last raw value.
+    hide_probe: [u32; 6],
+    hide_raw: i32,
+    pick_raw: i32,
+    hide_logged: Option<Instant>,
     /// chiacraft (turnback-eye, 12-07): columns `update_mask` redid last frame (`lod mask` log).
     mask_redone: usize,
     /// chiacraft (lod-ab N3, 11-29): columns whose ground the cubes just took (their mask slot) and
@@ -2870,6 +2877,10 @@ impl Lod {
             hide_covered: true,
             covered_reach: 0,
             hide_held: 0,
+            hide_probe: [0; 6],
+            hide_raw: 0,
+            pick_raw: 0,
+            hide_logged: None,
             hide_seen: (0, Instant::now()),
             mask_redone: 0,
             fading: FxHashMap::default(),
@@ -3638,12 +3649,16 @@ impl Lod {
                     .dot(selection.projection.row(3).truncate())
                     < 0.0
             });
-            if self
-                .wanted_at
-                .is_some_and(|v| {
-                    v.tiles_per_screen != selection.tiles_per_screen || v.reach != reach || !hide_keep() && v.hide != selection.hide
-                })
-            {
+            let other = self.wanted_at.is_some_and(|v| v.tiles_per_screen != selection.tiles_per_screen || v.reach != reach);
+            // dev's rule cleared on any change of the raw `hide` between picks.
+            let by_hide = self.wanted_at.is_some() && self.pick_raw != self.hide_raw;
+            self.pick_raw = self.hide_raw;
+            if by_hide && !other {
+                let i = if hide_keep() { 4 } else { 2 };
+                self.hide_probe[i] += 1;
+                self.hide_probe[i + 1] += self.remembered.len() as u32;
+            }
+            if other || !hide_keep() && by_hide {
                 self.remembered.clear();
             }
             self.wanted_at = Some(selection);
@@ -4287,6 +4302,15 @@ impl Lod {
     /// `core:hide_keep`: the pick's `hide` from this frame's (`raw`): down at once, up only by
     /// `HIDE_STEP` or once `raw` has stood `HIDE_SETTLE`. Off, `raw`.
     fn held_hide(&mut self, raw: i32) -> i32 {
+        self.hide_probe[0] += u32::from(raw != self.hide_raw);
+        self.hide_raw = raw;
+        let before = self.hide_held;
+        let held = self.held_hide_inner(raw);
+        self.hide_probe[1] += u32::from(held != before);
+        held
+    }
+
+    fn held_hide_inner(&mut self, raw: i32) -> i32 {
         if !hide_keep() {
             self.hide_held = raw;
             return raw;
@@ -5003,6 +5027,14 @@ impl Lod {
                 std::mem::take(&mut self.picks),
                 std::mem::take(&mut self.alive_new),
                 self.alive_seen.len()
+            );
+        }
+        if self.hide_probe.iter().any(|&n| n > 0) && self.hide_logged.is_none_or(|t| t.elapsed().as_secs() >= 10) {
+            self.hide_logged = Some(Instant::now());
+            let p = std::mem::take(&mut self.hide_probe);
+            log::info!(
+                "lod hide: raw changed {} times, held {}; now raw {} held {}; turn-back tiles cleared by it {} times ({} tiles), kept over it {} times ({} tiles); {} remembered",
+                p[0], p[1], self.hide_raw, self.hide_held, p[2], p[3], p[4], p[5], self.remembered.len()
             );
         }
         // chiacraft (lod-ab diagnostic, lu27: +1.2-1.6 GB with the merge on): what the merged
