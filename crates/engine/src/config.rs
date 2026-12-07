@@ -1163,6 +1163,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (view-all, 12-06): far-tile detail by distance all around the camera, the frustum only
         // ordering what is asked first (`client::lod::all_around`); off: only tiles in view split, as before.
         number("core:lod_all_around", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lodturn, 12-07): with `core:lod_all_around`, a turn in place keeps the far tiles' pick (`client::lod`
+        // `turn_free`): the same tiles, none picked again each frame of a turn.
+        number("core:lod_turn_free", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (farpath, 12-07): far tiles not made yet split on the conservative height envelope
         // within two tile sizes of the flight path, this many ms of the current velocity ahead
         // (`client::lod` `select_in`), so the land ahead is asked at its final level at once instead of
