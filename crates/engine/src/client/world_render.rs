@@ -4032,9 +4032,11 @@ impl WorldRenderer {
         if last_frame.is_some() && n > 0 {
             self.occlusion.test(early, vbuf, obuf, ibuf, n);
         }
+        crate::diag::probe(early, "occlusion_test");
         if let Some(pipe) = self.occlusion.cull_pipe() {
             self.table.cull(gpu, early, frame.slot, pipe, vbuf, depths);
         }
+        crate::diag::probe(early, "cull");
         let groups = self.table.groups();
         // The counts are two frames old: after a big turn or move since, they may be far too few,
         // so that frame draws every record (as without the cap).
@@ -4045,6 +4047,12 @@ impl WorldRenderer {
         // draws about as many as the culling wrote: a Mali-G57 issued 6956 a frame for 323 written.
         let gpu_count = INDIRECT_COUNT && gpu.draw_count();
         let capped = !gpu_count && cap_draws() && !turned;
+        // chiacraft (turn-stutter, 12-06): uncapped, a GPU that can't read the counts issued every
+        // record: 435k at Ultra (view 32) on the Mac, mostly empty, the world's pass 7-11 -> 36-60 ms for
+        // each turn's frame (two frames of 85-120 ms). Then each group issues at most what the cubes
+        // in this frame's frustum could write (`frustum_bound`, a CPU pass over the table): never
+        // fewer than the cull writes, so nothing goes missing.
+        let bound = (!gpu_count && !capped && turn_bound()).then(|| self.table.frustum_bound(&planes, cam_cube, cam_frac));
         let mut issued = (0u64, 0u64);
         // Everything opaque that never discards first, then all that may (cutout, the fade band,
         // distant terrain): a discarding fragment can't hide what is drawn after it, so Apple's
@@ -4114,7 +4122,11 @@ impl WorldRenderer {
                 .copied()
                 .flatten()
                 .map(|n| n.max(self.table.peak.get(id as usize).copied().unwrap_or(0)));
-            let draws = if capped { capped_draws(seen, max) } else { max };
+            let draws = match &bound {
+                _ if capped => capped_draws(seen, max),
+                Some(b) => b.get(id as usize).copied().unwrap_or(max).min(max),
+                None => max,
+            };
             if counted {
                 let (kind, layer, page, ..) = groups[i];
                 if layer < 2 && matches!(kind, 0 | 1 | 4 | 5) {
@@ -4316,6 +4328,12 @@ const FADING: u32 = 8;
 /// 0: never fresh (tested at once, as upstream).
 fn fresh_for() -> std::time::Duration {
     std::time::Duration::from_millis(crate::config::by_name("core:cube_fresh_ms").map_or(500, |id| crate::config::get(id).max(0.0) as u64))
+}
+
+/// chiacraft (turn-stutter, 12-06): `core:turn_bound`, whether a frame drawn without the cap (a turn or
+/// a jump) issues only what its frustum's cubes could write (`CubeTable::frustum_bound`), live.
+fn turn_bound() -> bool {
+    crate::config::by_name("core:turn_bound").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 /// Every cube of the world with something opaque or cutout to draw, kept on the GPU and changed only
@@ -4694,6 +4712,42 @@ impl CubeTable {
         list.push_constants(&crate::gpu_layout::OcclusionArgs { size: [0; 2], src: 0, dst: 0, count, pad: 0 });
         list.push(Cmd::Dispatch { x: count.div_ceil(256), y: 1, z: 1 });
         list.push(Cmd::Barrier);
+    }
+
+    /// chiacraft (turn-stutter, 12-06): per bucket the most records `cull` can write this frame: each
+    /// place whose whole cube is in the frustum (`planes`, relative to the camera as `cull`'s) counts as
+    /// many runs as it has sides with faces that face the camera (at most `DRAWS_PER_FACES`), quads one,
+    /// in its bucket and its fading twin. The whole cube holds the tight box `cull` tests and sees at
+    /// least its sides, so this is never under what the GPU writes.
+    fn frustum_bound(&self, planes: &[Vec4; 4], cam_cube: IVec3, cam_frac: Vec3) -> Vec<u32> {
+        let mut out = vec![0u32; self.per_bucket.len()];
+        for e in &self.entries {
+            if e.bucket == u32::MAX {
+                continue;
+            }
+            let bucket = (e.bucket & !FRESH) as usize;
+            let lo = (IVec3::from_array(e.cube) - cam_cube).as_vec3() * 16.0 - cam_frac;
+            let hi = lo + Vec3::splat(16.0);
+            let center = ((lo + hi) * 0.5).extend(1.0);
+            if planes.iter().any(|p| p.dot(center) <= -13.86) {
+                continue;
+            }
+            let n = if bucket & 4 != 0 {
+                1
+            } else {
+                let seen = [lo.x < 0.0, lo.y < 0.0, lo.z < 0.0, hi.x > 0.0, hi.y > 0.0, hi.z > 0.0];
+                let sides = (0..6)
+                    .filter(|&r| seen[r] && (e.counts[r / 2] >> ((r % 2) * 16)) & 0xffff != 0)
+                    .count() as u32;
+                sides.min(DRAWS_PER_FACES)
+            };
+            for b in [bucket, bucket | FADING as usize] {
+                if let Some(o) = out.get_mut(b) {
+                    *o += n;
+                }
+            }
+        }
+        out
     }
 
     /// The buckets with anything in them, in drawing order, opaque before cutout before upper
