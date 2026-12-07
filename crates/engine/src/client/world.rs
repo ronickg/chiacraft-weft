@@ -85,6 +85,16 @@ pub struct ClientWorld {
     order_size: usize,
     /// chiacraft (near-order, review #3): the camera and lead points `order` was scored for.
     order_points: (glam::DVec2, glam::DVec2),
+    /// chiacraft (mesh-once, 12-06): cubes already drawn marked again for a new mesh, with when they
+    /// were first and last marked since their last job. The loading queue meshes them again only once
+    /// no mark came for `core:remesh_settle_ms` (or after four times that), so the neighbours that
+    /// keep arriving around a cube handed over early (`terrain::hand_early`) make one new mesh, not
+    /// one each. Around the player and in edit batches they go at once.
+    settling: FxHashMap<IVec3, (std::time::Instant, std::time::Instant)>,
+    /// Those of `settling` the loading queue reached, waiting out of its order.
+    held: FxHashSet<IVec3>,
+    /// Those of `held` whose wait is over this frame, by score (kept to save a frame's allocation).
+    held_due: Vec<(i64, IVec3)>,
     in_flight: FxHashSet<IVec3>,
     tx: Sender<MeshResult>,
     rx: Receiver<MeshResult>,
@@ -371,6 +381,29 @@ impl ClientWorld {
             c.biome_arrays.len(),
             mib(c.biome_cubes as usize * 512),
         );
+        use std::sync::atomic::Ordering::Relaxed;
+        let marks: Vec<String> = (0..10)
+            .filter(|&k| MARKS[k].load(Relaxed) > 0)
+            .map(|k| format!("{} {}", BUMP_CAUSES[k], MARKS[k].load(Relaxed)))
+            .collect();
+        log::info!(
+            "mesh marks since the start: {}; resent with only light changed {} cubes, asking {} marks; meshes back: {} stale, {} first, {} again ({} cubes now); jobs near {} ({} drawn), edit batches {} ({}), queue {} ({}), settled quiet {}, capped {}",
+            marks.join(", "),
+            LIGHT_ONLY[0].load(Relaxed),
+            LIGHT_ONLY[1].load(Relaxed),
+            MESHES[0].load(Relaxed),
+            MESHES[1].load(Relaxed),
+            MESHES[2].load(Relaxed),
+            self.cubes.len(),
+            JOBS[0].load(Relaxed),
+            JOBS[3].load(Relaxed),
+            JOBS[1].load(Relaxed),
+            JOBS[4].load(Relaxed),
+            JOBS[2].load(Relaxed),
+            JOBS[5].load(Relaxed),
+            JOBS[6].load(Relaxed),
+            JOBS[7].load(Relaxed),
+        );
     }
 
     pub fn new(dim: u32) -> Self {
@@ -392,6 +425,9 @@ impl ClientWorld {
             order_center: IVec3::ZERO,
             order_size: 0,
             order_points: Default::default(),
+            settling: FxHashMap::default(),
+            held: FxHashSet::default(),
+            held_due: Vec::new(),
             in_flight: FxHashSet::default(),
             tx,
             rx,
@@ -817,6 +853,8 @@ impl ClientWorld {
     pub fn clear(&mut self) {
         self.removed.extend(self.cubes.keys().copied());
         self.cubes.clear();
+        self.settling.clear();
+        self.held.clear();
         self.exhaust.clear();
         self.ready.clear();
         self.changed_columns.clear();
@@ -862,7 +900,7 @@ impl ClientWorld {
             .filter_map(|(p, old)| {
                 cubes
                     .get(p)
-                    .and_then(|now| now.cube.changed_around(old))
+                    .and_then(|now| now.cube.changed_around(old).inspect(|&m| note_light_only(&now.cube, old, m)))
                     .map(|m| (*p, m))
             })
             .collect();
@@ -914,6 +952,7 @@ impl ClientWorld {
     fn bump(&mut self, pos: IVec3) {
         if let Some(s) = self.cubes.get_mut(&pos) {
             let k = BUMP_CAUSE.with(|c| c.get());
+            MARKS[k].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             BUMPS.with(|b| {
                 let mut b = b.borrow_mut();
                 b.0[k] += 1;
@@ -921,6 +960,10 @@ impl ClientWorld {
             });
             self.next_version += 1;
             (s.version, s.dirty) = (self.next_version, true);
+            if s.shown {
+                let now = std::time::Instant::now();
+                self.settling.entry(pos).and_modify(|t| t.1 = now).or_insert((now, now));
+            }
         }
     }
 
@@ -998,6 +1041,7 @@ impl ClientWorld {
                     b.update = true;
                     b.resent.push((pos, old));
                 } else if let Some(mask) = self.cubes[&pos].cube.changed_around(&old) {
+                    note_light_only(&self.cubes[&pos].cube, &old, mask);
                     cause(3, || self.touch(pos, mask));
                 }
             }
@@ -1057,6 +1101,8 @@ impl ClientWorld {
         if self.wire_around(pos) {
             self.wire_dirty.insert(pos);
         }
+        self.settling.remove(&pos);
+        self.held.remove(&pos);
         if let Some(slot) = self.cubes.remove(&pos) {
             self.next_rev += 1;
             self.unloaded.push(slot);
@@ -1521,22 +1567,34 @@ impl ClientWorld {
                 }
             }
         }
+        count_jobs(&self.cubes, &start, 0);
         self.start_jobs(start, true);
         // Then updates of what is on screen, oldest first: a batch held for a cube at the back
         // of a long queue would hold everything it came with.
         let mut take = max_in_flight.saturating_sub(self.in_flight.len());
         let mut start = FxHashSet::default();
+        // chiacraft (mesh-once): a drawn cube marked again away from the player waits out the
+        // window here too (the server's resends come as edits, and meshing them at once undid it).
+        let (settle, now) = (remesh_settle(), Instant::now());
+        let settling = &self.settling;
+        let waits = |p: &IVec3| {
+            !settle.is_zero()
+                && (*p - center).abs().max_element() > URGENT
+                && settling.get(p).is_some_and(|&(first, last)| now - last < settle && now - first < settle * 4)
+        };
         'batches: for b in &self.batches {
             for p in &b.members {
                 if take == 0 {
                     break 'batches;
                 }
-                if self.ready.contains(p) && !self.in_flight.contains(p) && start.insert(*p) {
+                if self.ready.contains(p) && !self.in_flight.contains(p) && !waits(p) && start.insert(*p) {
                     take -= 1;
                 }
             }
         }
-        self.start_jobs(start.into_iter().collect(), true);
+        let start: Vec<IVec3> = start.into_iter().collect();
+        count_jobs(&self.cubes, &start, 1);
+        self.start_jobs(start, true);
         if self.in_flight.len() >= max_in_flight {
             return;
         }
@@ -1553,7 +1611,9 @@ impl ClientWorld {
             // chiacraft (M0, `core:load_times`): how often the order is sorted again, over how many.
             let _sorting = super::cube_times::on().then(|| SortTimer(std::time::Instant::now(), self.ready.len()));
             self.order.clear();
-            self.order.extend(self.ready.iter().copied());
+            // chiacraft (mesh-once): not what waits in `held`.
+            let held = &self.held;
+            self.order.extend(self.ready.iter().filter(|p| !held.contains(p)).copied());
             if lead {
                 self.order.par_sort_unstable_by_key(|p| {
                     std::cmp::Reverse(super::terrain_gpu::cube_score(*p, points) + 16 * (p.y - center.y).abs() as i64)
@@ -1566,19 +1626,65 @@ impl ClientWorld {
         }
         let mut take = max_in_flight - self.in_flight.len();
         let mut start = Vec::with_capacity(take);
+        let settle = remesh_settle();
+        let now = std::time::Instant::now();
+        // Drawn cubes marked again wait in `held`, apart from the order: kept in it they never let
+        // it run empty, so new cubes ready to mesh waited for the next sort (c22: near cubes'
+        // ready-to-mesh p50 18 -> 60 ms). One goes once no mark came for `settle`, or at 4x that,
+        // ahead of the order as it did there: given only the room first meshes leave, they all
+        // waited for the cap while neighbours still came, and the join meshed as much as at 0
+        // (c24).
+        if !settle.is_zero() && !self.held.is_empty() && take > 0 {
+            // Those whose wait is over go nearest the stretch from the camera to the lead point
+            // first (the finish queue's score; manager 12-07): a cap of `take` reached in the
+            // set's own order let the cubes ahead wait for the next frame.
+            let points = super::lod::ahead::points();
+            let (ready, in_flight, settling) = (&self.ready, &self.in_flight, &self.settling);
+            let mut due = std::mem::take(&mut self.held_due);
+            due.clear();
+            self.held.retain(|&pos| {
+                let live = ready.contains(&pos) && !in_flight.contains(&pos);
+                let Some(&(first, last)) = settling.get(&pos).filter(|_| live) else { return false };
+                if now - last >= settle || now - first >= settle * 4 {
+                    due.push((super::terrain_gpu::cube_score(pos, points), pos));
+                }
+                true
+            });
+            if due.len() > take {
+                due.select_nth_unstable_by_key(take, |d| d.0);
+                due.truncate(take);
+            }
+            due.sort_unstable_by_key(|d| d.0);
+            for &(_, pos) in &due {
+                let &(_, last) = &self.settling[&pos];
+                let quiet = now - last >= settle;
+                JOBS[6 + usize::from(!quiet)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.held.remove(&pos);
+                start.push(pos);
+                take -= 1;
+            }
+            self.held_due = due;
+        }
         while take > 0 {
             let Some(pos) = self.order.pop() else { break };
             if self.ready.contains(&pos) && !self.in_flight.contains(&pos) {
+                if !settle.is_zero() && self.settling.contains_key(&pos) {
+                    self.held.insert(pos);
+                    continue;
+                }
                 start.push(pos);
                 take -= 1;
             }
         }
+        count_jobs(&self.cubes, &start, 2);
         self.start_jobs(start, false);
     }
 
     /// `urgent`: around the player or edits, meshed apart from the loading queue (thousands long).
     fn start_jobs(&mut self, start: Vec<IVec3>, urgent: bool) {
         for pos in &start {
+            self.settling.remove(pos);
+            self.held.remove(pos);
             if let Some(s) = self.cubes.get_mut(pos) {
                 s.dirty = false;
             }
@@ -1661,6 +1767,14 @@ impl ClientWorld {
         let mut out = Vec::new();
         while let Ok(r) = self.rx.try_recv() {
             self.in_flight.remove(&r.pos);
+            {
+                use std::sync::atomic::Ordering::Relaxed;
+                let k = match self.cubes.get(&r.pos) {
+                    Some(s) if s.version == r.version => 1 + s.shown as usize,
+                    _ => 0,
+                };
+                MESHES[k].fetch_add(1, Relaxed);
+            }
             if self.cubes.get(&r.pos).map(|s| s.version) != Some(r.version) {
                 continue;
             }
@@ -1775,6 +1889,38 @@ pub const BUMP_CAUSES: [&str; 13] = [
     "server sent a block",
     "server unloaded a cube",
 ];
+
+/// chiacraft (mesh-once, 12-06): `core:remesh_settle_ms` (`ClientWorld::settling`; 0: at once, as before).
+fn remesh_settle() -> std::time::Duration {
+    let ms = crate::config::try_by_name("core:remesh_settle_ms").map_or(200.0, crate::config::get);
+    std::time::Duration::from_secs_f64(ms.max(0.0) / 1000.0)
+}
+
+/// chiacraft (light-apart, measure): cube marks per cause since the start, never cleared, and in
+/// `LIGHT_ONLY` cubes sent again with only their light changed and the marks they asked for (an
+/// upper bound in a batch, where marks are merged), for the `mesh marks` line.
+pub static MARKS: [std::sync::atomic::AtomicU64; 13] = [const { std::sync::atomic::AtomicU64::new(0) }; 13];
+/// Meshes that came back: stale (the cube changed since), taken for a cube not drawn yet, taken
+/// for one already drawn (meshed again).
+pub static MESHES: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+/// Mesh jobs started by path (near the player, an edit batch, the loading queue) and of those, for cubes
+/// already drawn; the loading queue's, by why a settling cube went (quiet, the 4x cap).
+pub static JOBS: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+fn count_jobs(cubes: &FxHashMap<IVec3, Slot>, start: &[IVec3], path: usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    JOBS[path].fetch_add(start.len() as u64, Relaxed);
+    let shown = start.iter().filter(|p| cubes.get(p).is_some_and(|s| s.shown)).count();
+    JOBS[3 + path].fetch_add(shown as u64, Relaxed);
+}
+pub static LIGHT_ONLY: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+fn note_light_only(now: &Cube, old: &Cube, mask: u32) {
+    if now.same_blocks(old) {
+        use std::sync::atomic::Ordering::Relaxed;
+        LIGHT_ONLY[0].fetch_add(1, Relaxed);
+        LIGHT_ONLY[1].fetch_add(mask.count_ones() as u64, Relaxed);
+    }
+}
 
 thread_local! {
     static BUMP_CAUSE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

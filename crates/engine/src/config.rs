@@ -1164,6 +1164,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:saved_ahead", ck::INT, 2.0, 0.0, 2.0, 1.0),
         // How far ahead (ms of the flight) the loading queues look (`client::lod::ahead`; 0: none), live.
         number("core:load_ahead_ms", ck::INT, 400.0, 0.0, 1000.0, 50.0),
+        // chiacraft (mesh-once, 12-06): a cube already drawn and marked again for a new mesh waits until
+        // no mark came for this long (at most four times it), so neighbours arriving one by one
+        // make one new mesh (`client::world` `settling`; 0: at once, as before), live.
+        number("core:remesh_settle_ms", ck::INT, 200.0, 0.0, 2000.0, 50.0),
         // How long a far tile fades into its finer or coarser level, and far tiles thin out over
         // a column the cubes just took (`client::lod` `fade_len`; 0: switched at once), live.
         number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),
