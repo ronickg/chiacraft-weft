@@ -5429,7 +5429,9 @@ impl Lod {
             // chiacraft (turnback-eye 12-07, `core:mask_budget`): the range moved (the eye crossed a
             // cube, or the view's height did): the layer bits are shifted to the new range, not asked
             // again of every column this frame; every column is queued to be redone, nearest first.
-            let (old_low, old_layers) = (self.mask[header] as i32, self.mask[header + 1] as usize);
+            // chiacraft (lodall fix 12-07): the layers word carries lod-handover's PER_CUBE flag in its
+            // top bit; read raw, a per-cube mask's old_layers was 2^31 + layers (laptop panic, slice end 2147483685).
+            let (old_low, old_layers) = (self.mask[header] as i32, (self.mask[header + 1] & !PER_CUBE) as usize);
             let old_fades = header + info.len() + (w * w) as usize * old_layers;
             let old = std::mem::take(&mut self.mask);
             self.mask = vec![0; fades_at + fade_words];
@@ -6686,7 +6688,7 @@ fn tile_columns(
 }
 
 /// chiacraft (lod-handover, 12-07): the top bit of the mask's layer stride (`Lod::update_mask`).
-const PER_CUBE: u32 = 1 << 31;
+pub(crate) const PER_CUBE: u32 = 1 << 31;
 
 /// `core:mask_short` (turnback-eye's setting, read by name; on where it isn't there): the mask
 /// stops asking for a column's cubes once it has passed every one that is here.

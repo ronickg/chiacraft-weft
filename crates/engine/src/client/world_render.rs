@@ -501,7 +501,8 @@ fn column_held(mask: &[u32], at: (IVec2, i32), col: IVec2, ys: (i32, i32)) -> bo
     }
     let w = 2 * half + 1;
     let header = 2 * ((w * w) as usize).div_ceil(32);
-    let (base, stride) = (mask[header] as i32, mask[header + 1] as usize);
+    // chiacraft (lodall fix 12-07): the layers word's top bit is lod-handover's PER_CUBE flag.
+    let (base, stride) = (mask[header] as i32, (mask[header + 1] & !crate::client::lod::PER_CUBE) as usize);
     let i = (col.y.rem_euclid(w) * w + col.x.rem_euclid(w)) as usize;
     if mask[i / 32] & (1 << (i % 32)) == 0 {
         return false;
