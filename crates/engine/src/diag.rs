@@ -1297,15 +1297,27 @@ pub fn end_parts() {
 }
 
 /// The parts' average and maximum per frame over `frames` frames, slowest first, and starts again.
+/// chiacraft (lod-flight, 12-07): this frame's times so far (`end_parts` has not taken them yet)
+/// stay: taken with the rest, the frame that ran when this report came (after a long frame, the
+/// slow one) logged no parts in its `slow frame` line.
 fn log_parts(frames: f64) {
-    let parts = PARTS.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    let parts: Vec<_> = PARTS.with(|p| {
+        let mut p = p.borrow_mut();
+        let out = p
+            .iter()
+            .filter(|e| e.1 > 0.0)
+            .map(|e| (e.0, e.1 / frames.max(1.0), e.2))
+            .collect();
+        p.retain(|e| e.3 > 0.0);
+        for e in p.iter_mut() {
+            (e.1, e.2) = (0.0, 0.0);
+        }
+        out
+    });
     if parts.is_empty() {
         return;
     }
-    let mut parts: Vec<_> = parts
-        .into_iter()
-        .map(|e| (e.0, e.1 / frames.max(1.0), e.2))
-        .collect();
+    let mut parts = parts;
     parts.sort_by(|a, b| b.1.total_cmp(&a.1));
     let line: Vec<String> = parts
         .iter()

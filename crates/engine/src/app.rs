@@ -3575,6 +3575,12 @@ impl Running {
     fn apply_settings(&mut self) {
         use crate::settings as s;
         let fps_limit = s::fps_limit();
+        // chiacraft (lod-flight, 12-07, review #19): the display's refresh for the loading budgets.
+        crate::client::set_refresh(
+            self.window
+                .current_monitor()
+                .and_then(|m| m.refresh_rate_millihertz()),
+        );
         let mut now = Applied {
             vsync: s::vsync(),
             frame_interval: (fps_limit > 0).then(|| Duration::from_secs_f64(1.0 / f64::from(fps_limit))),

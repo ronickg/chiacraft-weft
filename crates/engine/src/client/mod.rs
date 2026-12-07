@@ -890,6 +890,37 @@ const INTERP_TICKS: f64 = 1.5;
 /// after the rest of the last frame (half each), at least `MIN_BUDGET` each: loading goes as
 /// fast as the frame allows, down to about 60 frames a second.
 const FRAME_TARGET: f64 = 0.016;
+
+/// chiacraft (lod-flight, 12-07, review #19): the display's refresh rate in mHz as the app last read it
+/// (`set_refresh`); 0 unknown.
+static REFRESH_MHZ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// chiacraft (lod-flight, 12-07, review #19): the app's reading of the display's refresh rate, mHz.
+pub fn set_refresh(mhz: Option<u32>) {
+    let mhz = mhz.unwrap_or(0);
+    if REFRESH_MHZ.swap(mhz, std::sync::atomic::Ordering::Relaxed) != mhz {
+        log::info!("display refresh {:.1} Hz (loading budgets' frame: {:.1} ms)", mhz as f64 / 1000.0, frame_target() * 1000.0);
+    }
+}
+
+/// chiacraft (lod-flight, 12-07, review #19): `core:frame_target_auto` (on): the frame the loading budgets
+/// fit into is one frame at the fps cap, uncapped one refresh of the display, else `FRAME_TARGET`. A fixed
+/// 16 ms let a 4 ms frame (5090) take 5 ms each for taking terrain and uploads (12 ms in a backlog).
+fn frame_target() -> f64 {
+    if crate::config::by_name("core:frame_target_auto").is_some_and(|id| crate::config::get(id) == 0.0) {
+        return FRAME_TARGET;
+    }
+    let cap = crate::settings::fps_limit();
+    let refresh = REFRESH_MHZ.load(std::sync::atomic::Ordering::Relaxed);
+    let hz = if cap > 0 {
+        cap as f64
+    } else if refresh > 0 {
+        refresh as f64 / 1000.0
+    } else {
+        return FRAME_TARGET;
+    };
+    (1.0 / hz).clamp(0.002, FRAME_TARGET)
+}
 const MIN_BUDGET: f64 = 0.002;
 const MAX_BUDGET: f64 = 0.005;
 /// chiacraft (v64-speed): with more meshes than this waiting, uploads take this share of the rest
@@ -1969,6 +2000,9 @@ impl Client {
         self.tell_entry_progress();
         self.watch_landing();
         drop(p);
+        // chiacraft (lod-flight, 12-07): the update's steps between the named parts are parts
+        // too, so a slow frame names all of its update.
+        let p = crate::diag::part("controls and effects");
         self.world.log_light_census();
         // The frame that receives the welcome may include time spent loading.
         let dt = if !was_joined && self.joined { 0.0 } else { dt };
@@ -1994,6 +2028,7 @@ impl Client {
         if self.pressed_without_helm(input, "core:inventory") && input.captured {
             self.conn.send(ToServer::OpenInventory);
         }
+        drop(p);
         let p = crate::diag::part("physics, camera, act");
         let moved_for = self.step_physics(input, dt);
         // Where the camera goes by: placed before the physics step, the body would trail it by
@@ -2008,10 +2043,12 @@ impl Client {
         let p = crate::diag::part("entities");
         self.animate_entities(dt);
         drop(p);
+        let p = crate::diag::part("motion, chipping");
         if moved_for != 0.0 {
             self.motion_effects(moved_for);
         }
         self.chip_block(dt);
+        drop(p);
         let p = crate::diag::part("particles");
         self.particles.update(dt as f32);
         drop(p);
@@ -2033,7 +2070,7 @@ impl Client {
         // Smoothed: from one frame alone, a quick frame gave the next a long budget, which made
         // it slow, and so on.
         self.rest += (dt - self.spent - self.rest) * 0.1;
-        let budget = ((FRAME_TARGET - self.rest) / 2.0).clamp(MIN_BUDGET, MAX_BUDGET);
+        let budget = ((frame_target() - self.rest) / 2.0).clamp(MIN_BUDGET, MAX_BUDGET);
         self.budget = std::time::Duration::from_secs_f64(budget);
         // chiacraft (v64-speed): frames far over the target (a view of 64 loading draws at 3-11 fps)
         // left the uploads their 2 ms floor, 2 % of a frame, while tens of thousands of finished
@@ -3152,6 +3189,7 @@ impl Client {
     }
 
     fn upload_meshes(&mut self, gpu: &mut dyn Backend, textures: &GameTextures) {
+        let p = crate::diag::part("textures and tint tiles");
         self.preload_block_textures(gpu, textures);
         cube_times::tick();
         let center: IVec3 = (self.player.pos.floor().as_ivec3()) >> 4;
@@ -3163,6 +3201,7 @@ impl Client {
         if std::mem::take(&mut self.world.tints_changed) {
             self.render.set_biome_table(gpu, self.world.biome_tints());
         }
+        drop(p);
         let p = crate::diag::part("tints");
         for (col, tints) in self
             .world
@@ -3171,6 +3210,7 @@ impl Client {
             self.render.upload_tints(gpu, col, &tints);
         }
         drop(p);
+        let p = crate::diag::part("view and glow");
         if self.has_world() && self.terrain_view != (center, self.view_radius) {
             self.terrain_view = (center, self.view_radius);
             let _ = self
@@ -3179,6 +3219,7 @@ impl Client {
                 .send(terrain::In::View { center, radius: self.view_radius });
         }
         self.update_glow(crate::content::content());
+        drop(p);
         // Start the terrain jobs before updating the visibility data on the render thread.
         // Enough jobs that meshing keeps up at 50 frames per second too (results are taken once
         // a frame), not only at hundreds.
@@ -3189,11 +3230,13 @@ impl Client {
         let p = crate::diag::part("solid cells");
         self.render.update_solid(gpu, &self.world, center);
         drop(p);
+        let p = crate::diag::part("eye and lights");
         self.world.set_eye(center.y);
         let (bodies, epoch) = self.world.body_glow();
         let entities = self.world.glow.sources();
         self.render
             .set_body_lights(bodies.iter().chain(entities.iter().map(|(p, l)| (p, l))), epoch + self.world.glow.epoch);
+        drop(p);
         // Edits and what is around the player go right away.
         let p = crate::diag::part("uploads near (no budget)");
         let (now, later) = self.world.take_meshes(center);
@@ -3204,6 +3247,7 @@ impl Client {
         }
         self.meshes.extend(later);
         drop(p);
+        let p = crate::diag::part("pit log");
         // chiacraft (lod-ab, 12-01, `core:pit_log`): the sky rectangles at view 32. Every 6th frame,
         // the exposed top cubes within 24 columns (the 20x rectangles were 10-15 columns ahead): marked drawn but with no mesh, or none of it in
         // the cube table, is a gap the CPU made; all there means the GPU's draws lose it.
@@ -3280,6 +3324,7 @@ impl Client {
                 );
             }
         }
+        drop(p);
         let _p = crate::diag::part("uploads (budget)");
         // Uploads too, oldest first; the rest wait for the next frame (dropped if their cube
         // changed or left meanwhile).
