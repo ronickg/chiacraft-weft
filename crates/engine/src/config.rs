@@ -1163,6 +1163,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (view-all, 12-06): far-tile detail by distance all around the camera, the frustum only
         // ordering what is asked first (`client::lod::all_around`); off: only tiles in view split, as before.
         number("core:lod_all_around", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farpath, 12-07): far tiles not made yet split on the conservative height envelope
+        // within two tile sizes of the flight path, this many ms of the current velocity ahead
+        // (`client::lod` `select_in`), so the land ahead is asked at its final level at once instead of
+        // one level per round trip; 0: only under the camera, as before.
+        number("core:lod_path_ms", ck::INT, 3000.0, 0.0, 10000.0, 250.0),
         // chiacraft (lod-block-ring): blocks past the cubes' end within which distant terrain is
         // level 0, 1-block cells (`client::lod` `block_ring`); 0 off. Off on a phone (android-shaders,
         // 12-04): at its view the band lies in the fog (ring 96/48/32/0 flown on the 5090 at a

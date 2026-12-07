@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use glam::{DVec3, IVec2, IVec3, Mat4};
+use glam::{DVec2, DVec3, IVec2, IVec3, Mat4};
 use rustc_hash::{FxHashMap, FxHashSet};
 use weft_abi::{BlockModel, FACE_DIRS, entry_kind as ek};
 
@@ -137,6 +137,26 @@ const SELECT_SHARE: f64 = 0.8;
 /// Ronald: "flying around in mc and dh and looking around etc is all perfect no popin").
 fn all_around() -> bool {
     config::try_by_name("core:lod_all_around").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (farpath, 12-07): `core:lod_path_ms` in seconds; 0 off.
+fn path_secs() -> f64 {
+    config::try_by_name("core:lod_path_ms").map_or(3.0, |id| config::get(id).max(0.0) / 1000.0)
+}
+
+/// chiacraft (farpath, 12-07): the flight ahead of `view`, `core:lod_path_ms` of the smoothed velocity
+/// (`ahead`), at most 4096 blocks or the reach; none standing, with the setting 0, or in unit tests
+/// (the velocity is the process's). Without it the land ahead refined one level per round trip of its
+/// parent (L8 to L0, eight trips): at 20x on dev seed 1 Ultra, level 5+ tiles covered up to 66% of
+/// the land within about 100 blocks ahead (DH scorecard fmultraon, 12-06).
+fn flight_path(view: LodView) -> Option<(DVec2, DVec2)> {
+    if cfg!(test) {
+        return None;
+    }
+    let secs = path_secs();
+    let from = DVec2::new(view.pos.x, view.pos.z);
+    let path = ahead::path(from, secs, (view.reach as f64).min(4096.0));
+    (secs > 0.0 && path.0.distance_squared(path.1) > 1.0).then_some(path)
 }
 
 fn split_keep() -> f64 {
@@ -266,6 +286,13 @@ pub mod ahead {
         p.distance(a + ab * t)
     }
 
+    /// chiacraft (farpath, 12-07): the stretch the camera flies over in `secs` at its smoothed velocity
+    /// from `from` (x, z), at most `max` blocks long; `from` twice when standing.
+    pub fn path(from: DVec2, secs: f64, max: f64) -> (DVec2, DVec2) {
+        let v = STATE.lock().unwrap().velocity;
+        (from, from + (DVec2::new(v.x, v.z) * secs).clamp_length_max(max))
+    }
+
     /// The horizontal speed now, blocks a second (for logs).
     pub fn speed() -> f64 {
         let v = STATE.lock().unwrap().velocity;
@@ -385,7 +412,7 @@ pub mod flight {
         /// Per sample: coarsest level within 64, 128, 256 (-1: none), coarse share %, hole share %;
         /// (job-backpressure) far jobs in flight, far jobs in the GPU queue, cube jobs in flight,
         /// fine (L0, L1) tiles wanted within `FINE_NEAR` not shown %, the oldest of them in flight
-        /// (ms since asked), the coarsest level wanted within 256.
+        /// (ms since asked), the coarsest level wanted within 256; (farpath) the flight path's share of leaves and quads %.
         pub samples: Vec<[f32; SAMPLE]>,
         /// (job-backpressure) the job counters when the leg began: far tiles made and back, of them
         /// no longer wanted, dropped by the workers unmade, cubes made, of them out of view.
@@ -394,7 +421,19 @@ pub mod flight {
         pub fine_ms: Vec<f32>,
     }
 
-    pub(super) const SAMPLE: usize = 11;
+    pub(super) const SAMPLE: usize = 13;
+
+    /// chiacraft (farpath, 12-07): the last selection's leaves and quads that only the flight path split
+    /// (`Lod::select_path`), % of its leaves and quads.
+    static PATH_SHARE: Mutex<(f32, f32)> = Mutex::new((0.0, 0.0));
+
+    pub(super) fn path_share(leaves: f32, quads: f32) {
+        *PATH_SHARE.lock().unwrap() = (leaves, quads);
+    }
+
+    pub(super) fn path_share_now() -> (f32, f32) {
+        *PATH_SHARE.lock().unwrap()
+    }
 
     pub(super) static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
     pub(super) static LEG: Mutex<Option<Leg>> = Mutex::new(None);
@@ -426,6 +465,8 @@ pub mod flight {
             "fine (L0-L1) wanted near not shown %",
             "oldest fine in flight ms",
             "coarsest wanted within 256",
+            "flight path leaves %",
+            "flight path quads %",
         ];
         let mut out = String::new();
         for (k, name) in names.iter().enumerate() {
@@ -4252,6 +4293,8 @@ impl Lod {
             if fine == 0 { 0.0 } else { fine_missing as f32 / fine as f32 * 100.0 },
             oldest,
             wanted_coarsest,
+            flight::path_share_now().0,
+            flight::path_share_now().1,
         ]);
     }
 
@@ -4539,6 +4582,12 @@ impl Lod {
     /// `select` with the split rule chosen: `all` splits by `LodView::area_faced` (the same in every
     /// direction), else by the screen area each tile covers now (only tiles in the frustum split).
     fn select_in(&self, view: LodView, heights: (f64, f64), all: bool) -> FxHashSet<TileKey> {
+        self.select_path(view, heights, all, flight_path(view))
+    }
+
+    /// `select_in` with the flight ahead given (`flight_path`): tiles not made yet within two tile
+    /// sizes of that stretch split on the conservative envelope, as under the camera.
+    fn select_path(&self, view: LodView, heights: (f64, f64), all: bool, path: Option<(DVec2, DVec2)>) -> FxHashSet<TileKey> {
         let top = CELLS << self.max_level;
         let p = glam::DVec2::new(view.pos.x, view.pos.z);
         let reach = view.reach as f64;
@@ -4559,6 +4608,24 @@ impl Lod {
         let mut tree = FxHashSet::default();
         let mut queue = BinaryHeap::new();
         let near_first = near_first();
+        // chiacraft (farpath, 12-07): within two tile sizes of the flight ahead (from the camera on, so
+        // also all round the camera while flying: a turn or a reversal at speed finds refined land).
+        let on_path = |key: TileKey| {
+            path.is_some_and(|path| {
+                let size = key.size() as f64;
+                let centre = key.origin().as_dvec2() + size * 0.5;
+                ahead::to_stretch(centre, path) - size * std::f64::consts::FRAC_1_SQRT_2 < 2.0 * size
+            })
+        };
+        // A split only the path asked for: the tile not made, not under the camera (flight_measure's cost).
+        let path_only = |key: TileKey| {
+            path.is_some()
+                && !self.ready.contains_key(&key)
+                && !self.cached_heights.contains_key(&key)
+                && key.distance(p).0 >= key.size() as f64
+                && on_path(key)
+        };
+        let (mut path_leaves, mut path_quads) = (0usize, 0usize);
         let in_range = |key: TileKey| {
             let (near, far) = key.distance(p);
             near <= reach && far >= view.hide as f64
@@ -4593,7 +4660,7 @@ impl Lod {
             // the 20x stop (near3 nNfA/nLodA/nAllA against nOffA's 1-2 s, 11-29).
             let Some((low, high)) = known else {
                 let at_camera = key.distance(p).0 < key.size() as f64;
-                return (near_first && at_camera && possible > 1.0).then_some((false, possible.to_bits(), key));
+                return (near_first && (at_camera || on_path(key)) && possible > 1.0).then_some((false, possible.to_bits(), key));
             };
             let (min, max) = bounds((low as f64, high as f64));
             let sampled = area(min, max);
@@ -4694,6 +4761,10 @@ impl Lod {
             }
             leaves = leaves + count - 1;
             quads += added;
+            if path_only(key) {
+                path_leaves += count - 1;
+                path_quads += added;
+            }
             for child in children.into_iter().flatten() {
                 tree.insert(child);
                 if let Some(candidate) = priority(child) {
@@ -4709,6 +4780,11 @@ impl Lod {
                 cap as f64 / 1e6,
                 total_cap as f64 / 1e6
             );
+        }
+        if path.is_some() || path_leaves > 0 {
+            flight::path_share(path_leaves as f32 / leaves.max(1) as f32 * 100.0, path_quads as f32 / quads.max(1) as f32 * 100.0);
+        } else {
+            flight::path_share(0.0, 0.0);
         }
         tree
     }
@@ -5403,6 +5479,34 @@ mod tests {
         assert_eq!(away, original);
         assert!(original.iter().all(|key| lod.remembered.contains_key(key)));
         assert_eq!(lod.pick(view, heights, None), original);
+    }
+
+    /// chiacraft (farpath, 12-07): with a flight path ahead, tiles not made yet along it split on the
+    /// envelope as under the camera (the land ahead asked at its final level, not one level a round
+    /// trip); behind the camera nothing changes.
+    #[test]
+    fn flight_path_splits_unmade_tiles_ahead() {
+        let mut lod = Lod::new(unbounded().0, PathBuf::new(), None);
+        lod.max_level = 7;
+        let view = selection(70.0, 1080, 4096);
+        let heights = (0.0, 256.0);
+        let path = Some((DVec2::ZERO, DVec2::new(0.0, -1500.0)));
+        let leaf = |tiles: &FxHashSet<TileKey>, x: f64, z: f64| {
+            tiles
+                .iter()
+                .filter(|k| k.level == 0 || !k.children().iter().any(|c| tiles.contains(c)))
+                .find(|k| {
+                    let o = k.origin();
+                    let s = k.size() as f64;
+                    (o.x as f64..o.x as f64 + s).contains(&x) && (o.y as f64..o.y as f64 + s).contains(&z)
+                })
+                .map(|k| k.level)
+        };
+        let still = lod.select_path(view, heights, true, None);
+        let flying = lod.select_path(view, heights, true, path);
+        let (before, after) = (leaf(&still, 0.5, -600.0).unwrap(), leaf(&flying, 0.5, -600.0).unwrap());
+        assert!(after < before, "600 blocks ahead: level {after} flying, {before} standing");
+        assert_eq!(leaf(&still, 0.5, 600.0), leaf(&flying, 0.5, 600.0), "behind the camera");
     }
 
     /// chiacraft (view-all, 12-06): the faced rule splits alike in every direction: tiles at the same
