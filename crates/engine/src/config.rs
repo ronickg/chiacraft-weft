@@ -1146,6 +1146,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // column and its four corners, not its middle alone, so crests don't sink at coarse levels
         // and jump at a level change (`client::lod` `prefilter`; LOD study #5a); tiles made after.
         number("core:lod_prefilter", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-morph, 12-07): a far tile fading in over its parent (or out to it) slides its ground
+        // from the parent's instead of swapping it at the dither (`client::lod` `morph_on`, the world
+        // shaders' `lod_morph`; LOD study #5b), live.
+        number("core:lod_morph", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 12-01): debug, off: far tiles shown again within 2 s of leaving (`client::lod` `flap_log`).
         number("core:lod_flap_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (farcost, 12-04): debug: 0 keeps the far tiles but draws none of them, live, to
