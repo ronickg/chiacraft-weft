@@ -54,6 +54,24 @@ const SORT_REACH: f64 = 48.0;
 /// Translucent quads re-sorted in one go up to which the frame thread sorts them itself
 /// (`sort_translucent`), not the pool.
 const PARALLEL_SORT: usize = 16_384;
+/// chiacraft (frame-passes, 12-07): translucent cubes nearer than this (blocks from the eye to
+/// their middle) are sorted again on every block the eye crosses; farther ones by
+/// `core:sort_far_step`.
+const SORT_NEAR: f64 = 24.0;
+
+/// `core:sort_far_step` (chiacraft, frame-passes): blocks the eye moves before a translucent cube
+/// past `SORT_NEAR` is sorted again (0: every block, as before). Read once.
+fn sort_far_step() -> i32 {
+    static V: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| crate::config::try_by_name("core:sort_far_step").map_or(4, |id| crate::config::get(id) as i32))
+}
+
+/// `core:shadow_list_share` (chiacraft, frame-passes): the near cascade's see-through records
+/// handed to the tint pass after it (off: it walks every region again). Read once.
+fn shadow_list_share() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::try_by_name("core:shadow_list_share").is_none_or(|id| crate::config::get(id) != 0.0))
+}
 /// A cube holds at most 6 * 4096 faces; plants and boxes add a few quads per block.
 const MAX_QUADS_PER_DRAW: u32 = 6 * 4096 * 2;
 
@@ -473,6 +491,10 @@ impl FarChunk {
         (out, morphs, sums)
     }
 }
+
+/// chiacraft (frame-passes): the near cascade's see-through records for the tint pass: the
+/// `draw_shadow` call that made them, its light's bits, camera cube and leaning count.
+type ShadowShare = (u64, [u32; 16], IVec3, usize, Vec<DrawRecord>);
 
 /// A mapped buffer written from every core, each record by one.
 #[derive(Clone, Copy)]
@@ -1034,6 +1056,12 @@ pub struct WorldRenderer {
     sorted: FxHashMap<MeshKey, SortedQuads>,
     /// The block the camera was in at the last sort, unless there is more to sort since.
     sorted_from: Option<IVec3>,
+    /// chiacraft (frame-passes, 12-07): `draw_shadow` calls so far, and the near cascade's
+    /// see-through records with what made them (call, light, camera cube, leaning ones), for the
+    /// tint pass right after it to take instead of walking every region again
+    /// (`core:shadow_list_share`).
+    shadow_calls: u64,
+    shadow_share: Option<ShadowShare>,
     /// Draws of each region seen, kept between frames.
     parts: Vec<Vec<DrawRecord>>,
     /// Of the last `draw`: where its translucent draws start in `scratch.2`, and the buffers
@@ -1383,6 +1411,8 @@ impl WorldRenderer {
             trans: Vec::new(),
             sorted: FxHashMap::default(),
             sorted_from: None,
+            shadow_calls: 0,
+            shadow_share: None,
             translucent: 0,
             buffers: None,
             biomes,
@@ -2487,7 +2517,21 @@ impl WorldRenderer {
             _ => "rec: shadow mid list",
         });
         let mut draws: Vec<DrawRecord> = Vec::new();
-        for (&(f, r), meshes) in &self.regions {
+        self.shadow_calls += 1;
+        let light_bits = light.to_cols_array().map(f32::to_bits);
+        let share = self.shadow_share.take().filter(|s| {
+            tint && cascade != 1
+                && part == (0, 1)
+                && s.0 + 1 == self.shadow_calls
+                && s.1 == light_bits
+                && s.2 == cam_cube
+                && s.3 == leaning.len()
+        });
+        let walked = share.is_none();
+        if let Some(s) = share {
+            draws = s.4;
+        }
+        for (&(f, r), meshes) in self.regions.iter().filter(|_| walked) {
             if f != 0 || !in_part(r.x, r.y, r.z, part) {
                 continue;
             }
@@ -2512,7 +2556,7 @@ impl WorldRenderer {
         // The world's meshes with nothing translucent are kept only for `CubeTable` (`table_only`),
         // not in `regions`: they cast too (chiacraft's sun shadows), or most terrain would cast none.
         // By region, culled as a whole first (chiacraft, v64-speed).
-        for (&r, cubes) in &self.table_only_regions {
+        for (&r, cubes) in self.table_only_regions.iter().filter(|_| walked) {
             if !in_part(r.x, r.y, r.z, part) {
                 continue;
             }
@@ -2534,7 +2578,7 @@ impl WorldRenderer {
             }
         }
         // Leaning structures (a falling tree), every face (the light's side turns with them).
-        for (i, &(id, origin, _)) in leaning.iter().enumerate().filter(|_| part.0 == 0) {
+        for (i, &(id, origin, _)) in leaning.iter().enumerate().filter(|_| part.0 == 0 && walked) {
             let at = (origin - (cam_cube * 16).as_dvec3()).as_vec3();
             for (&(f, _), meshes) in &self.regions {
                 if f != id {
@@ -2547,6 +2591,13 @@ impl WorldRenderer {
                     }
                 }
             }
+        }
+        // chiacraft (frame-passes): the near cascade keeps its see-through records for the tint pass
+        // drawn next with the same light (`mod.rs` `draw_shadows`): it was a second walk of every
+        // region for them (`shadow_share`, checked above).
+        if cascade == 0 && !tint && part == (0, 1) && shadow_list_share() {
+            let see_through: Vec<DrawRecord> = draws.iter().filter(|d| d.1 == 2).copied().collect();
+            self.shadow_share = Some((self.shadow_calls, light_bits, cam_cube, leaning.len(), see_through));
         }
         // Solid and cutout layers only, in runs of one pipeline and page; the tint pass the
         // see-through layer alone.
@@ -3600,6 +3651,7 @@ impl WorldRenderer {
         }
         self.sorted_from = Some(at);
         let began = std::time::Instant::now();
+        let far_step = sort_far_step();
         // Which cubes to redo, picked here (a distance each), then sorted.
         let mut work: Vec<(MeshKey, &mut SortedQuads, IVec3)> = self
             .sorted
@@ -3612,6 +3664,16 @@ impl WorldRenderer {
                 }
                 let block = here.floor().as_ivec3();
                 if s.seen_from == Some(block) {
+                    return None;
+                }
+                // chiacraft (frame-passes, 12-07): past `SORT_NEAR` blocks, sorted again only once
+                // the eye has moved `core:sort_far_step` blocks since (at 20x every cube in reach
+                // crossed a block a frame and was sorted and written again each frame).
+                if far_step > 0
+                    && (here - DVec3::splat(8.0)).length() > SORT_NEAR
+                    && s.seen_from
+                        .is_some_and(|f| (block - f).abs().max_element() < far_step)
+                {
                     return None;
                 }
                 s.seen_from = Some(block);
