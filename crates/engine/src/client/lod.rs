@@ -2797,6 +2797,10 @@ pub struct Lod {
     /// since when: they don't replace a tile already covering their place till then (`showable`),
     /// at most `GROVE_WAIT`.
     grove_wait: FxHashMap<TileKey, Instant>,
+    /// Far tiles whose groves came before their ground was uploaded (`grove_wait` skips them).
+    groves_early: FxHashSet<TileKey>,
+    /// Far tiles shown at the cap without their groves, since when (logged when they come).
+    groves_capped: FxHashMap<TileKey, Instant>,
     /// chiacraft (ringbudget, 12-03): each tile's quads as last meshed, uploaded or not, so the
     /// lod memory line can say what the wanted set would take (a ring past the cubes overflowed the
     /// budget on the import: fc3b/fc3c).
@@ -2950,6 +2954,8 @@ impl Lod {
             refill: std::collections::VecDeque::new(),
             ready: FxHashMap::default(),
             grove_wait: FxHashMap::default(),
+            groves_early: FxHashSet::default(),
+            groves_capped: FxHashMap::default(),
             cached_heights: cache::Heights::default(),
             cache_misses: FxHashSet::default(),
             memory_min_level: 0,
@@ -3512,13 +3518,24 @@ impl Lod {
         // chiacraft (far-tree-cover, 12-07): far tiles' groves made since (`far_groves`), into their tiles.
         // Only for tiles still wanted or shown: a tile cut since gets none, and none are kept for it.
         for (key, trees) in far_groves().1.try_iter() {
-            self.grove_wait.remove(&key);
+            // Groves often beat their tile's ground through the upload queue: noted, so its upload
+            // doesn't wait for groves already in (ftc13: most of the 52 "the cap" lines).
+            if let Some(capped) = self.groves_capped.remove(&key) {
+                log::info!("far trees: tile {key:?} groves in {} ms after the cap", capped.elapsed().as_millis());
+            }
+            if self.grove_wait.remove(&key).is_none() && !self.ready.contains_key(&key) {
+                if self.groves_early.len() >= 4096 {
+                    self.groves_early.clear();
+                }
+                self.groves_early.insert(key);
+            }
             if self.ready.contains_key(&key) || self.alive.read().contains(&key) {
                 render.set_far_trees(gpu, key, trees);
             }
         }
         if !self.grove_wait.is_empty() {
             let ready = &self.ready;
+            let capped = &mut self.groves_capped;
             self.grove_wait.retain(|key, since| {
                 if !ready.contains_key(key) {
                     return false;
@@ -3526,6 +3543,9 @@ impl Lod {
                 let late = since.elapsed() >= GROVE_WAIT;
                 if late {
                     log::info!("far trees: tile {key:?} shown without its groves after {} ms (the cap)", GROVE_WAIT.as_millis());
+                    if capped.len() < 4096 {
+                        capped.insert(*key, Instant::now());
+                    }
                 }
                 !late
             });
@@ -3621,7 +3641,7 @@ impl Lod {
                 }
                 Ok(BuiltTile::Far(key, custom, trees)) => {
                     far_built += 1;
-                    if trees && grove_wait_on() {
+                    if trees && grove_wait_on() && !self.groves_early.remove(&key) {
                         self.grove_wait.insert(key, Instant::now());
                     }
                     if !render.upload_far_lod(gpu, key, custom, trees) {
