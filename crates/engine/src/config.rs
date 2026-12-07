@@ -1232,6 +1232,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // and one found there starts without waiting for memory (`weft_render::crumb::cache_probe`),
         // live; 0: every one waits its turn as before.
         number("core:compile_cache_probe", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (prepass-warm, 12-07): the rastered cube prepass (`core:prepass_cubes`) warmed behind
+        // and drawn once in, never made on the main thread; 0 as before.
+        number("core:prepass_warm", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 12-01): a far tile split now stays split up to this share over the split budget
         // (`client::lod` `select`); 0: no gap, as before.
         number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),
