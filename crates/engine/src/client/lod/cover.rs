@@ -184,7 +184,9 @@ impl Cover {
                                 .iter()
                                 .any(|span| span.bottom <= plant_y && plant_y <= span.top)
                         });
-                        let ground = if occupied { 0 } else { ground };
+                        // chiacraft (farwater-beds, 12-06): no cover on a bed under water of its own.
+                        let wet = saved.is_some_and(|col| col.has_water());
+                        let ground = if occupied || wet { 0 } else { ground };
                         samples.push(SurfaceCoverSample { surface: [bx, y, bz].into(), biome: biome as u32, ground, plant: 0 });
                     }
                 }

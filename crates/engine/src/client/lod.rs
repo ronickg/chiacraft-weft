@@ -101,6 +101,16 @@ fn flap_log() -> bool {
     config::try_by_name("core:lod_flap_log").is_some_and(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (farwater-depth, 12-06): `core:far_water_depth`, far water's depth over its ground (on by default).
+pub(crate) fn water_depth() -> bool {
+    config::try_by_name("core:far_water_depth").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (farwater-beds, 12-06): `core:far_water_beds`, imported lakes over their saved bed (on by default).
+fn water_beds() -> bool {
+    config::try_by_name("core:far_water_beds").is_none_or(|id| config::get(id) != 0.0)
+}
+
 /// `core:lod_split_keep`: how far over the split budget a tile split now may stay split (`select`).
 /// chiacraft (lod-block-ring, 12-03): `core:lod_block_ring`, blocks past where the cubes end
 /// (`view * 16 - 8`, as `lod_fade`) within which tiles are level 0; 0 off. The reach in blocks.
@@ -1250,6 +1260,18 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
                     }
                     words[w] = (y as u32 & 0xFFFF) | (top << 16);
                     words[w + 1] = (words[w + 1] & 0xFFFF) | (under << 16);
+                    // chiacraft (farwater-beds, 12-06): an imported lake's water over its saved bed,
+                    // drawn see-through like a generated sea (`over`); a column known dry loses the
+                    // formula's sea (a cave mouth, state 0 with its depth, stays).
+                    match if water_beds() { col.water } else { 0 } {
+                        0 => {}
+                        crate::server::lod_tops::NO_WATER => {
+                            if words[w + 2] >> 16 != 0 {
+                                words[w + 2] = 0;
+                            }
+                        }
+                        s => words[w + 2] = (col.water_y as i16 as u16 as u32) | (s << 16),
+                    }
                 } else if !job.edits.is_empty() {
                     apply_surface_edits(c, &job.edits, at, heights.clone(), job.terrain.stone, &mut words[w..w + WORDS]);
                 }
@@ -1693,6 +1715,13 @@ fn mesh(
             if surface != 0 && top_y > y {
                 let (tex, tint) = face_of(surface, 3);
                 let part = if c.states[surface as usize].layer == weft_abi::RenderLayer::Translucent { SURFACE } else { ALWAYS };
+                // chiacraft (farwater-depth, 12-06): a see-through sea's depth over its ground, 1..15
+                // blocks, in the AO byte its flat top has no use for (`vs_lod` reads it back for
+                // `fs_lod_surface`): the bed under it lit as the water leaves it, as near water's.
+                // Water's only (tint 3, the shader's `WATER_TINT`, which alone reads it back): ice is
+                // see-through too, and its depth read as corner shade drew dark triangles over a
+                // frozen lake (ps_gen fwd, every preset).
+                let ao = if part == SURFACE && tint == 3 && water_depth() { (top_y - y).clamp(1, 15) as u32 } else { 0xFF };
                 faces.push(Face {
                     dir: 3,
                     at: [i * s, top_y, j * s],
@@ -1700,7 +1729,7 @@ fn mesh(
                     tex,
                     tint,
                     biome,
-                    ao: 0xFF,
+                    ao,
                     light,
                     part,
                     cover: None,
@@ -2139,7 +2168,7 @@ fn merged_along(mut faces: Vec<Face>, along: impl Fn(&Face) -> Option<usize>) ->
             let mut a_size = last.size;
             a_size[a] = f.size[a];
             let alike = Face { at: f_pos, ..f } == Face { at: a_pos, size: a_size, ..*last };
-            if alike && last.at[a] + last.size[a] == f.at[a] && stretches(f.dir, f.ao, a) {
+            if alike && last.at[a] + last.size[a] == f.at[a] && (f.part == SURFACE || stretches(f.dir, f.ao, a)) {
                 last.size[a] += f.size[a];
                 continue;
             }
@@ -6866,7 +6895,7 @@ mod tests {
         let (lo, hi) = (o - IVec2::splat(b), o + IVec2::splat(size + b - 1));
         let mut saved = SavedColumns::default();
         let col =
-            |x, z, light| LodColumn { x, z, y: 40, top: 1, under: 2, light, spans: Vec::new(), removed_scatter: Vec::new(), plant: 0 };
+            |x, z, light| LodColumn { x, z, y: 40, top: 1, under: 2, light, spans: Vec::new(), removed_scatter: Vec::new(), plant: 0, water: 0, water_y: 0 };
         let inside = [(lo.x, lo.y), (hi.x, hi.y), (lo.x + 5, hi.y)];
         let outside = [(lo.x - 1, lo.y), (hi.x + 1, hi.y), (lo.x, hi.y + 1)];
         for (x, z) in inside.into_iter().chain(outside) {

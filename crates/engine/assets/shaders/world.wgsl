@@ -757,6 +757,10 @@ struct LodOut {
 
 // A far plant (`flags`, above `COVER_SIZE_SHIFT`'s bits, which only a grass wall reads).
 const LOD_PLANT: u32 = 0x1000000u;
+// chiacraft (farwater-depth, 12-06): a far sea's depth (1-15) in `LodOut::flags` bits 8-11, under LOD_PLANT's bit
+// (at 24 the odd depths read as plants: the cubes' mask was read at the column's middle). Bits 8 up are COVER_SIZE
+// only with COVER_WALL, which no sea has.
+const LOD_SEA_SHIFT: u32 = 8u;
 // `LodOut::tint`'s kinds, in its top 2 bits: none (white), a covered face's rgb565 (times
 // `LOD_FACE_COVER_GAIN`) and a biome colour's 0xRRGGBB (`unpack_rgb`).
 const LOD_TINT_565: u32 = 0x40000000u;
@@ -858,7 +862,10 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     // and flat (lu25 hills, Manager 11-28).
     let cell_leaves = covered && !partial && kind == LOD_FACE_FILLED_LEAVES;
     let grass_wall = covered && !partial && dir != 3u && !cell_leaves;
-    let a = select(lod_ao(w3), vec4(3u), grass_wall);
+    // chiacraft (farwater-depth, 12-06): a see-through sea's top carries its depth over the ground
+    // (1..15) in the AO byte (`lod.rs`), not shade: to `fs_lod_surface` in the flags' top byte.
+    let sea_depth = select(0u, w3 >> 24u, dir == 3u && !covered && !partial && kind_raw == WATER_TINT && (w3 >> 24u) <= 15u);
+    let a = select(lod_ao(w3), vec4(3u), grass_wall || sea_depth != 0u);
     var c = vi % 4u;
     if a.x + a.z < a.y + a.w {
         c = (c + 1u) % 4u;
@@ -882,6 +889,7 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     let fade = data & LOD_DRAW_FADE_MASK;
     out.rel = pos.xyz;
     out.flags = (dir << LOD_DIR_SHIFT) | select(0u, LOD_BOX, partial) | select(0u, LOD_CUTOUT, (partial && covered) || cell_leaves);
+    out.flags |= sea_depth << LOD_SEA_SHIFT;
     let o = origin + g.cam_cube;
     let world = vec3<f32>(o.xyz * 16) + local + vec3(0.0, 0.125, 0.0);
     out.uv = lod_uv(dir, world);
@@ -1218,7 +1226,21 @@ fn fs_lod_surface(v: LodOut) -> @location(0) vec4<f32> {
         discard;
     }
     let nuv = nearest_uv(in.size, fract(in.uv), du, dv);
-    return pass_tint(first_fade(through_world_atmosphere(shade(in, sample(in, nuv, du, dv)), in.rel, in.clip.xy), in.backed), vec3(0.1, 1.0, 1.0), false);
+    let albedo = sample(in, nuv, du, dv);
+    // chiacraft (farwater-depth, 12-06): a sea whose depth is known (`vs_lod`, flags >> LOD_SEA_SHIFT) over
+    // its bed lit as the water above leaves it, a sky level a block, mixed in gamma as near water
+    // mixes over the bed it shows (`translucent_color`): before it, one flat blue over a floor lit
+    // dry (rvl 12-06, the lakes at poses 15 and 16 a whole band apart from the real chunks).
+    let depth = select(0u, (v.flags >> LOD_SEA_SHIFT) & 15u, (v.flags & COVER_WALL) == 0u);
+    if depth != 0u {
+        let lit = shade_unfogged(in, vec4(albedo.rgb, 1.0)).rgb;
+        let left = vec4(f32(15u - min(depth, 15u)) / 15.0, 0.0, 0.0, 0.0);
+        let bed = FAR_BED_ALBEDO * lightmap(left, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+        let water = pow(mix(bed, to_gamma(lit), albedo.a), vec3(2.2));
+        let c = vec4(fogged(water, plain_fog(eye_dist(in), in.rel)), 1.0);
+        return pass_tint(first_fade(through_world_atmosphere(c, in.rel, in.clip.xy), in.backed), vec3(0.1, 1.0, 1.0), false);
+    }
+    return pass_tint(first_fade(through_world_atmosphere(shade(in, albedo), in.rel, in.clip.xy), in.backed), vec3(0.1, 1.0, 1.0), false);
 }
 
 struct FarDraw {
@@ -1234,6 +1256,8 @@ struct FarOut {
     @location(0) rel: vec3<f32>,
     @location(1) @interpolate(flat) color: vec4<f32>,
     @location(2) @interpolate(flat) dir: u32,
+    // chiacraft (farwater-depth): a water top's depth over its ground (`terrain.wgsl`), 1..15.
+    @location(3) @interpolate(flat) depth: u32,
 }
 
 @vertex
@@ -1265,7 +1289,8 @@ fn far_vertex(vi: u32) -> FarOut {
     var clip = scene.view_proj * vec4(rel, 1.0);
     clip.z -= abs(clip.z) * 0.00001;
     let color = vec4<f32>((vec4(rgba) >> vec4(0u, 8u, 16u, 24u)) & vec4(255u)) / 255.0;
-    return FarOut(clip, rel, color, dir);
+    let depth = select(0u, u32(clamp(hi - lo, 0.0, 15.0)), dir == 3u);
+    return FarOut(clip, rel, color, dir, depth);
 }
 
 fn far_lit(in: FarOut) -> vec4<f32> {
@@ -1296,5 +1321,17 @@ fn fs_lod_far_water(in: FarOut) -> @location(0) vec4<f32> {
     if !lod_fade_visible(far_draw.fade, in.clip.xy) || cubes_have(p, 1u, in.clip.xy) {
         discard;
     }
-    return pass_tint(through_world_atmosphere(far_lit(in), in.rel, in.clip.xy), vec3(0.1, 1.0, 1.0), false);
+    if in.depth == 0u {
+        return pass_tint(through_world_atmosphere(far_lit(in), in.rel, in.clip.xy), vec3(0.1, 1.0, 1.0), false);
+    }
+    // chiacraft (farwater-depth, 12-06): over its bed lit as the water above leaves it, mixed in
+    // gamma, as `fs_lod_surface` and near water (`translucent_color`): one flat blue before.
+    let sky_light = lightmap(vec4(1.0, 0.0, 0.0, 0.0), scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+    let light = min(vec3(1.0), sky_light + lightning_ground(scene, in.rel, 1.0)) * SHADE[in.dir];
+    let lit = srgb_decode(srgb_encode(in.color.rgb) * light);
+    let left = vec4(f32(15u - min(in.depth, 15u)) / 15.0, 0.0, 0.0, 0.0);
+    let bed = FAR_BED_ALBEDO * lightmap(left, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+    let water = pow(mix(bed, to_gamma(lit), in.color.a), vec3(2.2));
+    let c = vec4(fogged(water, plain_fog(length(in.rel), in.rel)), 1.0);
+    return pass_tint(through_world_atmosphere(c, in.rel, in.clip.xy), vec3(0.1, 1.0, 1.0), false);
 }
