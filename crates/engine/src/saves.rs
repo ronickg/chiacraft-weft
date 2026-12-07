@@ -928,7 +928,41 @@ pub fn save_shared(
     let prep = SavePrep::new(cube, cells, unknown);
     let ids = lock(storage, Site::CubeSave).save_ids(c, dim, pos, &prep);
     let Some(done) = prep.encode(&ids, entities) else { return };
+    unshare_runs(storage, dim);
     lock(storage, Site::CubeSave).save_write(c, dim, pos, done, Some(around));
+}
+
+/// chiacraft (server-load, 12-07, `core:save_unshare`, on): while a LOD rebuild's snapshot shares
+/// the dimension's saved runs, the first save after it copied them all under the storage lock
+/// (`DimTops::saved`'s `Arc::make_mut`); on the 5090's imported world a save held it 6.4-10.3 s
+/// and every cube load waited. The copy is made here without the lock, one saver at a time;
+/// changed meanwhile, it is dropped and the save copies under the lock as before.
+fn unshare_runs(storage: &parking_lot::Mutex<Storage>, dim: u32) {
+    use crate::server::storage_lock::{Site, lock};
+    static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    if !save_unshare() {
+        return;
+    }
+    let shared = |s: &Storage| s.lod.get(dim as usize).and_then(|l| l.shared_runs());
+    if shared(&lock(storage, Site::CubeSave)).is_none() {
+        return;
+    }
+    let _one = ONE.lock();
+    let Some(held) = shared(&lock(storage, Site::CubeSave)) else { return };
+    let t = std::time::Instant::now();
+    let copy = held.copy();
+    let took = t.elapsed();
+    let put = lock(storage, Site::CubeSave)
+        .lod
+        .get_mut(dim as usize)
+        .is_some_and(|l| l.unshare(held, copy));
+    log::debug!(target: "load", "saved runs of dimension {dim} copied off the storage lock in {:.0} ms (put: {put})", took.as_secs_f64() * 1000.0);
+}
+
+/// chiacraft (server-load): `core:save_unshare`, on unless set off, read once.
+fn save_unshare() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::try_by_name("core:save_unshare").is_none_or(|id| crate::config::get(id) != 0.0))
 }
 
 impl RawCube {

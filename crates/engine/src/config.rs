@@ -1187,6 +1187,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (load-priority, 12-06): the generation queue ranks, re-ranks and drops (`server::load_queue`);
         // off, cubes go to workers in the order they were asked, as before, live.
         number("core:load_queue", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (server-load, 12-07, no page): threads of the server's own cube-load pool, below
+        // normal, a twin of every load job beside `background`'s (0: none, as before); and a save
+        // copying the LOD runs a rebuild shares without the storage lock (`saves::unshare_runs`).
+        number("core:load_pool", ck::INT, 2.0, 0.0, 16.0, 1.0),
+        number("core:save_unshare", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (load-priority, 12-06): a worker passes over a queued cube whose column's starts another
         // worker is working out and takes the next best (`features::skip_busy`: the server's generation queue and the client's finish queue), read once.
         number("core:load_skip_busy", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
