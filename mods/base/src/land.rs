@@ -801,7 +801,28 @@ pub static DECO_CUTS: Config<bool> = Config::named("deco_cuts");
 
 mod deco_lap {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    use std::time::Instant;
+    /// The timer's clock: on Windows the thread's own CPU cycles (`QueryThreadCycleTime`; Manager
+    /// 12-06: other games on the 5090 made wall time 3x apart between runs of one arm), shown in
+    /// thousands of cycles; elsewhere wall time in nanoseconds, shown in microseconds.
+    #[cfg(windows)]
+    fn tick() -> u64 {
+        unsafe extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn QueryThreadCycleTime(thread: isize, cycles: *mut u64) -> i32;
+        }
+        let mut c = 0u64;
+        unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut c) };
+        c
+    }
+    #[cfg(windows)]
+    const UNIT: &str = "kcyc";
+    #[cfg(not(windows))]
+    fn tick() -> u64 {
+        static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+        START.elapsed().as_nanos() as u64
+    }
+    #[cfg(not(windows))]
+    const UNIT: &str = "us";
     /// One decoration's totals: its parts' names (part 0 is the start and early returns) and time.
     pub struct Stats {
         pub name: &'static str,
@@ -822,7 +843,7 @@ mod deco_lap {
     pub const COLUMNS: usize = 2;
     pub struct Lap {
         stats: &'static Stats,
-        at: Option<Instant>,
+        at: Option<u64>,
         cur: usize,
         ns: [u64; 8],
         tally: [u64; 3],
@@ -830,18 +851,18 @@ mod deco_lap {
     impl Lap {
         /// Times one call in 16 while `on`.
         pub fn new(on: bool, stats: &'static Stats) -> Self {
-            let at = (on && stats.seen.fetch_add(1, Relaxed).is_multiple_of(16)).then(Instant::now);
+            let at = (on && stats.seen.fetch_add(1, Relaxed).is_multiple_of(16)).then(tick);
             Lap { stats, at, cur: 0, ns: [0; 8], tally: [0; 3] }
         }
         /// Times every call while `on` (for rare ones, like a cube column's landmarks made).
         pub fn all(on: bool, stats: &'static Stats) -> Self {
-            Lap { stats, at: on.then(Instant::now), cur: 0, ns: [0; 8], tally: [0; 3] }
+            Lap { stats, at: on.then(tick), cur: 0, ns: [0; 8], tally: [0; 3] }
         }
         #[inline]
         pub fn enter(&mut self, part: usize) {
             if let Some(t) = self.at {
-                let now = Instant::now();
-                self.ns[self.cur] += (now - t).as_nanos() as u64;
+                let now = tick();
+                self.ns[self.cur] += now.saturating_sub(t);
                 self.cur = part;
                 self.at = Some(now);
             }
@@ -872,12 +893,12 @@ mod deco_lap {
                 let parts: Vec<String> = (0..s.parts.len())
                     .map(|i| {
                         let ns = s.ns[i].load(Relaxed);
-                        format!("{} {:.2} us ({:.0} %)", s.parts[i], ns as f64 / n as f64 / 1000.0, 100.0 * ns as f64 / total.max(1) as f64)
+                        format!("{} {:.2} {UNIT} ({:.0} %)", s.parts[i], ns as f64 / n as f64 / 1000.0, 100.0 * ns as f64 / total.max(1) as f64)
                     })
                     .collect();
                 let t = |i: usize| s.tally[i].load(Relaxed);
                 weft_sdk::info!(
-                    "decoration lap {}: {n} timed calls, {:.2} us a call: {}; past the early return {}, wrote {}, columns {}",
+                    "decoration lap {}: {n} timed calls, {:.2} {UNIT} a call: {}; past the early return {}, wrote {}, columns {}",
                     s.name,
                     total as f64 / n as f64 / 1000.0,
                     parts.join(", "),
