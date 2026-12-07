@@ -91,6 +91,8 @@ pub struct ClientWorld {
     settling: FxHashMap<IVec3, (std::time::Instant, std::time::Instant)>,
     /// Those of `settling` the loading queue reached, waiting out of its order.
     held: FxHashSet<IVec3>,
+    /// Those of `held` whose wait is over this frame, by score (kept to save a frame's allocation).
+    held_due: Vec<(i64, IVec3)>,
     in_flight: FxHashSet<IVec3>,
     tx: Sender<MeshResult>,
     rx: Receiver<MeshResult>,
@@ -357,6 +359,7 @@ impl ClientWorld {
             order_size: 0,
             settling: FxHashMap::default(),
             held: FxHashSet::default(),
+            held_due: Vec::new(),
             in_flight: FxHashSet::default(),
             tx,
             rx,
@@ -1497,25 +1500,36 @@ impl ClientWorld {
         // ahead of the order as it did there: given only the room first meshes leave, they all
         // waited for the cap while neighbours still came, and the join meshed as much as at 0
         // (c24).
-        if !settle.is_zero() && !self.held.is_empty() {
-            let held: Vec<IVec3> = self.held.iter().copied().collect();
-            for pos in held {
-                if take == 0 {
-                    break;
+        if !settle.is_zero() && !self.held.is_empty() && take > 0 {
+            // Those whose wait is over go nearest the stretch from the camera to the lead point
+            // first (the finish queue's score; manager 12-07): a cap of `take` reached in the
+            // set's own order let the cubes ahead wait for the next frame.
+            let points = super::lod::ahead::points();
+            let (ready, in_flight, settling) = (&self.ready, &self.in_flight, &self.settling);
+            let mut due = std::mem::take(&mut self.held_due);
+            due.clear();
+            self.held.retain(|&pos| {
+                let live = ready.contains(&pos) && !in_flight.contains(&pos);
+                let Some(&(first, last)) = settling.get(&pos).filter(|_| live) else { return false };
+                if now - last >= settle || now - first >= settle * 4 {
+                    due.push((super::terrain_gpu::cube_score(pos, points), pos));
                 }
-                let live = self.ready.contains(&pos) && !self.in_flight.contains(&pos);
-                let Some(&(first, last)) = self.settling.get(&pos).filter(|_| live) else {
-                    self.held.remove(&pos);
-                    continue;
-                };
-                let quiet = now - last >= settle;
-                if quiet || now - first >= settle * 4 {
-                    JOBS[6 + usize::from(!quiet)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    self.held.remove(&pos);
-                    start.push(pos);
-                    take -= 1;
-                }
+                true
+            });
+            if due.len() > take {
+                due.select_nth_unstable_by_key(take, |d| d.0);
+                due.truncate(take);
             }
+            due.sort_unstable_by_key(|d| d.0);
+            for &(_, pos) in &due {
+                let &(_, last) = &self.settling[&pos];
+                let quiet = now - last >= settle;
+                JOBS[6 + usize::from(!quiet)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.held.remove(&pos);
+                start.push(pos);
+                take -= 1;
+            }
+            self.held_due = due;
         }
         while take > 0 {
             let Some(pos) = self.order.pop() else { break };
