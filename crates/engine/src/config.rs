@@ -687,6 +687,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // crown hides its trunk, lone trunks and thin crowns go, coarse crowns reach the ground.
         // Off: trees merged as any block, as before. Far tiles made again on a change.
         number("core:lod_crowns", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farrec, 12-07): far tiles' draw records made in chunks on their own small pool and joined
+        // per run without the global sort (`client::world_render::FarChunk`); off: all on the frame thread.
+        // The same records in the same order either way.
+        number("core:far_records_parallel", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (farwater-depth, 12-06): far water carries its depth over the ground and draws the
         // bed under it lit as near water's (`client::lod::water_depth`); off: one flat colour, as before.
         // Far tiles made after a change only (set at launch, far cache cleared, for an A/B).
