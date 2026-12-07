@@ -77,7 +77,11 @@ impl FarLod {
             },
             Err(e) => log::warn!("far LOD ground: {e}"),
         }
-        if self.pipes.is_some() && ["vs_forest_far", "fs_forest"].iter().all(|&entry| shader.module.entry_points.iter().any(|e| e.name == entry)) {
+        if self.pipes.is_some()
+            && ["vs_forest_far", "fs_forest"]
+                .iter()
+                .all(|&entry| shader.module.entry_points.iter().any(|e| e.name == entry))
+        {
             match gpu.create_pipeline(&PipelineDesc {
                 label: "far lod trees",
                 shader,

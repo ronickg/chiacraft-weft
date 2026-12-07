@@ -5452,7 +5452,8 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         if g.client.rt_switch(&mut *r.gpu)
             || g.client.render.ground_switch()
             || g.client.render.bake_switch()
-            || g.client.render.prepass_switch() {
+            || g.client.render.prepass_switch()
+        {
             g.client
                 .render
                 .reload_shaders_behind(&mut *r.gpu, &r.textures, &r.assets);

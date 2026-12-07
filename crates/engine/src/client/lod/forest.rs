@@ -468,7 +468,9 @@ impl Forest {
                     let o = &mut out[b];
                     o.kept = kept;
                     o.spacing = rule.spacing;
-                    o.groves = biome.groves.map(|g| g.map(|m| (m.atlas, m.height, m.radius)));
+                    o.groves = biome
+                        .groves
+                        .map(|g| g.map(|m| (m.atlas, m.height, m.radius)));
                 }
                 for m in &models {
                     let w = weight / models.len() as f32;
@@ -566,7 +568,12 @@ impl Forest {
             // more, always groves (a far tile's trees region holds `far_lod::TREES`): its patches,
             // 4 x spacing times a power of two as the finer tiles', are every other one of theirs.
             let groups = if tile.is_none() {
-                GROVE << ((2 * step) as u32).div_ceil((GROVE * rule.spacing) as u32).max(1).next_power_of_two().ilog2()
+                GROVE
+                    << ((2 * step) as u32)
+                        .div_ceil((GROVE * rule.spacing) as u32)
+                        .max(1)
+                        .next_power_of_two()
+                        .ilog2()
             } else if step / 2 < rule.spacing {
                 1
             } else {
@@ -668,9 +675,7 @@ impl Forest {
                     let Some(b) = rule.biomes.get(biome as usize).and_then(Option::as_ref) else { continue };
                     if water && !f.fit.over_water
                         || !(f.y[0]..=f.y[1]).contains(&base)
-                        || f.fit
-                            .ground
-                            .is_some_and(|m| !c.matchers.has(m, ground))
+                        || f.fit.ground.is_some_and(|m| !c.matchers.has(m, ground))
                     {
                         continue;
                     }

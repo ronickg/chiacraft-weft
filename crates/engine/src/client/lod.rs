@@ -1025,7 +1025,13 @@ impl TileTerrain {
         // chiacraft (forest-floor, 12-07): the floor hooks weight what lies thicker under crowns
         // by each biome's tree cover, the same the coarse tiles' canopy draws.
         if let Some(cover) = cover.as_mut() {
-            cover.set_crowns(forest.cover(c).iter().map(|t| t.ground.clamp(0.0, 1.0)).collect());
+            cover.set_crowns(
+                forest
+                    .cover(c)
+                    .iter()
+                    .map(|t| t.ground.clamp(0.0, 1.0))
+                    .collect(),
+            );
         }
         log::debug!(
             target: "load",
@@ -1119,11 +1125,19 @@ impl TileTerrain {
                 let t = cover.get(b).copied().unwrap_or_default();
                 let share = (t.share.clamp(0.0, 1.0) * 255.0).round() as i32;
                 let top = if t.leaves.is_some() { t.top.clamp(0, 255) } else { 0 };
-                let mut rules = terrain.rules.iter().filter(|r| r.biome == b as u32).peekable();
+                let mut rules = terrain
+                    .rules
+                    .iter()
+                    .filter(|r| r.biome == b as u32)
+                    .peekable();
                 let ceiling = if rules.peek().is_none() {
                     i32::MAX
                 } else {
-                    rules.map(|r| r.height.1).max().filter(|&h| h < FAR_NO_CEILING).unwrap_or(i32::MAX)
+                    rules
+                        .map(|r| r.height.1)
+                        .max()
+                        .filter(|&h| h < FAR_NO_CEILING)
+                        .unwrap_or(i32::MAX)
                 };
                 words.push(share | top << 8);
                 words.push(t.leaves.map_or(-1, |s| s as i32));
@@ -1771,18 +1785,7 @@ fn mesh(
                 // see-through too, and its depth read as corner shade drew dark triangles over a
                 // frozen lake (ps_gen fwd, every preset).
                 let ao = if part == SURFACE && tint == 3 && water_depth() { (top_y - y).clamp(1, 15) as u32 } else { 0xFF };
-                faces.push(Face {
-                    dir: 3,
-                    at: [i * s, top_y, j * s],
-                    size: [s, 1, s],
-                    tex,
-                    tint,
-                    biome,
-                    ao,
-                    light,
-                    part,
-                    cover: None,
-                });
+                faces.push(Face { dir: 3, at: [i * s, top_y, j * s], size: [s, 1, s], tex, tint, biome, ao, light, part, cover: None });
                 hi = hi.max(top_y + 1);
             }
         }
@@ -2988,19 +2991,21 @@ fn far_groves() -> &'static Groves {
     GROVES.get_or_init(|| {
         let (jobs, inbox) = crossbeam_channel::unbounded::<GroveJob>();
         let (out, results) = crossbeam_channel::unbounded();
-        let _ = std::thread::Builder::new().name("far groves".into()).spawn(move || {
-            for (terrain, key, alive) in inbox {
-                if !alive.read().contains(&key) {
-                    continue;
+        let _ = std::thread::Builder::new()
+            .name("far groves".into())
+            .spawn(move || {
+                for (terrain, key, alive) in inbox {
+                    if !alive.read().contains(&key) {
+                        continue;
+                    }
+                    let t = Instant::now();
+                    let trees = terrain.forest.far_records(content(), key);
+                    far_trees_timed(trees.len(), t.elapsed());
+                    if out.send((key, trees)).is_err() {
+                        return;
+                    }
                 }
-                let t = Instant::now();
-                let trees = terrain.forest.far_records(content(), key);
-                far_trees_timed(trees.len(), t.elapsed());
-                if out.send((key, trees)).is_err() {
-                    return;
-                }
-            }
-        });
+            });
         (jobs, results)
     })
 }
@@ -3946,7 +3951,12 @@ impl Lod {
                     last.2,
                     last.3.0,
                     if last.3.1 { " (window made anew)" } else { "" },
-                    p[0], p[1], p[2], p[3], p[4], p[5]
+                    p[0],
+                    p[1],
+                    p[2],
+                    p[3],
+                    p[4],
+                    p[5]
                 );
                 *last = (Some(Instant::now()), 0.0, 0, (0, false), [0.0; 6]);
             }
@@ -3955,7 +3965,16 @@ impl Lod {
         // chiacraft (lod-ab step 2): a setting that changes far tiles' meshes (`core:lod_merge`,
         // `core:lod_crowns`, `core:lod_leaf_table`) makes every tile again on its own; before, `lod_merge` took effect only
         // as tiles crossed the cubes' reach, so a still camera kept the old ones (fb1).
-        let form = (merge_on(), merge::crowns_on(), leaf_table(), box_runs_on(), cull_filled(), cells_l1(), far_tree_cover_on(), far_forest_floor_on());
+        let form = (
+            merge_on(),
+            merge::crowns_on(),
+            leaf_table(),
+            box_runs_on(),
+            cull_filled(),
+            cells_l1(),
+            far_tree_cover_on(),
+            far_forest_floor_on(),
+        );
         if self.mesh_form.is_some_and(|f| f != form) {
             // chiacraft (far-tree-cover): the GPU-made tiles' cover table is in their description.
             render.far_lod.invalidate_description(gpu);
@@ -4148,7 +4167,8 @@ impl Lod {
                         break;
                     }
                     if morph_on() {
-                        self.grounds.insert(key, ground_grid(key, &m.quads, &m.counts));
+                        self.grounds
+                            .insert(key, ground_grid(key, &m.quads, &m.counts));
                     }
                     ReadyTile { y: m.y, quads: m.quads.len(), last_used: self.generation, far: false }
                 }
@@ -4316,7 +4336,9 @@ impl Lod {
                     .dot(selection.projection.row(3).truncate())
                     < 0.0
             });
-            let other = self.wanted_at.is_some_and(|v| v.tiles_per_screen != selection.tiles_per_screen || v.reach != reach);
+            let other = self
+                .wanted_at
+                .is_some_and(|v| v.tiles_per_screen != selection.tiles_per_screen || v.reach != reach);
             // dev's rule cleared on any change of the raw `hide` between picks.
             let by_hide = self.wanted_at.is_some() && self.pick_raw != self.hide_raw;
             self.pick_raw = self.hide_raw;
@@ -4637,7 +4659,13 @@ impl Lod {
             } else {
                 solid.remove(&parent);
             }
-            let morph = if morph_on() { fine.iter().filter_map(|&k| Some((k, self.morph_grid(parent, k, &fine)?))).collect() } else { Vec::new() };
+            let morph = if morph_on() {
+                fine.iter()
+                    .filter_map(|&k| Some((k, self.morph_grid(parent, k, &fine)?)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             self.transitions
                 .insert(parent, Fade { fine, refining, start, morph });
         }
@@ -6240,7 +6268,14 @@ impl Lod {
                 }
                 let edits_hash = if edits.is_empty() { column_hash } else { hash.finish() };
                 let mut cache = cache::Entry::new(
-                    &dir, dim, seed, key, terrain.signature, edits_hash, cells, (crowns, leaf_table(), cull_filled(), pre, far_forest_floor_on()),
+                    &dir,
+                    dim,
+                    seed,
+                    key,
+                    terrain.signature,
+                    edits_hash,
+                    cells,
+                    (crowns, leaf_table(), cull_filled(), pre, far_forest_floor_on()),
                 );
                 let loaded = cache.load(key);
                 timing::stamp(key, timing::Stage::Cached);
@@ -6253,7 +6288,8 @@ impl Lod {
                 } else {
                     let custom = tile_custom(false);
                     trace::step(key, "to-gpu-queue", 0, false);
-                    let _ = jobs.send(LodJob { dim, seed, key, done, terrain, cache, columns, edits, custom, cells, prefilter: pre, alive });
+                    let _ =
+                        jobs.send(LodJob { dim, seed, key, done, terrain, cache, columns, edits, custom, cells, prefilter: pre, alive });
                 }
                 timing::busy(false, busy);
             });
@@ -6307,7 +6343,15 @@ impl Lod {
             let p = std::mem::take(&mut self.hide_probe);
             log::info!(
                 "lod hide: raw changed {} times, held {}; now raw {} held {}; turn-back tiles cleared by it {} times ({} tiles), kept over it {} times ({} tiles); {} remembered",
-                p[0], p[1], self.hide_raw, self.hide_held, p[2], p[3], p[4], p[5], self.remembered.len()
+                p[0],
+                p[1],
+                self.hide_raw,
+                self.hide_held,
+                p[2],
+                p[3],
+                p[4],
+                p[5],
+                self.remembered.len()
             );
         }
         // chiacraft (lod-ab diagnostic, lu27: +1.2-1.6 GB with the merge on): what the merged
@@ -6787,13 +6831,8 @@ mod tests {
     #[test]
     fn a_turn_in_place_is_the_same_place_but_not_a_similar_view() {
         let ahead = selection(70.0, 1080, 4096);
-        let turned_camera = super::super::world_render::Camera {
-            pos: ahead.pos,
-            yaw: 150.0,
-            pitch: -20.0,
-            fov: 70.0,
-            bob: (glam::Vec3::ZERO, 0.0, 0.0),
-        };
+        let turned_camera =
+            super::super::world_render::Camera { pos: ahead.pos, yaw: 150.0, pitch: -20.0, fov: 70.0, bob: (glam::Vec3::ZERO, 0.0, 0.0) };
         let turned = LodView { projection: turned_camera.proj(16.0 / 9.0) * turned_camera.view(), ..ahead };
         assert!(!turned.similar(ahead));
         assert!(turned.same_place(ahead));
@@ -6956,8 +6995,19 @@ mod tests {
         let (o, size, b) = (key.origin(), key.size(), sample_margin(1, 1));
         let (lo, hi) = (o - IVec2::splat(b), o + IVec2::splat(size + b - 1));
         let mut saved = SavedColumns::default();
-        let col =
-            |x, z, light| LodColumn { x, z, y: 40, top: 1, under: 2, light, spans: Vec::new(), removed_scatter: Vec::new(), plant: 0, water: 0, water_y: 0 };
+        let col = |x, z, light| LodColumn {
+            x,
+            z,
+            y: 40,
+            top: 1,
+            under: 2,
+            light,
+            spans: Vec::new(),
+            removed_scatter: Vec::new(),
+            plant: 0,
+            water: 0,
+            water_y: 0,
+        };
         let inside = [(lo.x, lo.y), (hi.x, hi.y), (lo.x + 5, hi.y)];
         let outside = [(lo.x - 1, lo.y), (hi.x + 1, hi.y), (lo.x, hi.y + 1)];
         for (x, z) in inside.into_iter().chain(outside) {

@@ -5,7 +5,7 @@ use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use log::Level;
@@ -204,6 +204,44 @@ pub struct CountingAlloc;
 
 static INNER: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// chiacraft (memhunt, 12-07): bytes live in our allocator (handed out, not freed yet), counted
+/// from the start, so the `alloc` channel can tell live data from what mimalloc keeps committed
+/// (the 5090's 20x flight: ~8 GB committed against ~4.4 GB resident). Spread over shards, one per
+/// thread (taken in turn), so threads seldom write the same cache line: a relaxed add a call.
+const LIVE_SHARDS: usize = 64;
+
+#[repr(align(128))]
+struct Shard(AtomicI64);
+
+static LIVE: [Shard; LIVE_SHARDS] = [const { Shard(AtomicI64::new(0)) }; LIVE_SHARDS];
+static NEXT_SHARD: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    // A const initializer and no destructor: safe to read from inside the allocator, also while
+    // the thread is being torn down.
+    static SHARD: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+#[inline]
+fn live(delta: i64) {
+    let i = SHARD
+        .try_with(|s| {
+            let mut i = s.get();
+            if i == usize::MAX {
+                i = NEXT_SHARD.fetch_add(1, Ordering::Relaxed) % LIVE_SHARDS;
+                s.set(i);
+            }
+            i
+        })
+        .unwrap_or(0);
+    LIVE[i].0.fetch_add(delta, Ordering::Relaxed);
+}
+
+/// Bytes our allocator has handed out and not had back (`live`).
+pub fn live_bytes() -> i64 {
+    LIVE.iter().map(|s| s.0.load(Ordering::Relaxed)).sum()
+}
+
 unsafe impl GlobalAlloc for CountingAlloc {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
@@ -211,7 +249,11 @@ unsafe impl GlobalAlloc for CountingAlloc {
             ALLOCS.add(1);
             ALLOC_BYTES.add(layout.size() as u64);
         }
-        unsafe { INNER.alloc(layout) }
+        let p = unsafe { INNER.alloc(layout) };
+        if !p.is_null() {
+            live(layout.size() as i64);
+        }
+        p
     }
     #[inline]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
@@ -219,10 +261,15 @@ unsafe impl GlobalAlloc for CountingAlloc {
             ALLOCS.add(1);
             ALLOC_BYTES.add(layout.size() as u64);
         }
-        unsafe { INNER.alloc_zeroed(layout) }
+        let p = unsafe { INNER.alloc_zeroed(layout) };
+        if !p.is_null() {
+            live(layout.size() as i64);
+        }
+        p
     }
     #[inline]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        live(-(layout.size() as i64));
         unsafe { INNER.dealloc(ptr, layout) }
     }
     #[inline]
@@ -231,8 +278,63 @@ unsafe impl GlobalAlloc for CountingAlloc {
             ALLOCS.add(1);
             ALLOC_BYTES.add(new_size as u64);
         }
-        unsafe { INNER.realloc(ptr, layout, new_size) }
+        let p = unsafe { INNER.realloc(ptr, layout, new_size) };
+        if !p.is_null() {
+            live(new_size as i64 - layout.size() as i64);
+        }
+        p
     }
+}
+
+unsafe extern "C" {
+    fn mi_stats_get_json(buf_size: usize, buf: *mut std::ffi::c_char) -> *mut std::ffi::c_char;
+    fn mi_free(p: *mut std::ffi::c_void);
+}
+
+/// chiacraft (memhunt, 12-07): mimalloc's own counts (its JSON stats; kept in release builds):
+/// (committed now, committed peak, reserved now, committed inside its pages now, purged in all)
+/// in bytes, and the process's commit now and at its peak as mimalloc reads them. None if the
+/// stats can't be read.
+pub fn mimalloc_stats() -> Option<[i64; 7]> {
+    // SAFETY: mimalloc allocates the text (buf_size 0) and we give it back with `mi_free`.
+    let text = unsafe {
+        let p = mi_stats_get_json(0, std::ptr::null_mut());
+        if p.is_null() {
+            return None;
+        }
+        let t = std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned();
+        mi_free(p.cast());
+        t
+    };
+    let count = |name: &str, field: &str| -> Option<i64> {
+        let at = text.find(&format!("\"{name}\": {{"))?;
+        let rest = &text[at..];
+        let f = rest.find(&format!("\"{field}\": "))? + field.len() + 4;
+        rest[f..]
+            .split(|c: char| !(c.is_ascii_digit() || c == '-'))
+            .next()?
+            .parse()
+            .ok()
+    };
+    let value = |name: &str| -> Option<i64> {
+        let at = text.find(&format!("\"{name}\": "))? + name.len() + 4;
+        text[at..]
+            .split(|c: char| !(c.is_ascii_digit() || c == '-'))
+            .next()?
+            .parse()
+            .ok()
+    };
+    Some([
+        count("committed", "current")?,
+        count("committed", "peak")?,
+        count("reserved", "current")?,
+        count("page_committed", "current").unwrap_or(-1),
+        value("purged")
+            .or_else(|| count("purged", "total"))
+            .unwrap_or(-1),
+        value("commit_current").unwrap_or(-1),
+        value("commit_peak").unwrap_or(-1),
+    ])
 }
 
 // chiacraft (batch-unpack, 12-06): mimalloc's own option calls (compiled into libmimalloc-sys
@@ -814,6 +916,27 @@ impl Reporter {
         if on(Channel::Alloc, Level::Debug) {
             let (n, bytes) = (ALLOCS.take(), ALLOC_BYTES.take());
             log::debug!(target: "alloc", "{:.0} allocations/s, {}/s, {} resident", n as f64 / secs, size((bytes as f64 / secs) as u64), size(memory()));
+            // chiacraft (memhunt, 12-07): live data against what mimalloc holds and the process commits.
+            let live = live_bytes();
+            let mb = |b: i64| b as f64 / 1048576.0;
+            match mimalloc_stats() {
+                Some([committed, committed_peak, reserved, in_pages, purged, commit, commit_peak]) => log::debug!(
+                    target: "alloc",
+                    "memory: live {:.0} MB; mimalloc committed {:.0} MB (peak {:.0}), in pages {:.0}, reserved {:.0}, purged {:.0} in all; kept free {:.0} MB; process commit {:.0} MB (peak {:.0}), outside mimalloc {:.0} MB, resident {:.0} MB",
+                    mb(live),
+                    mb(committed),
+                    mb(committed_peak),
+                    mb(in_pages),
+                    mb(reserved),
+                    mb(purged),
+                    mb(committed - live),
+                    mb(commit),
+                    mb(commit_peak),
+                    mb(commit - committed),
+                    memory() as f64 / 1048576.0
+                ),
+                None => log::debug!(target: "alloc", "memory: live {:.0} MB; mimalloc stats not readable", mb(live)),
+            }
         }
         self.frames = 0;
         self.frame_sum = 0.0;

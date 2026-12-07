@@ -1101,7 +1101,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // on desktop Vulkan/DX12 (Windows, Linux); off on Apple (Metal) and Android, whose tile GPUs hide
         // surfaces themselves and often lose on a geometry prepass, until measured there. Its pipelines are made with the world shader: turning it on or off composes that
         // again, behind (`WorldRenderer::prepass_switch`).
-        number("core:prepass_cubes", ck::INT, if cfg!(any(target_os = "android", target_vendor = "apple")) { 0.0 } else { 1.0 }, 0.0, 2.0, 1.0),
+        number(
+            "core:prepass_cubes",
+            ck::INT,
+            if cfg!(any(target_os = "android", target_vendor = "apple")) { 0.0 } else { 1.0 },
+            0.0,
+            2.0,
+            1.0,
+        ),
         // DLSS frame generation, where the GPU has it (`core:gpu_frame_gen`, an RTX 40 or 50 on
         // Windows): on by default. Not read yet: its present path isn't built (`core:gpu_frame_gen_why`).
         number("core:frame_gen", ck::BOOL, 1.0, 0.0, 1.0, 1.0),

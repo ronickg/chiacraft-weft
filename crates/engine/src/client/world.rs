@@ -925,7 +925,11 @@ impl ClientWorld {
             .filter_map(|(p, old)| {
                 cubes
                     .get(p)
-                    .and_then(|now| now.cube.changed_around(old).inspect(|&m| note_light_only(&now.cube, old, m)))
+                    .and_then(|now| {
+                        now.cube
+                            .changed_around(old)
+                            .inspect(|&m| note_light_only(&now.cube, old, m))
+                    })
                     .map(|m| (*p, m))
             })
             .collect();
@@ -1031,7 +1035,10 @@ impl ClientWorld {
             (s.version, s.dirty) = (self.next_version, true);
             if s.shown {
                 let now = std::time::Instant::now();
-                self.settling.entry(pos).and_modify(|t| t.1 = now).or_insert((now, now));
+                self.settling
+                    .entry(pos)
+                    .and_modify(|t| t.1 = now)
+                    .or_insert((now, now));
             }
         }
     }
@@ -1649,7 +1656,9 @@ impl ClientWorld {
         let waits = |p: &IVec3| {
             !settle.is_zero()
                 && (*p - center).abs().max_element() > URGENT
-                && settling.get(p).is_some_and(|&(first, last)| now - last < settle && now - first < settle * 4)
+                && settling
+                    .get(p)
+                    .is_some_and(|&(first, last)| now - last < settle && now - first < settle * 4)
         };
         'batches: for b in &self.batches {
             for p in &b.members {
@@ -1674,15 +1683,15 @@ impl ClientWorld {
         // point moved a cube. Off: plain distance from the player, as before.
         let lead = mesh_lead_order() && !self.bounded;
         let points = if lead { super::lod::ahead::points() } else { Default::default() };
-        let moved = (center - self.order_center).abs().max_element() > 1
-            || (lead && self.order_points.1.distance(points.1) > 16.0);
+        let moved = (center - self.order_center).abs().max_element() > 1 || (lead && self.order_points.1.distance(points.1) > 16.0);
         if moved || self.order.is_empty() || self.ready.len() > self.order_size + self.order_size / 4 + 64 {
             // chiacraft (M0, `core:load_times`): how often the order is sorted again, over how many.
             let _sorting = super::cube_times::on().then(|| SortTimer(std::time::Instant::now(), self.ready.len()));
             self.order.clear();
             // chiacraft (mesh-once): not what waits in `held`.
             let held = &self.held;
-            self.order.extend(self.ready.iter().filter(|p| !held.contains(p)).copied());
+            self.order
+                .extend(self.ready.iter().filter(|p| !held.contains(p)).copied());
             if lead {
                 self.order.par_sort_unstable_by_key(|p| {
                     std::cmp::Reverse(super::terrain_gpu::cube_score(*p, points) + 16 * (p.y - center.y).abs() as i64)
@@ -1814,7 +1823,10 @@ impl ClientWorld {
             } else {
                 let seq = MESH_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let score = super::terrain_gpu::cube_score(pos, points);
-                MESH_QUEUE.lock().unwrap().push(MeshQueued { score, seq, pos, run: Box::new(run) });
+                MESH_QUEUE
+                    .lock()
+                    .unwrap()
+                    .push(MeshQueued { score, seq, pos, run: Box::new(run) });
                 pool.spawn(|| {
                     let job = {
                         let mut heap = MESH_QUEUE.lock().unwrap();
@@ -1978,7 +1990,10 @@ pub static JOBS: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic:
 fn count_jobs(cubes: &FxHashMap<IVec3, Slot>, start: &[IVec3], path: usize) {
     use std::sync::atomic::Ordering::Relaxed;
     JOBS[path].fetch_add(start.len() as u64, Relaxed);
-    let shown = start.iter().filter(|p| cubes.get(p).is_some_and(|s| s.shown)).count();
+    let shown = start
+        .iter()
+        .filter(|p| cubes.get(p).is_some_and(|s| s.shown))
+        .count();
     JOBS[3 + path].fetch_add(shown as u64, Relaxed);
 }
 pub static LIGHT_ONLY: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
@@ -2550,8 +2565,7 @@ impl Ord for MeshQueued {
     }
 }
 
-static MESH_QUEUE: std::sync::Mutex<std::collections::BinaryHeap<MeshQueued>> =
-    std::sync::Mutex::new(std::collections::BinaryHeap::new());
+static MESH_QUEUE: std::sync::Mutex<std::collections::BinaryHeap<MeshQueued>> = std::sync::Mutex::new(std::collections::BinaryHeap::new());
 static MESH_SCORED: std::sync::Mutex<Option<super::terrain_gpu::Stretch>> = std::sync::Mutex::new(None);
 static MESH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 

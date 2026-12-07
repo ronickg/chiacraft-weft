@@ -4192,6 +4192,40 @@ impl Backend for VulkanBackend {
                 );
             }
         }
+        // chiacraft (memhunt, 12-07): with `--log alloc=debug`, once a second the upload memory each
+        // frame slot keeps (`Staging`: chunks doubling from 8 MB, kept until the device goes) and how
+        // much of it this round used: the 5090's 20x flight grew the process's 1-64 MiB blocks by
+        // ~0.55 GB, never given back.
+        if log::log_enabled!(target: "alloc", log::Level::Debug) {
+            static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+            let mut last = LAST.lock().unwrap();
+            if last.is_none_or(|t| t.elapsed().as_secs() >= 1) {
+                *last = Some(began);
+                let slots: Vec<String> = self
+                    .frames
+                    .iter()
+                    .map(|f| {
+                        let kept: u64 = f.staging.chunks.iter().map(|c| c.2).sum();
+                        let used: u64 = f
+                            .staging
+                            .chunks
+                            .iter()
+                            .take(f.staging.current)
+                            .map(|c| c.2)
+                            .sum::<u64>()
+                            + f.staging.used;
+                        format!("{:.0}/{:.0} MB in {}", used as f64 / 1048576.0, kept as f64 / 1048576.0, f.staging.chunks.len())
+                    })
+                    .collect();
+                let kept: u64 = self
+                    .frames
+                    .iter()
+                    .flat_map(|f| f.staging.chunks.iter())
+                    .map(|c| c.2)
+                    .sum();
+                log::debug!(target: "alloc", "upload memory: {:.0} MB kept over {} slots (used/kept in chunks: {})", kept as f64 / 1048576.0, self.frames.len(), slots.join(", "));
+            }
+        }
         // Reflex's markers round the submit and the present (the upscaler's own, if it has Reflex).
         if let Some(u) = self.upscaler.as_mut() {
             u.mark(upscale::Mark::RenderSubmitStart);
