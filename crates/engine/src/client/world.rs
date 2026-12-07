@@ -123,6 +123,10 @@ pub struct ClientWorld {
     batches: Vec<Batch>,
     /// The batch being collected (`begin_batch` .. `end_batch`).
     open: Option<Batch>,
+    /// chiacraft (turnback-eye, 12-07): `core:pit_floor` and `core:pit_open` as read at the last
+    /// `take_changed_columns` with `core:pit_once` on (None off: read per call, as before), not two
+    /// config lookups by name per column.
+    pit_switches: Option<(bool, bool)>,
     /// Heights the view spans (`terrain::Out::Range`), and columns whose cubes changed what
     /// is shown since `take_changed_columns`.
     range: (i32, i32),
@@ -411,6 +415,7 @@ impl ClientWorld {
             bounds: None,
             batches: Vec::new(),
             open: None,
+            pit_switches: None,
             range: (0, -1),
             eye: 0,
             changed_columns: FxHashSet::default(),
@@ -534,11 +539,11 @@ impl ClientWorld {
         // chiacraft (pit, 12-01): a cube that is ground but also holds water (a lake's surface cube
         // with some floor or plants in it) only shows the ground where it has some: through its
         // water the cube under it shows, and must be drawn too (`shows_ground`'s `wet`).
-        let floor = through && pit_floor();
+        let floor = through && self.pit_switches.map_or_else(pit_floor, |p| p.0);
         let wet = |s: &Slot| floor && s.cube.uniform_state().is_none() && s.cube.palette().iter().any(|&p| p != AIR && see(p));
         // chiacraft (lod-ab, 12-02): a ground cube with air in it (a tree's crown, a bank's top) is
         // seen through too: the cube under it must be here and drawn (`shows_ground`'s `open`).
-        let gap = through && pit_open();
+        let gap = through && self.pit_switches.map_or_else(pit_open, |p| p.1);
         let open = |s: &Slot| gap && s.cube.uniform_state().is_none() && s.cube.palette().contains(&AIR);
         shows_ground(self.range, self.eye, land_below, |y| {
             self.cubes.get(&IVec3::new(col.x, y, col.y)).map(|s| Seen {
@@ -690,6 +695,7 @@ impl ClientWorld {
 
     /// Columns whose `column_shown` may have changed since the last call.
     pub fn take_changed_columns(&mut self) -> Vec<IVec2> {
+        self.pit_switches = pit_once().then(|| (pit_floor(), pit_open()));
         self.changed_columns.drain().collect()
     }
 
@@ -1883,6 +1889,12 @@ struct Seen {
     wet: bool,
     /// Ground, but with air in it: the cube under it shows through it, so it must be here and drawn.
     open: bool,
+}
+
+/// chiacraft (turnback-eye, lod code review 12-07 #7, the part lod-flight's `core:eye_marks_few` leaves):
+/// `core:pit_once` (on): `pit_switches`.
+fn pit_once() -> bool {
+    crate::config::try_by_name("core:pit_once").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 /// chiacraft (lod-ab, 12-02): `core:pit_open` (off by default until the rectangle is gone: x37b, on cut

@@ -405,6 +405,22 @@ fn hide_reach() -> bool {
     crate::config::try_by_name("core:hide_reach").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
+/// chiacraft (turnback-eye, lod code review 12-07 #6): `core:hide_keep` (on). The pick's `hide` is
+/// held (`Lod::held_hide`): it shrinks at once, but grows only by `HIDE_STEP` or once it has stood
+/// `HIDE_SETTLE`, and a change of it no longer clears the tiles kept for turning back
+/// (`remembered`). Off: as before, every 16-block step of `covered_reach` (many a second in flight
+/// and while the cubes fill in at a stop) cleared them and re-picked, so a turn after a flight asked
+/// that side again and it popped.
+fn hide_keep() -> bool {
+    crate::config::try_by_name("core:hide_keep").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// `hide_keep`: how far the held `hide` may lag behind a growing one (blocks), and how long a new
+/// value must stand before it is taken. A smaller `hide` only adds tiles under columns the cubes
+/// already show, which the mask hides there.
+const HIDE_STEP: i32 = 64;
+const HIDE_SETTLE: Duration = Duration::from_millis(500);
+
 /// chiacraft (lod-ab N4, 11-29): what the screen showed a few frames ago, from the depth
 /// (`world_render::Occlusion::feedback`): the finest tiles' cells (`CELLS` blocks) a sample of it
 /// stood on, a sky sample below the horizon put on the sea. Far tiles over them are asked first
@@ -2956,6 +2972,19 @@ pub struct Lod {
     /// the cubes don't show yet (`update_mask`): `hide` reaches no further, so no tile is left out
     /// where a cube is missing.
     covered_reach: i32,
+    /// chiacraft (turnback-eye, 12-07): the pick's `hide` as held (`held_hide`), and the last raw
+    /// value with since when it stood.
+    hide_held: i32,
+    hide_seen: (i32, Instant),
+    /// chiacraft (turnback-eye, 12-07, probe): raw `hide` changes, held changes, the turn-back
+    /// tiles cleared by a `hide` change (times, tiles) and kept over one (times, tiles), logged
+    /// every 10 s as `lod hide:`; the last raw value.
+    hide_probe: [u32; 6],
+    hide_raw: i32,
+    pick_raw: i32,
+    hide_logged: Option<Instant>,
+    /// chiacraft (turnback-eye, 12-07): columns `update_mask` redid last frame (`lod mask` log).
+    mask_redone: usize,
     /// chiacraft (lod-ab N3, 11-29): columns whose ground the cubes just took (their mask slot) and
     /// since when: far tiles there thin out over `fade_len` in a dither the cubes' pixels complement,
     /// a byte each after the layers (`fade_words`; 255 done).
@@ -3102,6 +3131,13 @@ impl Lod {
             mask_logged: None,
             hide_covered: true,
             covered_reach: 0,
+            hide_held: 0,
+            hide_probe: [0; 6],
+            hide_raw: 0,
+            pick_raw: 0,
+            hide_logged: None,
+            hide_seen: (0, Instant::now()),
+            mask_redone: 0,
             fading: FxHashMap::default(),
             churn: [0; 10],
             churn_logged: None,
@@ -3556,7 +3592,24 @@ impl Lod {
             return;
         }
 
+        // chiacraft (turnback-eye, 12-07): its time in `update split` / `slow frame` (`lod mask`).
+        // A frame over 2 ms logged (`lod mask: ... ms`), at most once a second, with the most since.
+        let p = crate::diag::part("lod mask");
+        let mask_start = Instant::now();
         self.update_mask(gpu, render, world, seed, cam, view);
+        let mask_ms = mask_start.elapsed().as_secs_f32() * 1000.0;
+        drop(p);
+        if mask_ms > 2.0 {
+            static LAST: std::sync::Mutex<(Option<Instant>, f32, usize)> = std::sync::Mutex::new((None, 0.0, 0));
+            let mut last = LAST.lock().unwrap();
+            if mask_ms > last.1 {
+                (last.1, last.2) = (mask_ms, self.mask_redone);
+            }
+            if last.0.is_none_or(|t| t.elapsed().as_secs() >= 1) {
+                log::info!("lod mask: {:.2} ms, {} columns redone (the most since the last line)", last.1, last.2);
+                *last = (Some(Instant::now()), 0.0, 0);
+            }
+        }
         self.flight_tick(cam, view);
         // chiacraft (lod-ab step 2): a setting that changes far tiles' meshes (`core:lod_merge`,
         // `core:lod_crowns`, `core:lod_leaf_table`) makes every tile again on its own; before, `lod_merge` took effect only
@@ -3785,7 +3838,7 @@ impl Lod {
             pos: cam,
             projection: guard.proj(aspect) * guard.view(),
             tiles_per_screen: viewport.0.max(1) as f64 * viewport.1.max(1) as f64 / (CELLS as f64 * 24.0 / quality).powi(2),
-            hide,
+            hide: self.held_hide(hide),
             reach,
             ring: block_ring(view),
         };
@@ -3884,10 +3937,16 @@ impl Lod {
                     .dot(selection.projection.row(3).truncate())
                     < 0.0
             });
-            if self
-                .wanted_at
-                .is_some_and(|v| v.tiles_per_screen != selection.tiles_per_screen || v.reach != reach || v.hide != hide)
-            {
+            let other = self.wanted_at.is_some_and(|v| v.tiles_per_screen != selection.tiles_per_screen || v.reach != reach);
+            // dev's rule cleared on any change of the raw `hide` between picks.
+            let by_hide = self.wanted_at.is_some() && self.pick_raw != self.hide_raw;
+            self.pick_raw = self.hide_raw;
+            if by_hide && !other {
+                let i = if hide_keep() { 4 } else { 2 };
+                self.hide_probe[i] += 1;
+                self.hide_probe[i + 1] += self.remembered.len() as u32;
+            }
+            if other || !hide_keep() && by_hide {
                 self.remembered.clear();
             }
             self.turn_hold = self
@@ -4686,6 +4745,32 @@ impl Lod {
     /// coming into the window when the camera moved to another column. A bit per column for
     /// its ground (seen through what is clear), then a bit per column for its top (a sea's
     /// surface): a sea with its floor not drawn yet shows the tile's floor under the cubes' water.
+    /// `core:hide_keep`: the pick's `hide` from this frame's (`raw`): down at once, up only by
+    /// `HIDE_STEP` or once `raw` has stood `HIDE_SETTLE`. Off, `raw`.
+    fn held_hide(&mut self, raw: i32) -> i32 {
+        self.hide_probe[0] += u32::from(raw != self.hide_raw);
+        self.hide_raw = raw;
+        let before = self.hide_held;
+        let held = self.held_hide_inner(raw);
+        self.hide_probe[1] += u32::from(held != before);
+        held
+    }
+
+    fn held_hide_inner(&mut self, raw: i32) -> i32 {
+        if !hide_keep() {
+            self.hide_held = raw;
+            return raw;
+        }
+        let now = Instant::now();
+        if raw != self.hide_seen.0 {
+            self.hide_seen = (raw, now);
+        }
+        if raw < self.hide_held || raw >= self.hide_held + HIDE_STEP || now - self.hide_seen.1 >= HIDE_SETTLE {
+            self.hide_held = raw;
+        }
+        self.hide_held
+    }
+
     fn update_mask(
         &mut self,
         gpu: &mut dyn weft_render::Backend,
@@ -4708,6 +4793,7 @@ impl Lod {
         let per_cube = cube_handover();
         let info = [low as u32, layers as u32 | if per_cube { PER_CUBE } else { 0 }];
         let changed = world.take_changed_columns();
+        self.mask_redone = changed.len();
         let world = &*world;
         // chiacraft (near cubes, 11-30, debug): `core:pit_log`.
         let pit = super::world::ClientWorld::pit_log();
@@ -5620,6 +5706,14 @@ impl Lod {
                 std::mem::take(&mut self.picks),
                 std::mem::take(&mut self.alive_new),
                 self.alive_seen.len()
+            );
+        }
+        if self.hide_probe.iter().any(|&n| n > 0) && self.hide_logged.is_none_or(|t| t.elapsed().as_secs() >= 10) {
+            self.hide_logged = Some(Instant::now());
+            let p = std::mem::take(&mut self.hide_probe);
+            log::info!(
+                "lod hide: raw changed {} times, held {}; now raw {} held {}; turn-back tiles cleared by it {} times ({} tiles), kept over it {} times ({} tiles); {} remembered",
+                p[0], p[1], self.hide_raw, self.hide_held, p[2], p[3], p[4], p[5], self.remembered.len()
             );
         }
         // chiacraft (lod-ab diagnostic, lu27: +1.2-1.6 GB with the merge on): what the merged
