@@ -1149,6 +1149,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // has its own there (`client::terrain` `In::Saved`), the far land standing in till that comes;
         // off keeps the guess drawn till then (an imported world's 20x flight: our formula's peaks).
         number("core:drop_saved_guesses", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (saved-guess near, 12-07): a wrong guess this many columns (square) from the view's
+        // centre stays drawn till the server's cube comes: the far land leaves the columns near the
+        // player out, so a drop there was a hole (laptop near_smooth, lodall la1/la2: 1 of 49). 0 drops them all.
+        number("core:saved_keep_near", ck::INT, 3.0, 0.0, 16.0, 1.0),
         // chiacraft (saved-guess, 12-07): how many cubes past a player's view the server tells it which
         // cubes it has saved (`server::load::send_far`), so the client doesn't make them itself first; 0 as before.
         number("core:saved_ahead", ck::INT, 2.0, 0.0, 2.0, 1.0),
