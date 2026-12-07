@@ -2618,7 +2618,16 @@ fn far_groves() -> &'static Groves {
                     let trees = terrain.forest.far_records(content(), key);
                     let took = t.elapsed();
                     if took >= Duration::from_millis(250) {
-                        log::info!("far trees: tile {key:?} groves made in {} ms ({} groves)", took.as_millis(), trees.len());
+                        let g = forest::last_grove_cost();
+                        log::info!(
+                            "far trees: tile {key:?} groves made in {} ms ({} groves; {} patches, {} columns {} ms, thinning {} ms)",
+                            took.as_millis(),
+                            trees.len(),
+                            g.patches,
+                            g.columns,
+                            g.column_us / 1000,
+                            g.thin_us / 1000
+                        );
                     }
                     far_trees_timed(trees.len(), took);
                     if out.send((key, trees)).is_err() {
