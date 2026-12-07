@@ -1209,6 +1209,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (farstart, 12-07): far tiles start (columns, cache, features) on a small pool of their own,
         // not behind the server's generation backlog on `background` (`client::lod::start_pool`); off as before.
         number("core:lod_start_pool", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farstart): the far start and far mesh pools at normal priority, above the cube pools
+        // (`client::lod::far_priority`); read when the pools start (a restart to change).
+        number("core:lod_far_priority", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-flight, 12-07, review #7): a change of the eye's cube re-checks only the columns it
         // can change for the far tiles' mask, not every loaded one (`client::world::eye_marks_few`), live.
         number("core:eye_marks_few", ck::BOOL, 1.0, 0.0, 1.0, 0.0),

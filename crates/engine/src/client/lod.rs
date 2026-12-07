@@ -914,7 +914,16 @@ fn made_pool() -> &'static rayon::ThreadPool {
     if config::try_by_name("core:lod_mesh_pool").is_some_and(|id| config::get(id) == 0.0) {
         return background();
     }
-    crate::pool(&POOL, "far mesh", MADE_THREADS, true)
+    crate::pool(&POOL, "far mesh", MADE_THREADS, !far_priority())
+}
+
+/// chiacraft (farstart, 12-07): `core:lod_far_priority` (on): the far start and far mesh pools run at normal
+/// priority, above the cube pools (below normal): after a 20x stop the cube finish and generation pools
+/// ran 94-103% busy with 7-40k jobs, and the far pools' few threads, at their priority, waited 1.5-6 s to
+/// start a 1 ms job and 0.5-0.9 s to mesh (fs1_fs1), the whole view coarse meanwhile. A coarse view all
+/// around is worse than late cubes 100 blocks out. Read once, when the pools start.
+fn far_priority() -> bool {
+    config::try_by_name("core:lod_far_priority").is_none_or(|id| config::get(id) != 0.0)
 }
 
 /// chiacraft (farstart, 12-07): `core:lod_start_pool` (on): a far tile's start (its columns, the cache read,
@@ -928,7 +937,7 @@ fn start_pool() -> &'static rayon::ThreadPool {
     if config::try_by_name("core:lod_start_pool").is_some_and(|id| config::get(id) == 0.0) {
         return background();
     }
-    crate::pool(&POOL, "far start", start_threads(), true)
+    crate::pool(&POOL, "far start", start_threads(), !far_priority())
 }
 
 /// A third of the workers, 1 to 4: a start is a few ms (a cache read, or columns and features), and the
