@@ -850,6 +850,12 @@ struct HorizonJob {
     touched: Vec<super::lod::TileKey>,
 }
 
+/// chiacraft (prepass-warm, 12-07): the rastered cube prepass is on (`core:prepass_cubes`) and is
+/// warmed behind, never made on the main thread (`core:prepass_warm`).
+fn pre_raster_warm() -> bool {
+    crate::settings::prepass_warm() && crate::settings::prepass_cubes() > 0
+}
+
 /// A drawn tile's share of `HorizonCache::drawn` (a sum, so the order of `lod_draw` doesn't matter).
 fn tile_hash(k: super::lod::TileKey) -> u64 {
     let v = (u64::from(k.level) << 56) ^ ((k.x as u32 as u64) << 28) ^ (k.z as u32 as u64);
@@ -1121,6 +1127,9 @@ pub struct WorldRenderer {
     /// then the world's own entries for the same four where the depth equals theirs, written no
     /// more. `prepass_now`: this frame's `draw` drew with the second four.
     pre_pipes: Option<[PipelineId; 8]>,
+    /// chiacraft (prepass-warm, 12-07): the rastered prepass's pipelines warming behind since the world
+    /// opened, with the shader to make them from once in (`finish_reload`).
+    pre_warm: Option<(u64, Shader)>,
     prepass_now: bool,
     gb_draws: Vec<(u8, u8, u32, u32, u32, u32)>,
     gb_draws_slot: usize,
@@ -1263,7 +1272,7 @@ impl WorldRenderer {
                 let pt = (rt_compiled && rt::pt_setting())
                     .then(|| rt::pt_shader(assets))
                     .flatten();
-                Self::warm(gpu, &[&s], Some(&s), rt_compiled, pt.as_ref(), Vec::new(), false);
+                Self::warm(gpu, &[&s], Some(&s), rt_compiled, pt.as_ref(), Vec::new(), false, false);
                 Ok((Self::pipelines(gpu, &s)?, s, slots))
             });
         let made = match made {
@@ -1432,7 +1441,14 @@ impl WorldRenderer {
             pt_lights: None,
             gb_pipes: if rt_compiled { rt::gb_pipelines(gpu, &shader) } else { None },
             // chiacraft (far-ground-draw): also for the rastered world's prepass (`core:prepass_cubes`).
-            pre_pipes: if rt_compiled || crate::settings::prepass_cubes() > 0 { rt::pre_pipelines(gpu, &shader) } else { None },
+            // chiacraft (prepass-warm, 12-07): rastered, warmed behind and made once in (`pre_warm`); drawn
+            // without the prepass meanwhile.
+            pre_pipes: if rt_compiled || (crate::settings::prepass_cubes() > 0 && !pre_raster_warm()) {
+                rt::pre_pipelines(gpu, &shader)
+            } else {
+                None
+            },
+            pre_warm: None,
             prepass_now: false,
             gb_draws: Vec::new(),
             gb_draws_slot: 0,
@@ -1475,6 +1491,23 @@ impl WorldRenderer {
         // compiled behind, the world opens without them (the 3060 laptop: 34 of the 56
         // pipelines, about 58% of a cold compile).
         renderer.warm_calm(gpu, calm);
+        // chiacraft (prepass-warm, 12-07): the rastered prepass warmed behind, made in `finish_reload`
+        // once in: made here on the main thread it held the opening ~5 s a pipeline cold (3060 laptop).
+        if !rt_compiled && crate::settings::prepass_cubes() > 0 && pre_raster_warm() {
+            let descs = rt::pre_descs(&shader);
+            if !descs.is_empty() {
+                let shaders = crate::packs::shader_pack_in_use()
+                    .and_then(|p| {
+                        p.file_name()
+                            .map(|n| format!("pack {}", n.to_string_lossy()))
+                    })
+                    .unwrap_or_else(|| "engine".into());
+                weft_render::crumb::tag_next(vec![weft_render::crumb::WarmTag { set: weft_render::crumb::SET_PLAIN, shaders }]);
+                let ticket = gpu.warm_pipelines_behind(&descs);
+                drop(descs);
+                renderer.pre_warm = Some((ticket, shader));
+            }
+        }
         Ok(renderer)
     }
 
@@ -1515,6 +1548,7 @@ impl WorldRenderer {
     /// `sets`: the shaders whose colour pipelines to compile; `shadows`: the one whose shadow and
     /// depth-only pipelines to compile too. `behind`: on other threads, `finish_calm` taking them
     /// once done (`Backend::warm_pipelines_behind`).
+    #[allow(clippy::too_many_arguments)]
     fn warm(
         gpu: &mut dyn Backend,
         sets: &[&Shader],
@@ -1523,6 +1557,7 @@ impl WorldRenderer {
         pt: Option<&Shader>,
         others: Vec<PipelineDesc>,
         behind: bool,
+        prepass: bool,
     ) -> u64 {
         let depth_write = Some(DepthState { write: true, compare: Compare::GreaterEqual });
         let depth_read = Some(DepthState { write: crate::packs::translucent_depth(), compare: Compare::GreaterEqual });
@@ -1692,6 +1727,19 @@ impl WorldRenderer {
                 }
             }
         }
+        // chiacraft (prepass-warm, 12-07): rastered, the cubes' depth prepass (`core:prepass_cubes`) in
+        // the same batch, as the traced set has it above: made one at a time on the main thread at the
+        // swap they took ~5 s each cold on the 3060 laptop (lodall la1, "faces opaque on depth").
+        if !traced
+            && prepass
+            && let Some(&world) = sets.first()
+        {
+            for d in rt::pre_descs(world) {
+                descs.push(d);
+                extras.push(&[]);
+                tags.push(tag(world_set));
+            }
+        }
         // chiacraft: the other renderers' pipelines a reload makes with these (`warm_ahead`).
         for d in others {
             descs.push(d);
@@ -1786,7 +1834,7 @@ impl WorldRenderer {
                 .map(super::entity_render::warm_entity_descs)
                 .unwrap_or_default(),
         );
-        Some(Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), others, true))
+        Some(Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), others, true, false))
     }
 
     /// The calm shaders' pipelines warmed behind (`calm_pending`, `warm`) made into their sets
@@ -1844,7 +1892,7 @@ impl WorldRenderer {
         crate::gpu_layout::set_rt_prelude(true);
         let made = world_shader(assets).map(|(s, _)| {
             let pt = rt::pt_shader(assets);
-            Self::warm(gpu, &[&s], Some(&s), true, pt.as_ref(), Vec::new(), true)
+            Self::warm(gpu, &[&s], Some(&s), true, pt.as_ref(), Vec::new(), true, false)
         });
         crate::gpu_layout::set_rt_prelude(self.rt_compiled);
         match made {
@@ -1908,7 +1956,7 @@ impl WorldRenderer {
         if !sets.is_empty() {
             // chiacraft: quiet (`Backend::set_warm_quiet`): a world is being played meanwhile.
             gpu.set_warm_quiet(Some(crate::lower_priority));
-            self.calm_ticket = Self::warm(gpu, &sets, None, false, None, Vec::new(), true);
+            self.calm_ticket = Self::warm(gpu, &sets, None, false, None, Vec::new(), true, false);
             gpu.set_warm_quiet(None);
         }
         self.calm_pending = calm;
@@ -2894,7 +2942,7 @@ impl WorldRenderer {
         let ticket = if self.skip_warm && !behind && !rt {
             0
         } else {
-            Self::warm(gpu, &[&shader], Some(&shader), rt, pt_shader.as_ref(), Vec::new(), behind)
+            Self::warm(gpu, &[&shader], Some(&shader), rt, pt_shader.as_ref(), Vec::new(), behind, !rt && pre_raster_warm())
         };
         let p = PendingReload { shader, slots, rt, pt, ground, bake, ticket, started };
         // chiacraft: one compiling behind for what was asked before (a switch flipped back and
@@ -2917,13 +2965,31 @@ impl WorldRenderer {
     /// The world shader `reload_shaders_behind` compiled put in use once its pipelines are
     /// compiled; dropped when what it was for was switched back meanwhile. Call each frame.
     pub fn finish_reload(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets) {
+        // chiacraft (prepass-warm, 12-07): the rastered prepass warmed since the world opened, made once
+        // in (from the warm's own pipelines, at once); until then the cubes are drawn without it. A
+        // reload since makes its own (`finish_reload_now`).
+        if let Some((ticket, _)) = &self.pre_warm
+            && !gpu.warming(*ticket)
+        {
+            let (_, shader) = self.pre_warm.take().expect("checked");
+            if self.pre_pipes.is_none()
+                && !self.rt_compiled
+                && crate::settings::prepass_cubes() > 0
+                && self.reload_pending.is_none()
+                && self.composing.is_none()
+            {
+                let t = std::time::Instant::now();
+                self.pre_pipes = rt::pre_pipelines(gpu, &shader);
+                log::info!("cube depth prepass in after warming behind: made in {:.0} ms", t.elapsed().as_secs_f32() * 1000.0);
+            }
+        }
         // chiacraft (first-compile-4): composed on its thread: warmed behind from here.
         if let Some(c) = self.composing.take_if(|c| c.job.is_finished()) {
             let Composing { job, rt, pt, ground, bake, started } = c;
             match job.join() {
                 Ok((Ok((shader, slots)), compose_ms, total_ms)) => {
                     let t = std::time::Instant::now();
-                    let ticket = Self::warm(gpu, &[&shader], Some(&shader), false, None, Vec::new(), true);
+                    let ticket = Self::warm(gpu, &[&shader], Some(&shader), false, None, Vec::new(), true, pre_raster_warm());
                     log::info!(
                         "world shader composed on a thread in {compose_ms:.0} ms ({total_ms:.0} ms with its SPIR-V); compiling behind (ground map {ground}), {:.0} ms here to start",
                         t.elapsed().as_secs_f32() * 1000.0
@@ -2963,6 +3029,10 @@ impl WorldRenderer {
 
     fn finish_reload_now(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets, p: PendingReload) {
         let PendingReload { shader, slots, rt, pt, bake, started, .. } = p;
+        // chiacraft (prepass-warm): this swap makes the prepass itself.
+        if let Some((ticket, _)) = self.pre_warm.take() {
+            gpu.cancel_warm(ticket);
+        }
         match Self::pipelines(gpu, &shader) {
             Ok((f, q, l)) => {
                 self.drop_calm(gpu);
