@@ -74,7 +74,9 @@ const FAR_FLOOR_SHADE: f32 = 0.55;
 // `FAR_TREE_MAG_MAX`, past it a quarter for each doubling (`forest::Forest::instances`' patches:
 // `GROVE` x spacing times the power of two at or over two cells).
 fn far_tree_drawn(job: u32, spacing: u32) -> f32 {
-    if spacing == 0u {
+    // A tile shown before its CPU groves came (level word bit 9, `far_lod::add`): none drawn yet,
+    // so all canopy colour, made again with the floor when they come.
+    if spacing == 0u || ((u32(jobs[job + 2u]) >> 9u) & 1u) != 0u {
         return 0.0;
     }
     let step = 1u << (u32(jobs[job + 2u]) & 255u);
@@ -212,7 +214,7 @@ fn far_corner(x: i32, z: i32, palette: u32, job: u32, k: u32) -> FarSample {
         // chiacraft (far-tree-cover #9): with the tree layer its groves stand on the ground here
         // (`far_trees`), so the sample keeps the ground's height; the canopy colour stays as the
         // shade under them (the finer tiles' `forest.shadow`).
-        if desc[at + 3u] != 0 {
+        if desc[at + 3u] != 0 && ((u32(jobs[job + 2u]) >> 9u) & 1u) == 0u {
             tall = y;
             far_tree_ok[k] = 1u;
         }
@@ -265,10 +267,11 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
         land = FAR_LOD_SAMPLES;
     }
     let job = params.cubes * (4u + params.custom * FAR_LOD_SAMPLES + land);
-    // chiacraft (far-tree-cover, 12-07): the level word's bit 8, the CPU wrote the tile's groves.
+    // chiacraft (far-tree-cover, 12-07): the level word's bit 8, the CPU wrote the tile's groves
+    // (bit 9: not in yet, `far_tree_drawn`).
     let level = u32(jobs[job + 2u]);
     let step = 1 << (level & 255u);
-    let cpu_trees = (level >> 8u) != 0u;
+    let cpu_trees = ((level >> 8u) & 1u) != 0u;
     let palette = u32(jobs[job + 3u]);
     for (var k = t; k < FAR_LOD_SAMPLES; k += 256u) {
         let x = jobs[job] + (i32(k % FAR_LOD_SIDE) - 1) * step;
