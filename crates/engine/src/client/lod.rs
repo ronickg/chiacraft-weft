@@ -3882,10 +3882,10 @@ impl Lod {
             .retain(|k, t| now - *t < first && next.contains(k));
         if !first.is_zero() {
             for &key in next.difference(&self.frontier) {
-                let fading_in =
-                    self.transitions
-                        .iter()
-                        .any(|(&parent, fade)| if fade.refining { fade.fine.contains(&key) } else { parent == key });
+                let fading_in = self
+                    .transitions
+                    .iter()
+                    .any(|(&parent, fade)| if fade.refining { fade.fine.contains(&key) } else { parent == key });
                 if !fading_in {
                     self.first_shown.insert(key, now);
                 }
@@ -4307,6 +4307,7 @@ impl Lod {
         // chiacraft (lod-handover, 12-07): the stride's top bit tells the shaders the layer bits
         // hand over by cube (`core:lod_cube_handover`), with no column test before them.
         let per_cube = cube_handover();
+        let short = mask_short();
         let info = [low as u32, layers as u32 | if per_cube { PER_CUBE } else { 0 }];
         let changed = world.take_changed_columns();
         let world = &*world;
@@ -4360,21 +4361,28 @@ impl Lod {
             // ground or rests on one that is (air drawn over a cube not here yet is not: the tile
             // stands in for what is missing under it).
             let mut resting = false;
+            // chiacraft (lod-handover mask, 12-07, `core:mask_short`): the cubes of the column that
+            // are here, still to pass: none left, every layer above is 0 (only a cube here shows).
+            let mut left = if short { world.column_cubes(col) } else { u32::MAX };
             for (word, stored) in mask[offset..offset + layers].iter_mut().enumerate() {
                 let mut shown = 0u32;
-                if per_cube {
+                if per_cube && left > 0 {
                     let first = low + word as i32 * 32;
                     for y in first..=high.min(first + 31) {
-                        let p = IVec3::new(col.x, y, col.y);
-                        let air = world
-                            .cube_rev(p)
-                            .is_some_and(|(c, _)| c.uniform_state() == Some(crate::content::AIR));
-                        resting = world.cube_shown(p) && (!air || y == low || resting);
+                        let Some((drawn, air)) = world.cube_shown_air(IVec3::new(col.x, y, col.y)) else {
+                            resting = false;
+                            continue;
+                        };
+                        resting = drawn && (!air || y == low || resting);
                         if resting {
                             shown |= 1 << (y - first);
                         }
+                        left = left.saturating_sub(1);
+                        if left == 0 {
+                            break;
+                        }
                     }
-                } else if ground || surface {
+                } else if !per_cube && (ground || surface) {
                     let first = low + word as i32 * 32;
                     for y in first..=high.min(first + 31) {
                         above |= world.cube_shown(IVec3::new(col.x, y, col.y));
@@ -5166,6 +5174,12 @@ fn tile_columns(
 
 /// chiacraft (lod-handover, 12-07): the top bit of the mask's layer stride (`Lod::update_mask`).
 const PER_CUBE: u32 = 1 << 31;
+
+/// `core:mask_short` (turnback-eye's setting, read by name; on where it isn't there): the mask
+/// stops asking for a column's cubes once it has passed every one that is here.
+fn mask_short() -> bool {
+    config::try_by_name("core:mask_short").is_none_or(|id| config::get(id) != 0.0)
+}
 
 /// chiacraft (lod-handover, 12-07): `core:lod_cube_handover`, read live.
 fn cube_handover() -> bool {
