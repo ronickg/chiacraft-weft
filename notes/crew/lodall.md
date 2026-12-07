@@ -35,6 +35,7 @@ then single). Most are read live; the pool ones (`lod_start_pool`, `lod_far_prio
 | 23 | claude/mem-diag (memory and upload-memory lines at `--log alloc=debug`; live-byte count always on) | 5c15d92e3 | 92e04ea7f | Far uploads |
 | 24 | claude/turnback-eye again (mask_budget 679c53636, range remap with cube handover 22af98df2, land_cache 829436de0; te4: worst update_mask 447.8 → 28.3 ms) | 829436de0 | c614ff901 | Turn-back + eye |
 | 25 | recspans (fast-forward; record-per-frame spans at `--log frame=debug`, diagnostics only) | 23936f8d5 | 23936f8d5 | Far land cost |
+| 26 | claude/turnback-eye again (core:land_cache and its probe dropped: te5a, 0 terrain asks in 98 slow mask frames) | bf9925ca4 | b7fa41e03 | Turn-back + eye |
 
 Already in dev, so not merged: claude/server-load 499f1b452, snow-at-once 9cd264b0a, claude/prepass-cost (rtx-parity's).
 Not taken: farwater-bedcolor 6e2f93caa (not gated).
@@ -70,7 +71,7 @@ probe, handover's `solid_fade`, saved-guess's `check_dropped_cover`, new fields 
 | prepass cubes (far-ground-draw) | `core:prepass_cubes=0` (2 = old path); on/off only shows with `rt_shadows=0 rt_reflections=0` | 1 desktop, 0 Apple/Android |
 | near-threads | `core:finish_ready_first=0`, `core:mesh_lead_order=0` (read once); `finish_threads`/`warm_threads` stay 0 | 1; 1 |
 | mesh-once | `core:remesh_settle_ms=0` | 200 |
-| mask budget (turnback-eye) | `core:mask_budget=0` (all columns each frame, as before), `core:land_cache=0` | 1 ms; 1 |
+| mask budget (turnback-eye) | `core:mask_budget=0` (all columns each frame, as before) | 1 ms |
 | headers-async | `core:headers_async=0` (read once at launch; headers read under the storage lock, as before) | 1 |
 | forest-floor | `core:far_forest_floor=0` (every far tile made again) | 1 |
 | farwater-beds | `core:far_water_depth=0` (flat far water, the job palette word's top bit), `core:far_water_beds=0` (imported lakes not over their saved bed); set at launch and clear run\cache\lod | 1; 1 |
