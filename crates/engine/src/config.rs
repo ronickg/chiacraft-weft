@@ -1196,7 +1196,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (turn-stutter, 12-06): on a frame that turned or moved too far for the last frame's
         // depth to say anything, the cubes within this many blocks lay their depth first and the rest are
         // culled against it (`client::world_render` `Second`; 0: off), live.
-        number("core:two_phase_cull", ck::INT, 64.0, 0.0, 256.0, 16.0),
+        number("core:two_phase_cull", ck::INT, 0.0, 0.0, 256.0, 16.0),
+        // chiacraft (turn-stutter, 12-06): a frame drawn without the draw cap (a turn) issues only what the
+        // cubes in its frustum could write (`client::world_render::turn_bound`), live.
+        number("core:turn_bound", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // How long a made near cube waits for a neighbour still to come before it is shown without
         // it, the neighbour's side drawn as open for now (`client::terrain` `release_held`; 0: waits
         // until it comes), live.
