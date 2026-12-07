@@ -2,7 +2,7 @@
 //! compute pass generates compact faces and the indirect draws that use them.
 
 use glam::IVec3;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use weft_render::*;
 
 use crate::client::lod::TileKey;
@@ -30,6 +30,10 @@ pub(in crate::client) struct FarLod {
     /// chiacraft (gpu-land tiles, `core:terrain_check`): tiles made with check words, and how
     /// many more frames before theirs can be read.
     checks: Vec<(TileKey, BufferId, usize)>,
+    /// chiacraft (far-tree-cover, 12-07): tiles whose groves the CPU writes (`set_trees`), and
+    /// groves that came before their tile.
+    cpu_trees: FxHashSet<TileKey>,
+    early_trees: FxHashMap<TileKey, Vec<[u32; 4]>>,
 }
 
 impl FarLod {
@@ -96,9 +100,9 @@ impl FarLod {
         self.pipes.is_some()
     }
 
-    /// A tile to make. `trees`: its groves made on the CPU (`lod::Forest::far_records`), atlases as
-    /// texture indices: written into its trees region here, and `lod_far` leaves that region alone.
-    pub fn add(&mut self, gpu: &mut dyn Backend, key: TileKey, custom: Vec<i32>, trees: Option<Vec<[u32; 4]>>) -> bool {
+    /// A tile to make. `cpu_trees`: its groves come from the CPU (`lod::Forest::far_records`,
+    /// `set_trees`), none till then, and `lod_far` leaves its trees region alone.
+    pub fn add(&mut self, gpu: &mut dyn Backend, key: TileKey, custom: Vec<i32>, cpu_trees: bool) -> bool {
         // chiacraft (gpu-land tiles): read back too under `core:terrain_check` (its check word).
         let check = crate::client::terrain_gpu::checking() && crate::client::terrain_gpu::gpu_land_tiles_on();
         let (bytes, extra) = if check { (TILE_BYTES + CHECK_BYTES, usage::READBACK) } else { (TILE_BYTES, 0) };
@@ -106,13 +110,12 @@ impl FarLod {
         if let Some(old) = self.tiles.insert(key, buffer) {
             self.retired.push(old);
         }
-        let cpu_trees = trees.is_some();
-        if let Some(trees) = trees {
-            let n = trees.len().min(layout::TREES as usize);
-            let mut words = Vec::with_capacity(4 + n * 4);
-            words.extend_from_slice(&[n as u32 * 6, 1, 0, 0]);
-            words.extend(trees[..n].iter().flatten());
-            gpu.write_buffer(buffer, u64::from(layout::TREES_AT) * 4, bytemuck::cast_slice(&words));
+        if cpu_trees {
+            self.cpu_trees.insert(key);
+            let trees = self.early_trees.remove(&key).unwrap_or_default();
+            write_trees(gpu, buffer, &trees);
+        } else {
+            self.cpu_trees.remove(&key);
         }
         self.build.push((key, buffer, custom, cpu_trees));
         true
@@ -127,7 +130,23 @@ impl FarLod {
         self.tiles.len() * TILE_BYTES as usize
     }
 
+    /// chiacraft (far-tree-cover, 12-07): tile `key`'s groves as the CPU made them (atlases as
+    /// texture indices), into its trees region; kept for it if it isn't here yet.
+    pub fn set_trees(&mut self, gpu: &mut dyn Backend, key: TileKey, trees: Vec<[u32; 4]>) {
+        match self.tiles.get(&key) {
+            Some(&buffer) if self.cpu_trees.contains(&key) => write_trees(gpu, buffer, &trees),
+            Some(_) => {}
+            None => {
+                if self.early_trees.len() >= 4096 {
+                    self.early_trees.clear();
+                }
+                self.early_trees.insert(key, trees);
+            }
+        }
+    }
+
     pub fn remove(&mut self, key: TileKey) {
+        self.cpu_trees.remove(&key);
         if let Some(old) = self.tiles.remove(&key) {
             self.retired.push(old);
         }
@@ -370,4 +389,13 @@ mod tests {
             assert!(src.contains("let at = 8u + (vi / 6u) * 3u;"));
         }
     }
+}
+
+/// chiacraft (far-tree-cover, 12-07): a tile's trees region, its draw's args then the groves.
+fn write_trees(gpu: &mut dyn Backend, buffer: BufferId, trees: &[[u32; 4]]) {
+    let n = trees.len().min(layout::TREES as usize);
+    let mut words = Vec::with_capacity(4 + n * 4);
+    words.extend_from_slice(&[n as u32 * 6, 1, 0, 0]);
+    words.extend(trees[..n].iter().flatten());
+    gpu.write_buffer(buffer, u64::from(layout::TREES_AT) * 4, bytemuck::cast_slice(&words));
 }

@@ -41,9 +41,9 @@ enum BuiltTile {
     Meshed(Arc<LodMesh>),
     /// chiacraft (lod-ab fast flight): no longer wanted when a worker came to it, not made.
     Dropped(TileKey),
-    /// chiacraft: with its samples' CPU-made heights; (far-tree-cover, 12-07) its groves, made on
-    /// the CPU by the finer tiles' rule (`Forest::far_records`), none with the tree layer off.
-    Far(TileKey, Vec<i32>, Option<Vec<[u32; 4]>>),
+    /// chiacraft: with its samples' CPU-made heights; (far-tree-cover, 12-07) whether its groves
+    /// come from the CPU (`far_groves`), after it.
+    Far(TileKey, Vec<i32>, bool),
 }
 
 type TileResult = Result<BuiltTile, TileKey>;
@@ -2585,6 +2585,34 @@ fn far_tree_cover_on() -> bool {
     config::try_by_name("core:far_tree_cover").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (far-tree-cover, 12-07): GPU-made far tiles' groves, made on the CPU by the finer
+/// tiles' rule (`Forest::far_records`) on a thread of their own, after the tile's ground was sent:
+/// jobs in, (tile, groves) out, written into the tile's trees region when they come
+/// (`FarLod::set_trees`). One thread, so they never take a worker from the tiles' ground.
+type GroveJob = (Arc<TileTerrain>, TileKey, Alive);
+type Groves = (Sender<GroveJob>, Receiver<(TileKey, Vec<[u32; 4]>)>);
+fn far_groves() -> &'static Groves {
+    static GROVES: std::sync::OnceLock<Groves> = std::sync::OnceLock::new();
+    GROVES.get_or_init(|| {
+        let (jobs, inbox) = crossbeam_channel::unbounded::<GroveJob>();
+        let (out, results) = crossbeam_channel::unbounded();
+        let _ = std::thread::Builder::new().name("far groves".into()).spawn(move || {
+            for (terrain, key, alive) in inbox {
+                if !alive.read().contains(&key) {
+                    continue;
+                }
+                let t = Instant::now();
+                let trees = terrain.forest.far_records(content(), key);
+                far_trees_timed(trees.len(), t.elapsed());
+                if out.send((key, trees)).is_err() {
+                    return;
+                }
+            }
+        });
+        (jobs, results)
+    })
+}
+
 /// chiacraft (far-tree-cover, 12-07): what the far tiles' CPU-made groves cost (`Forest::far_records`),
 /// logged every 256 tiles: tiles, groves a tile, ms a tile (mean, worst).
 fn far_trees_timed(groves: usize, took: Duration) {
@@ -2598,7 +2626,7 @@ fn far_trees_timed(groves: usize, took: Duration) {
     US.fetch_add(us, Relaxed);
     WORST.fetch_max(us, Relaxed);
     let n = N.fetch_add(1, Relaxed) + 1;
-    if n % 256 == 0 {
+    if n.is_multiple_of(256) {
         log::info!(
             "far trees: {n} tiles, {:.0} groves a tile, {:.2} ms a tile (worst {:.2})",
             GROVES.load(Relaxed) as f64 / n as f64,
@@ -3466,6 +3494,10 @@ impl Lod {
         let released = self.zooming && !zooming;
         self.zooming = zooming;
         let mut far_built = 0;
+        // chiacraft (far-tree-cover, 12-07): far tiles' groves made since (`far_groves`), into their tiles.
+        for (key, trees) in far_groves().1.try_iter() {
+            render.set_far_trees(gpu, key, trees);
+        }
         // chiacraft (lod-ab fast flight, 11-29): what finished waits in `inbox`, uploaded most
         // needed first (shown or wanted now, then near the camera, then coarse), not in the order
         // workers finished: flying fast, tiles for places already behind came first and used the
@@ -4970,14 +5002,14 @@ impl Lod {
                 };
                 if far && key.level >= FAR_LEVEL && columns.is_empty() && edits.is_empty() {
                     let custom = tile_custom(true);
-                    let trees = far_tree_layer_on().then(|| {
-                        let t = Instant::now();
-                        let trees = terrain.forest.far_records(content(), key);
-                        far_trees_timed(trees.len(), t.elapsed());
-                        trees
-                    });
+                    let trees = far_tree_layer_on();
                     trace::step(key, "far-made", 0, false);
                     let _ = done.send(Ok(BuiltTile::Far(key, custom, trees)));
+                    // chiacraft (far-tree-cover, 12-07): its groves after its ground, in their own job
+                    // (the Manager: the ground's making must not wait on them).
+                    if trees {
+                        let _ = far_groves().0.send((terrain.clone(), key, alive.clone()));
+                    }
                     timing::busy(false, busy);
                     return;
                 }

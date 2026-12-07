@@ -3215,21 +3215,27 @@ impl WorldRenderer {
         (self.lod_bytes_except(key) + add) as f64 / LOD_FACE_BYTES as f64
     }
 
-    pub(super) fn upload_far_lod(&mut self, gpu: &mut dyn Backend, key: super::lod::TileKey, custom: Vec<i32>, trees: Option<Vec<[u32; 4]>>) -> bool {
-        // chiacraft (far-tree-cover, 12-07): CPU-made groves name their model; the draw wants its
-        // atlas's texture index (as `upload_lod`'s forest records). Before the atlases, the GPU's.
-        let trees = trees.filter(|_| !self.forest_textures.is_empty()).map(|mut trees| {
-            for r in &mut trees {
-                let tex = self.forest_textures.get((r[3] & 0xffff) as usize).map_or(0, |t| t.1);
-                r[3] = tex & 0xffff | r[3] & 0xffff_0000;
-            }
-            trees
-        });
-        if self.lod_bytes_except(key) + far_lod::TILE_BYTES as usize > LOD_FACE_BYTES || !self.far_lod.add(gpu, key, custom, trees) {
+    pub(super) fn upload_far_lod(&mut self, gpu: &mut dyn Backend, key: super::lod::TileKey, custom: Vec<i32>, cpu_trees: bool) -> bool {
+        // chiacraft (far-tree-cover, 12-07): groves from the CPU need the atlases; before them, the GPU's.
+        let cpu_trees = cpu_trees && !self.forest_textures.is_empty();
+        if self.lod_bytes_except(key) + far_lod::TILE_BYTES as usize > LOD_FACE_BYTES || !self.far_lod.add(gpu, key, custom, cpu_trees) {
             return false;
         }
         self.remove_cpu_lod(key);
         true
+    }
+
+    /// chiacraft (far-tree-cover, 12-07): a GPU-made far tile's groves from the CPU (`lod::far_groves`):
+    /// models to their atlases' texture indices (as `upload_lod`'s forest records), into the tile.
+    pub(super) fn set_far_trees(&mut self, gpu: &mut dyn Backend, key: super::lod::TileKey, mut trees: Vec<[u32; 4]>) {
+        if self.forest_textures.is_empty() {
+            return;
+        }
+        for r in &mut trees {
+            let tex = self.forest_textures.get((r[3] & 0xffff) as usize).map_or(0, |t| t.1);
+            r[3] = tex & 0xffff | r[3] & 0xffff_0000;
+        }
+        self.far_lod.set_trees(gpu, key, trees);
     }
 
     pub fn remove_lod(&mut self, key: super::lod::TileKey) {
