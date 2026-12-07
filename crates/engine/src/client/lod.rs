@@ -3207,6 +3207,10 @@ pub struct Lod {
     hide_logged: Option<Instant>,
     /// chiacraft (turnback-eye, 12-07): columns `update_mask` redid last frame (`lod mask` log).
     mask_redone: usize,
+    /// chiacraft (turnback-eye, 12-07): columns `update_mask` set last frame for its window (made
+    /// anew on a range or view change, or moved with the camera), and whether it was made anew.
+    mask_window: (usize, bool),
+    mask_parts: [f32; 6],
     /// chiacraft (lod-ab N3, 11-29): columns whose ground the cubes just took (their mask slot) and
     /// since when: far tiles there thin out over `fade_len` in a dither the cubes' pixels complement,
     /// a byte each after the layers (`fade_words`; 255 done).
@@ -3372,6 +3376,8 @@ impl Lod {
             hide_logged: None,
             hide_seen: (0, Instant::now()),
             mask_redone: 0,
+            mask_window: (0, false),
+            mask_parts: [0.0; 6],
             fading: FxHashMap::default(),
             churn: [0; 10],
             churn_logged: None,
@@ -3836,14 +3842,23 @@ impl Lod {
         let mask_ms = mask_start.elapsed().as_secs_f32() * 1000.0;
         drop(p);
         if mask_ms > 2.0 {
-            static LAST: std::sync::Mutex<(Option<Instant>, f32, usize)> = std::sync::Mutex::new((None, 0.0, 0));
+            type Worst = (Option<Instant>, f32, usize, (usize, bool), [f32; 6]);
+            static LAST: std::sync::Mutex<Worst> = std::sync::Mutex::new((None, 0.0, 0, (0, false), [0.0; 6]));
             let mut last = LAST.lock().unwrap();
             if mask_ms > last.1 {
-                (last.1, last.2) = (mask_ms, self.mask_redone);
+                (last.1, last.2, last.3, last.4) = (mask_ms, self.mask_redone, self.mask_window, self.mask_parts);
             }
             if last.0.is_none_or(|t| t.elapsed().as_secs() >= 1) {
-                log::info!("lod mask: {:.2} ms, {} columns redone (the most since the last line)", last.1, last.2);
-                *last = (Some(Instant::now()), 0.0, 0);
+                let p = last.4;
+                log::info!(
+                    "lod mask: {:.2} ms, {} columns redone, {} window columns set{} (the most since the last line); ms take {:.2}, window {:.2}, columns {:.2}, fades {:.2}, disc {:.2}, upload {:.2}",
+                    last.1,
+                    last.2,
+                    last.3.0,
+                    if last.3.1 { " (window made anew)" } else { "" },
+                    p[0], p[1], p[2], p[3], p[4], p[5]
+                );
+                *last = (Some(Instant::now()), 0.0, 0, (0, false), [0.0; 6]);
             }
         }
         self.flight_tick(cam, view);
@@ -5134,11 +5149,17 @@ impl Lod {
         // hand over by cube (`core:lod_cube_handover`), with no column test before them.
         let per_cube = cube_handover();
         let info = [low as u32, layers as u32 | if per_cube { PER_CUBE } else { 0 }];
+        // chiacraft (turnback-eye 12-07, probe): ms of take, window, changed columns, fades, disc, upload.
+        self.mask_parts = [0.0; 6];
+        let mask_t = Instant::now();
         let changed = world.take_changed_columns();
         self.mask_redone = changed.len();
+        self.mask_window = (0, false);
         let world = &*world;
         // chiacraft (near cubes, 11-30, debug): `core:pit_log`.
         let pit = super::world::ClientWorld::pit_log();
+        // chiacraft (turnback-eye 12-07, #7): `core:mask_short`.
+        let short = crate::config::try_by_name("core:mask_short").is_none_or(|id| crate::config::get(id) != 0.0);
         let (ready, wanted) = (&self.ready, &self.wanted);
         let set = |mask: &mut Vec<u32>, col: IVec2| {
             let i = slot(col);
@@ -5204,7 +5225,9 @@ impl Lod {
                 } else if ground || surface {
                     let first = low + word as i32 * 32;
                     for y in first..=high.min(first + 31) {
-                        above |= world.cube_shown(IVec3::new(col.x, y, col.y));
+                        if !(above && short) {
+                            above |= world.cube_shown(IVec3::new(col.x, y, col.y));
+                        }
                         if above {
                             shown |= 1 << (y - first);
                         }
@@ -5225,6 +5248,8 @@ impl Lod {
         let fade = fade_len();
         let now = Instant::now();
         let mut taken = Vec::new();
+        self.mask_parts[0] = mask_t.elapsed().as_secs_f32() * 1000.0;
+        let mask_t = Instant::now();
         if half != self.half || self.mask.get(header..header + info.len()) != Some(&info) {
             self.half = half;
             self.mask = vec![0; fades_at + fade_words];
@@ -5238,6 +5263,7 @@ impl Lod {
                     set(&mut self.mask, col);
                 }
             }
+            self.mask_window = ((w * w) as usize, true);
             self.mask_changed = true;
         } else if center != self.center {
             let old = self.center;
@@ -5253,10 +5279,13 @@ impl Lod {
                         }
                         let (c, _) = set(&mut self.mask, col);
                         self.mask_changed |= c;
+                        self.mask_window.0 += 1;
                     }
                 }
             }
         }
+        self.mask_parts[1] = mask_t.elapsed().as_secs_f32() * 1000.0;
+        let mask_t = Instant::now();
         for col in changed {
             if inside(col, center) {
                 let (c, t) = set(&mut self.mask, col);
@@ -5267,6 +5296,8 @@ impl Lod {
         // chiacraft (lod-ab N3): far tiles thin out over columns just taken, so a cube column's
         // shape and colour cross-fade in rather than switch on one frame. Only for what loading
         // brings in (`take_changed_columns`), not a window made anew.
+        self.mask_parts[2] = mask_t.elapsed().as_secs_f32() * 1000.0;
+        let mask_t = Instant::now();
         if !fade.is_zero() {
             for i in taken {
                 self.fading.insert(i, now);
@@ -5286,6 +5317,8 @@ impl Lod {
                 byte != 255
             });
         }
+        self.mask_parts[3] = mask_t.elapsed().as_secs_f32() * 1000.0;
+        let mask_t = Instant::now();
         render.lod_half = half as u32;
         // chiacraft (lod-ab, 11-29): the cubes fade into far tiles over a band before where they end
         // (`world_render::fade_band`), so the switch from tile to cube is a dither, not a snap (Ronald:
@@ -5350,6 +5383,8 @@ impl Lod {
                 share * 100.0
             );
         }
+        self.mask_parts[4] = mask_t.elapsed().as_secs_f32() * 1000.0;
+        let mask_t = Instant::now();
         if self.mask_changed {
             self.mask_changed = false;
             // chiacraft (lod-ab, lu21): what the near mask holds, to see why merged cells showed
@@ -5385,6 +5420,7 @@ impl Lod {
         }
         // chiacraft (far ground cull, 12-06): the copy `WorldRenderer::draw` reads is the mask just
         // uploaded, and where it is centred (`covered_columns` asks for the camera's column).
+        self.mask_parts[5] += mask_t.elapsed().as_secs_f32() * 1000.0;
         if render.lod_mask_cpu.1 != (self.center, self.half) {
             render.lod_mask_cpu.0.clone_from(&self.mask);
             render.lod_mask_cpu.1 = (self.center, self.half);
