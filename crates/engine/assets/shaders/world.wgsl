@@ -947,13 +947,16 @@ fn shown_by_cubes(pos: vec3<f32>, part: u32) -> bool {
     let w = 2 * half + 1;
     let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
     let words = (u32(w * w) + 31u) / 32u;
+    let mask_header = 2u * words;
+    // chiacraft (lod-handover, 12-07): the stride's top bit, `core:lod_cube_handover`: the layer
+    // bits alone say which cubes are the cubes' (`Lod::update_mask`), with no column test first.
+    let per_cube = (lod_mask[mask_header + 1u] >> 31u) != 0u;
     let shown = ((lod_mask[i / 32u + part * words] >> (i % 32u)) & 1u) != 0u;
-    if !shown {
+    if !shown && !per_cube {
         return false;
     }
-    let mask_header = 2u * words;
     let layer = i32(floor(pos.y / 16.0)) - bitcast<i32>(lod_mask[mask_header]);
-    let stride = lod_mask[mask_header + 1u];
+    let stride = lod_mask[mask_header + 1u] & 0x7FFFFFFFu;
     if layer < 0 || u32(layer) / 32u >= stride {
         return false;
     }
@@ -1002,7 +1005,7 @@ fn cubes_have(pos: vec3<f32>, part: u32, pixel: vec2<f32>) -> bool {
     let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
     let words = (u32(w * w) + 31u) / 32u;
     let mask_header = 2u * words;
-    let fades = mask_header + 2u + u32(w * w) * lod_mask[mask_header + 1u];
+    let fades = mask_header + 2u + u32(w * w) * (lod_mask[mask_header + 1u] & 0x7FFFFFFFu);
     let byte = (lod_mask[fades + i / 4u] >> ((i % 4u) * 8u)) & 255u;
     if byte == 255u {
         return true;

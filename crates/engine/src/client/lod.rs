@@ -4257,7 +4257,10 @@ impl Lod {
         let (low, high) = world.lod_range();
         let layers = (high.saturating_sub(low).saturating_add(1).max(0) as usize).div_ceil(32);
         let header = 2 * words;
-        let info = [low as u32, layers as u32];
+        // chiacraft (lod-handover, 12-07): the stride's top bit tells the shaders the layer bits
+        // hand over by cube (`core:lod_cube_handover`), with no column test before them.
+        let per_cube = cube_handover();
+        let info = [low as u32, layers as u32 | if per_cube { PER_CUBE } else { 0 }];
         let changed = world.take_changed_columns();
         let world = &*world;
         // chiacraft (near cubes, 11-30, debug): `core:pit_log`.
@@ -4301,13 +4304,30 @@ impl Lod {
                 );
             }
             let offset = header + info.len() + i * layers;
+            let had = mask[offset..offset + layers].iter().any(|&w| w != 0);
             // chiacraft: in a column the cubes show, what is over its lowest shown cube is theirs
             // too (cubes not stored there are sky), so distant terrain wider or higher than the
             // blocks (`core:lod_merge`'s whole cells) never stands in the air over them.
             let mut above = false;
+            // chiacraft (lod-handover, 12-07): by cube, a drawn cube is the cubes' if it holds
+            // ground or rests on one that is (air drawn over a cube not here yet is not: the tile
+            // stands in for what is missing under it).
+            let mut resting = false;
             for (word, stored) in mask[offset..offset + layers].iter_mut().enumerate() {
                 let mut shown = 0u32;
-                if ground || surface {
+                if per_cube {
+                    let first = low + word as i32 * 32;
+                    for y in first..=high.min(first + 31) {
+                        let p = IVec3::new(col.x, y, col.y);
+                        let air = world
+                            .cube_rev(p)
+                            .is_some_and(|(c, _)| c.uniform_state() == Some(crate::content::AIR));
+                        resting = world.cube_shown(p) && (!air || y == low || resting);
+                        if resting {
+                            shown |= 1 << (y - first);
+                        }
+                    }
+                } else if ground || surface {
                     let first = low + word as i32 * 32;
                     for y in first..=high.min(first + 31) {
                         above |= world.cube_shown(IVec3::new(col.x, y, col.y));
@@ -4318,6 +4338,10 @@ impl Lod {
                 }
                 changed |= *stored != shown;
                 *stored = shown;
+            }
+            if per_cube {
+                // The column fades in when its first cube is taken (`cubes_have`).
+                taken = !had && mask[offset..offset + layers].iter().any(|&w| w != 0);
             }
             (changed, taken.then_some(i))
         };
@@ -4379,7 +4403,7 @@ impl Lod {
             fades_changed = true;
             let mask = &mut self.mask;
             self.fading.retain(|&i, since| {
-                let shown = mask[i / 32] >> (i % 32) & 1 != 0;
+                let shown = per_cube || mask[i / 32] >> (i % 32) & 1 != 0;
                 let t = (now - *since).as_secs_f32() / fade.as_secs_f32().max(1e-3);
                 let byte = if !shown || t >= 1.0 { 255 } else { (t * 254.0) as u32 };
                 let word = &mut mask[fades_at + i / 4];
@@ -5093,6 +5117,14 @@ fn tile_columns(
     (columns, hash.finish())
 }
 
+/// chiacraft (lod-handover, 12-07): the top bit of the mask's layer stride (`Lod::update_mask`).
+const PER_CUBE: u32 = 1 << 31;
+
+/// chiacraft (lod-handover, 12-07): `core:lod_cube_handover`, read live.
+fn cube_handover() -> bool {
+    crate::config::try_by_name("core:lod_cube_handover").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
 /// chiacraft (far ground cull, 12-06): `Lod::ground_covered` on a copy of the mask (`WorldRenderer`'s
 /// `lod_mask_cpu`), with the columns it checked (first, last) and its margin in blocks: upstream's
 /// body, unchanged but for returning those.
@@ -5137,7 +5169,7 @@ pub(super) fn covered_columns(
     let width = 2 * mask_half + 1;
     let header = 2 * (width as usize * width as usize).div_ceil(32);
     let base_y = mask[header] as i32;
-    let stride = mask[header + 1] as usize;
+    let stride = (mask[header + 1] & !PER_CUBE) as usize;
     let bottom = ((i64::from(heights.0) - margin) >> 4) as i32 - base_y;
     let top = ((i64::from(heights.1) + margin) >> 4) as i32 - base_y;
     if bottom < 0 || top < bottom || top as usize / 32 >= stride {

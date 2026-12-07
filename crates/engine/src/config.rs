@@ -1216,6 +1216,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // column's ground only once the cube under it is here and drawn too (`shows_ground`'s `open`):
         // the far tile was cut over cubes not here yet, sky-blue rectangles in lakes at 20x. 0 = before.
         number("core:pit_open", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-handover, 12-07): far tiles give way to the cubes cube by cube, not by
+        // whole columns: a far pixel is left out only inside a drawn cube that rests on drawn
+        // cubes or is ground itself (`Lod::update_mask`), so the rest of a half-drawn column
+        // still shows its tile (the "bed of nails" after a /tp). 0 = by column, as before.
+        number("core:lod_cube_handover", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:hide_reach", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 11-30): cubes either way of a column's ground asked first (`client::terrain`
         // `band_of`); 0 is a test of `band_sky`'s correction (its guesses wrong under trees), live.
