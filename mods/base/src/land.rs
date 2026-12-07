@@ -63,13 +63,13 @@ pub fn terrain(r: &mut Registry) {
     // default since landmarks-column (12-06: 1.3 s of the 5090's join asked it again per cube).
     crate::developer::page(r.config(&MOUTH_COLUMN).bool(true));
     crate::developer::page(r.config(&MOUTH_LAP).bool(false));
+    crate::developer::page(r.config(&DECO_LAP).bool(false));
+    crate::developer::page(r.config(&DECO_CUTS).bool(true));
     // chiacraft (cave-mouth-fast): cave mouths ask a column only when their search reaches it (on since nc93).
     crate::developer::page(r.config(&MOUTH_LAZY).bool(true));
     // chiacraft (finish pool F2): rock faces' falls and tarn water's tarns per cube column; on by
     // default since landmarks-column (12-06).
     crate::developer::page(r.config(&COLUMN_SKIPS).bool(true));
-    // chiacraft (tarn-shared, 12-06): tarn water's tarns kept for every worker or per worker (A/B).
-    crate::developer::page(r.config(&TARN_SHARED).bool(true));
     // chiacraft (tarn-touch): tarn water says it touches a cube only where a column's water reaches
     // over that column's ground in it; on by default since tree-point-on (off: every cube under the
     // highest tarn near).
@@ -149,7 +149,9 @@ fn tarn_touches(seed: u64, dimension: u32, [ox, oy, oz]: [i32; 3], cols: Option<
     if oy + 15 < lowest - 1 || oy + 15 <= SEA {
         return false;
     }
-    let shared = (COLUMN_SKIPS.get() && TARN_SHARED.get()).then(|| tarn_shared(seed, dimension, ox, oz));
+    let shared = COLUMN_SKIPS
+        .get()
+        .then(|| tarn_shared(seed, dimension, ox, oz));
     let top = match &shared {
         Some(t) => t.top,
         None => tarn_column(seed, ox, oz, |c| c.top),
@@ -489,6 +491,8 @@ static SOIL: std::sync::LazyLock<[u32; 5]> = std::sync::LazyLock::new(|| [GRASS.
 /// strata, slate in the cold, granite high up, limestone on the low cliffs, each in patches with
 /// stone or cobbles; snow slides off from `SNOW_FALL`. Before the plants (`worldgen::decorate`), which then find no soil there.
 fn rock_faces(g: &mut Gen) {
+    static LAP: deco_lap::Stats = deco_lap::Stats::new("rock faces", &["start", "falls", "rocks", "bare"]);
+    let mut lap = deco_lap::Lap::new(DECO_LAP.get(), &LAP);
     let Some(&cols) = g.columns() else { return };
     let seed = g.seed();
     let [ox, oy, oz] = g.origin().to_array();
@@ -497,7 +501,11 @@ fn rock_faces(g: &mut Gen) {
     if oy > max_h || oy + 15 < min_h - l::ROCK_MAX_DEPTH {
         return;
     }
+    lap.add(deco_lap::PASSED, 1);
+    lap.enter(1);
     let falls = COLUMN_SKIPS.get().then(|| column_falls(g, &cols, ox, oz));
+    lap.enter(0);
+    let mut wrote = false;
     for z in 0..16usize {
         for x in 0..16usize {
             let col = cols[z * 16 + x];
@@ -513,22 +521,37 @@ fn rock_faces(g: &mut Gen) {
             if fall < l::SNOW_FALL {
                 continue;
             }
-            let set = rocks(g, wx, wz, h, g.surface_block(wx, wz));
+            // gpu-surface (G5, 12-06): the face's own depth reaches this cube, before its rocks
+            // are worked out (most columns that pass the `ROCK_MAX_DEPTH` test above go only
+            // `ROCK_DEPTH` down, over this cube; their rocks were 78 % of rock faces' time, sl1).
             let depth = fall.clamp(l::ROCK_DEPTH, l::ROCK_MAX_DEPTH);
-            for wy in (h - depth).max(oy)..=h.min(oy + 15) {
+            let (lo, hi) = ((h - depth).max(oy), h.min(oy + 15));
+            if lo > hi && DECO_CUTS.get() {
+                continue;
+            }
+            lap.add(deco_lap::COLUMNS, 1);
+            lap.enter(2);
+            let set = rocks(g, wx, wz, h, g.surface_block(wx, wz));
+            lap.enter(3);
+            for wy in lo..=hi {
                 let y = (wy - oy) as usize;
                 if let Some(rock) = bare(seed, [wx, wy, wz], g.get(x, y, z), fall, col.biome, set) {
                     g.set(x, y, z, rock);
+                    wrote = true;
                 }
             }
+            lap.enter(0);
         }
     }
+    lap.add(deco_lap::WROTE, wrote as u64);
 }
 
 /// Biome borders fray (`base_api::land::fray`): near a border that changes the ground, the
 /// neighbour's top and under block in patches, on soil only (rock faces, water and what stands
 /// on the ground stay). After the rock faces, before the plants, which then grow on what it left.
 fn fray_borders(g: &mut Gen) {
+    static LAP: deco_lap::Stats = deco_lap::Stats::new("fray", &["start", "fray", "write"]);
+    let mut lap = deco_lap::Lap::new(DECO_LAP.get(), &LAP);
     let Some(&cols) = g.columns() else { return };
     let [ox, oy, oz] = g.origin().to_array();
     let f = l::fields(g.seed());
@@ -539,13 +562,20 @@ fn fray_borders(g: &mut Gen) {
                 continue;
             }
             let (wx, wz) = (ox + x as i32, oz + z as i32);
-            let Some((top, under)) = l::fray(&f, wx * 16, wz * 16, h) else { continue };
+            lap.add(deco_lap::COLUMNS, 1);
+            lap.enter(1);
+            let frayed = l::fray(&f, wx * 16, wz * 16, h);
+            lap.enter(0);
+            let Some((top, under)) = frayed else { continue };
+            lap.add(deco_lap::WROTE, 1);
+            lap.enter(2);
             for wy in (h - 2).max(oy)..=h.min(oy + 15) {
                 let y = (wy - oy) as usize;
                 if SOIL.contains(&g.get(x, y, z)) {
                     g.set(x, y, z, rock(if wy == h { top } else { under }));
                 }
             }
+            lap.enter(0);
         }
     }
 }
@@ -728,6 +758,115 @@ mod mouth_lap {
     }
 }
 
+/// gpu-surface (G5, 12-06): rock faces', the fray's and tarn water's time by part (`DECO_LAP`),
+/// logged (`decoration lap`) every 1024 timed calls of each; `base:deco_lap`, on the Developer
+/// page, off. Only a measure: the same blocks either way. It says which parts are worth moving to
+/// the GPU.
+pub static DECO_LAP: Config<bool> = Config::named("deco_lap");
+
+/// gpu-surface (G5, 12-06): the decorations' exact cuts (rock faces skip faces that end over the
+/// cube) on, or off as before, for A/B pairs and `/tk hash` same-blocks proofs; `base:deco_cuts`,
+/// on the Developer page, on. The same blocks either way.
+pub static DECO_CUTS: Config<bool> = Config::named("deco_cuts");
+
+mod deco_lap {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::Instant;
+    /// One decoration's totals: its parts' names (part 0 is the start and early returns) and time.
+    pub struct Stats {
+        pub name: &'static str,
+        pub parts: &'static [&'static str],
+        ns: [AtomicU64; 8],
+        /// Calls past the early return, calls that wrote, columns looked at.
+        tally: [AtomicU64; 3],
+        seen: AtomicU64,
+        timed: AtomicU64,
+    }
+    impl Stats {
+        pub const fn new(name: &'static str, parts: &'static [&'static str]) -> Self {
+            Stats {
+                name,
+                parts,
+                ns: [const { AtomicU64::new(0) }; 8],
+                tally: [const { AtomicU64::new(0) }; 3],
+                seen: AtomicU64::new(0),
+                timed: AtomicU64::new(0),
+            }
+        }
+    }
+    pub const PASSED: usize = 0;
+    pub const WROTE: usize = 1;
+    pub const COLUMNS: usize = 2;
+    pub struct Lap {
+        stats: &'static Stats,
+        at: Option<Instant>,
+        cur: usize,
+        ns: [u64; 8],
+        tally: [u64; 3],
+    }
+    impl Lap {
+        /// Times one call in 16 while `on`.
+        pub fn new(on: bool, stats: &'static Stats) -> Self {
+            let at = (on && stats.seen.fetch_add(1, Relaxed).is_multiple_of(16)).then(Instant::now);
+            Lap { stats, at, cur: 0, ns: [0; 8], tally: [0; 3] }
+        }
+        /// Times every call while `on` (for rare ones, like a cube column's landmarks made).
+        pub fn all(on: bool, stats: &'static Stats) -> Self {
+            Lap { stats, at: on.then(Instant::now), cur: 0, ns: [0; 8], tally: [0; 3] }
+        }
+        #[inline]
+        pub fn enter(&mut self, part: usize) {
+            if let Some(t) = self.at {
+                let now = Instant::now();
+                self.ns[self.cur] += (now - t).as_nanos() as u64;
+                self.cur = part;
+                self.at = Some(now);
+            }
+        }
+        #[inline]
+        pub fn add(&mut self, what: usize, n: u64) {
+            if self.at.is_some() {
+                self.tally[what] += n;
+            }
+        }
+    }
+    impl Drop for Lap {
+        fn drop(&mut self) {
+            if self.at.is_none() {
+                return;
+            }
+            self.enter(0);
+            let s = self.stats;
+            for (total, ns) in s.ns.iter().zip(self.ns) {
+                total.fetch_add(ns, Relaxed);
+            }
+            for (total, n) in s.tally.iter().zip(self.tally) {
+                total.fetch_add(n, Relaxed);
+            }
+            let n = s.timed.fetch_add(1, Relaxed) + 1;
+            if n.is_multiple_of(1024) {
+                let total: u64 = s.ns.iter().map(|a| a.load(Relaxed)).sum();
+                let parts: Vec<String> = (0..s.parts.len())
+                    .map(|i| {
+                        let ns = s.ns[i].load(Relaxed);
+                        format!("{} {:.2} us ({:.0} %)", s.parts[i], ns as f64 / n as f64 / 1000.0, 100.0 * ns as f64 / total.max(1) as f64)
+                    })
+                    .collect();
+                let t = |i: usize| s.tally[i].load(Relaxed);
+                weft_sdk::info!(
+                    "decoration lap {}: {n} timed calls, {:.2} us a call: {}; past the early return {}, wrote {}, columns {}",
+                    s.name,
+                    total as f64 / n as f64 / 1000.0,
+                    parts.join(", "),
+                    t(PASSED),
+                    t(WROTE),
+                    t(COLUMNS)
+                );
+            }
+        }
+    }
+}
+
 /// Whether cave mouths keep their grid per cube column (`mouth_column`; `base:mouth_column`, on
 /// the Developer page, on by default since landmarks-column, 12-06): the same blocks either way.
 pub static MOUTH_COLUMN: Config<bool> = Config::named("mouth_column");
@@ -739,11 +878,6 @@ pub static MOUTH_COLUMN: Config<bool> = Config::named("mouth_column");
 /// landmarks-column (12-06; landmarks now keep their sites per cube column either way). The same
 /// blocks.
 pub static COLUMN_SKIPS: Config<bool> = Config::named("column_skips");
-
-/// chiacraft (tarn-shared, 12-06): with `base:column_skips` on, whether tarn water keeps its cube
-/// column's tarns for every worker (`tarn_shared`, made once, the others wait) or per worker
-/// (`tarn_column`); `base:tarn_shared`, on the Developer page. The same blocks either way.
-pub static TARN_SHARED: Config<bool> = Config::named("tarn_shared");
 
 /// chiacraft (tarn-touch, 12-02): whether `tarn_touches` asks each column's water level
 /// (`tarn_level_kept`) instead of saying yes under the highest tarn near; `base:tarn_touch`, on the
@@ -784,11 +918,65 @@ fn kept<T: Clone>(m: &ColumnKept<T>, key: ColumnKey, make: impl FnOnce() -> T) -
     slot.get_or_init(make).clone()
 }
 
+/// gpu-surface (G5, 12-06): each cube column's 256 heights as its cubes were given them, kept for
+/// its neighbours' falls (`ring_falls`): a column at a cube column's edge asked the host for its
+/// neighbour's (the terrain's whole column, height and biome, some 10 us), 78 % of rock faces'
+/// time once their rocks were cut (sl2).
+static HEIGHTS: ColumnKept<std::sync::Arc<[i32; 256]>> = column_kept();
+
+/// The heights kept for cube column `key` (`HEIGHTS`), if its own were kept: never made here.
+fn heights_kept(key: ColumnKey) -> Option<std::sync::Arc<[i32; 256]>> {
+    let shard = &HEIGHTS[((key.2 >> 4).wrapping_mul(31).wrapping_add(key.3 >> 4) & 15) as usize];
+    let slot = shard.lock().unwrap().get(&key).cloned()?;
+    slot.get().cloned()
+}
+
+/// `column_falls` with `DECO_CUTS`: each column's `fall` from its four neighbours' heights, those
+/// outside cube column (`ox`, `oz`) from its neighbour's kept heights (`HEIGHTS`) where they are,
+/// else from the host as before. The same heights (`Gen::column` gives a cube's own from the same
+/// columns), so the same falls.
+fn ring_falls(g: &Gen, cols: &[Column; 256], ox: i32, oz: i32) -> [i32; 256] {
+    let (seed, dim) = (g.seed(), g.dimension());
+    let own: [i32; 256] = std::array::from_fn(|i| cols[i].height);
+    kept(&HEIGHTS, (seed, dim, ox, oz), || std::sync::Arc::new(own));
+    // The four neighbours' heights, asked once each: west, east, north, south.
+    let near = [(-16, 0), (16, 0), (0, -16), (0, 16)].map(|(dx, dz)| heights_kept((seed, dim, ox + dx, oz + dz)));
+    let height = |x: i32, z: i32| -> i32 {
+        let (lx, lz) = (x - ox, z - oz);
+        let side = match (lx, lz) {
+            (0..=15, 0..=15) => return own[(lz * 16 + lx) as usize],
+            (-1, _) => 0,
+            (16, _) => 1,
+            (_, -1) => 2,
+            _ => 3,
+        };
+        match &near[side] {
+            Some(h) => h[(lz.rem_euclid(16) * 16 + lx.rem_euclid(16)) as usize],
+            None => g.column(x, z).height,
+        }
+    };
+    std::array::from_fn(|i| {
+        let (x, z) = (ox + (i % 16) as i32, oz + (i / 16) as i32);
+        let h = own[i];
+        if h < SEA {
+            return 0;
+        }
+        [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .iter()
+            .map(|&(dx, dz)| h - height(x + dx, z + dz))
+            .max()
+            .unwrap_or(0)
+    })
+}
+
 /// Each column's `fall` in cube column (`ox`, `oz`), from its height in `cols`: it depends on the
 /// cube column only, so the 2-4 cubes of a steep column's face share it.
 fn column_falls(g: &Gen, cols: &[Column; 256], ox: i32, oz: i32) -> std::sync::Arc<[i32; 256]> {
     static FALLS: ColumnKept<std::sync::Arc<[i32; 256]>> = column_kept();
     kept(&FALLS, (g.seed(), g.dimension(), ox, oz), || {
+        if DECO_CUTS.get() {
+            return std::sync::Arc::new(ring_falls(g, cols, ox, oz));
+        }
         // Not under the sea: rock faces pass those columns over (`rock_faces`).
         std::sync::Arc::new(std::array::from_fn(|i| {
             if cols[i].height < SEA { 0 } else { fall(g, ox + (i % 16) as i32, oz + (i / 16) as i32, cols[i].height) }
@@ -824,11 +1012,16 @@ impl LandmarksNear {
 fn landmarks_column(f: &weft_sdk::noise::fixed::Fields, seed: u64, dimension: u32, ox: i32, oz: i32) -> std::sync::Arc<LandmarksNear> {
     static NEAR: ColumnKept<std::sync::Arc<LandmarksNear>> = column_kept();
     kept(&NEAR, (seed, dimension, ox, oz), || {
-        std::sync::Arc::new(LandmarksNear {
-            arches: l::landmarks::arches_near(f, ox + 8, oz + 8, 9),
-            meteorites: l::crater_meteorites(f, ox + 8, oz + 8, 8 + (l::CRATER_RADIUS.1 as f64 * l::CRATER_METEORITE_SPREAD) as i32 + 1),
-            falls: l::landmarks::waterfalls_near(f, ox + 8, oz + 8, 9),
-        })
+        static LAP: deco_lap::Stats = deco_lap::Stats::new("landmarks made", &["start", "arches", "meteorites", "falls"]);
+        let mut lap = deco_lap::Lap::all(DECO_LAP.get(), &LAP);
+        lap.enter(1);
+        let arches = l::landmarks::arches_near(f, ox + 8, oz + 8, 9);
+        lap.enter(2);
+        let meteorites = l::crater_meteorites(f, ox + 8, oz + 8, 8 + (l::CRATER_RADIUS.1 as f64 * l::CRATER_METEORITE_SPREAD) as i32 + 1);
+        lap.enter(3);
+        let falls = l::landmarks::waterfalls_near(f, ox + 8, oz + 8, 9);
+        lap.enter(0);
+        std::sync::Arc::new(LandmarksNear { arches, meteorites, falls })
     })
 }
 
@@ -1076,6 +1269,8 @@ fn mouth_lazy(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32, lap:
 /// on its own: the spring a source, the block in front of it flowing (amount 7, `drop_off` 1),
 /// under that a falling column down to the sea's surface, which doesn't spread over the sea.
 fn landmarks(g: &mut Gen) {
+    static LAP: deco_lap::Stats = deco_lap::Stats::new("landmarks", &["start", "near", "arches", "rest"]);
+    let mut lap = deco_lap::Lap::new(DECO_LAP.get(), &LAP);
     let [ox, oy, oz] = g.origin().to_array();
     // far-g4a (11-30): nothing of theirs in a cube wholly under its ground (most cubes, which all
     // asked for the sites near): an arch only stands over its column's ground, a meteorite lies at
@@ -1088,10 +1283,15 @@ fn landmarks(g: &mut Gen) {
     }
     let seed = g.seed();
     let f = l::fields(seed);
+    lap.add(deco_lap::PASSED, 1);
+    lap.enter(1);
     let near = landmarks_column(&f, seed, g.dimension(), ox, oz);
+    lap.enter(0);
     if !near.any() {
         return;
     }
+    lap.add(deco_lap::WROTE, 1);
+    lap.enter(2);
     let inside = |x: i32, y: i32, z: i32| (ox..ox + 16).contains(&x) && (oy..oy + 16).contains(&y) && (oz..oz + 16).contains(&z);
     for a in &near.arches {
         let (x0, x1, z0, z1, top) = a.reach();
@@ -1109,6 +1309,7 @@ fn landmarks(g: &mut Gen) {
             }
         }
     }
+    lap.enter(3);
     // The meteorites buried under old craters (`base_api::land::crater_meteorites`): First
     // hours' block (with the sky events), none until it is there.
     static METEORITE: Block = Block::named("meteorite");
@@ -1228,6 +1429,8 @@ fn tropical_water(g: &mut Gen) {
 /// channel's bed, falling where it drops. A cave under the bed is closed with stone so the water can't
 /// run out. After the glaciers, before the plants.
 fn tarn_water(g: &mut Gen) {
+    static LAP: deco_lap::Stats = deco_lap::Stats::new("tarn water", &["start", "top", "levels", "write"]);
+    let mut lap = deco_lap::Lap::new(DECO_LAP.get(), &LAP);
     let Some(&cols) = g.columns() else { return };
     let [ox, oy, oz] = g.origin().to_array();
     let lowest = cols.iter().map(|c| c.height).min().unwrap_or(0);
@@ -1246,14 +1449,19 @@ fn tarn_water(g: &mut Gen) {
     // cube column, which every cube over and under it asked again (15.5 s of fly_load's workers).
     // chiacraft (finish pool F2): with `base:column_skips`, kept for every worker (`tarn_shared`):
     // per worker, the cube column's other cubes (finished on any of 14 workers) mostly missed it.
-    let shared = (COLUMN_SKIPS.get() && TARN_SHARED.get()).then(|| tarn_shared(seed, g.dimension(), ox, oz));
+    lap.enter(1);
+    let shared = COLUMN_SKIPS
+        .get()
+        .then(|| tarn_shared(seed, g.dimension(), ox, oz));
     let top = match &shared {
         Some(t) => t.top,
         None => tarn_column(seed, ox, oz, |c| c.top),
     };
+    lap.enter(0);
     if top.is_none_or(|top| oy > top) {
         return;
     }
+    lap.add(deco_lap::PASSED, 1);
     for z in 0..16i32 {
         for x in 0..16i32 {
             let h = cols[(z * 16 + x) as usize].height;
@@ -1262,7 +1470,12 @@ fn tarn_water(g: &mut Gen) {
             }
             // A tarn's stream: a block of still water on its bed.
             let i = (z * 16 + x) as usize;
-            let Some(level) = tarn_level_kept(&shared, seed, ox, oz, i, &f) else { continue };
+            lap.add(deco_lap::COLUMNS, 1);
+            lap.enter(2);
+            let level = tarn_level_kept(&shared, seed, ox, oz, i, &f);
+            lap.enter(0);
+            let Some(level) = level else { continue };
+            lap.add(deco_lap::WROTE, 1);
             let (xu, zu) = (x as usize, z as usize);
             for wy in (h - 1)..=level {
                 if !(oy..oy + 16).contains(&wy) {

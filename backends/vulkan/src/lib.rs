@@ -4159,6 +4159,39 @@ impl Backend for VulkanBackend {
     fn end_frame(&mut self, list: &CommandList) -> bool {
         let Some(image_index) = self.image_index.take() else { return false };
         let began = std::time::Instant::now();
+        // chiacraft (turn-stutter, 12-06): with `--log summary=debug` (or `/log summary=debug`),
+        // every 20 s the allocator's live memory by label, biggest first: what fills a Max view 64
+        // (14 GB on the Mac, nearly all of it graphics memory).
+        if log::log_enabled!(target: "summary", log::Level::Debug) {
+            static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+            let mut last = LAST.lock().unwrap();
+            if last.is_none_or(|t| t.elapsed().as_secs() >= 20) {
+                *last = Some(began);
+                let report = self.allocator.generate_report();
+                let mut by: std::collections::HashMap<&str, (u64, u32)> = std::collections::HashMap::new();
+                for a in &report.allocations {
+                    let e = by.entry(a.name.as_str()).or_default();
+                    e.0 += a.size;
+                    e.1 += 1;
+                }
+                let mut by: Vec<_> = by.into_iter().collect();
+                by.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+                let top: Vec<String> = by
+                    .iter()
+                    .take(24)
+                    .map(|(n, (b, c))| format!("{n} {:.0} MB ({c})", *b as f64 / 1048576.0))
+                    .collect();
+                log::debug!(
+                    target: "summary",
+                    "gpu memory: {:.2} GB in {} allocations, {:.2} GB in {} blocks; {}",
+                    report.total_allocated_bytes as f64 / 1073741824.0,
+                    report.allocations.len(),
+                    report.total_capacity_bytes as f64 / 1073741824.0,
+                    report.blocks.len(),
+                    top.join(", ")
+                );
+            }
+        }
         // Reflex's markers round the submit and the present (the upscaler's own, if it has Reflex).
         if let Some(u) = self.upscaler.as_mut() {
             u.mark(upscale::Mark::RenderSubmitStart);
