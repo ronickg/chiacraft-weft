@@ -4,10 +4,17 @@
 //!
 //! Far land is a height field: under a tile's top faces it is solid walls down to the next top.
 //! Each tile keeps an 8 x 8 grid of the lowest top over each of its cells ([`Occluder`], made from
-//! its records at upload). The tiles go nearest first. A cell, once wholly nearer than a tile, raises
-//! the horizon (the steepest slope it is sure to block) over the azimuths it wholly spans; a tile
-//! whose highest point stays under the horizon at every azimuth it spans is hidden. Each bound is
-//! the safe side of the real one, so what it leaves out no pixel would show.
+//! its records at upload), and 4 x 4, 2 x 2 and 1 x 1 grids of the same for far tiles. The tiles go
+//! nearest first. A cell, once wholly nearer than a tile, raises the horizon (the steepest slope it
+//! is sure to block) over the azimuths it wholly spans; a tile whose highest point stays under the
+//! horizon at every azimuth it spans is hidden. Each bound is the safe side of the real one, so what
+//! it leaves out no pixel would show.
+//!
+//! The cells are the ground shrunk by [`EYE`] (Wonka, Wimmer & Schmalstieg, "Visibility
+//! Preprocessing with Occluder Fusion for Urban Walkthroughs", 2000): what they hide from one eye,
+//! the real ground hides from every eye within `EYE` of it (the ray from a moved eye passes within
+//! `EYE` of where the first ray met a shrunk cell, so inside the ground). So the hidden set is found
+//! again only once the eye moves that far or the ground under it changes (`world_render`).
 
 use glam::DVec2;
 
@@ -35,11 +42,24 @@ fn azimuth(v: DVec2) -> f64 {
 }
 /// No ground known under a cell.
 const NONE: i16 = i16::MIN;
+/// Blocks the eye may move before the hidden set is found again (the cells are shrunk by this).
+pub(in crate::client) const EYE: f64 = 2.0;
+/// A tile's occluder grid is the finest whose cells span this many bins (else 1 x 1).
+const MIN_BINS: f64 = 4.0;
+
+/// One shrunk cell: solid from below up to `top` over x, z from `lo` to `hi` (blocks).
+#[derive(Clone, Copy)]
+struct Block {
+    lo: DVec2,
+    hi: DVec2,
+    top: f64,
+}
 
 /// A tile's lowest top over each of its `GRID` x `GRID` cells, in blocks (`NONE`: not all of the cell
 /// is under a solid top: a leaf crown, a cutout or no record).
 pub(in crate::client) struct Occluder {
-    min: [i16; (GRID * GRID) as usize],
+    /// The shrunk cells of the 8 x 8, 4 x 4, 2 x 2 and 1 x 1 grids.
+    grids: [Vec<Block>; 4],
 }
 
 impl Occluder {
@@ -95,8 +115,78 @@ impl Occluder {
                 min[i] = NONE;
             }
         }
-        min.iter().any(|&m| m != NONE).then_some(Occluder { min })
+        let origin = key.origin().as_dvec2();
+        let mut raw = min.to_vec();
+        let mut n = GRID;
+        let grids: [Vec<Block>; 4] = std::array::from_fn(|_| {
+            let cells = shrink(&raw, n, f64::from(size) / f64::from(n), origin);
+            if n > 1 {
+                raw = coarser(&raw, n);
+                n /= 2;
+            }
+            cells
+        });
+        grids
+            .iter()
+            .any(|g| !g.is_empty())
+            .then_some(Occluder { grids })
     }
+}
+
+/// The grid half as fine: each cell the lowest of its four (`NONE` if any is).
+fn coarser(raw: &[i16], n: i32) -> Vec<i16> {
+    let h = n / 2;
+    (0..h * h)
+        .map(|i| {
+            let (x, z) = (i % h * 2, i / h * 2);
+            let four = [
+                raw[(z * n + x) as usize],
+                raw[(z * n + x + 1) as usize],
+                raw[((z + 1) * n + x) as usize],
+                raw[((z + 1) * n + x + 1) as usize],
+            ];
+            if four.contains(&NONE) { NONE } else { four.into_iter().min().unwrap_or(NONE) }
+        })
+        .collect()
+}
+
+/// A grid's cells (`n` a side, `cell` blocks each) shrunk by [`EYE`]: each lowered to the lowest of
+/// it and its eight neighbours less `EYE`, and drawn in by `EYE` on each side with a neighbour
+/// missing (a cell is at least `EYE` wide, so a ball of `EYE` round a point left reaches no further
+/// than those neighbours, all of it in the ground).
+fn shrink(raw: &[i16], n: i32, cell: f64, origin: DVec2) -> Vec<Block> {
+    let at = |x: i32, z: i32| if x < 0 || z < 0 || x >= n || z >= n { NONE } else { raw[(z * n + x) as usize] };
+    let mut out = Vec::new();
+    for z in 0..n {
+        for x in 0..n {
+            let m = at(x, z);
+            if m == NONE {
+                continue;
+            }
+            let mut top = f64::from(m);
+            let (mut x0, mut x1, mut z0, mut z1) = (false, false, false, false);
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let v = at(x + dx, z + dz);
+                    if v != NONE {
+                        top = top.min(f64::from(v));
+                        continue;
+                    }
+                    x0 |= dx < 0;
+                    x1 |= dx > 0;
+                    z0 |= dz < 0;
+                    z1 |= dz > 0;
+                }
+            }
+            let at0 = origin + DVec2::new(f64::from(x), f64::from(z)) * cell;
+            let lo = at0 + DVec2::new(if x0 { EYE } else { 0.0 }, if z0 { EYE } else { 0.0 });
+            let hi = at0 + DVec2::splat(cell) - DVec2::new(if x1 { EYE } else { 0.0 }, if z1 { EYE } else { 0.0 });
+            if hi.x > lo.x && hi.y > lo.y {
+                out.push(Block { lo, hi, top: top - EYE });
+            }
+        }
+    }
+    out
 }
 
 /// What one tile is to the test: its box (x, z from `lo` to `hi` in blocks, highest `top`).
@@ -165,29 +255,30 @@ pub(in crate::client) fn hidden(eye: glam::DVec3, tiles: &[(TileKey, TileBox, Op
         .map(|(i, t)| (reach(flat, t.1.lo, t.1.hi).0, i))
         .collect();
     order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    // A cell farther than every tile's nearest point hides none of them.
+    let last = order.last().map_or(0.0, |o| o.0);
+    let per_radian = BINS as f64 / std::f64::consts::TAU;
     // Each cell to come, nearest far edge first: (its far distance, its bins, the slope it blocks).
     let mut cells: Vec<(f64, (usize, usize), f64)> = Vec::new();
     for t in tiles {
         let Some(occ) = t.2 else { continue };
-        let size = t.0.size() as f64;
-        let cell = size / GRID as f64;
-        let origin = t.0.origin().as_dvec2();
-        for cz in 0..GRID {
-            for cx in 0..GRID {
-                let m = occ.min[(cz * GRID + cx) as usize];
-                if m == NONE {
-                    continue;
-                }
-                let lo = origin + DVec2::new(cx as f64, cz as f64) * cell;
-                let hi = lo + DVec2::splat(cell);
-                let Some(span) = bins(flat, lo, hi, true) else { continue };
-                let (near, far) = reach(flat, lo, hi);
-                // The ground is solid up to `m` (less the margin) over the cell: a ray crossing it is
-                // blocked below this slope (the gentlest such over where it may cross).
-                let h = m as f64 - margin - eye.y;
-                let slope = if h > 0.0 { h / far } else { h / near.max(1e-3) };
-                cells.push((far, span, slope));
+        let size = f64::from(t.0.size());
+        let near = reach(flat, t.1.lo, t.1.hi).0.max(1.0);
+        // The finest grid whose cells span MIN_BINS from here (a far tile's narrow cells add little).
+        let g = (0..4)
+            .find(|&g| size / f64::from(GRID >> g) * per_radian / near >= MIN_BINS)
+            .unwrap_or(3);
+        for c in &occ.grids[g] {
+            let (near, far) = reach(flat, c.lo, c.hi);
+            if near > last {
+                continue;
             }
+            let Some(span) = bins(flat, c.lo, c.hi, true) else { continue };
+            // The ground is solid up to `top` (less the margin) over the cell: a ray crossing it is
+            // blocked below this slope (the gentlest such over where it may cross).
+            let h = c.top - margin - eye.y;
+            let slope = if h > 0.0 { h / far } else { h / near.max(1e-3) };
+            cells.push((far, span, slope));
         }
     }
     cells.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));

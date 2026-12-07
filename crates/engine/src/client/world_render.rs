@@ -6,7 +6,7 @@
 
 use glam::{DVec3, IVec2, IVec3, Mat4, Vec3, Vec4};
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use weft_render::*;
 
 use super::mesher::Mesh;
@@ -615,6 +615,22 @@ struct PendingReload {
     started: std::time::Instant,
 }
 
+/// chiacraft (horizon cull, 12-06): see `WorldRenderer::lod_hidden`.
+struct HorizonCache {
+    eye: DVec3,
+    drawn: u64,
+    used: Vec<super::lod::TileKey>,
+    hidden: FxHashSet<super::lod::TileKey>,
+}
+
+/// A drawn tile's share of `HorizonCache::drawn` (a sum, so the order of `lod_draw` doesn't matter).
+fn tile_hash(k: super::lod::TileKey) -> u64 {
+    let v = (u64::from(k.level) << 56) ^ ((k.x as u32 as u64) << 28) ^ (k.z as u32 as u64);
+    v.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .rotate_left(29)
+        .wrapping_mul(0xBF58_476D_1CE4_E5B9)
+}
+
 pub struct WorldRenderer {
     /// Moving structures as drawn last frame, for their motion (the offsets' second part).
     structures_before: StructuresBefore,
@@ -897,8 +913,13 @@ pub struct WorldRenderer {
     /// chiacraft (horizon cull, 12-06): far quads (ground, surface, plants) of tiles nearer far land
     /// hides (`horizon::hidden`), left out with `core:lod_horizon` 1, only counted with 2.
     pub lod_horizon_quads: u64,
-    /// chiacraft (horizon cull): the last frame's `horizon::hidden`, in ms (the bench line).
-    pub lod_horizon_ms: f32,
+    /// chiacraft (horizon cull): ms spent in `horizon::hidden`, its runs and the frames, since the
+    /// bench line last took them.
+    pub lod_horizon_time: std::cell::Cell<(f64, u32, u32)>,
+    /// chiacraft (horizon cull): the hidden tiles, the eye they were found from (they hold for every
+    /// eye within `horizon::EYE`), the drawn tiles' sum it saw and the tiles whose ground hid them.
+    /// None: find them again (ground under a tile changed or went).
+    lod_hidden: Option<HorizonCache>,
     /// chiacraft (horizon cull): each far tile's lowest solid tops (`horizon::Occluder`).
     lod_occ: FxHashMap<super::lod::TileKey, horizon::Occluder>,
     /// chiacraft (far ground split, 12-06, probe, `core:gpu_probes`): per level, the in-mask far ground
@@ -1191,7 +1212,8 @@ impl WorldRenderer {
             lod_drawn_kind: [0; 3],
             lod_giveup_kind: [0; 3],
             lod_horizon_quads: 0,
-            lod_horizon_ms: 0.0,
+            lod_horizon_time: std::cell::Cell::new((0.0, 0, 0)),
+            lod_hidden: None,
             lod_occ: FxHashMap::default(),
             lod_mask_level: [0; 8],
             lod_coverable_level: [0; 8],
@@ -3145,13 +3167,15 @@ impl WorldRenderer {
             .unwrap_or(0)
             .max(fine_spill);
         let always = counts[super::lod::ALWAYS].iter().sum::<u32>() as usize;
-        match horizon::Occluder::of(key, &land[..always.min(land.len())]) {
-            Some(occ) => {
-                self.lod_occ.insert(key, occ);
-            }
-            None => {
-                self.lod_occ.remove(&key);
-            }
+        let old = match horizon::Occluder::of(key, &land[..always.min(land.len())]) {
+            Some(occ) => self.lod_occ.insert(key, occ),
+            None => self.lod_occ.remove(&key),
+        };
+        // The tile's box may have grown (no longer known hidden); ground it had may be lower now.
+        if old.is_some() {
+            self.lod_hidden = None;
+        } else if let Some(c) = &mut self.lod_hidden {
+            c.hidden.remove(&key);
         }
         self.lod.insert(key, (a, counts, y, spill));
         self.lod_quads += quads.len();
@@ -3240,7 +3264,9 @@ impl WorldRenderer {
     }
 
     fn remove_cpu_lod(&mut self, key: super::lod::TileKey) {
-        self.lod_occ.remove(&key);
+        if self.lod_occ.remove(&key).is_some() {
+            self.lod_hidden = None;
+        }
         if let Some((a, _, _, _)) = self.lod.remove(&key) {
             self.lod_quads -= a.len as usize;
             self.faces.free(a);
@@ -3725,29 +3751,67 @@ impl WorldRenderer {
         // chiacraft (horizon cull, 12-06): the tiles nearer far land hides, all of them taken as
         // occluders whether in view or not (`horizon`).
         let horizon_mode = crate::settings::lod_horizon();
-        let behind: Vec<bool> = if horizon_mode == 0 {
-            Vec::new()
+        if horizon_mode == 0 {
+            self.lod_hidden = None;
         } else {
-            let boxes: Vec<_> = self
+            // The drawn tiles changed: still good while every tile whose ground it used is drawn.
+            let sum = self
                 .lod_draw
                 .iter()
-                .map(|&(key, _)| {
-                    let (y1, spill) = self.lod.get(&key).map_or((i32::MAX, 0), |e| (e.2.1, e.3));
-                    let o = key.origin().as_dvec2();
-                    let reach = f64::from(spill) + 1.0;
-                    let tile = horizon::TileBox { lo: o - reach, hi: o + f64::from(key.size()) + reach, top: f64::from(y1) };
-                    (key, tile, self.lod_occ.get(&key))
-                })
-                .collect();
-            // Two blocks: drawn an eighth lower, walls a quarter back, a plant's height over its ground.
-            let at = std::time::Instant::now();
-            let hidden = horizon::hidden(cam.pos, &boxes, 2.0);
-            self.lod_horizon_ms = at.elapsed().as_secs_f32() * 1000.0;
-            hidden
-        };
-        for (tile_at, &(key, fade)) in self.lod_draw.iter().enumerate() {
+                .fold(0u64, |s, &(k, _)| s.wrapping_add(tile_hash(k)));
+            if let Some(c) = &mut self.lod_hidden
+                && c.drawn != sum
+            {
+                let drawn: FxHashSet<_> = self.lod_draw.iter().map(|&(k, _)| k).collect();
+                if c.used.iter().all(|k| drawn.contains(k)) {
+                    c.drawn = sum;
+                } else {
+                    self.lod_hidden = None;
+                }
+            }
+            let (mut ms, mut runs, frames) = self.lod_horizon_time.get();
+            if self
+                .lod_hidden
+                .as_ref()
+                .is_none_or(|c| c.eye.distance(cam.pos) > horizon::EYE)
+            {
+                let at = std::time::Instant::now();
+                let boxes: Vec<_> = self
+                    .lod_draw
+                    .iter()
+                    .map(|&(key, _)| {
+                        let (y1, spill) = self.lod.get(&key).map_or((i32::MAX, 0), |e| (e.2.1, e.3));
+                        let o = key.origin().as_dvec2();
+                        let reach = f64::from(spill) + 1.0;
+                        let tile = horizon::TileBox { lo: o - reach, hi: o + f64::from(key.size()) + reach, top: f64::from(y1) };
+                        (key, tile, self.lod_occ.get(&key))
+                    })
+                    .collect();
+                // Two blocks: drawn an eighth lower, walls a quarter back, a plant's height over its ground.
+                let hidden = horizon::hidden(cam.pos, &boxes, 2.0);
+                let used = boxes
+                    .iter()
+                    .filter(|b| b.2.is_some())
+                    .map(|b| b.0)
+                    .collect();
+                let hidden = boxes
+                    .iter()
+                    .zip(hidden)
+                    .filter(|(_, h)| *h)
+                    .map(|(b, _)| b.0)
+                    .collect();
+                self.lod_hidden = Some(HorizonCache { eye: cam.pos, drawn: sum, used, hidden });
+                ms += at.elapsed().as_secs_f64() * 1000.0;
+                runs += 1;
+            }
+            self.lod_horizon_time.set((ms, runs, frames + 1));
+        }
+        for &(key, fade) in self.lod_draw.iter() {
             let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
-            let behind_hill = behind.get(tile_at).copied().unwrap_or(false);
+            let behind_hill = self
+                .lod_hidden
+                .as_ref()
+                .is_some_and(|c| c.hidden.contains(&key));
             let o = key.origin();
             let half = Vec3::new(key.size() as f32, (y1 - y0) as f32, key.size() as f32) / 2.0;
             let center = Vec3::new(o.x as f32, y0 as f32, o.y as f32) + half - (cam_cube * 16).as_vec3() - cam_frac;
