@@ -295,7 +295,7 @@ pub(super) mod backpressure {
     }
 
     pub fn fine_speed() -> f64 {
-        get("core:lod_fine_speed", 40.0)
+        get("core:lod_fine_speed", 0.0)
     }
 
     pub fn cover_first() -> bool {

@@ -1247,8 +1247,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // cubes' reach (`client::lod::backpressure`) asked fewer a frame as the queue fills, `32 * (1 - pending/256)^2`, live.
         number("core:lod_fine_throttle", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // Above this camera speed (blocks a second; 0: never) nothing finer than one level coarser than the
-        // tiles just past the cubes' reach is asked, live.
-        number("core:lod_fine_speed", ck::FLOAT, 40.0, 0.0, 400.0, 5.0),
+        // tiles just past the cubes' reach is asked, live. 40 at Low and Phone, 0 from Medium up (base video::apply).
+        number("core:lod_fine_speed", ck::FLOAT, if phone { 40.0 } else { 0.0 }, 0.0, 400.0, 5.0),
         // Coarse cover first: tiles that would leave a hole (nothing drawn over them, no made parent) asked
         // ahead of every finer tile, live.
         number("core:lod_cover_first", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
