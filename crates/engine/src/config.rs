@@ -1222,6 +1222,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // the far tile was cut over cubes not here yet, sky-blue rectangles in lakes at 20x. 0 = before.
         number("core:pit_open", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:hide_reach", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (turnback-eye, lod code review 12-07 #6): the far pick's `hide` held (shrinks at once,
+        // grows by 64 blocks or after 0.5 s) and kept out of the turn-back tiles' clearing
+        // (`client::lod` `held_hide`). 0 = before: each 16-block step cleared them and re-picked.
+        number("core:hide_keep", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (turnback-eye, lod code review 12-07 #7's second half): `core:pit_floor` and
+        // `core:pit_open` read once a frame for the far mask, not by name per column
+        // (`client::world` `pit_switches`). 0 = before.
+        number("core:pit_once", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 11-30): cubes either way of a column's ground asked first (`client::terrain`
         // `band_of`); 0 is a test of `band_sky`'s correction (its guesses wrong under trees), live.
         number("core:band_margin", ck::INT, 2.0, 0.0, 4.0, 1.0),
