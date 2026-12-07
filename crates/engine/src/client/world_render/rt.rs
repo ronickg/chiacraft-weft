@@ -318,6 +318,26 @@ pub(super) fn pre_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[P
     made.try_into().ok()
 }
 
+/// chiacraft (turn-stutter, 12-06): `pre_pipelines`' first four (depth alone for faces, faces cutout,
+/// quads, quads cutout), made with or without tracing: a split cull's near cubes (`second_phase`).
+/// None without the pack's `fs_cutout_depth`.
+pub(super) fn near_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[PipelineId; 4]> {
+    let mut made = Vec::with_capacity(4);
+    for desc in pre_descs(shader).iter().take(4) {
+        match gpu.create_pipeline(desc) {
+            Ok(p) => made.push(p),
+            Err(e) => {
+                log::error!("split cull's near depth: {}", e.0);
+                for p in made {
+                    gpu.destroy_pipeline(p);
+                }
+                return None;
+            }
+        }
+    }
+    made.try_into().ok()
+}
+
 /// The light-giving blocks for the path tracer (`pathtrace.wgsl`'s `pt_lights`, binding 37): a hash
 /// table from a cube's coordinate to the lights that reach into it, then the lists. Words: [0] the
 /// table's slots (a power of two), [1] the lights listed; then 4 a slot (x, y, z, start | count <<
@@ -1254,6 +1274,46 @@ impl WorldRenderer {
             self.bind_run(list, pipe(kind, layer), buf, obuf);
             list.push(Cmd::DrawIndexedIndirect { buffer: ibuf, offset: start as u64 * 20, count });
         }
+    }
+
+    /// chiacraft (turn-stutter, 12-06): a split cull's second phase (`Second`, `core:two_phase_cull`),
+    /// before the world's pass: the near cubes its first phase found lay their depth into `depth`
+    /// (cleared here), the occlusion pyramid is made of it, and the CPU's draws are tested and the
+    /// cubes culled against this frame's own depth. The world's pass then clears the depth and draws
+    /// what this left, as any frame. Returns whether it ran.
+    pub fn second_phase(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, depth: TextureId, size: [u32; 2]) -> bool {
+        let Some(s) = self.second.take() else { return false };
+        let near = self.table.near_buckets.get(s.slot).map(|b| b.0);
+        let mut laid = false;
+        if let (Some(p), Some(o), Some(count_buffer)) = (self.near_pipes, self.table.out.as_ref(), near) {
+            let (draws, origins) = (o.draws, o.origins);
+            list.push(Cmd::BeginPass { color: None, depth: Some((depth, Some(0.0))), motion: None });
+            for &(kind, layer, page, id, base, n) in &self.gb_draws {
+                if kind >= 2 || layer >= 2 {
+                    continue;
+                }
+                let buf = if kind == 1 { self.quads.buffer(page) } else { self.faces.buffer(page) };
+                self.bind_run(list, p[kind as usize * 2 + layer as usize], buf, origins);
+                list.push(Cmd::DrawIndexedIndirectCount { buffer: draws, offset: base as u64 * 20, count_buffer, count_offset: id as u64 * 8, max: n });
+            }
+            list.push(Cmd::EndPass);
+            laid = true;
+        }
+        crate::diag::probe(list, "near_depth");
+        // The view says the pyramid's size of the last frame: at a new size this frame has no test.
+        let tested = laid && self.occlusion.depth_size().0 == size && self.occlusion.make_pyramid(gpu, list, depth, size).is_some();
+        if !tested {
+            let at = std::mem::offset_of!(crate::gpu_layout::OcclusionView, hiz);
+            gpu.mapped(s.view)[at..at + 4].copy_from_slice(&0u32.to_ne_bytes());
+        } else if let Some((_, obuf, ibuf, ..)) = self.buffers.filter(|_| s.cpu > 0) {
+            self.occlusion.test(list, s.view, obuf, ibuf, s.cpu);
+        }
+        if let Some(pipe) = self.occlusion.cull_pipe() {
+            let depths = self.occlusion.depths();
+            self.table.cull(gpu, list, s.slot, pipe, s.view, depths, false);
+        }
+        crate::diag::probe(list, "second_cull");
+        true
     }
 
     /// Frames the ray-traced scene has been kept (`Scene::rt.y`, for noise that moves every frame).

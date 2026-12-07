@@ -230,6 +230,11 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
             return;
         }
     }
+    // chiacraft (turn-stutter, 12-06): the first phase of a turn's cull, the near cubes only (their
+    // depth then culls the rest, `world_render::Second`).
+    if (view.pad.x & OCCLUSION_NEAR) != 0u && length(clamp(vec3<f32>(0.0), lo, hi)) > f32(view.pad.x >> 16u) {
+        return;
+    }
     if !fresh && hidden(lo, hi) {
         return;
     }
