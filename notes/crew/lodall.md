@@ -12,7 +12,7 @@ then single). Most are read live; the pool ones (`lod_start_pool`, `lod_far_prio
 |---|---|---|---|---|
 | 1 | claude/lod-coarsen (on lodstack 34b5709ac, which holds farpath 577a3c039, fardist, farevict, view-all) | 9b80bde3d | 7fab9271b | Near/far handover (local_7fdd66f8) for coarsen; Far land cost (local_8148fd76) for lodstack |
 | 2 | lodturn | 77404d9e1 | db381861d | Far land cost |
-| 3 | lodpress | cd5a8c4de | df620ac96 | Far land cost |
+| 3 | lodpress (farpress), **reverted** in 31767ac61: lod-backpressure replaces it (Manager, 12-07) | cd5a8c4de | df620ac96 | Far land cost |
 | 4 | farstart (holds lod-flight's 0aaeefb5a) | 7d9144ffa | cea8103c8 | Far land cost |
 | 5 | claude/horizon-cull | 33d1e2446 | 3c40a9372 | Phone speed (local_66c127a8) |
 | 6 | claude/lod-handover | e13bf6fa8 | 74864b4ae | Near/far handover |
@@ -25,6 +25,7 @@ then single). Most are read live; the pool ones (`lod_start_pool`, `lod_far_prio
 | 13 | claude/lod-flight (holds lod-flight-19 ee2035356) | 78137d320 | f9b48adea | Far uploads (local_b6bda661) |
 
 Already in dev, so not merged: claude/server-load 499f1b452, snow-at-once 9cd264b0a, claude/prepass-cost (rtx-parity's).
+Waiting: claude/lod-backpressure (Far uploads, local_b6bda661), its per-preset rename; farwater-beds after Near LOD smooth's fwb_ns3 gate.
 Left out: farwater-beds 9e3de52b9 (owner unknown; conflicts in terrain.wgsl / world.wgsl), until its owner says ready.
 
 Conflicts resolved (both sides kept): every `notes/ENGINE_CHANGES.md` row (union); `client/lod.rs` (coarsen's `cut`
@@ -42,7 +43,6 @@ probe, handover's `solid_fade`, saved-guess's `check_dropped_cover`, new fields 
 | farevict (lodstack) | `core:lod_keep_spares=0`; `core:lod_face_mb=192` = dev's fixed cap | 1; 0 (GPU/16) |
 | coarsen fade (lod-coarsen) | `core:lod_coarsen_fade=0`, `core:lod_fade_min_frames=0` | 1; 15 |
 | turn-free (lodturn) | `core:lod_turn_free=0` | 1 |
-| farpress (lodpress) | `core:lod_fast_speed=0` (already 0 on desktop; 40 at Low/Phone) | 0 desktop |
 | farstart | `core:lod_start_pool=0`, `core:lod_far_priority=0` (read at start) | 1; 1 |
 | flight loading 0aaeefb5a (farstart / lod-flight) | `core:lod_upload_floor_ms=0`, `core:lod_mesh_pool=0`, `core:eye_marks_few=0`, `core:occlusion_move=0`, `core:tints_cleared=0` | 1.0; 1; 1; 32; 1 |
 | frame target (lod-flight-19) | `core:frame_target_auto=0` | 1 |
