@@ -804,6 +804,19 @@ impl ClientWorld {
         self.cubes.get(&p).is_some_and(|s| s.shown)
     }
 
+    /// chiacraft (lod-handover mask, 12-07): whether cube `p` is here, then whether it has been
+    /// drawn and whether it is all air, in one lookup (`Lod::update_mask`'s per-cube loop).
+    pub fn cube_shown_air(&self, p: IVec3) -> Option<(bool, bool)> {
+        self.cubes
+            .get(&p)
+            .map(|s| (s.shown, s.cube.uniform_state() == Some(crate::content::AIR)))
+    }
+
+    /// chiacraft (lod-handover mask): how many cubes of column `col` are here.
+    pub fn column_cubes(&self, col: IVec2) -> u32 {
+        self.columns.get(&col).map_or(0, |c| c.cubes)
+    }
+
     /// Whether every cube around `p` is present or never coming.
     fn neighbors_known(&self, p: IVec3) -> bool {
         if self.bounded {
