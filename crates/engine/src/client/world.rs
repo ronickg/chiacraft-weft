@@ -110,6 +110,10 @@ pub struct ClientWorld {
     columns: FxHashMap<IVec2, Column>,
     /// Columns whose blended biome colors are out of date.
     tints_dirty: FxHashSet<IVec2>,
+    /// chiacraft (tint-stall, 12-06): the thread that blends them (`take_tints`), started at the first.
+    tint_worker: Option<TintWorker>,
+    /// chiacraft (tint-stall): bumped by `clear`: a blend sent before it is dropped when it comes back.
+    tint_gen: u32,
     /// A moving structure's blocks: cubes that are not there are air (the server sends all of
     /// them), and the block bounds (inclusive), for collisions.
     pub bounded: bool,
@@ -276,6 +280,54 @@ const TINTS_PER_FRAME: usize = 256;
 /// with a handful of cubes.
 const PAR_MIN: usize = 128;
 
+/// chiacraft (tint-stall, 12-06): a column to blend: its place, the generation it was sent in, its
+/// biomes and its 8 neighbours' (row by row, it in the middle), and the biomes' tints (None: the
+/// content's).
+type TintJob = (IVec2, u32, TintAround, Option<Arc<Vec<u32>>>);
+
+/// chiacraft (tint-stall): a column and its neighbours row by row (it in the middle): None where a
+/// column isn't loaded (its edge is repeated there), else its biomes (None: all biome 0).
+type TintAround = [Option<Option<crate::world::cube::Biomes>>; 9];
+
+/// chiacraft (tint-stall, 12-06): blends columns' biome colors on a thread of its own. They were
+/// blended with `into_par_iter` from the frame thread, which then waited for the shared pool: while
+/// meshing kept every worker busy, 28-59 ms on the Mac when sprinting across cube borders at Ultra.
+struct TintWorker {
+    tx: Sender<TintJob>,
+    rx: Receiver<(IVec2, u32, Box<ColumnTints>)>,
+    /// Sent and not yet taken back.
+    out: usize,
+}
+
+impl TintWorker {
+    fn start() -> Option<TintWorker> {
+        let (tx, jobs) = unbounded::<TintJob>();
+        let (done, rx) = unbounded();
+        std::thread::Builder::new()
+            .name("tints".into())
+            .spawn(move || {
+                for (col, generation, around, tints) in jobs {
+                    let t = blend_tints(&around, tints.as_deref().map(|t| t.as_slice()));
+                    if done.send((col, generation, t)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| log::error!("tints thread: {e}; blending on the frame thread"))
+            .ok()?;
+        Some(TintWorker { tx, rx, out: 0 })
+    }
+}
+
+/// chiacraft (tint-stall, 12-06): `core:tint_thread` (on): blends on the tints thread; off, on the shared
+/// pool with the frame thread waiting, as before (to compare).
+fn tint_thread() -> bool {
+    crate::config::by_name("core:tint_thread").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// Most blends sent to the tints thread and not yet taken back (about 9 us each).
+const TINTS_OUT: usize = 2048;
+
 /// Grass, foliage and water colors of one block column, 0xFFRRGGBB.
 /// Blended colors of a column: per block (z, x), one per tint kind.
 pub type ColumnTints = [u32];
@@ -376,6 +428,8 @@ impl ClientWorld {
                 .unwrap_or(0) as u32,
             columns: FxHashMap::default(),
             tints_dirty: FxHashSet::default(),
+            tint_worker: None,
+            tint_gen: 0,
             bounded: false,
             body_glow: FxHashMap::default(),
             body_glow_epoch: 0,
@@ -764,6 +818,7 @@ impl ClientWorld {
         self.changed_columns.clear();
         self.columns.clear();
         self.tints_dirty.clear();
+        self.tint_gen = self.tint_gen.wrapping_add(1);
         self.batches.clear();
         self.body_glow.clear();
         self.body_glow_epoch += 1;
@@ -1293,84 +1348,84 @@ impl ClientWorld {
     /// at most `reach` from `center` are done: the GPU keeps a window of 2 reach + 1 columns, and
     /// cubes of an area the player just left would overwrite the ones around them.
     pub fn take_tints(&mut self, center: IVec2, reach: i32) -> Vec<(IVec2, Box<ColumnTints>)> {
+        if !tint_thread() {
+            // As before: the frame thread blends on the shared pool and waits for it.
+            if let Some(w) = self.tint_worker.take() {
+                self.tints_dirty.extend(
+                    (w.out > 0)
+                        .then(|| self.columns.keys().copied())
+                        .into_iter()
+                        .flatten(),
+                );
+            }
+        } else if self.tint_worker.is_none() {
+            self.tint_worker = TintWorker::start();
+        }
+        let in_reach = |c: IVec2| (c - center).abs().max_element() <= reach;
+        let mut done = Vec::new();
+        // chiacraft (tint-stall, 12-06): what the tints thread blended since. One that left the
+        // window meanwhile would land on another column's slot: it is blended again when back.
+        if let Some(w) = &mut self.tint_worker {
+            for (col, generation, t) in w.rx.try_iter() {
+                w.out -= 1;
+                if generation != self.tint_gen || !self.columns.contains_key(&col) {
+                    continue;
+                }
+                if in_reach(col) {
+                    done.push((col, t));
+                } else {
+                    self.tints_dirty.insert(col);
+                }
+            }
+        }
+        let room = match &self.tint_worker {
+            Some(w) => TINTS_OUT.saturating_sub(w.out),
+            None => TINTS_PER_FRAME,
+        };
         let mut cols = Vec::new();
         let dirty: Vec<IVec2> = self.tints_dirty.iter().copied().collect();
         for c in dirty {
             if !self.columns.contains_key(&c) {
                 self.tints_dirty.remove(&c);
-            } else if (c - center).abs().max_element() <= reach && cols.len() < TINTS_PER_FRAME {
+            } else if in_reach(c) && cols.len() < room {
                 self.tints_dirty.remove(&c);
                 cols.push(c);
             }
         }
-        cols.into_par_iter()
-            .map(|c| (c, self.blend_column(c)))
-            .collect()
-    }
-
-    fn blend_column(&self, col: IVec2) -> Box<ColumnTints> {
-        const W: usize = 16 + 2 * BLEND as usize;
-        const SPAN: usize = 2 * BLEND as usize + 1;
-        let c = content();
-        let k = c.tint_kinds.len();
-        let defaults: Vec<u32> = c.tint_kinds.iter().map(|t| t.1).collect();
-        let get = |c: &Column, x: i32, z: i32| c.biomes.as_ref().map_or(0, |b| b[(z * 16 + x) as usize]);
-        let own = &self.columns[&col];
-        let around: [Option<&Column>; 9] = std::array::from_fn(|i| {
-            self.columns
-                .get(&(col + IVec2::new(i as i32 % 3 - 1, i as i32 / 3 - 1)))
-        });
-        // Blocks of missing neighbor columns repeat this column's edge.
-        let biome_at = |x: i32, z: i32| -> u16 {
-            match around[((z.div_euclid(16) + 1) * 3 + x.div_euclid(16) + 1) as usize] {
-                Some(other) => get(other, x.rem_euclid(16), z.rem_euclid(16)),
-                None => get(own, x.clamp(0, 15), z.clamp(0, 15)),
-            }
+        if cols.is_empty() {
+            return done;
+        }
+        let tints = self.tints.as_ref().map(|t| Arc::new(t.clone()));
+        let job = |w: &Self, c: IVec2| -> TintJob {
+            let around = std::array::from_fn(|i| {
+                w.columns
+                    .get(&(c + IVec2::new(i as i32 % 3 - 1, i as i32 / 3 - 1)))
+                    .map(|col| col.biomes.clone())
+            });
+            (c, w.tint_gen, around, tints.clone())
         };
-        // Per block, tint and channel, summed along x then along z.
-        let mut rows = vec![[0u32; 3]; W * 16 * k];
-        let mut line = vec![[0u32; 3]; W * k];
-        for gz in 0..W {
-            for gx in 0..W {
-                let id = biome_at(gx as i32 - BLEND, gz as i32 - BLEND) as usize;
-                let id = if id < c.biomes.len() { id } else { 0 };
-                let tints = match &self.tints {
-                    Some(t) => &t[id * k..(id + 1) * k],
-                    None => c.biomes.get(id).map_or(&defaults[..], |b| &b.tints[..]),
-                };
-                for (t, rgb) in tints.iter().enumerate() {
-                    line[gx * k + t] = [rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255];
-                }
-            }
-            for x in 0..16 {
-                let out = &mut rows[(gz * 16 + x) * k..][..k];
-                for v in line[x * k..(x + SPAN) * k].chunks_exact(k) {
-                    for (o, v) in out.iter_mut().zip(v) {
-                        for ch in 0..3 {
-                            o[ch] += v[ch];
-                        }
+        match &self.tint_worker {
+            Some(w) => {
+                for &c in &cols {
+                    if w.tx.send(job(self, c)).is_err() {
+                        self.tints_dirty.insert(c);
                     }
                 }
-            }
-        }
-        let n = (SPAN * SPAN) as u32;
-        let mut out = vec![0u32; 256 * k].into_boxed_slice();
-        for z in 0..16 {
-            for x in 0..16 {
-                for t in 0..k {
-                    let mut sum = [0u32; 3];
-                    for gz in z..z + SPAN {
-                        let v = rows[(gz * 16 + x) * k + t];
-                        for ch in 0..3 {
-                            sum[ch] += v[ch];
-                        }
-                    }
-                    let [r, g, b] = sum.map(|s| (s + n / 2) / n);
-                    out[(z * 16 + x) * k + t] = 0xFF00_0000 | r << 16 | g << 8 | b;
+                let sent = cols.len();
+                if let Some(w) = &mut self.tint_worker {
+                    w.out += sent;
                 }
             }
+            None => {
+                let jobs: Vec<TintJob> = cols.into_iter().map(|c| job(self, c)).collect();
+                done.extend(
+                    jobs.into_par_iter()
+                        .map(|(c, _, around, t)| (c, blend_tints(&around, t.as_deref().map(|t| t.as_slice()))))
+                        .collect::<Vec<_>>(),
+                );
+            }
         }
-        out
+        done
     }
 
     /// `u32::MAX` when not loaded.
@@ -2217,4 +2272,68 @@ impl ClientWorld {
             self.in_flight.len()
         );
     }
+}
+
+/// The blended biome colors of a column (`around[4]`) from its biomes and its neighbours' (row by row,
+/// missing ones repeat its edge), with `tints` per biome (None: the content's).
+fn blend_tints(around: &TintAround, tints: Option<&[u32]>) -> Box<ColumnTints> {
+    const W: usize = 16 + 2 * BLEND as usize;
+    const SPAN: usize = 2 * BLEND as usize + 1;
+    let c = content();
+    let k = c.tint_kinds.len();
+    let defaults: Vec<u32> = c.tint_kinds.iter().map(|t| t.1).collect();
+    let get = |c: &Option<crate::world::cube::Biomes>, x: i32, z: i32| c.as_ref().map_or(0, |b| b[(z * 16 + x) as usize]);
+    let none = None;
+    let own = around[4].as_ref().unwrap_or(&none);
+    // Blocks of missing neighbor columns repeat this column's edge.
+    let biome_at = |x: i32, z: i32| -> u16 {
+        match &around[((z.div_euclid(16) + 1) * 3 + x.div_euclid(16) + 1) as usize] {
+            Some(other) => get(other, x.rem_euclid(16), z.rem_euclid(16)),
+            None => get(own, x.clamp(0, 15), z.clamp(0, 15)),
+        }
+    };
+    // Per block, tint and channel, summed along x then along z.
+    let mut rows = vec![[0u32; 3]; W * 16 * k];
+    let mut line = vec![[0u32; 3]; W * k];
+    for gz in 0..W {
+        for gx in 0..W {
+            let id = biome_at(gx as i32 - BLEND, gz as i32 - BLEND) as usize;
+            let id = if id < c.biomes.len() { id } else { 0 };
+            let tints = match tints {
+                Some(t) => &t[id * k..(id + 1) * k],
+                None => c.biomes.get(id).map_or(&defaults[..], |b| &b.tints[..]),
+            };
+            for (t, rgb) in tints.iter().enumerate() {
+                line[gx * k + t] = [rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255];
+            }
+        }
+        for x in 0..16 {
+            let out = &mut rows[(gz * 16 + x) * k..][..k];
+            for v in line[x * k..(x + SPAN) * k].chunks_exact(k) {
+                for (o, v) in out.iter_mut().zip(v) {
+                    for ch in 0..3 {
+                        o[ch] += v[ch];
+                    }
+                }
+            }
+        }
+    }
+    let n = (SPAN * SPAN) as u32;
+    let mut out = vec![0u32; 256 * k].into_boxed_slice();
+    for z in 0..16 {
+        for x in 0..16 {
+            for t in 0..k {
+                let mut sum = [0u32; 3];
+                for gz in z..z + SPAN {
+                    let v = rows[(gz * 16 + x) * k + t];
+                    for ch in 0..3 {
+                        sum[ch] += v[ch];
+                    }
+                }
+                let [r, g, b] = sum.map(|s| (s + n / 2) / n);
+                out[(z * 16 + x) * k + t] = 0xFF00_0000 | r << 16 | g << 8 | b;
+            }
+        }
+    }
+    out
 }

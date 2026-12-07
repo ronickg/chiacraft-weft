@@ -139,7 +139,6 @@ enum OpeningWorld {
         conn: net::ClientConn,
         server: ServerHandle,
         dir: PathBuf,
-        view: i32,
         skin: Option<net::Skin>,
         chat_history: Vec<String>,
         /// The world's name and its own key (chiacraft), for `Game`.
@@ -2568,12 +2567,11 @@ impl Running {
     ) {
         crate::admission::set_local_world(server.dir.clone(), identity.clone());
         let dir = server.dir.clone().unwrap_or_default();
-        let view = crate::settings::view_distance();
         let (mut conn, server_conn) = net::local_pair();
         let _ = server.connect.send(server_conn);
         let key = net::p2p::player_key(&self.settings.run_dir);
         Client::send_join(&mut conn, crate::settings::name(), key, preload_view, skin.as_ref(), avatar);
-        self.opening_world = Some(OpeningWorld::Streaming { conn, server, dir, view, skin, chat_history, world, identity });
+        self.opening_world = Some(OpeningWorld::Streaming { conn, server, dir, skin, chat_history, world, identity });
     }
 
     fn finish_world_open(&mut self) {
@@ -2623,10 +2621,14 @@ impl Running {
             }
             return;
         }
-        let Some(OpeningWorld::Streaming { mut conn, server, dir, view, skin, chat_history, world, identity }) = self.opening_world.take()
-        else {
+        let Some(OpeningWorld::Streaming { mut conn, server, dir, skin, chat_history, world, identity }) = self.opening_world.take() else {
             return;
         };
+        // chiacraft (view-cold): the view now, not the one read when the world started opening
+        // (a compile can sit between them, and a view set meanwhile was lost).
+        let view = crate::settings::view_distance();
+        self.applied.view = view;
+        log::info!("client made at view {view}");
         conn.send(net::ToServer::View(view as u32));
         if std::mem::take(&mut self.join_waited_shaders) {
             crate::chiacraft::join_timeline::mark("shaders compiled");
@@ -3588,6 +3590,12 @@ impl Running {
         if now.view != self.applied.view {
             if let Some(g) = &mut self.game {
                 g.client.set_view_distance(now.view);
+            } else {
+                // chiacraft (view-cold, 12-06): no client yet (a world opening, its shaders
+                // compiling): not taken as applied, so it is sent once the client is made. A view
+                // set then (testkit's 12, a late preset) was dropped: the client kept the view
+                // read when the world started opening.
+                now.view = self.applied.view;
             }
         }
         let relang = now.language != self.applied.language;
@@ -4256,6 +4264,22 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
             p[3],
             p[4]
         ));
+    }
+    // chiacraft (turn-stutter, 12-06): in a world too, so a freeze in a run names its part
+    // ("begin" is the wait for the GPU's next drawable). Ultra pack-on turns froze 100-583 ms on
+    // the Mac with no line saying where.
+    if dt > 0.08 && r.game.is_some() && r.opening_world.is_none() {
+        let p = r.prof_last;
+        log::info!(
+            target: "frame",
+            "long frame {:.0} ms (client update {:.0}, main {:.0}, begin {:.0}, record {:.0}, present {:.0} ms)",
+            dt * 1e3,
+            p[0],
+            p[1],
+            p[2],
+            p[3],
+            p[4]
+        );
     }
     update_game(r, dt, now);
     // chiacraft (lod-ab): the steps after the client's update, each timed: a frame whose "ui"

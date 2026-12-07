@@ -1191,12 +1191,23 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (load-priority, 12-06): the generation queue ranks, re-ranks and drops (`server::load_queue`);
         // off, cubes go to workers in the order they were asked, as before, live.
         number("core:load_queue", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (server-load, 12-07, no page): threads of the server's own cube-load pool, below
+        // normal, a twin of every load job beside `background`'s (0: none, as before); and a save
+        // copying the LOD runs a rebuild shares without the storage lock (`saves::unshare_runs`).
+        number("core:load_pool", ck::INT, 2.0, 0.0, 16.0, 1.0),
+        number("core:save_unshare", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (load-priority, 12-06): a worker passes over a queued cube whose column's starts another
         // worker is working out and takes the next best (`features::skip_busy`: the server's generation queue and the client's finish queue), read once.
         number("core:load_skip_busy", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 11-29): how long a cube just meshed skips the GPU cull's test against the
         // last frame's depth (`client::world_render::fresh_for`; 0: tested at once), live.
         number("core:cube_fresh_ms", ck::INT, 500.0, 0.0, 2000.0, 100.0),
+        // chiacraft (turn-stutter, 12-06): a frame drawn without the draw cap (a turn) issues only what the
+        // cubes in its frustum could write (`client::world_render::turn_bound`), live.
+        number("core:turn_bound", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (tint-stall, 12-06): columns' biome colors blended on a thread of their own, not on the
+        // shared pool with the frame thread waiting (`client::world::tint_thread`), live.
+        number("core:tint_thread", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // How long a made near cube waits for a neighbour still to come before it is shown without
         // it, the neighbour's side drawn as open for now (`client::terrain` `release_held`; 0: waits
         // until it comes), live.
