@@ -1042,11 +1042,58 @@ pub const PLANTS: usize = 3;
 pub const FOREST: usize = 4;
 const PARTS: usize = 5;
 
+/// chiacraft (lod-flight, 12-07, review #2): `core:lod_mesh_pool` (on): the tiles the GPU made are meshed
+/// on a small pool of their own (`MADE_THREADS`, below normal), finishing before starting. On the shared
+/// `background` FIFO they waited behind every tile start queued before them (up to `IN_FLIGHT`, ~6 ms
+/// each) and the server's generation: 0.5-0.7 s p50 between Read and MeshStart (IDEAS, bands), when the
+/// mesh itself takes a few ms. Off: `background`, as before. (The timing report's "busy on meshes"
+/// share still counts against `background`'s threads.)
+fn made_pool() -> &'static rayon::ThreadPool {
+    static POOL: crate::Pool = crate::Pool::new();
+    if config::try_by_name("core:lod_mesh_pool").is_some_and(|id| config::get(id) == 0.0) {
+        return background();
+    }
+    crate::pool(&POOL, "far mesh", MADE_THREADS, !far_priority())
+}
+
+/// chiacraft (farstart, 12-07): `core:lod_far_priority` (on): the far start and far mesh pools run at normal
+/// priority, above the cube pools (below normal): after a 20x stop the cube finish and generation pools
+/// ran 94-103% busy with 7-40k jobs, and the far pools' few threads, at their priority, waited 1.5-6 s to
+/// start a 1 ms job and 0.5-0.9 s to mesh (fs1_fs1), the whole view coarse meanwhile. A coarse view all
+/// around is worse than late cubes 100 blocks out. Read once, when the pools start.
+fn far_priority() -> bool {
+    config::try_by_name("core:lod_far_priority").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (farstart, 12-07): `core:lod_start_pool` (on): a far tile's start (its columns, the cache read,
+/// the mods' custom features, then the GPU queue) runs on a small pool of its own (`start_threads`, below
+/// normal), not on the shared `background` FIFO. There every tile asked waited behind the integrated
+/// server's whole generation backlog: after a 20x stop up to 9.1k cube jobs queued ahead of them, so the
+/// `IN_FLIGHT` 256 far jobs came back almost empty for 20-35 s and the view under the camera stood at
+/// level 5+ without trees (DH scorecard fmmediumoff x20, stl1). Off: `background`, as before.
+fn start_pool() -> &'static rayon::ThreadPool {
+    static POOL: crate::Pool = crate::Pool::new();
+    if config::try_by_name("core:lod_start_pool").is_some_and(|id| config::get(id) == 0.0) {
+        return background();
+    }
+    crate::pool(&POOL, "far start", start_threads(), !far_priority())
+}
+
+/// A third of the workers, 1 to 4: a start is a few ms (a cache read, or columns and features), and the
+/// bulk pools keep the rest of a Mac's or a phone's cores.
+fn start_threads() -> usize {
+    (crate::workers() / 3).clamp(1, 4)
+}
+
+/// The far mesh pool's threads: enough to keep up with the GPU's tiles (a mesh is a few ms), few enough
+/// to leave the bulk pools theirs on a Mac's or a phone's cores.
+const MADE_THREADS: usize = 3;
+
 /// What came back for `job`, meshed on a worker.
 pub fn made(job: LodJob, mut words: Vec<u32>) {
     trace::step(job.key, "gpu-made", 0, false);
     timing::stamp(job.key, timing::Stage::Read);
-    background().spawn(move || {
+    made_pool().spawn(move || {
         let busy = timing::start();
         timing::stamp(job.key, timing::Stage::MeshStart);
         if !job.still_wanted() {
@@ -5353,7 +5400,7 @@ impl Lod {
             let jobs = self.jobs.clone();
             let probe = !again && key.level < self.max_level && self.cached_heights.contains_key(&key) && !self.cache_misses.contains(&key);
             let alive = self.alive.clone();
-            background().spawn(move || {
+            start_pool().spawn(move || {
                 let busy = timing::start();
                 timing::stamp(key, timing::Stage::Started);
                 if !alive.read().contains(&key) {

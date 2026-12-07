@@ -100,6 +100,9 @@ pub struct ClientWorld {
     columns: FxHashMap<IVec2, Column>,
     /// Columns whose blended biome colors are out of date.
     tints_dirty: FxHashSet<IVec2>,
+    /// chiacraft (lod-flight, 12-07, review #10): columns new since `take_tints`, whose GPU slot still
+    /// holds the tints of the column that had it before (a slot is the column modulo the window).
+    tints_new: Vec<IVec2>,
     /// chiacraft (tint-stall, 12-06): the thread that blends them (`take_tints`), started at the first.
     tint_worker: Option<TintWorker>,
     /// chiacraft (tint-stall): bumped by `clear`: a blend sent before it is dropped when it comes back.
@@ -311,6 +314,12 @@ impl TintWorker {
 
 /// chiacraft (tint-stall, 12-06): `core:tint_thread` (on): blends on the tints thread; off, on the shared
 /// pool with the frame thread waiting, as before (to compare).
+/// chiacraft (lod-flight, 12-07, review #10): `core:tints_cleared` (on): a new column's tint slot is
+/// zeroed until its blend comes, and blends go out nearest first (`take_tints`).
+fn tints_cleared() -> bool {
+    crate::config::by_name("core:tints_cleared").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
 fn tint_thread() -> bool {
     crate::config::by_name("core:tint_thread").is_none_or(|id| crate::config::get(id) != 0.0)
 }
@@ -392,6 +401,7 @@ impl ClientWorld {
                 .unwrap_or(0) as u32,
             columns: FxHashMap::default(),
             tints_dirty: FxHashSet::default(),
+            tints_new: Vec::new(),
             tint_worker: None,
             tint_gen: 0,
             bounded: false,
@@ -462,10 +472,33 @@ impl ClientWorld {
     }
 
     pub fn set_eye(&mut self, y: i32) {
-        if y != self.eye {
-            self.eye = y;
-            self.changed_columns.extend(self.columns.keys().copied());
+        if y == self.eye {
+            return;
         }
+        // chiacraft (lod-flight, 12-07, review #7): `shows_ground` reads the eye only for a cube missing or
+        // drawn-not air (forgiven above the eye), so only a column with such a cube between the old and
+        // the new eye can change its answer. Every column (5k at view 32, 13k at 64, each with its
+        // `column_shown` twice and a `cube_shown` a layer in `update_mask`) was a hitch of several ms at
+        // each 16 blocks of height. A jump of more than a few cubes (a teleport) still marks them all.
+        let (a, b) = ((self.eye.min(y) + 1).max(self.range.0), self.eye.max(y).min(self.range.1));
+        self.eye = y;
+        if !eye_marks_few() || b - a > 4 {
+            self.changed_columns.extend(self.columns.keys().copied());
+            return;
+        }
+        let cubes = &self.cubes;
+        self.changed_columns.extend(
+            self.columns
+                .keys()
+                .filter(|col| {
+                    (a..=b).any(|y| {
+                        cubes
+                            .get(&IVec3::new(col.x, y, col.y))
+                            .is_none_or(|s| !s.shown)
+                    })
+                })
+                .copied(),
+        );
     }
 
     /// A mesh of `pos` was drawn.
@@ -780,6 +813,7 @@ impl ClientWorld {
         self.changed_columns.clear();
         self.columns.clear();
         self.tints_dirty.clear();
+        self.tints_new.clear();
         self.tint_gen = self.tint_gen.wrapping_add(1);
         self.batches.clear();
         self.body_glow.clear();
@@ -914,6 +948,9 @@ impl ClientWorld {
             fresh = true;
             Column { biomes: None, cubes: 0 }
         });
+        if fresh && tints_cleared() {
+            self.tints_new.push(col);
+        }
         // A cube the server sent sets the column's biomes over one this client made (in an
         // imported world they differ: chiacraft::mc_import; elsewhere both are the generator's).
         let theirs = around.from_server && cube.biomes.is_some() && column.biomes != cube.biomes;
@@ -1317,6 +1354,18 @@ impl ClientWorld {
         }
         let in_reach = |c: IVec2| (c - center).abs().max_element() <= reach;
         let mut done = Vec::new();
+        // chiacraft (lod-flight, 12-07, review #10): a new column's slot zeroed first, so its blocks take
+        // their biome's own color (`tint_color`'s table) until the blend comes, not the colors of a column
+        // from the far side of the view that had the slot (a color pop at the cube front, and after a
+        // teleport). Blends that come this frame are uploaded after it.
+        if !self.tints_new.is_empty() {
+            let zero: Box<ColumnTints> = vec![0u32; 256 * content().tint_kinds.len()].into_boxed_slice();
+            for c in std::mem::take(&mut self.tints_new) {
+                if in_reach(c) && self.columns.contains_key(&c) {
+                    done.push((c, zero.clone()));
+                }
+            }
+        }
         // chiacraft (tint-stall, 12-06): what the tints thread blended since. One that left the
         // window meanwhile would land on another column's slot: it is blended again when back.
         if let Some(w) = &mut self.tint_worker {
@@ -1336,15 +1385,22 @@ impl ClientWorld {
             Some(w) => TINTS_OUT.saturating_sub(w.out),
             None => TINTS_PER_FRAME,
         };
-        let mut cols = Vec::new();
-        let dirty: Vec<IVec2> = self.tints_dirty.iter().copied().collect();
-        for c in dirty {
-            if !self.columns.contains_key(&c) {
-                self.tints_dirty.remove(&c);
-            } else if in_reach(c) && cols.len() < room {
-                self.tints_dirty.remove(&c);
-                cols.push(c);
-            }
+        let columns = &self.columns;
+        self.tints_dirty.retain(|c| columns.contains_key(c));
+        let mut cols: Vec<IVec2> = self
+            .tints_dirty
+            .iter()
+            .copied()
+            .filter(|&c| in_reach(c))
+            .collect();
+        // chiacraft (lod-flight, 12-07, review #10): nearest the player first (they were sent in hash order).
+        if cols.len() > room && tints_cleared() {
+            let d = |c: &IVec2| (*c - center).abs().max_element();
+            cols.select_nth_unstable_by_key(room, d);
+        }
+        cols.truncate(room);
+        for c in &cols {
+            self.tints_dirty.remove(c);
         }
         if cols.is_empty() {
             return done;
@@ -1836,6 +1892,12 @@ struct Seen {
 /// colour; the audit: a shown top with ~20 cubes absent under it, 3 cubes from the camera).
 fn pit_open() -> bool {
     crate::config::try_by_name("core:pit_open").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (lod-flight, 12-07, review #7): `core:eye_marks_few` (on): a change of the eye's cube marks
+/// only the columns whose `column_shown` it can change (`ClientWorld::set_eye`); off, every column.
+fn eye_marks_few() -> bool {
+    crate::config::try_by_name("core:eye_marks_few").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 /// chiacraft (pit, 12-01): `core:pit_floor` (on). Off, the scan stopped at a lake's surface cube as

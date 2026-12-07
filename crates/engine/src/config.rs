@@ -1250,6 +1250,29 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (tint-stall, 12-06): columns' biome colors blended on a thread of their own, not on the
         // shared pool with the frame thread waiting (`client::world::tint_thread`), live.
         number("core:tint_thread", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-flight, 12-07, review #1): the far tiles' own upload time a frame, in ms, not
+        // taken by the near uploads: with a near backlog those took the whole frame budget and the far
+        // tiles got one upload a frame (`client::lod_upload_floor`; 0: what the near left), live.
+        number("core:lod_upload_floor_ms", ck::FLOAT, 1.0, 0.0, 4.0, 0.25),
+        // chiacraft (lod-flight, 12-07, review #2): the far tiles the GPU made are meshed on a pool of their
+        // own, not behind the tile starts on `background` (`client::lod::made_pool`), live.
+        number("core:lod_mesh_pool", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farstart, 12-07): far tiles start (columns, cache, features) on a small pool of their own,
+        // not behind the server's generation backlog on `background` (`client::lod::start_pool`); off as before.
+        number("core:lod_start_pool", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farstart): the far start and far mesh pools at normal priority, above the cube pools
+        // (`client::lod::far_priority`); read when the pools start (a restart to change).
+        number("core:lod_far_priority", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-flight, 12-07, review #7): a change of the eye's cube re-checks only the columns it
+        // can change for the far tiles' mask, not every loaded one (`client::world::eye_marks_few`), live.
+        number("core:eye_marks_few", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-flight, 12-07, review #8): how far, in blocks, the camera may move in a frame and the
+        // cubes still be tested against the last frame's depth (`client::world_render::occlusion_move`;
+        // upstream 8), live.
+        number("core:occlusion_move", ck::FLOAT, 32.0, 0.0, 256.0, 4.0),
+        // chiacraft (lod-flight, 12-07, review #10): a new column's tint slot is cleared until its blend comes,
+        // and blends go nearest first (`client::world::tints_cleared`), live.
+        number("core:tints_cleared", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // How long a made near cube waits for a neighbour still to come before it is shown without
         // it, the neighbour's side drawn as open for now (`client::terrain` `release_held`; 0: waits
         // until it comes), live.

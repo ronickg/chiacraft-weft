@@ -898,6 +898,15 @@ const UPLOAD_BACKLOG: usize = 512;
 const UPLOAD_SHARE: f64 = 0.2;
 const UPLOAD_MAX: f64 = 0.012;
 
+/// chiacraft (lod-flight, 12-07, review #1): `core:lod_upload_floor_ms` (1): the far tiles' upload time a
+/// frame that the near uploads can't take. With more than `UPLOAD_BACKLOG` near meshes waiting those may
+/// take `UPLOAD_MAX`, leaving the far tiles nothing: one upload a frame (the far loop checks after one),
+/// just when the cube front lags at 20x and the far tiles cover the holes.
+fn lod_upload_floor() -> std::time::Duration {
+    let ms = crate::config::by_name("core:lod_upload_floor_ms").map_or(1.0, crate::config::get);
+    std::time::Duration::from_secs_f64(ms.max(0.0) / 1000.0)
+}
+
 pub(crate) struct ClientBlock {
     pub view: crate::net::BlockView,
     pub shown: Vec<ItemStack>,
@@ -5354,6 +5363,8 @@ impl Client {
         let cam = self.render_camera();
         if self.has_world() {
             let remaining = (self.budget * 2).saturating_sub(std::time::Duration::from_secs_f64(self.spent));
+            // chiacraft (lod-flight, 12-07, review #1): never under the far tiles' own floor.
+            let far_budget = self.budget.min(remaining).max(lod_upload_floor());
             let normal_fov = self.base_camera_fov() * self.player.zoom.max(1.0);
             let lod_cam = Camera { fov: self.cameras.lod_fov, ..cam };
             self.lod.update(
@@ -5368,7 +5379,7 @@ impl Client {
                 self.gpu_terrain.far_lod_pipeline,
                 normal_fov,
                 self.view_radius,
-                self.budget.min(remaining),
+                far_budget,
                 animate_lod,
             );
         }
