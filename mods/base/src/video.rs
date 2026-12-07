@@ -229,8 +229,6 @@ static PARTICLES: Config<f64> = Config::named("core:particles");
 static WEATHER_DENSITY: Config<f64> = Config::named("core:weather_density");
 static MIP_LEVELS: Config<i32> = Config::named("core:mip_levels");
 static ANISOTROPY: Config<i32> = Config::named("core:anisotropy");
-/// Far land a level coarser while flying fast (`core:lod_fast_speed`, blocks a second; 0 off; farpress).
-static LOD_FAST_SPEED: Config<i32> = Config::named("core:lod_fast_speed");
 /// DLSS where the renderer has it (windows-dlss5's `dlss.rs`, its own tab): the modes it offers
 /// (bit 1 DLAA; 0 none, also before that branch is in), whether Ray Reconstruction runs, the mode
 /// (0 off, 1 DLAA), DLAA's model and Ray Reconstruction on.
@@ -892,9 +890,6 @@ fn apply(p: usize) {
     // Anisotropic filtering 16x at Max and Ultra, 8x (as the samplers had before the row) below
     // (Manager, 12-05: Max is never below Ultra). Like the row, it takes effect at the next start.
     ANISOTROPY.set(if p == ULTRA || p == 3 { 16 } else { 8 });
-    // Coarse far cover first at 40 blocks a second and up only at Low and on the Phone (farpress; Manager
-    // 12-07: Medium and up keep their detail in flight, Max and Ultra never coarser).
-    LOD_FAST_SPEED.set(if p == 0 || p == PHONE { 40 } else { 0 });
     if p == ULTRA {
         crate::dlss::AUTO.set(false);
         ultra_extras();
