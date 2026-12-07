@@ -254,6 +254,10 @@ const SPARE_QUADS: usize = (32 << 20) / 16;
 /// chiacraft (lod-ab fast flight, 11-29): `make_room` keeps the far-tile budget under this
 /// share, so an upload never finds it full.
 const ROOM_SHARE: f64 = 0.85;
+/// chiacraft (farbook 12-07, review 15, `core:room_batch`): the first `make_room` of a frame that
+/// finds the budget over `ROOM_SHARE` lets go down to this share in one batch (one keep set, one
+/// sort), so the frame's other uploads find room without rebuilding and sorting again.
+const ROOM_BATCH: f64 = 0.75;
 /// chiacraft (farevict, 12-07, LOD study #2): with `keep_spares`, spares go only over this share of the
 /// far memory (Voxy's `NodeCleaner`, 75%).
 const EVICT_SHARE: f64 = 0.75;
@@ -461,6 +465,21 @@ fn hide_reach() -> bool {
 fn mask_budget() -> Option<Duration> {
     let ms = crate::config::try_by_name("core:mask_budget").map_or(1.0, crate::config::get);
     (ms > 0.0).then(|| Duration::from_secs_f64(ms as f64 / 1000.0))
+}
+
+/// chiacraft (farbook 12-07): `made_quads` summed by level (quads, tiles).
+fn level_sums(made: &FxHashMap<TileKey, u32>) -> [(usize, usize); MAX_LEVEL as usize + 1] {
+    let mut sum = [(0usize, 0usize); MAX_LEVEL as usize + 1];
+    for (k, &q) in made {
+        let e = &mut sum[k.level as usize];
+        *e = (e.0 + q as usize, e.1 + 1);
+    }
+    sum
+}
+
+/// chiacraft (farbook 12-07): a `core:` on/off switch by name, on when not registered.
+fn flag(name: &str) -> bool {
+    crate::config::try_by_name(name).is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 fn hide_keep() -> bool {
@@ -3197,6 +3216,14 @@ pub struct Lod {
     done: (Sender<TileResult>, Receiver<TileResult>),
     /// chiacraft (lod-ab fast flight): finished tiles not uploaded yet, most needed last.
     inbox: Vec<TileResult>,
+    /// chiacraft (farbook 12-07, R6, `core:inbox_sort_once`): what the inbox was last sorted for
+    /// (the camera's and the lead's 16-block cell, `picks_made`); sorted again only when that or the
+    /// inbox's content changed.
+    inbox_sorted: Option<(glam::IVec2, glam::IVec2, u64)>,
+    /// chiacraft (farbook 12-07, `core:room_batch`): `make_room` let go of a batch this frame.
+    room_batched: bool,
+    /// chiacraft (farbook 12-07): picks made (changes of `frontier`/`alive` the inbox order reads).
+    picks_made: u64,
     /// chiacraft (lod-ab fast flight): the tiles wanted now, shared with the workers, and how
     /// many jobs they passed over.
     alive: Alive,
@@ -3250,6 +3277,9 @@ pub struct Lod {
     /// lod memory line can say what the wanted set would take (a ring past the cubes overflowed the
     /// budget on the import: fc3b/fc3c).
     made_quads: FxHashMap<TileKey, u32>,
+    /// chiacraft (farbook 12-07, review 14, `core:level_sums`): `made_quads` summed by level (quads,
+    /// tiles), kept as tiles are made, so a pick reads its per-level means without summing every entry.
+    made_sums: [(usize, usize); MAX_LEVEL as usize + 1],
     cached_heights: cache::Heights,
     cache_misses: FxHashSet<TileKey>,
     memory_min_level: u32,
@@ -3434,6 +3464,9 @@ impl Lod {
             jobs,
             done: unbounded(),
             inbox: Vec::new(),
+            inbox_sorted: None,
+            room_batched: false,
+            picks_made: 0,
             alive: Alive::default(),
             alive_seen: FxHashMap::default(),
             picks: 0,
@@ -3468,6 +3501,7 @@ impl Lod {
             pending: FxHashSet::default(),
             wanted: Vec::new(),
             made_quads: FxHashMap::default(),
+            made_sums: [(0, 0); MAX_LEVEL as usize + 1],
             wanted_at: None,
             turn_hold: false,
             moved_at: Instant::now(),
@@ -3851,6 +3885,7 @@ impl Lod {
         let c = content();
         let dim = world.dim;
         let reach = Self::distance();
+        self.room_batched = false;
         // chiacraft (lod-ab): an update over 200 ms says so (fly_load's first took 9.5 s).
         struct Slow(std::time::Instant);
         impl Drop for Slow {
@@ -4108,8 +4143,13 @@ impl Lod {
         // frame's upload budget while holes in view waited.
         trace::camera(glam::DVec2::new(cam.x, cam.z));
         if self.baking.is_none() {
+            let before = self.inbox.len();
             self.inbox.extend(self.done.1.try_iter());
-            if self.inbox.len() > 1 {
+            let cell = |v: glam::DVec2| glam::IVec2::new((v.x / 16.0).floor() as i32, (v.y / 16.0).floor() as i32);
+            let sorted_for = (cell(glam::DVec2::new(cam.x, cam.z)), cell(ahead::points().1), self.picks_made);
+            let resort = !flag("core:inbox_sort_once") || self.inbox.len() != before || self.inbox_sorted != Some(sorted_for);
+            if self.inbox.len() > 1 && resort {
+                self.inbox_sorted = Some(sorted_for);
                 let wanted = self.alive.read();
                 let frontier = &self.frontier;
                 let p = glam::DVec2::new(cam.x, cam.z);
@@ -4167,7 +4207,12 @@ impl Lod {
             // chiacraft (lod-ab fast flight, 11-29): room first, from tiles nothing needs now.
             match &result {
                 Ok(BuiltTile::Meshed(m)) => {
-                    self.made_quads.insert(key, m.quads.len() as u32);
+                    let q = m.quads.len() as u32;
+                    let e = &mut self.made_sums[key.level as usize];
+                    match self.made_quads.insert(key, q) {
+                        Some(old) => e.0 = e.0 + q as usize - old as usize,
+                        None => *e = (e.0 + q as usize, e.1 + 1),
+                    }
                     self.make_room(key, m.quads.len(), false, render)
                 }
                 Ok(BuiltTile::Far(..)) => self.make_room(key, 0, true, render),
@@ -4394,6 +4439,8 @@ impl Lod {
             // `update split` (`--log frame=debug`).
             let part = crate::diag::part("lod pick");
             let mut needed = self.pick(selection, heights, normal);
+            // chiacraft (farbook): the inbox is re-sorted after a pick (core:inbox_sort_once).
+            self.picks_made += 1;
             drop(part);
             let part = crate::diag::part("lod frontier");
             if released {
@@ -4420,8 +4467,12 @@ impl Lod {
                 needed.insert(parent);
                 needed.extend(&fade.fine);
             }
+            let p = crate::diag::part("lod trim");
             self.trim(&needed, render);
+            drop(p);
+            let p = crate::diag::part("lod request");
             self.request(far_compute.is_some());
+            drop(p);
             log::debug!(target: "load", "lod fov {:.2}, range {}, tiles {}, levels {}..{}, shown {} (finest {:?}), zoom-only resident {}, far GPU {}",
                 camera.fov, reach, self.wanted.len(), self.wanted.iter().map(|k| k.level).min().unwrap_or(0), self.max_level,
                 self.frontier.len(), self.frontier.iter().map(|k| k.level).min(), self.zoom_only.iter().filter(|k| self.ready.contains_key(k)).count(),
@@ -4904,6 +4955,12 @@ impl Lod {
         if render.lod_share_after(key, quads, far) <= ROOM_SHARE {
             return;
         }
+        let target = if flag("core:room_batch") && !self.room_batched {
+            self.room_batched = true;
+            ROOM_BATCH
+        } else {
+            ROOM_SHARE
+        };
         let mut keep: FxHashSet<TileKey> = self.wanted.iter().chain(&self.frontier).copied().collect();
         keep.insert(key);
         for (&parent, fade) in &self.transitions {
@@ -4919,7 +4976,7 @@ impl Lod {
         spare.sort_unstable();
         let mut freed = 0;
         for (_, _, old) in spare {
-            if render.lod_share_after(key, quads, far) <= ROOM_SHARE {
+            if render.lod_share_after(key, quads, far) <= target {
                 break;
             }
             self.ready.remove(&old);
@@ -5851,14 +5908,8 @@ impl Lod {
         // it), and any fade or start-up overlap then failed an upload and raised the floor (fc3c:
         // 64-block slabs). Ring splits stop at `ring_share()` of the budget; the nearest, largest
         // tiles split first, so the ground just past the cubes keeps its blocks.
-        let mean = {
-            let mut sum = [(0usize, 0usize); MAX_LEVEL as usize + 1];
-            for (k, &q) in &self.made_quads {
-                let e = &mut sum[k.level as usize];
-                *e = (e.0 + q as usize, e.1 + 1);
-            }
-            sum.map(|(q, n)| q.checked_div(n).unwrap_or(0))
-        };
+        let mean = if flag("core:level_sums") { self.made_sums } else { level_sums(&self.made_quads) }
+            .map(|(q, n)| q.checked_div(n).unwrap_or(0));
         let quads_of = |k: &TileKey| -> usize {
             self.made_quads
                 .get(k)
@@ -5994,14 +6045,8 @@ impl Lod {
                 }
             }
         }
-        let mean = {
-            let mut sum = [(0usize, 0usize); MAX_LEVEL as usize + 1];
-            for (k, &q) in &self.made_quads {
-                let e = &mut sum[k.level as usize];
-                *e = (e.0 + q as usize, e.1 + 1);
-            }
-            sum.map(|(q, n)| q.checked_div(n).unwrap_or(0))
-        };
+        let mean = if flag("core:level_sums") { self.made_sums } else { level_sums(&self.made_quads) }
+            .map(|(q, n)| q.checked_div(n).unwrap_or(0));
         let quads_of = |k: &TileKey| -> usize {
             self.made_quads
                 .get(k)
@@ -6565,6 +6610,7 @@ impl Lod {
                     .copied()
                     .collect();
                 self.made_quads.retain(|k, _| keep.contains(k));
+                self.made_sums = level_sums(&self.made_quads);
             }
             let mut by_level = [0usize; MAX_LEVEL as usize + 1];
             let mut tiles = [0usize; MAX_LEVEL as usize + 1];
@@ -6596,8 +6642,15 @@ impl Lod {
                 }
             }
             if self.made_quads.len() > 1 << 16 {
-                let wanted = &self.wanted;
-                quad_src::retain(|k| wanted.contains(k));
+                // chiacraft (farbook 12-07, review 13): against a set (`core:quad_src_set`); the
+                // `wanted` Vec's `contains` per entry was O(n x m), a 10-100 ms frame once a minute.
+                if flag("core:quad_src_set") {
+                    let wanted: FxHashSet<TileKey> = self.wanted.iter().copied().collect();
+                    quad_src::retain(|k| wanted.contains(k));
+                } else {
+                    let wanted = &self.wanted;
+                    quad_src::retain(|k| wanted.contains(k));
+                }
             }
             let src_line: Vec<String> = by_src
                 .iter()
