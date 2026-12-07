@@ -3596,7 +3596,11 @@ impl WorldRenderer {
         leans: &FxHashMap<u64, (Vec3, glam::Quat)>,
         dry: &[(crate::physics::Transform, &[(IVec3, IVec3)])],
     ) {
+        // chiacraft (recspans, 12-07): the world draw's own time, its parts below (`diag::span`).
+        let _whole = crate::diag::span("world/draw");
+        let span = crate::diag::span("world/sort translucent");
         self.sort_translucent(gpu, cam.pos, frames);
+        drop(span);
         let aspect = frame.width as f32 / frame.height.max(1) as f32;
         let view_proj = cam.proj(aspect) * cam.view();
         let last_frame = self.occlusion.next_frame(view_proj, cam.pos);
@@ -3800,6 +3804,7 @@ impl WorldRenderer {
         // upstream Weft's: of a tile only its sides that may face the camera, and what is beside a
         // neighbor as high only where the neighbor's pixels may give way to cubes (`lod_mask`).
         // Layer 0 its ground (kind 3, 6 or 7 as above), 1 its forest, 2 its see-through surfaces.
+        let lod_span = crate::diag::span("world/lod horizon");
         let mut lod: Vec<(DrawRecord, [i32; 6])> = Vec::new();
         self.lod_drawn = 0;
         self.lod_drawn_level = [0; 8];
@@ -3939,6 +3944,8 @@ impl WorldRenderer {
         }
         // chiacraft (lod-morph): the height grids this frame's fading tiles slide by, a slot each.
         let mut morphs: Vec<std::sync::Arc<[i32]>> = Vec::new();
+        drop(lod_span);
+        let lod_span = crate::diag::span("world/lod tiles");
         for &(key, fade) in &self.lod_draw {
             let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
             let behind_hill = self
@@ -4091,10 +4098,13 @@ impl WorldRenderer {
                 draw(1, plants_at + counts[PLANTS][0], counts[FOREST][0], false);
             }
         }
+        drop(lod_span);
+        let lod_span = crate::diag::span("world/lod sort");
         // What is opaque first; see-through surfaces after all of it, in `draw_translucent`.
         lod.sort_by_key(|d| (d.0.1 == 2, d.0.0, d.0.1, d.0.2, d.0.5.length_squared().to_bits()));
         let (lod, lod_bounds): (Vec<DrawRecord>, Vec<[i32; 6]>) = lod.into_iter().unzip();
         let lods = lod.len() as u32;
+        drop(lod_span);
         let n = opaque + lods + trans.len() as u32;
         let (gpu_draws, gpu_faces) = self.table.drawn_last(gpu, frame.slot);
         // Read back from the GPU: garbage before it has written them.
@@ -4215,9 +4225,11 @@ impl WorldRenderer {
                 }
             });
         drop(span);
+        let span = crate::diag::span("world/write lod");
         for (j, d) in lod.iter().enumerate() {
             put(opaque + j as u32, d);
         }
+        drop(span);
         let boxes = &mut gpu.mapped(obuf)[n as usize * 16..(n + 2 * lods) as usize * 16];
         for (j, b) in lod_bounds.iter().enumerate() {
             boxes[j * 32..j * 32 + 12].copy_from_slice(bytemuck::cast_slice(&b[..3]));

@@ -1490,11 +1490,46 @@ pub fn slow_main(ui_ms: f32) {
     log::debug!(target: "frame", "slow main {ui_ms:.1} ms: {}", steps.join(", "));
 }
 
+/// chiacraft (recspans, 12-07): with `--log frame=debug`, once a second the mean per frame of record and
+/// of each timed step in it (`span`; nested ones count inside their parent too), so where the frame thread's
+/// record goes shows on every frame, not only the slow ones.
+fn record_means(record_ms: f32, spans: &[(&'static str, f32)]) {
+    thread_local! {
+        static MEANS: std::cell::RefCell<(Option<Instant>, u32, f32, Vec<(&'static str, f32)>)> =
+            const { std::cell::RefCell::new((None, 0, 0.0, Vec::new())) };
+    }
+    if !log::log_enabled!(target: "frame", log::Level::Debug) {
+        return;
+    }
+    MEANS.with(|m| {
+        let mut m = m.borrow_mut();
+        let start = *m.0.get_or_insert_with(Instant::now);
+        m.1 += 1;
+        m.2 += record_ms;
+        for &(name, ms) in spans {
+            match m.3.iter_mut().find(|e| e.0 == name) {
+                Some(e) => e.1 += ms,
+                None => m.3.push((name, ms)),
+            }
+        }
+        if start.elapsed().as_secs_f32() >= 1.0 {
+            let n = m.1.max(1) as f32;
+            let mut steps = std::mem::take(&mut m.3);
+            steps.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let parts: Vec<String> =
+                steps.iter().filter(|s| s.1 / n >= 0.01).map(|(name, ms)| format!("{name} {:.3}", ms / n)).collect();
+            log::debug!(target: "frame", "record per frame {:.3} ms over {} frames: {}", m.2 / n, m.1, parts.join(", "));
+            *m = (Some(Instant::now()), 0, 0.0, Vec::new());
+        }
+    });
+}
+
 /// Ends a frame's record: with `--log frame=debug`, one that took `record_ms` over
 /// `SLOW_RECORD_MS` logs its timed steps, slowest first. The hitches standing still in Ronald's
 /// window (11-04: 25-77 ms frames about once a second, nothing loading) were all in "record".
 pub fn slow_record(record_ms: f32) {
     let mut spans = SPANS.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    record_means(record_ms, &spans);
     if record_ms < SLOW_RECORD_MS {
         return;
     }
