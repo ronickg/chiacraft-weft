@@ -623,6 +623,15 @@ struct HorizonCache {
     hidden: FxHashSet<super::lod::TileKey>,
 }
 
+/// chiacraft (horizon cull, 12-07): a `horizon::hidden` run on its own thread, so a recompute never
+/// lands on the frame (20x flight's tail). `epoch`: `WorldRenderer::lod_occ_epoch` when it started
+/// (ground changed since: thrown away); `touched`: tiles uploaded since, left out of what it hid.
+struct HorizonJob {
+    run: std::thread::JoinHandle<(HorizonCache, f64)>,
+    epoch: u64,
+    touched: Vec<super::lod::TileKey>,
+}
+
 /// A drawn tile's share of `HorizonCache::drawn` (a sum, so the order of `lod_draw` doesn't matter).
 fn tile_hash(k: super::lod::TileKey) -> u64 {
     let v = (u64::from(k.level) << 56) ^ ((k.x as u32 as u64) << 28) ^ (k.z as u32 as u64);
@@ -913,15 +922,20 @@ pub struct WorldRenderer {
     /// chiacraft (horizon cull, 12-06): far quads (ground, surface, plants) of tiles nearer far land
     /// hides (`horizon::hidden`), left out with `core:lod_horizon` 1, only counted with 2.
     pub lod_horizon_quads: u64,
-    /// chiacraft (horizon cull): ms spent in `horizon::hidden`, its runs and the frames, since the
-    /// bench line last took them.
-    pub lod_horizon_time: std::cell::Cell<(f64, u32, u32)>,
+    /// chiacraft (horizon cull): since the bench line last took them, ms on the render thread
+    /// (starting and taking runs), ms in `horizon::hidden` on its own thread, its runs, the frames,
+    /// and the frames drawn uncut (no result for this eye yet).
+    pub lod_horizon_time: std::cell::Cell<(f64, f64, u32, u32, u32)>,
     /// chiacraft (horizon cull): the hidden tiles, the eye they were found from (they hold for every
     /// eye within `horizon::EYE`), the drawn tiles' sum it saw and the tiles whose ground hid them.
     /// None: find them again (ground under a tile changed or went).
     lod_hidden: Option<HorizonCache>,
+    /// chiacraft (horizon cull): the run finding them anew, if one is going.
+    lod_job: Option<HorizonJob>,
+    /// chiacraft (horizon cull): counts occluders replaced or removed (a run started before is stale).
+    lod_occ_epoch: u64,
     /// chiacraft (horizon cull): each far tile's lowest solid tops (`horizon::Occluder`).
-    lod_occ: FxHashMap<super::lod::TileKey, horizon::Occluder>,
+    lod_occ: FxHashMap<super::lod::TileKey, std::sync::Arc<horizon::Occluder>>,
     /// chiacraft (far ground split, 12-06, probe, `core:gpu_probes`): per level, the in-mask far ground
     /// quads drawn on `fs_lod` and their share over columns the cubes hold whole (shown over the tile's
     /// heights, faded in, nearer than their fade band), weighted by those columns' share of the tile:
@@ -1212,8 +1226,10 @@ impl WorldRenderer {
             lod_drawn_kind: [0; 3],
             lod_giveup_kind: [0; 3],
             lod_horizon_quads: 0,
-            lod_horizon_time: std::cell::Cell::new((0.0, 0, 0)),
+            lod_horizon_time: std::cell::Cell::new((0.0, 0.0, 0, 0, 0)),
             lod_hidden: None,
+            lod_job: None,
+            lod_occ_epoch: 0,
             lod_occ: FxHashMap::default(),
             lod_mask_level: [0; 8],
             lod_coverable_level: [0; 8],
@@ -3168,14 +3184,20 @@ impl WorldRenderer {
             .max(fine_spill);
         let always = counts[super::lod::ALWAYS].iter().sum::<u32>() as usize;
         let old = match horizon::Occluder::of(key, &land[..always.min(land.len())]) {
-            Some(occ) => self.lod_occ.insert(key, occ),
+            Some(occ) => self.lod_occ.insert(key, std::sync::Arc::new(occ)),
             None => self.lod_occ.remove(&key),
         };
         // The tile's box may have grown (no longer known hidden); ground it had may be lower now.
         if old.is_some() {
             self.lod_hidden = None;
-        } else if let Some(c) = &mut self.lod_hidden {
-            c.hidden.remove(&key);
+            self.lod_occ_epoch += 1;
+        } else {
+            if let Some(c) = &mut self.lod_hidden {
+                c.hidden.remove(&key);
+            }
+            if let Some(j) = &mut self.lod_job {
+                j.touched.push(key);
+            }
         }
         self.lod.insert(key, (a, counts, y, spill));
         self.lod_quads += quads.len();
@@ -3266,6 +3288,7 @@ impl WorldRenderer {
     fn remove_cpu_lod(&mut self, key: super::lod::TileKey) {
         if self.lod_occ.remove(&key).is_some() {
             self.lod_hidden = None;
+            self.lod_occ_epoch += 1;
         }
         if let Some((a, _, _, _)) = self.lod.remove(&key) {
             self.lod_quads -= a.len as usize;
@@ -3753,7 +3776,25 @@ impl WorldRenderer {
         let horizon_mode = crate::settings::lod_horizon();
         if horizon_mode == 0 {
             self.lod_hidden = None;
+            // A run going finishes on its own; its result is dropped.
+            self.lod_job = None;
         } else {
+            let at = std::time::Instant::now();
+            let (mut ms, mut worker_ms, mut runs, frames, mut uncut) = self.lod_horizon_time.get();
+            // A finished run: its tiles, less those uploaded since, unless ground changed under it.
+            if self.lod_job.as_ref().is_some_and(|j| j.run.is_finished()) {
+                let j = self.lod_job.take().expect("checked");
+                if let Ok((mut c, took)) = j.run.join() {
+                    worker_ms += took;
+                    runs += 1;
+                    if j.epoch == self.lod_occ_epoch {
+                        for k in &j.touched {
+                            c.hidden.remove(k);
+                        }
+                        self.lod_hidden = Some(c);
+                    }
+                }
+            }
             // The drawn tiles changed: still good while every tile whose ground it used is drawn.
             let sum = self
                 .lod_draw
@@ -3769,13 +3810,23 @@ impl WorldRenderer {
                     self.lod_hidden = None;
                 }
             }
-            let (mut ms, mut runs, frames) = self.lod_horizon_time.get();
+            // Only for an eye within `horizon::EYE` of where it was found; farther, nothing is cut
+            // until a run from nearer lands (the picture never changes, only the saving waits).
             if self
                 .lod_hidden
                 .as_ref()
-                .is_none_or(|c| c.eye.distance(cam.pos) > horizon::EYE)
+                .is_some_and(|c| c.eye.distance(cam.pos) > horizon::EYE)
             {
-                let at = std::time::Instant::now();
+                self.lod_hidden = None;
+            }
+            if self.lod_hidden.is_none() {
+                uncut += 1;
+            }
+            let near = self
+                .lod_hidden
+                .as_ref()
+                .is_some_and(|c| c.eye.distance(cam.pos) <= horizon::EYE / 2.0);
+            if !near && self.lod_job.is_none() {
                 let boxes: Vec<_> = self
                     .lod_draw
                     .iter()
@@ -3784,27 +3835,40 @@ impl WorldRenderer {
                         let o = key.origin().as_dvec2();
                         let reach = f64::from(spill) + 1.0;
                         let tile = horizon::TileBox { lo: o - reach, hi: o + f64::from(key.size()) + reach, top: f64::from(y1) };
-                        (key, tile, self.lod_occ.get(&key))
+                        (key, tile, self.lod_occ.get(&key).cloned())
                     })
                     .collect();
-                // Two blocks: drawn an eighth lower, walls a quarter back, a plant's height over its ground.
-                let hidden = horizon::hidden(cam.pos, &boxes, 2.0);
-                let used = boxes
-                    .iter()
-                    .filter(|b| b.2.is_some())
-                    .map(|b| b.0)
-                    .collect();
-                let hidden = boxes
-                    .iter()
-                    .zip(hidden)
-                    .filter(|(_, h)| *h)
-                    .map(|(b, _)| b.0)
-                    .collect();
-                self.lod_hidden = Some(HorizonCache { eye: cam.pos, drawn: sum, used, hidden });
-                ms += at.elapsed().as_secs_f64() * 1000.0;
-                runs += 1;
+                let eye = cam.pos;
+                let run = std::thread::Builder::new()
+                    .name("horizon".into())
+                    .spawn(move || {
+                        let at = std::time::Instant::now();
+                        let refs: Vec<_> = boxes
+                            .iter()
+                            .map(|(k, t, o)| (*k, *t, o.as_deref()))
+                            .collect();
+                        // Two blocks: drawn an eighth lower, walls a quarter back, a plant's height over its ground.
+                        let hidden = horizon::hidden(eye, &refs, 2.0);
+                        let used = boxes
+                            .iter()
+                            .filter(|b| b.2.is_some())
+                            .map(|b| b.0)
+                            .collect();
+                        let hidden = boxes
+                            .iter()
+                            .zip(hidden)
+                            .filter(|(_, h)| *h)
+                            .map(|(b, _)| b.0)
+                            .collect();
+                        (HorizonCache { eye, drawn: sum, used, hidden }, at.elapsed().as_secs_f64() * 1000.0)
+                    });
+                if let Ok(run) = run {
+                    self.lod_job = Some(HorizonJob { run, epoch: self.lod_occ_epoch, touched: Vec::new() });
+                }
             }
-            self.lod_horizon_time.set((ms, runs, frames + 1));
+            ms += at.elapsed().as_secs_f64() * 1000.0;
+            self.lod_horizon_time
+                .set((ms, worker_ms, runs, frames + 1, uncut));
         }
         for &(key, fade) in self.lod_draw.iter() {
             let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };

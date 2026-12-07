@@ -190,6 +190,7 @@ fn shrink(raw: &[i16], n: i32, cell: f64, origin: DVec2) -> Vec<Block> {
 }
 
 /// What one tile is to the test: its box (x, z from `lo` to `hi` in blocks, highest `top`).
+#[derive(Clone, Copy)]
 pub(in crate::client) struct TileBox {
     pub lo: DVec2,
     pub hi: DVec2,
