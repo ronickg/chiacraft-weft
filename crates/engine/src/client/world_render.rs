@@ -5467,7 +5467,12 @@ impl WorldRenderer {
         if !self.far_table_capped {
             return room;
         }
+        // Plus every run of the places that became drawable since that count (newly held, unhidden): a burst
+        // of them (a horizon set dropped, a ring of tiles settling) outgrew last time's count by up to 1.8k
+        // records a frame on the 5090 forced to the cap (fgt capF).
         capped_draws(self.far_table.seen.get(bucket as usize).copied().flatten(), room)
+            .saturating_add(self.far_table.growth(bucket))
+            .min(room)
     }
 
     /// Runs `range` of the last `draw`.
