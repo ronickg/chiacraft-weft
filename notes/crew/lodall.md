@@ -339,3 +339,7 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 ## 12-08 deploy c89840e1a27 to E:\lod\all (weft.exe 18:29:05)
 - Carries farhelp, prehelp, horizon-nojoin, sound-index, lodspikes, far_water_blend, cube-fade-in (off).
 - Asked DH: warm rerun (defaults); cold cube_fade_in 0/1; alone cold A X X A (X = far/near_frame_helpers, frame_thread_highest, horizon_no_join all 0); presets L/M/H/Max if room. I scan with aba2 --nearflow 12.
+
+## 12-08 tfallwarm10 (c89840e1a27, shared slot)
+- aba2 --nearflow 12: 69 swaps / 42 frames (4 flicks; 59 near out) vs warm9 82 (6). Left: crowns over sand 197/200, tower -> forest 1096, stone -> green 1082/1083, cherry crown 1127.
+- Timing (shared, not clean): ~45 far-led slow records 20-105 ms vs warm9 5 (alone, old build); 30 repeated capture frames. Probe: frame starts far records 22 ms late (212.4); helper holding a chunk 20 ms with no slow tile (436.4). Sent to Far draw records. Alone A X X A decides; if A worse, flip the four speed keys off in lodall and bisect.
