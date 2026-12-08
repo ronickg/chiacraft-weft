@@ -160,6 +160,16 @@ fn all_around() -> bool {
     config::try_by_name("core:lod_all_around").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (lodall turn fog, 12-08): `core:lod_cut_keep` (on). A pick after a turn past 90 degrees (a
+/// "cut") cleared the shown far tiles, so every tile of the new view counted as shown for the first time and
+/// came out of the fog (`core:lod_first_fade_ms`, 500 ms): tfallnw9's white far view for 0.47 s after its
+/// 180-degree turn at 20x, frames 701-729. With it, all around the camera (whose pick has no direction) a cut
+/// keeps the shown tiles and fades like any pick; facing only, a cut's tiles show at once, as before the
+/// first fade. Off: as before.
+fn cut_keep() -> bool {
+    config::try_by_name("core:lod_cut_keep").is_none_or(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft (fardist, 12-07): `core:lod_by_distance` (on): all around the camera a far tile's level comes
 /// from its distance alone, as Distant Horizons' rule, `level = floor(ln(d / unit) / ln(base))`, a tile
 /// split now kept split down to one level finer (`select_by_distance`); off: the screen-area split under
@@ -4669,7 +4679,7 @@ impl Lod {
                     .truncate()
                     .dot(selection.projection.row(3).truncate())
                     < 0.0
-            });
+            }) && !(cut_keep() && all_around());
             let other = self
                 .wanted_at
                 .is_some_and(|v| v.tiles_per_screen != selection.tiles_per_screen || v.reach != reach);
@@ -4720,8 +4730,11 @@ impl Lod {
             if cut {
                 self.frontier.clear();
                 self.transitions.clear();
+                if cut_keep() {
+                    self.first_shown.clear();
+                }
             }
-            if animate {
+            if animate && !(cut && cut_keep()) {
                 self.change_frontier(next.into_iter().collect(), now);
             } else {
                 // The world preview already provides the transition into this view.
