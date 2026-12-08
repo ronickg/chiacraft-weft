@@ -1241,7 +1241,7 @@ impl WorldRenderer {
                         offset: base as u64 * 20,
                         count_buffer: counts,
                         count_offset: bucket as u64 * 8,
-                        max: room,
+                        max: self.far_table_max(bucket, room),
                     });
                 }
             }

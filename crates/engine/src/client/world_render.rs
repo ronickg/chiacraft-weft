@@ -1128,6 +1128,9 @@ pub struct WorldRenderer {
     far_walk: Vec<(super::lod::TileKey, f32)>,
     far_table_draw: bool,
     far_table_slot: usize,
+    /// chiacraft (far-gpu-table): on a GPU without draw counts, each bucket issues about what its slot's
+    /// cull wrote last time and room (`capped_draws`), as the cube table's groups do; not after a turn.
+    far_table_capped: bool,
     lod_far_changed: Vec<super::lod::TileKey>,
     lod_hidden_gen: u64,
     lod_far_globals: Option<KeptGlobals>,
@@ -1524,6 +1527,7 @@ impl WorldRenderer {
             far_walk: Vec::new(),
             far_table_draw: false,
             far_table_slot: 0,
+            far_table_capped: false,
             lod_far_changed: Vec::new(),
             lod_hidden_gen: 0,
             lod_far_globals: None,
@@ -5234,6 +5238,7 @@ impl WorldRenderer {
         // draws about as many as the culling wrote: a Mali-G57 issued 6956 a frame for 323 written.
         let gpu_count = INDIRECT_COUNT && gpu.draw_count();
         let capped = !gpu_count && cap_draws() && !turned;
+        self.far_table_capped = capped;
         // chiacraft (turn-stutter, 12-06): uncapped, a GPU that can't read the counts issued every
         // record: 435k at Ultra (view 32) on the Mac, mostly empty, the world's pass 7-11 -> 36-60 ms for
         // each turn's frame (two frames of 85-120 ms). Then each group issues at most what the cubes
@@ -5392,9 +5397,18 @@ impl WorldRenderer {
                 offset: base as u64 * 20,
                 count_buffer: counts,
                 count_offset: bucket as u64 * 8,
-                max: room,
+                max: self.far_table_max(bucket, room),
             });
         }
+    }
+
+    /// The draws a far table bucket issues: all its room, or capped (`far_table_capped`) to what its slot's
+    /// cull wrote last time and room. A GPU with draw counts reads the count itself.
+    fn far_table_max(&self, bucket: u32, room: u32) -> u32 {
+        if !self.far_table_capped {
+            return room;
+        }
+        capped_draws(self.far_table.seen.get(bucket as usize).copied().flatten(), room)
     }
 
     /// Runs `range` of the last `draw`.
