@@ -3458,6 +3458,34 @@ struct Fade {
     morph: Vec<(TileKey, Arc<[i32]>)>,
 }
 
+/// chiacraft (farbook 12-08, `core:morph_hoist`): a fade's fine tiles that have a ground, by key, with
+/// the levels among them, so a morph grid cell finds the tile under it in one lookup a level. Fine
+/// tiles do not overlap, so this finds the one `fine.iter().find(inside)` found.
+struct FineIndex<'a> {
+    grounds: FxHashMap<TileKey, &'a [i16]>,
+    levels: Vec<u32>,
+}
+
+impl<'a> FineIndex<'a> {
+    fn new(all: &'a FxHashMap<TileKey, Arc<[i16]>>, fine: &[TileKey]) -> Self {
+        let mut levels: Vec<u32> = fine.iter().map(|k| k.level).collect();
+        levels.sort_unstable();
+        levels.dedup();
+        // A fine tile without a ground stays out: the search found it and gave no top, as a miss does.
+        let grounds = fine.iter().filter_map(|&k| Some((k, &**all.get(&k)?))).collect();
+        FineIndex { grounds, levels }
+    }
+
+    /// The fine tile holding block column `p`, and its ground.
+    fn find(&self, p: IVec2) -> Option<(TileKey, &'a [i16])> {
+        self.levels.iter().find_map(|&level| {
+            let size = CELLS << level;
+            let k = TileKey { level, x: p.x.div_euclid(size), z: p.y.div_euclid(size) };
+            self.grounds.get(&k).map(|&g| (k, g))
+        })
+    }
+}
+
 /// Columns the mask reaches past the view radius (cubes are kept that far).
 const MASK_MARGIN: i32 = 3;
 
@@ -4793,15 +4821,32 @@ impl Lod {
             // tiles without one yet (no ground then) are tried again. Rebuilt for every running fade at
             // each frontier change, they took 93-137 ms a frame while an imported world's far index
             // came in (`update lod frontier`, Near/far handover's fz1).
-            let kept = old
-                .get(&parent)
-                .filter(|f| f.refining == refining && f.fine.len() == fine.len() && f.fine.iter().all(|k| fine.contains(k)));
+            // chiacraft (farbook 12-08, `core:morph_hoist`): with one, the fade's fine tiles are found by
+            // key (`FineIndex`), not by searching them per tile and per grid cell. A coarsening fade lays
+            // one parent over many fine tiles, so the search was (fine tiles)^2 x 1156 cells: fb4's
+            // 162-184 ms `lod frontier: morph` frames as a world opens. The same grids.
+            let hoist = flag("core:morph_hoist");
+            let fine_set: Option<FxHashSet<TileKey>> = hoist.then(|| fine.iter().copied().collect());
+            let kept = old.get(&parent).filter(|f| {
+                f.refining == refining
+                    && f.fine.len() == fine.len()
+                    && match &fine_set {
+                        Some(set) => f.fine.iter().all(|k| set.contains(k)),
+                        None => f.fine.iter().all(|k| fine.contains(k)),
+                    }
+            });
             let morph_part = crate::diag::part("lod frontier: morph");
             let morph = if morph_on() {
+                let index = hoist.then(|| FineIndex::new(&self.grounds, &fine));
+                let had: Option<FxHashMap<TileKey, &Arc<[i32]>>> =
+                    kept.filter(|_| hoist).map(|f| f.morph.iter().map(|(k, g)| (*k, g)).collect());
                 fine.iter()
                     .filter_map(|&k| {
-                        let had = kept.and_then(|f| f.morph.iter().find(|(m, _)| *m == k)).map(|(_, g)| g.clone());
-                        Some((k, had.or_else(|| self.morph_grid(parent, k, &fine))?))
+                        let had = match &had {
+                            Some(map) => map.get(&k).map(|&g| g.clone()),
+                            None => kept.and_then(|f| f.morph.iter().find(|(m, _)| *m == k)).map(|(_, g)| g.clone()),
+                        };
+                        Some((k, had.or_else(|| self.morph_grid(parent, k, &fine, index.as_ref()))?))
                     })
                     .collect()
             } else {
@@ -4854,7 +4899,7 @@ impl Lod {
     /// chiacraft (lod-morph): fine tile `key`'s height grid while it fades over `parent` (with the
     /// other tiles of the fade, `fine`): `lod_draw` MORPH's header, then for each of its cells -1..=32
     /// its ground's top and its parent's less that, or past the parent. None without both grounds.
-    fn morph_grid(&self, parent: TileKey, key: TileKey, fine: &[TileKey]) -> Option<Arc<[i32]>> {
+    fn morph_grid(&self, parent: TileKey, key: TileKey, fine: &[TileKey], index: Option<&FineIndex>) -> Option<Arc<[i32]>> {
         use crate::gpu_layout::{lod_draw as d, lod_face as l};
         let parent_ground = self.grounds.get(&parent)?;
         self.grounds.get(&key)?;
@@ -4872,23 +4917,14 @@ impl Lod {
         grid[1] = if key.level == 0 { l::DETAIL_PAD as i32 } else { 0 };
         let s = 1i32 << key.level;
         let origin = key.origin();
-        // chiacraft (farbook 12-08, `core:morph_hoist`): each fine tile's ground looked up once, not per
-        // cell (1156 cells a grid, every fine tile of every new fade as a world opens: fb3's 166-316 ms
-        // `lod frontier: fades` frames). The fine tiles do not overlap, so the same cell finds the same one.
-        let hoist = flag("core:morph_hoist");
-        let fine_grounds: Vec<(TileKey, &[i16])> = if hoist {
-            fine.iter().filter_map(|&k| Some((k, &**self.grounds.get(&k)?))).collect()
-        } else {
-            Vec::new()
-        };
         for j in -1..side - 1 {
             for i in -1..side - 1 {
                 let p = origin + IVec2::new(i * s + s / 2, j * s + s / 2);
                 let word = if !inside(parent, p) {
                     i32::MIN
                 } else {
-                    let own = if hoist {
-                        fine_grounds.iter().find(|(k, _)| inside(*k, p)).and_then(|&(k, g)| top(k, g, p))
+                    let own = if let Some(index) = index {
+                        index.find(p).and_then(|(k, g)| top(k, g, p))
                     } else {
                         fine.iter()
                             .find(|&&k| inside(k, p))
