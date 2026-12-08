@@ -6039,7 +6039,8 @@ impl Lod {
                 let at = (i % 4) * 8;
                 let byte = (mask[fades_at + i / 4] >> at) & 255;
                 let news = &mut mask[news_at + i * layers..news_at + (i + 1) * layers];
-                let any_added = added[..layers].iter().any(|&a| a != 0);
+                // Not within two columns of the eye: what a player builds there shows at once.
+                let any_added = added[..layers].iter().any(|&a| a != 0) && (col - center).abs().max_element() > 2;
                 if taken {
                     news.copy_from_slice(&now_set[..layers]);
                 } else if any_added && byte != 255 && byte < 128 {
@@ -7371,6 +7372,34 @@ fn cube_ground() -> bool {
 /// `world.wgsl`'s `cube_fading_in`; `CubeTable`'s `FADE_IN` sends them to the fade pipelines).
 pub(crate) fn cube_fade_in() -> bool {
     crate::config::try_by_name("core:lod_cube_fade_in").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (cube-fade-in, 12-08): what a copy of the mask (`WorldRenderer::lod_mask_cpu`, centred on
+/// `center`, `half` columns each way) says of the cube at `cube` (cube coordinates): whether its layer
+/// bit is set (the cubes have it), its column's fade byte (255: not fading) and whether it is one of
+/// the column's new cubes (`update_mask`). None outside the window or with no mask yet.
+pub(crate) fn cube_fade_state(mask: &[u32], center: IVec2, half: i32, cube: IVec3) -> Option<(bool, u32, bool)> {
+    let col = IVec2::new(cube.x, cube.z);
+    if mask.is_empty() || (col - center).abs().max_element() > half {
+        return None;
+    }
+    let w = 2 * half + 1;
+    let cols = (w * w) as usize;
+    let i = (col.y.rem_euclid(w) * w + col.x.rem_euclid(w)) as usize;
+    let header = 2 * cols.div_ceil(32);
+    let low = *mask.get(header)? as i32;
+    let stride = (*mask.get(header + 1)? & !PER_CUBE) as usize;
+    let layer = cube.y - low;
+    if layer < 0 || layer as usize >= stride * 32 {
+        return None;
+    }
+    let (word, bit) = (layer as usize / 32, layer as u32 % 32);
+    let set = mask.get(header + 2 + i * stride + word)? >> bit & 1 != 0;
+    let fades = header + 2 + cols * stride;
+    let byte = mask.get(fades + i / 4)? >> ((i % 4) * 8) & 255;
+    let news = fades + cols.div_ceil(4);
+    let new = mask.get(news + i * stride + word).is_some_and(|v| v >> bit & 1 != 0);
+    Some((set, byte, new))
 }
 
 /// chiacraft (lod-handover, 12-07): `core:lod_cube_handover`, read live.
