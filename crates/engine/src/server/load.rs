@@ -66,6 +66,23 @@ impl Server {
             made - made_before,
             put - put_before,
         );
+        // chiacraft (lodall, 12-07): the workers' time per cube made since the last line, and how many
+        // cores that kept busy: whether a 20x flight's loading is short of raw speed or of order.
+        {
+            static PREV: std::sync::Mutex<Option<(Instant, u64, u64)>> = std::sync::Mutex::new(None);
+            let gen_ns = sh.gen_ns.load(Ordering::Relaxed);
+            let mut prev = PREV.lock().unwrap();
+            if let Some((t, m, g)) = *prev {
+                let (dm, dg, dt) = (made.saturating_sub(m), gen_ns.saturating_sub(g), t.elapsed().as_secs_f64());
+                log::debug!(
+                    target: "load",
+                    "generation since the last line: {dm} cubes in {dt:.2} s, {:.0} us each on a worker, {:.2} cores busy",
+                    dg as f64 / 1000.0 / dm.max(1) as f64,
+                    dg as f64 / 1e9 / dt.max(1e-3)
+                );
+            }
+            *prev = Some((Instant::now(), made, gen_ns));
+        }
         let n = made.max(1) as f64 * 1000.0;
         let stages: Vec<String> = dim::GEN_STAGES
             .iter()

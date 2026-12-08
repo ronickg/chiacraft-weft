@@ -696,6 +696,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // logs where they differ.
         number("core:far_cover_cache", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:far_cover_check", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (farkept, 12-07): a far tile's draw records kept while its inputs stay the same, the camera
+        // offset added at the write (off until measured); and the Hi-Z give-up count of the `lod` log line made
+        // every frame (on, as before) or only with `core:gpu_probes`.
+        number("core:far_records_kept", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        number("core:far_giveup_probe", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (farwater-depth, 12-06): far water carries its depth over the ground and draws the
         // bed under it lit as near water's (`client::lod::water_depth`); off: one flat colour, as before.
         // Far tiles made after a change only (set at launch, far cache cleared, for an A/B).
@@ -1146,6 +1151,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // before), else that many where the surface allows; for frame pacing on phones. Read at
         // start; a debug setting, no menu row.
         number("core:swapchain_images", ck::INT, 0.0, 0.0, 5.0, 1.0),
+        // chiacraft (host-alloc, 12-07): count the Vulkan driver's own CPU memory through
+        // allocation callbacks, logged every 5 s as `vk host memory:` (a diagnostic, off; read at
+        // start; no menu row).
+        number("core:vk_host_alloc", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (host-alloc, 12-07): mimalloc's purge delay 0 for the whole run, freed memory
+        // back to the system at once (Windows only, off until an alone run shows no frame cost;
+        // read at start; no menu row).
+        number("core:alloc_purge", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // A check of the path tracer's denoiser on today's frame, before the path tracer exists
         // (`denoise::test_on`; checks only, no menu row): today's picture as the albedo, a noisy light.
         number("core:pt_denoise_test", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
@@ -1182,6 +1195,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // has its own there (`client::terrain` `In::Saved`), the far land standing in till that comes;
         // off keeps the guess drawn till then (an imported world's 20x flight: our formula's peaks).
         number("core:drop_saved_guesses", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (saved-guess near, 12-07): a wrong guess this many columns (square) from the view's
+        // centre stays drawn till the server's cube comes: the far land leaves the columns near the
+        // player out, so a drop there was a hole (laptop near_smooth, lodall la1/la2: 1 of 49). 0 drops them all.
+        number("core:saved_keep_near", ck::INT, 3.0, 0.0, 16.0, 1.0),
         // chiacraft (saved-guess, 12-07): how many cubes past a player's view the server tells it which
         // cubes it has saved (`server::load::send_far`), so the client doesn't make them itself first; 0 as before.
         number("core:saved_ahead", ck::INT, 2.0, 0.0, 2.0, 1.0),
@@ -1228,6 +1245,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (horizon cull, 12-06): leave out far tiles that nearer far land hides
         // (`world_render::horizon`), live: 1 on (the same picture), 0 off, 2 drawn but counted.
         number("core:lod_horizon", ck::INT, 1.0, 0.0, 2.0, 1.0),
+        // chiacraft (gate-cache-probe, 12-07): a warm asks the driver's cache for each pipeline first,
+        // and one found there starts without waiting for memory (`weft_render::crumb::cache_probe`),
+        // live; 0: every one waits its turn as before.
+        number("core:compile_cache_probe", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (prepass-warm, 12-07): the rastered cube prepass (`core:prepass_cubes`) warmed behind
+        // and drawn once in, never made on the main thread; 0 as before.
+        number("core:prepass_warm", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 12-01): a far tile split now stays split up to this share over the split budget
         // (`client::lod` `select`); 0: no gap, as before.
         number("core:lod_split_keep", ck::FLOAT, 0.125, 0.0, 0.5, 0.025),
@@ -1304,6 +1328,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // tick and the storage lock, its cubes held back till theirs are in (`load::send_far`); off,
         // read under the lock as before. Read once.
         number("core:headers_async", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (frame-passes, 12-07, no page): translucent cubes past 24 blocks sorted again only
+        // after the eye moved this many blocks (0: every block, as before), and the near shadow
+        // cascade's see-through records handed to the tint pass (off: walked again). Read once.
+        number("core:sort_far_step", ck::INT, 4.0, 0.0, 16.0, 1.0),
+        number("core:shadow_list_share", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (load-priority, 12-06): a worker passes over a queued cube whose column's starts another
         // worker is working out and takes the next best (`features::skip_busy`: the server's generation queue and the client's finish queue), read once.
         number("core:load_skip_busy", ck::BOOL, 1.0, 0.0, 1.0, 0.0),

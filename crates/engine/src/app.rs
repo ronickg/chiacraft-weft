@@ -684,6 +684,8 @@ impl App {
             log::error!("{e}; this run plays without an account, keyed by name");
         }
         crate::config::load(&self.opts.run_dir);
+        // chiacraft (gate-cache-probe): before the first warm.
+        weft_render::crumb::set_cache_probe(crate::settings::compile_cache_probe());
         if self.opts.no_vsync {
             crate::config::override_for_run("core:vsync", "false");
         }
@@ -742,6 +744,10 @@ impl App {
         }
         let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
         let size = window.inner_size();
+        // chiacraft (host-alloc, 12-07): mimalloc's purge delay 0 for the run (`core:alloc_purge`).
+        if crate::settings::alloc_purge() {
+            crate::diag::purge_at_once_always();
+        }
         let desc = BackendDesc {
             window: &*window,
             width: size.width,
@@ -756,6 +762,7 @@ impl App {
             cache: Some(&self.opts.cache_dir),
             anisotropy: crate::settings::anisotropy(),
             mip_levels: crate::settings::mip_levels(),
+            host_alloc_report: crate::settings::vk_host_alloc(),
         };
         // The chosen renderer, and the others if it can't start on this machine.
         let mut chosen = crate::settings::renderer();
@@ -4189,6 +4196,8 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     // NVIDIA Reflex: the frame starts here (it may sleep first, so input is read as late as it
     // can be), in the mode the settings say; the backend marks its submit and present itself.
     r.gpu.set_low_latency(crate::settings::reflex());
+    // chiacraft (gate-cache-probe): live, for the warms behind.
+    weft_render::crumb::set_cache_probe(crate::settings::compile_cache_probe());
     r.gpu
         .latency_mark(weft_render::LatencyMark::SimulationStart);
     report_latency(r);
@@ -5428,10 +5437,13 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
     };
     if let Some(g) = &mut r.game {
         let s = crate::diag::span("terrain gpu");
+        // chiacraft (lodall, 12-07): in parts (`terrain gpu/ready`, `/cubes`, `/tiles`), as sbX1's cold 20x had one 30 ms frame here.
+        let part = crate::diag::span("terrain gpu/ready");
         // chiacraft (first-compile-5): its computes compiled after the join: up now.
         if let Some(shader) = g.client.gpu_terrain.ready_now(&mut *r.gpu, &r.assets) {
             g.client.lod.set_shader(shader);
         }
+        drop(part);
         g.client
             .gpu_terrain
             .frame(&mut *r.gpu, &mut r.list, info.slot);

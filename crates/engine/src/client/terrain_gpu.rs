@@ -875,9 +875,14 @@ impl GpuTerrain {
         }
         // chiacraft: the cube dispatch timed on its own (`core:gpu_probes`; the bench's per-cube time).
         crate::diag::probe(list, "gen_pre");
+        // chiacraft (lodall, 12-07): CPU time of each part (`slow record` lines; sbX1 had one 30 ms frame).
+        let part = crate::diag::span("terrain gpu/cubes");
         self.cubes(gpu, list, slot, columns, pipeline);
+        drop(part);
         crate::diag::probe(list, "gen_cubes");
+        let part = crate::diag::span("terrain gpu/tiles");
         self.tiles(gpu, list, slot);
+        drop(part);
         // chiacraft (gpu-land tiles): the distant tiles' dispatch timed too (their GPU land).
         crate::diag::probe(list, "gen_tiles");
     }
