@@ -98,6 +98,12 @@ pub struct FarTable {
     per_page: Vec<u32>,
     /// This frame's places, in `lod_draw`'s order.
     active: Vec<u32>,
+    /// chiacraft (no-draw-count cap): which places were drawn last frame, and per page how many places became
+    /// drawable (newly held, or no longer behind nearer far land) this frame and in the last few (`grown`): a
+    /// capped bucket gets room for all their runs, since its last-time count can't know them (`growth`).
+    was_active: Vec<bool>,
+    grow_now: Vec<u32>,
+    grown: std::collections::VecDeque<Vec<u32>>,
     actives: Vec<(BufferId, u32)>,
     params: Vec<(BufferId, u32)>,
     buckets: Vec<(BufferId, u32)>,
@@ -188,6 +194,10 @@ impl FarTable {
         self.entries[slot as usize].flags = FAR_ENTRY_FREE;
         self.dirty.push(slot);
         self.free.push(slot);
+        // A place given to another tile is new when next drawn.
+        if let Some(w) = self.was_active.get_mut(slot as usize) {
+            *w = false;
+        }
     }
 
     /// Sets whether `key` is behind nearer far land (the horizon cull's set changed).
@@ -197,9 +207,29 @@ impl FarTable {
             && f.behind != behind
         {
             f.behind = behind;
+            let page = f.page;
             self.entries[slot as usize] = f.entry();
             self.dirty.push(slot);
+            if !behind {
+                self.grow(page);
+            }
         }
+    }
+
+    fn grow(&mut self, page: u32) {
+        let p = page as usize;
+        if self.grow_now.len() <= p {
+            self.grow_now.resize(p + 1, 0);
+        }
+        self.grow_now[p] += 1;
+    }
+
+    /// chiacraft (no-draw-count cap): the most records `bucket` can have gained since its slot's count was
+    /// written: every run of each place that became drawable in its page over the last frames.
+    pub fn growth(&self, bucket: u32) -> u32 {
+        let (page, slot) = ((bucket / FAR_BUCKETS) as usize, (bucket % FAR_BUCKETS) as usize);
+        let tiles: u32 = self.grown.iter().map(|g| g.get(page).copied().unwrap_or(0)).sum();
+        tiles.saturating_mul(RUNS[slot])
     }
 
     fn page_count(&mut self, page: u32, by: i32) {
@@ -212,8 +242,27 @@ impl FarTable {
 
     /// This frame's places to draw, in order; replaces the last frame's.
     pub fn set_active(&mut self, slots: impl IntoIterator<Item = u32>) {
+        for &s in &self.active {
+            if let Some(w) = self.was_active.get_mut(s as usize) {
+                *w = false;
+            }
+        }
         self.active.clear();
         self.active.extend(slots);
+        if self.was_active.len() < self.entries.len() {
+            self.was_active.resize(self.entries.len(), false);
+        }
+        for i in 0..self.active.len() {
+            let s = self.active[i] as usize;
+            if !self.was_active[s]
+                && let Some((_, f)) = self.facts[s]
+            {
+                self.grow(f.page);
+            }
+        }
+        for &s in &self.active {
+            self.was_active[s as usize] = true;
+        }
     }
 
     /// How many places are drawn from the table this frame.
@@ -289,6 +338,12 @@ impl FarTable {
         mut params: FarParams,
     ) {
         self.upload(gpu);
+        // This frame's growth joins the last frames' (as many as are in flight, and this one): a slot's count is
+        // that many frames old.
+        self.grown.push_back(std::mem::take(&mut self.grow_now));
+        while self.grown.len() > gpu.frames_in_flight() + 1 {
+            self.grown.pop_front();
+        }
         let needed = self.layout();
         if self.out.as_ref().is_none_or(|o| o.capacity < needed) {
             if let Some(o) = self.out.take() {

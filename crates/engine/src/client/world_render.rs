@@ -5400,7 +5400,7 @@ impl WorldRenderer {
                 .flatten()
                 .map(|n| n.max(self.table.peak.get(id as usize).copied().unwrap_or(0)));
             let draws = match &bound {
-                _ if capped => capped_draws(seen, max),
+                _ if capped => capped_draws(seen, max).saturating_add(self.table.growth(id)).min(max),
                 Some(b) => b.get(id as usize).copied().unwrap_or(max).min(max),
                 None => max,
             };
@@ -5499,7 +5499,12 @@ impl WorldRenderer {
         if !self.far_table_capped {
             return room;
         }
+        // Plus every run of the places that became drawable since that count (newly held, unhidden): a burst
+        // of them (a horizon set dropped, a ring of tiles settling) outgrew last time's count by up to 1.8k
+        // records a frame on the 5090 forced to the cap (fgt capF).
         capped_draws(self.far_table.seen.get(bucket as usize).copied().flatten(), room)
+            .saturating_add(self.far_table.growth(bucket))
+            .min(room)
     }
 
     /// Runs `range` of the last `draw`.
@@ -5700,6 +5705,12 @@ struct CubeTable {
     peak: Vec<u32>,
     /// What capped draws left out (`core:debug_no_draw_count`'s reading).
     cap_miss: CapMiss,
+    /// chiacraft (no-draw-count cap, 12-08): per bucket the places put this frame and in the last few
+    /// (`grown`, as many as are in flight): a capped group gets room for all their draws, since its last-time
+    /// count can't know them (`growth`). Forced to the cap on the 5090 the cubes missed up to 441 records a
+    /// frame without it (fgt capF/capC).
+    grow_now: Vec<u32>,
+    grown: std::collections::VecDeque<Vec<u32>>,
     /// The camera's look and place the last two frames: a big change since the counts were made
     /// draws every record that frame.
     looks: [Option<(Vec3, DVec3)>; 2],
@@ -5875,6 +5886,8 @@ impl CubeTable {
             seen: Vec::new(),
             peak: Vec::new(),
             cap_miss: CapMiss::default(),
+            grow_now: Vec::new(),
+            grown: std::collections::VecDeque::new(),
             looks: [None; 2],
             issued: (0, 0, 0, 0),
             logged: None,
@@ -5913,7 +5926,19 @@ impl CubeTable {
         }
         self.per_bucket[bucket as usize] += 1;
         self.per_bucket[(bucket | FADING) as usize] += 1;
+        if self.grow_now.len() < self.per_bucket.len() {
+            self.grow_now.resize(self.per_bucket.len(), 0);
+        }
+        self.grow_now[bucket as usize] += 1;
+        self.grow_now[(bucket | FADING) as usize] += 1;
         slot
+    }
+
+    /// The most draws group `id` can have gained since its slot's count was written: each place put in
+    /// its bucket over the frames in flight, as many draws as a place may write there (`groups_of`).
+    fn growth(&self, id: u32) -> u32 {
+        let places: u32 = self.grown.iter().map(|g| g.get(id as usize).copied().unwrap_or(0)).sum();
+        places.saturating_mul(if id & 4 == 0 { DRAWS_PER_FACES } else { 1 })
     }
 
     /// A mesh's opaque, cutout and upper layers (all but what is translucent): their places.
@@ -6036,6 +6061,10 @@ impl CubeTable {
         depths: Option<BufferId>,
     ) {
         self.upload(gpu);
+        self.grown.push_back(std::mem::take(&mut self.grow_now));
+        while self.grown.len() > gpu.frames_in_flight() + 1 {
+            self.grown.pop_front();
+        }
         let needed = records_of(&self.per_bucket);
         if self.out.as_ref().is_none_or(|o| o.capacity < needed) {
             if let Some(o) = self.out.take() {
