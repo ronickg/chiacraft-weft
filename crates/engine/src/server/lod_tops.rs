@@ -1664,16 +1664,16 @@ impl DimTops {
     /// chiacraft (asyncsave): run region `r`'s file as written, before it is packed.
     pub(crate) fn run_body(&self, r: IVec2, world_id: &mut impl FnMut(u32) -> u32) -> Vec<u8> {
         let mut b = run_body_start();
-        self.run_body_rows(r, 0..REGION, &mut b, world_id);
+        self.run_body_cols(r, 0..REGION * REGION, &mut b, world_id);
         b
     }
 
-    /// chiacraft (asyncsave, `core:flush_off_lock`): rows `rows` (of `REGION`) of run region `r`'s
-    /// body, appended to `b` (begun with `run_body_start`): one storage lock hold's part. The rows
-    /// in turn make the same bytes as `run_body`.
-    pub(crate) fn run_body_rows(&self, r: IVec2, rows: std::ops::Range<i32>, b: &mut Vec<u8>, world_id: &mut impl FnMut(u32) -> u32) {
+    /// chiacraft (asyncsave, `core:flush_off_lock`): chunk columns `cols` (of `REGION * REGION`, row
+    /// by row) of run region `r`'s body, appended to `b` (begun with `run_body_start`): one storage
+    /// lock hold's part. The columns in turn make the same bytes as `run_body`.
+    pub(crate) fn run_body_cols(&self, r: IVec2, cols: std::ops::Range<i32>, b: &mut Vec<u8>, world_id: &mut impl FnMut(u32) -> u32) {
         {
-            for i in rows.start * REGION..rows.end.min(REGION) * REGION {
+            for i in cols.start..cols.end.min(REGION * REGION) {
                 let col = r * REGION + IVec2::new(i % REGION, i / REGION);
                 let Some(list) = self.cubes.get(&col) else { continue };
                 for (y, tops) in list {
@@ -2884,17 +2884,17 @@ fn index_file_body(cols: &[u8], n_cols: u64, marks: &[u8], n_marks: u64) -> Vec<
 /// blocks across it.
 pub(crate) const REGION: i32 = 32;
 pub(crate) const REGION_BLOCKS: i32 = REGION * 16;
-/// chiacraft (asyncsave, 12-08, `core:flush_off_lock`): rows of a region built in one storage
-/// lock hold (`saves::flush_shared`): a run region's 32 rows of chunk columns 4 at a time, an
-/// index region's 512 rows of block columns 16 at a time (8192 columns). Built whole, an index
-/// region held the lock 120-255 ms on the 5090 (as1B) and the near cube loads waited on it.
-pub(crate) const RUN_ROWS: i32 = 4;
+/// chiacraft (asyncsave, 12-08, `core:flush_off_lock`): how long one storage lock hold of
+/// `saves::flush_shared` builds a region: a run region a chunk column at a time, an index region a
+/// row of 512 block columns at a time, at least one each hold. Built whole, an index region held
+/// the lock 120-255 ms on the 5090 (as1B); 4 rows of a run region a hold, 137 ms while a rebuild
+/// ran (ls3) and 244-510 ms on a loaded slot (ls2).
+pub(crate) const HOLD_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
 
-/// chiacraft (asyncsave): a run region's body before its rows (`DimTops::run_body_rows`).
+/// chiacraft (asyncsave): a run region's body before its columns (`DimTops::run_body_cols`).
 pub(crate) fn run_body_start() -> Vec<u8> {
     MAGIC.to_vec()
 }
-pub(crate) const INDEX_ROWS: i32 = 16;
 
 /// chiacraft (asyncsave): per run region: its file's length and time as written, none if removed,
 /// Err if it failed.
