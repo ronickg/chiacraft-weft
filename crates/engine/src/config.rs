@@ -691,6 +691,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // per run without the global sort (`client::world_render::FarChunk`); off: all on the frame thread.
         // The same records in the same order either way.
         number("core:far_records_parallel", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farhelp, 12-08): that parallel work on `frame_par`, the frame thread working with its helpers
+        // and never asleep; off: on the `far_records` pool, the frame asleep until it is done (woke 10-40 ms late
+        // with meshing on every core, cold 20x). The same records either way.
+        number("core:far_frame_helpers", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-gpu-table, 12-08): settled far tiles drawn from a table on the GPU, their draws made by
         // `far_cull.wgsl` (`client::far_table`); off: every far tile's records made by the CPU, as before. Off by
         // default until its handover films pass. `core:far_gpu_table_check` (debug): both, the GPU's not drawn,

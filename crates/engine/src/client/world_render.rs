@@ -313,6 +313,13 @@ fn far_records_parallel() -> bool {
     crate::config::try_by_name("core:far_records_parallel").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
+/// chiacraft (farhelp, 12-08): `core:far_frame_helpers`, the parallel far work (`core:far_records_parallel`)
+/// on `crate::frame_par`, the frame thread taking chunks itself and never sleeping (on); off: on `far_records`
+/// with the frame thread waiting asleep, as before (it woke 10-40 ms late with meshing on every core).
+fn far_frame_helpers() -> bool {
+    crate::config::try_by_name("core:far_frame_helpers").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
 /// chiacraft (farrec2): `core:far_cover_cache` (on) and its debug check `core:far_cover_check` (off).
 fn far_cover_cache() -> bool {
     crate::config::try_by_name("core:far_cover_cache").is_none_or(|id| crate::config::get(id) != 0.0)
@@ -595,7 +602,9 @@ impl FarChunk {
             }
         }
         let near_first = |b: &mut FarBucket| b.1.sort_by_key(|d| d.0.5.length_squared().to_bits());
-        if parallel {
+        if parallel && far_frame_helpers() {
+            crate::frame_par_each(&mut out, &near_first);
+        } else if parallel {
             crate::far_records().install(|| out.par_iter_mut().for_each(near_first));
         } else {
             out.iter_mut().for_each(near_first);
@@ -4883,7 +4892,9 @@ impl WorldRenderer {
             }
             out
         };
-        let mut chunks: Vec<FarChunk> = if parallel {
+        let mut chunks: Vec<FarChunk> = if parallel && far_frame_helpers() {
+            crate::frame_par(walk.len().div_ceil(FAR_CHUNK), &|i| run(&walk[i * FAR_CHUNK..((i + 1) * FAR_CHUNK).min(walk.len())]))
+        } else if parallel {
             crate::far_records().install(|| walk.par_chunks(FAR_CHUNK).map(run).collect())
         } else {
             vec![run(walk)]
@@ -5207,7 +5218,9 @@ impl WorldRenderer {
                 }
             }
         };
-        if parallel {
+        if parallel && far_frame_helpers() {
+            crate::frame_par(buckets.len(), &|i| write((&buckets[i], &far_starts[i])));
+        } else if parallel {
             crate::far_records().install(|| buckets.par_iter().zip(far_starts.par_iter()).for_each(write));
         } else {
             buckets.iter().zip(far_starts.iter()).for_each(write);
