@@ -449,6 +449,9 @@ struct FarChunk {
     /// chiacraft (farkept): tiles whose records were made anew this frame, for `lod_kept`; and how many
     /// were reused.
     kept_new: Vec<(super::lod::TileKey, KeptTile)>,
+    /// chiacraft (lodall, 12-07, `frame` debug): when the chunk started after the records began, how
+    /// long it took, its tiles, and its slowest tile (ms, key), for the `far records slow` line.
+    probe: Option<(f32, f32, usize, f32, Option<super::lod::TileKey>)>,
 }
 
 impl FarChunk {
@@ -4625,26 +4628,54 @@ impl WorldRenderer {
         };
         let span = crate::diag::span("world/far records");
         let parallel = far_records_parallel() && self.lod_draw.len() >= FAR_CHUNK;
-        let mut chunks: Vec<FarChunk> = if parallel {
-            crate::far_records().install(|| {
-                self.lod_draw
-                    .par_chunks(FAR_CHUNK)
-                    .map(|c| {
-                        let mut out = FarChunk::default();
-                        for &(key, fade) in c {
-                            tile(key, fade, &mut out);
-                        }
-                        out
-                    })
-                    .collect()
-            })
-        } else {
+        // chiacraft (lodall, 12-07, `frame` debug): sbX1's cold 20x had one frame of 26.6 ms here (0.1-0.5
+        // usually). Each chunk's start, length and slowest tile tell a heavy tile from a stalled thread.
+        let probe = crate::log::on(crate::log::Channel::Frame, log::Level::Debug);
+        let began = std::time::Instant::now();
+        let run = |c: &[(super::lod::TileKey, f32)]| {
             let mut out = FarChunk::default();
-            for &(key, fade) in &self.lod_draw {
-                tile(key, fade, &mut out);
+            let start = began.elapsed().as_secs_f32() * 1000.0;
+            let (mut slow, mut slow_key) = (0f32, None);
+            for &(key, fade) in c {
+                if probe {
+                    let t = std::time::Instant::now();
+                    tile(key, fade, &mut out);
+                    let ms = t.elapsed().as_secs_f32() * 1000.0;
+                    if ms > slow {
+                        (slow, slow_key) = (ms, Some(key));
+                    }
+                } else {
+                    tile(key, fade, &mut out);
+                }
             }
-            vec![out]
+            if probe {
+                out.probe = Some((start, began.elapsed().as_secs_f32() * 1000.0 - start, c.len(), slow, slow_key));
+            }
+            out
         };
+        let mut chunks: Vec<FarChunk> = if parallel {
+            crate::far_records().install(|| self.lod_draw.par_chunks(FAR_CHUNK).map(run).collect())
+        } else {
+            vec![run(&self.lod_draw)]
+        };
+        let records_ms = began.elapsed().as_secs_f32() * 1000.0;
+        if probe && records_ms > 8.0 {
+            let mut p: Vec<_> = chunks.iter().filter_map(|c| c.probe).collect();
+            p.sort_by(|a, b| (b.0 + b.1).total_cmp(&(a.0 + a.1)));
+            let busy: f32 = p.iter().map(|c| c.1).sum();
+            log::debug!(
+                target: "frame",
+                "far records slow: {records_ms:.1} ms, {} tiles in {} chunks{}, chunk work {busy:.1} ms in all; latest chunks (start+ms, tiles, slowest tile): {}",
+                self.lod_draw.len(),
+                p.len(),
+                if parallel { "" } else { " (one thread)" },
+                p.iter()
+                    .take(4)
+                    .map(|c| format!("{:.1}+{:.1} {} {:.2} {:?}", c.0, c.1, c.2, c.3, c.4.map(|k| (k.level, k.x, k.z))))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
         drop(span);
         let span = crate::diag::span("world/far sort");
         let cover_new: Vec<_> = chunks
