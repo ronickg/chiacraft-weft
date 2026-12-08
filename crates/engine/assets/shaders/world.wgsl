@@ -968,8 +968,9 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     // other biome and its corners' shares (`lod_set_water_blend`): its tint is the two waters mixed
     // by k/3 at each corner below, interpolated across the cell, as the cubes blend.
     let ao_byte = w3 >> 24u;
-    let water_mix = dir == 3u && !covered && kind_raw == WATER_TINT && (u32(scene.behind.w) & 512u) != 0u
-        && (ao_byte & 0x80u) != 0u && ao_byte != 0xFFu;
+    // Read from the record alone, not bit 512: a tile built with the setting on and still shown
+    // after it is turned off would read its corner shares as shade (dark corners) until remade.
+    let water_mix = dir == 3u && !covered && kind_raw == WATER_TINT && (ao_byte & 0x80u) != 0u && ao_byte != 0xFFu;
     let sea_depth = select(
         select(0u, ao_byte, dir == 3u && !covered && !partial && kind_raw == WATER_TINT && ao_byte <= 15u),
         select(0u, ao_byte & 15u, !partial),

@@ -3102,7 +3102,13 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
     // the quad split along its lighter diagonal, as the cubes'.
     // chiacraft (farwater-depth, 12-06): a see-through sea's top carries its depth (1..15) in the
     // AO byte (the engine's `lod.rs`), not corner shade.
-    let sea_top = dir == 3u && !covered && !partial && kind_raw == TINT_WATER && (w3 >> 24u) <= 15u;
+    // chiacraft (far-water-match, 12-08, `core:far_water_blend`): a sea top by a biome border carries
+    // 0x80 | corner shares << 4 | depth in that byte, the other biome in its block light bits and more
+    // shares in its sky bits (the engine's `lod_set_water_blend`): not corner shade either, and its
+    // tint mixed per corner below. Read as shade it laid a dark one-block band along the border.
+    let ao_byte = w3 >> 24u;
+    let water_mix = dir == 3u && !covered && !partial && kind_raw == TINT_WATER && (ao_byte & 0x80u) != 0u && ao_byte != 0xFFu;
+    let sea_top = (dir == 3u && !covered && !partial && kind_raw == TINT_WATER && ao_byte <= 15u) || water_mix;
     let a = select(lod_ao(w3), vec4(3u), grass_wall || cover || sea_top);
     var c = vi % 4u;
     if a.x + a.z < a.y + a.w {
@@ -3255,6 +3261,13 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
         // Not with an overlay: then the tint is the overlay's, and far off only the base is drawn (a
         // cherry's pink blossom tinted whole came out brown-red).
         tint = unpack_rgb(biomes[(w1 >> FACE_BIOME_SHIFT) * g.extra.z + kind - 1u]);
+        if water_mix {
+            let b_bits = (w3 >> LOD_FACE_LIGHT_B_SHIFT) & 7u;
+            let other = ((w2 >> LOD_FACE_LIGHT_RG_SHIFT) & 63u) | ((b_bits & 1u) << 6u);
+            let shares = ((ao_byte >> 4u) & 7u) | (((w0 >> LOD_FACE_SKY_SHIFT) & 7u) << 3u) | ((b_bits >> 1u) << 6u);
+            let ci = u32(corner.x > 0.5) + 2u * u32(corner.z > 0.5);
+            tint = mix(tint, unpack_rgb(biomes[other * g.extra.z + kind - 1u]), f32((shares >> (2u * ci)) & 3u) / 3.0);
+        }
         // Its stand's colour on a leaf (`stand_hue`), as the near leaves take it.
         if kind != TINT_GRASS && kind != TINT_WATER {
             tint *= stand_hue(out.pos.xz);
