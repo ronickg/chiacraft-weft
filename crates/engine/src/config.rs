@@ -1705,6 +1705,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // `name*` sound files listed from the asset index, not the disk (`audio::off_thread`); off:
         // both on the frame's thread as upstream (a 165-209 ms frame when a track started), live.
         number("core:sound_off_thread", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (sound-start, 12-08): the frame's budget for starting queued sounds (`audio::start_budget`);
+        // past it the rest start next frame (tfallnw10: one 263 ms frame in `sounds/queued` at 20x). 0: no limit.
+        number("core:sound_start_ms", ck::FLOAT, 4.0, 0.0, 50.0, 0.5),
+        number("core:sound_starts_per_frame", ck::INT, 32.0, 0.0, 512.0, 1.0),
         number("core:allow_avatars", ck::BOOL, 1.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         number("core:keep_inventory", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         rule("core:ship_thrust", ck::FLOAT, 7.0, 0.0, 64.0),
