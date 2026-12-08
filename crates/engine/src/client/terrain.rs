@@ -855,7 +855,10 @@ impl Terrain {
             }
             crate::diag::terrain_part(9, &mut t2);
             crate::diag::TERRAIN_BUSY_NS.add(busy.elapsed().as_nanos() as u64);
-            let scanning = if self.vis_on { !self.wanted.is_empty() } else { self.rest_cursor < self.offsets.len() };
+            // chiacraft (cube-ground, 12-08): with `core:import_guesses` 0 in an imported world
+            // nothing is scanned (request() stops), so nothing counts as left: scripts' `loaded`.
+            let scanning = import_guesses(self.dim)
+                && if self.vis_on { !self.wanted.is_empty() } else { self.rest_cursor < self.offsets.len() };
             let left = self.generating.len() + self.waiting.len() + scanning as usize;
             self.pending.store(left as u64, Ordering::Relaxed);
             CUBES_IN_FLIGHT.store(self.generating.len() as u64, Ordering::Relaxed);
