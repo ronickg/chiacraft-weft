@@ -1495,6 +1495,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (farbook 12-08): a far fade's morph grid looks each fine tile's ground up once, not
         // once per cell (`morph_grid`). The same grid. 0 = before.
         number("core:morph_hoist", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (asyncsave 12-08): an autosave writes on a thread of its own, gathered on the tick
+        // (`Server::save_all`), and the tick only tries the storage (`saved_in`). 0 = before.
+        number("core:save_off_tick", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (asyncsave 12-08): the far files of a save built a region a hold of the storage
+        // lock and packed and written without it (`saves::flush_shared`). 0 = before.
+        number("core:flush_off_lock", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 11-30): cubes either way of a column's ground asked first (`client::terrain`
         // `band_of`); 0 is a test of `band_sky`'s correction (its guesses wrong under trees), live.
         number("core:band_margin", ck::INT, 2.0, 0.0, 4.0, 1.0),
