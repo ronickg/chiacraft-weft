@@ -4598,6 +4598,8 @@ impl WorldRenderer {
         }
         self.lod_table_tiles = if table_on && !table_check { self.far_table.active_len() } else { 0 };
         let walk: &[(super::lod::TileKey, f32)] = if table_on { &far_walk } else { &self.lod_draw };
+        // The far loop's tiles (with the table on, not the held ones), for the `far kept` line.
+        let walked_tiles = walk.len();
         let kept_tiles = &self.lod_kept;
         let cover_entries = &self.lod_cover.entries;
         let tiles = &self.lod;
@@ -5013,7 +5015,7 @@ impl WorldRenderer {
                     target: "frame",
                     "far kept: {} of {} tiles reused, {} kept",
                     sums.kept_hits,
-                    self.lod_draw.len(),
+                    walked_tiles,
                     self.lod_kept.len()
                 );
             }
