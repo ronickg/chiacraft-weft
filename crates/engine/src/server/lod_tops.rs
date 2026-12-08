@@ -677,7 +677,8 @@ impl DimTops {
     }
 
     /// chiacraft (lodspikes): refreshes the cubes of `refresh_later` whose index regions are all in
-    /// memory (or have no file), 8 at most a tick; the others wait for theirs.
+    /// memory (or have no file), one at a time till 4 ms of the tick are used (8 a tick took 31-93
+    /// ms, ls2); the others wait for theirs.
     pub fn refresh_later_some(&mut self, c: &Content, dim: u32, seed: u64) {
         if self.refresh_later.is_empty() || !matches!(self.rebuild, Rebuild::Ready) {
             return;
@@ -691,19 +692,18 @@ impl DimTops {
                 })
             })
         };
-        let mut now = Vec::new();
-        let mut i = 0;
-        while i < self.refresh_later.len() && now.len() < 8 {
+        let t = std::time::Instant::now();
+        let (mut n, mut i) = (0, 0);
+        while i < self.refresh_later.len() && t.elapsed() < std::time::Duration::from_millis(4) {
             if ready(self, &self.refresh_later[i]) {
-                now.push(self.refresh_later.swap_remove(i));
+                let p = self.refresh_later.swap_remove(i);
+                self.refresh_saved(c, dim, seed, [p]);
+                n += 1;
             } else {
                 i += 1;
             }
         }
-        if !now.is_empty() {
-            let t = std::time::Instant::now();
-            let n = now.len();
-            self.refresh_saved(c, dim, seed, now);
+        if n > 0 {
             log::debug!(
                 target: "load",
                 "saved LOD: {n} cubes saved during the rebuild refreshed in {:.1} ms, {} left",
