@@ -914,7 +914,7 @@ impl DimTops {
                     let cols: Vec<IVec2> = snapshot.columns.keys().filter(|p| band.contains(&of(p))).copied().collect();
                     let old = old_of(&|r| band.contains(r));
                     let keys = if swap_tx.is_some() { cols.clone() } else { Vec::new() };
-                    let w = write_index_regions(&lod_dir, cols, &snapshot.columns, &snapshot.edited_scatter, &old_files, &biome_world, &|r| band.contains(r), &id, false);
+                    let w = write_index_regions(&lod_dir, cols, &snapshot.columns, &snapshot.edited_scatter, &old_files, &biome_world, &|r| band.contains(r), &id);
                     // Skipped and failed regions go with the rest at the end.
                     let sent = IndexWritten { regions: w.regions.clone(), emptied: w.emptied.clone(), ..IndexWritten::default() };
                     send_swaps(&sent, &snapshot.columns, &keys, old);
@@ -958,7 +958,7 @@ impl DimTops {
                 let cols: Vec<IVec2> = snapshot.columns.keys().filter(|p| !written.contains(&of(p))).copied().collect();
                 let old = old_of(&|r| !written.contains(r));
                 let keys = if swap_tx.is_some() { cols.clone() } else { Vec::new() };
-                let mut w = write_index_regions(&lod_dir, cols, &snapshot.columns, &snapshot.edited_scatter, &old_files, &biome_world, &|r| !written.contains(r), &id, false);
+                let mut w = write_index_regions(&lod_dir, cols, &snapshot.columns, &snapshot.edited_scatter, &old_files, &biome_world, &|r| !written.contains(r), &id);
                 send_swaps(&w, &snapshot.columns, &keys, old);
                 w.regions.append(&mut early.regions);
                 w.emptied.append(&mut early.emptied);
@@ -1544,9 +1544,17 @@ impl DimTops {
 
     /// chiacraft (asyncsave): run region `r`'s file as written, before it is packed.
     pub(crate) fn run_body(&self, r: IVec2, world_id: &mut impl FnMut(u32) -> u32) -> Vec<u8> {
+        let mut b = run_body_start();
+        self.run_body_rows(r, 0..REGION, &mut b, world_id);
+        b
+    }
+
+    /// chiacraft (asyncsave, `core:flush_off_lock`): rows `rows` (of `REGION`) of run region `r`'s
+    /// body, appended to `b` (begun with `run_body_start`): one storage lock hold's part. The rows
+    /// in turn make the same bytes as `run_body`.
+    pub(crate) fn run_body_rows(&self, r: IVec2, rows: std::ops::Range<i32>, b: &mut Vec<u8>, world_id: &mut impl FnMut(u32) -> u32) {
         {
-            let mut b: Vec<u8> = MAGIC.to_vec();
-            for i in 0..REGION * REGION {
+            for i in rows.start * REGION..rows.end.min(REGION) * REGION {
                 let col = r * REGION + IVec2::new(i % REGION, i / REGION);
                 let Some(list) = self.cubes.get(&col) else { continue };
                 for (y, tops) in list {
@@ -1568,7 +1576,6 @@ impl DimTops {
                     }
                 }
             }
-            b
         }
     }
 
@@ -2229,7 +2236,6 @@ impl DimTops {
             &self.biome_world,
             &wanted,
             &lookup,
-            false,
         );
         self.index_apply(&mut plan, w);
         self.index_end(dir, plan);
@@ -2323,38 +2329,54 @@ impl DimTops {
         self.index_files.extend(w.regions.iter().copied());
     }
 
-    /// chiacraft (asyncsave, 12-08, `core:flush_off_lock`): index region `r`'s file as written,
-    /// before it is packed (`write_index_file` writes it off the storage lock, `index_region_written`
-    /// puts in what that came to). None: nothing to write there (emptied, or not written).
-    pub(crate) fn index_region_body(
-        &mut self,
-        dir: &Path,
-        plan: &mut IndexPlan,
-        r: IVec2,
-        world_id: &mut impl FnMut(u32) -> u32,
-    ) -> Option<(PathBuf, Vec<u8>)> {
-        let mut id = |s: u32| if s == u32::MAX { s } else { world_id(s) };
-        let cols = self.region_columns(std::iter::once(r));
-        let ids = self.column_ids(&cols, &mut id);
-        let lookup = |s: u32| ids.get(&s).copied();
-        let mut w = write_index_regions(
-            &dir.join("lod"),
-            cols,
-            &self.columns,
-            &self.edited_scatter,
-            &self.index_files,
-            &self.biome_world,
-            &|x: &IVec2| *x == r,
-            &lookup,
-            true,
-        );
-        let pending = w.pending.pop();
-        self.index_apply(plan, w);
-        let Some((_, path, body)) = pending else {
+    /// chiacraft (asyncsave, 12-08, `core:flush_off_lock`): rows `rows` (of `REGION_BLOCKS`) of
+    /// index region `r`'s columns, appended to `b`: one storage lock hold's part; the number of
+    /// columns. A column changed between parts marks the region again, so the next save writes it
+    /// whole again (`index_dirty`).
+    pub(crate) fn index_rows(&self, r: IVec2, rows: std::ops::Range<i32>, b: &mut Vec<u8>, world_id: &mut impl FnMut(u32) -> u32) -> u64 {
+        let id = std::cell::RefCell::new(world_id);
+        let id = |s: u32| -> Result<u32, u32> { Ok(if s == u32::MAX { s } else { (id.borrow_mut())(s) }) };
+        let origin = r * REGION_BLOCKS;
+        let mut n = 0;
+        for i in rows.start * REGION_BLOCKS..rows.end.min(REGION_BLOCKS) * REGION_BLOCKS {
+            let p = origin + IVec2::new(i % REGION_BLOCKS, i / REGION_BLOCKS);
+            if let Some(col) = self.columns.get(&p) {
+                // Never Err: every state has a world id here.
+                if index_col_bytes(col, b, &id, &self.biome_world).is_ok() {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// chiacraft (asyncsave, `core:flush_off_lock`): index region `r`'s file once its columns are
+    /// built (`index_rows`, `n` of them in `cols`), with its scatter marks, before it is packed
+    /// (`write_index_file` writes it off the storage lock, `index_region_written` puts in what
+    /// that came to). None: the region holds nothing now, and its file is removed.
+    pub(crate) fn index_region_finish(&mut self, dir: &Path, plan: &mut IndexPlan, r: IVec2, cols: &[u8], n: u64) -> Option<(PathBuf, Vec<u8>)> {
+        let of = |p: IVec2| p.div_euclid(IVec2::splat(REGION_BLOCKS));
+        let (mut m, mut k) = (Vec::new(), 0u64);
+        for (p, list) in self.edited_scatter.iter().filter(|(p, _)| of(**p) == r) {
+            k += 1;
+            for v in [p.x as u32, p.y as u32] {
+                m.extend_from_slice(&v.to_le_bytes());
+            }
+            m.push(list.len() as u8);
+            for &f in list {
+                m.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        let path = dir.join("lod").join(format!("i.{}.{}.bin", r.x, r.y));
+        if n == 0 && k == 0 {
+            if self.index_files.remove(&r) {
+                let _ = std::fs::remove_file(&path);
+            }
             self.index_writing.remove(&r);
             return None;
-        };
-        Some((path, body))
+        }
+        plan.columns += n;
+        Some((path, index_file_body(cols, n, &m, k)))
     }
 
     /// chiacraft (asyncsave): what writing index region `r` came to (`write_index_file`).
@@ -2499,8 +2521,6 @@ struct IndexWritten {
     /// chiacraft (indexkeep, 12-06): the regions whose files could not be written (`failed` of them).
     failed_at: Vec<IVec2>,
     columns: u64,
-    /// chiacraft (asyncsave): the regions built but not written (`defer`): path and unpacked body.
-    pending: Vec<(IVec2, PathBuf, Vec<u8>)>,
 }
 
 /// chiacraft (lodstall, 12-05): the index files (`i.<x>.<z>.bin`, in `lod`) of the regions
@@ -2519,7 +2539,6 @@ fn write_index_regions(
     biome_world: &[u16],
     wanted: &(dyn Fn(&IVec2) -> bool + Sync),
     id: &(dyn Fn(u32) -> Option<u32> + Sync),
-    defer: bool,
 ) -> IndexWritten {
     use rayon::prelude::*;
     let of = |p: IVec2| p.div_euclid(IVec2::splat(REGION_BLOCKS));
@@ -2569,33 +2588,8 @@ fn write_index_regions(
     let body = |r: IVec2| -> Result<IndexBody, u32> {
         let (mut b, mut n) = (Vec::new(), 0u64);
         for p in &cols[span(&cols, r)] {
-            let col = &columns[p];
             n += 1;
-            for v in [col.x as u32, col.z as u32, col.y as u32, id(col.top)?, id(col.under)?, map_light_biome(col.light, biome_world)] {
-                b.extend_from_slice(&v.to_le_bytes());
-            }
-            b.push(col.spans.len() as u8);
-            for sp in &col.spans {
-                for v in [sp.bottom as u32, sp.top as u32, id(sp.block)?, map_light_biome(sp.light, biome_world)] {
-                    b.extend_from_slice(&v.to_le_bytes());
-                }
-            }
-            b.push(col.removed_scatter.len() as u8);
-            for &f in &col.removed_scatter {
-                b.extend_from_slice(&f.to_le_bytes());
-            }
-            let plant = match col.plant {
-                0 | NO_PLANT => col.plant,
-                s => id(s)?,
-            };
-            b.extend_from_slice(&plant.to_le_bytes());
-            // chiacraft (farwater-beds, 12-06): the column's own water (`LodColumn::water`) and its top.
-            let water = match col.water {
-                0 | NO_WATER => col.water,
-                s => id(s)?,
-            };
-            b.extend_from_slice(&water.to_le_bytes());
-            b.extend_from_slice(&(col.water_y as u32).to_le_bytes());
+            index_col_bytes(&columns[p], &mut b, &id, biome_world)?;
         }
         let (mut m, mut k) = (Vec::new(), 0u64);
         for p in &marks[span(&marks, r)] {
@@ -2619,56 +2613,90 @@ fn write_index_regions(
                 log::error!("saved LOD index: region {r} not written: block state {state} has no world id in the table given");
             }
         }
-        // chiacraft (asyncsave, `defer`): built, not written: `pending`, packed and written by the caller.
-        let mut written: Vec<(IVec2, bool, Option<IndexFile>)> = bodies
+        let written: Vec<(IVec2, bool)> = bodies
             .into_par_iter()
             .filter_map(|(r, b)| b.ok().map(|b| (r, b)))
             .map(|(r, (_, cols, n_cols, marks, n_marks))| {
-                let mut b = Vec::with_capacity(INDEX_MAGIC.len() + 16 + cols.len() + marks.len());
-                b.extend_from_slice(INDEX_MAGIC);
-                b.extend_from_slice(&n_cols.to_le_bytes());
-                b.extend_from_slice(&n_marks.to_le_bytes());
-                b.extend_from_slice(&cols);
-                b.extend_from_slice(&marks);
-                let path = lod.join(format!("i.{}.{}.bin", r.x, r.y));
-                if defer {
-                    return (r, false, Some((path, b)));
-                }
-                (r, !write_index_file(&path, &b), None)
+                let b = index_file_body(&cols, n_cols, &marks, n_marks);
+                (r, !write_index_file(&lod.join(format!("i.{}.{}.bin", r.x, r.y)), &b))
             })
             .collect();
-        for w in &mut written {
-            if let Some((path, b)) = w.2.take() {
-                out.pending.push((w.0, path, b));
-            }
-        }
-        let pending = |r: &IVec2| out.pending.iter().any(|p| p.0 == *r);
         for &r in batch {
             match written.iter().find(|w| w.0 == r) {
-                Some((_, true, _)) => {
+                Some((_, true)) => {
                     out.failed += 1;
                     out.failed_at.push(r);
                 }
-                Some((_, false, _)) if !pending(&r) => out.regions.push(r),
-                Some(_) => {}
+                Some((_, false)) => out.regions.push(r),
                 None => out.skipped.push(r),
             }
         }
         out.columns += batch
             .iter()
-            .filter(|r| out.regions.contains(r) || pending(r))
+            .filter(|r| out.regions.contains(r))
             .map(|&r| span(&cols, r).len() as u64)
             .sum::<u64>();
     }
     out
 }
 
+/// chiacraft (asyncsave, 12-08): one column of an index region's file (the layout `read_index`
+/// reads, `INDEX_MAGIC`), appended to `b`; Err names a state `id` has no world id for.
+fn index_col_bytes(col: &LodColumn, b: &mut Vec<u8>, id: &impl Fn(u32) -> Result<u32, u32>, biome_world: &[u16]) -> Result<(), u32> {
+    for v in [col.x as u32, col.z as u32, col.y as u32, id(col.top)?, id(col.under)?, map_light_biome(col.light, biome_world)] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.push(col.spans.len() as u8);
+    for sp in &col.spans {
+        for v in [sp.bottom as u32, sp.top as u32, id(sp.block)?, map_light_biome(sp.light, biome_world)] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    b.push(col.removed_scatter.len() as u8);
+    for &f in &col.removed_scatter {
+        b.extend_from_slice(&f.to_le_bytes());
+    }
+    let plant = match col.plant {
+        0 | NO_PLANT => col.plant,
+        s => id(s)?,
+    };
+    b.extend_from_slice(&plant.to_le_bytes());
+    // chiacraft (farwater-beds, 12-06): the column's own water (`LodColumn::water`) and its top.
+    let water = match col.water {
+        0 | NO_WATER => col.water,
+        s => id(s)?,
+    };
+    b.extend_from_slice(&water.to_le_bytes());
+    b.extend_from_slice(&(col.water_y as u32).to_le_bytes());
+    Ok(())
+}
+
+/// chiacraft (asyncsave): an index region's whole file, unpacked: header, columns, marks.
+fn index_file_body(cols: &[u8], n_cols: u64, marks: &[u8], n_marks: u64) -> Vec<u8> {
+    let mut b = Vec::with_capacity(INDEX_MAGIC.len() + 16 + cols.len() + marks.len());
+    b.extend_from_slice(INDEX_MAGIC);
+    b.extend_from_slice(&n_cols.to_le_bytes());
+    b.extend_from_slice(&n_marks.to_le_bytes());
+    b.extend_from_slice(cols);
+    b.extend_from_slice(marks);
+    b
+}
+
 /// chiacraft: chunk columns across a region of saved runs and index (`DimTops::write`), and
 /// blocks across it.
-const REGION: i32 = 32;
-const REGION_BLOCKS: i32 = REGION * 16;
-/// chiacraft (asyncsave): an index region's file not written yet: its path and unpacked body.
-type IndexFile = (PathBuf, Vec<u8>);
+pub(crate) const REGION: i32 = 32;
+pub(crate) const REGION_BLOCKS: i32 = REGION * 16;
+/// chiacraft (asyncsave, 12-08, `core:flush_off_lock`): rows of a region built in one storage
+/// lock hold (`saves::flush_shared`): a run region's 32 rows of chunk columns 4 at a time, an
+/// index region's 512 rows of block columns 16 at a time (8192 columns). Built whole, an index
+/// region held the lock 120-255 ms on the 5090 (as1B) and the near cube loads waited on it.
+pub(crate) const RUN_ROWS: i32 = 4;
+
+/// chiacraft (asyncsave): a run region's body before its rows (`DimTops::run_body_rows`).
+pub(crate) fn run_body_start() -> Vec<u8> {
+    MAGIC.to_vec()
+}
+pub(crate) const INDEX_ROWS: i32 = 16;
 
 /// chiacraft (asyncsave): per run region: its file's length and time as written, none if removed,
 /// Err if it failed.

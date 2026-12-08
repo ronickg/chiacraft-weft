@@ -944,7 +944,7 @@ pub fn save_shared(
 /// packing and the file elsewhere. A region being written stays in memory (`DimTops::writing`).
 /// A whole index write (after a rebuild) and the index-fail test go at once, as before.
 pub fn flush_shared(storage: &parking_lot::Mutex<Storage>) {
-    use crate::server::lod_tops::{write_index_file, write_run_file};
+    use crate::server::lod_tops::{INDEX_ROWS, REGION, REGION_BLOCKS, RUN_ROWS, run_body_start, write_index_file, write_run_file};
     use crate::server::storage_lock::{Site, lock};
     let c = crate::content::content();
     let t = std::time::Instant::now();
@@ -971,11 +971,14 @@ pub fn flush_shared(storage: &parking_lot::Mutex<Storage>) {
         });
         let lod = dir.join("lod");
         for r in runs {
-            let mut body = Vec::new();
-            hold(&mut |s| {
-                let Storage { lod, ids, .. } = s;
-                body = lod[dim].run_body(r, &mut |x| ids.world_id(c, x));
-            });
+            // A few rows a hold (`RUN_ROWS`): the near cube loads wait on none for long.
+            let mut body = run_body_start();
+            for z in (0..REGION).step_by(RUN_ROWS as usize) {
+                hold(&mut |s| {
+                    let Storage { lod, ids, .. } = s;
+                    lod[dim].run_body_rows(r, z..z + RUN_ROWS, &mut body, &mut |x| ids.world_id(c, x));
+                });
+            }
             let mut w = Some(write_run_file(&lod, r, std::mem::take(&mut body)));
             hold(&mut |s| {
                 if let Some(w) = w.take() {
@@ -996,7 +999,7 @@ pub fn flush_shared(storage: &parking_lot::Mutex<Storage>) {
                 let p = plan.take().unwrap();
                 tops.index_write_at_once(&dir, p, &mut |x| ids.world_id(c, x));
             }
-            // Kept in memory from now till each is written (`index_region_body`, `index_region_written`).
+            // Kept in memory from now till each is written (`index_rows`, `index_region_written`).
             if let Some(p) = &plan {
                 tops.index_writing.extend(p.dirty.iter().copied());
             }
@@ -1004,11 +1007,17 @@ pub fn flush_shared(storage: &parking_lot::Mutex<Storage>) {
         let Some(mut plan) = plan else { continue };
         let regions: Vec<IVec2> = plan.dirty.iter().copied().collect();
         for r in regions {
+            // A few rows a hold (`INDEX_ROWS`, 8192 columns), as the runs.
+            let (mut cols, mut n) = (Vec::new(), 0);
+            for z in (0..REGION_BLOCKS).step_by(INDEX_ROWS as usize) {
+                hold(&mut |s| {
+                    let Storage { lod, ids, .. } = s;
+                    n += lod[dim].index_rows(r, z..z + INDEX_ROWS, &mut cols, &mut |x| ids.world_id(c, x));
+                });
+            }
             let mut built = None;
-            hold(&mut |s| {
-                let Storage { lod, ids, .. } = s;
-                built = lod[dim].index_region_body(&dir, &mut plan, r, &mut |x| ids.world_id(c, x));
-            });
+            hold(&mut |s| built = s.lod[dim].index_region_finish(&dir, &mut plan, r, &cols, n));
+            drop(cols);
             if let Some((path, b)) = built {
                 let ok = write_index_file(&path, &b);
                 drop(b);
