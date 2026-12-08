@@ -1938,6 +1938,13 @@ impl ClientWorld {
         self.cubes.get(&p).is_some_and(|s| s.shown)
     }
 
+    /// chiacraft (lodall, 12-07, `lod ahead` line): the near cubes' queues here: arrived and not
+    /// settled yet, waiting to mesh, held to settle, meshing, meshed and held in a batch.
+    pub fn near_queues(&self) -> [usize; 5] {
+        let batched = self.batches.iter().map(|b| b.members.len()).sum();
+        [self.settle.len(), self.ready.len(), self.held.len(), self.in_flight.len(), batched]
+    }
+
     /// chiacraft: `pending_meshes` in its parts (cubes waiting to mesh, meshing), with up to
     /// three of the waiting ones, for the slow-load log (`Running::log_slow_load`).
     pub fn mesh_backlog(&self) -> (usize, usize, Vec<IVec3>) {

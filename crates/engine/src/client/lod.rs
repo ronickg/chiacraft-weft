@@ -4441,6 +4441,10 @@ impl Lod {
                 self.frontier.len(), self.frontier.iter().map(|k| k.level).min(), self.zoom_only.iter().filter(|k| self.ready.contains_key(k)).count(),
                 self.frontier.iter().filter(|key| self.ready.get(key).is_some_and(|t| t.far)).count());
         }
+        // chiacraft (lodall, 12-07, `load` debug): how far ahead the ground is loaded, once a second.
+        if crate::log::on(crate::log::Channel::Load, log::Level::Debug) {
+            self.log_ahead(world, camera, aspect, view, reach);
+        }
         // chiacraft (lod-ab): every far tile the view wants is made and none is being remade
         // (`settled`, testkit's `lod_settled`: shots wait for it, not for luck with the load).
         let floor = self.memory_min_level.min(self.max_level);
@@ -5147,6 +5151,132 @@ impl Lod {
         self.mask
             .get(i / 32)
             .is_some_and(|m| m >> (i % 32) & 1 != 0)
+    }
+
+    /// chiacraft (lodall, 12-07, Manager's 20x metric): once a second, `lod ahead:` how far along the
+    /// flight (the smoothed velocity, or the look when slow) the ground is loaded at its final detail:
+    /// inside the cubes' ring (`view * 16 - 8`) a column whose cubes show its ground, past it a far
+    /// tile shown at the wanted level or finer. A point fails as `cube` (ground not shown yet),
+    /// `coarse` (a shown tile coarser than wanted) or `hole` (no tile shown there). Also the nearest
+    /// failing place in the view cone (horizontal, the camera's field of view), the counts within
+    /// 128 blocks, and the near cubes' client queues (arrived not settled, waiting to mesh, held to
+    /// settle, meshing, meshed but held in a batch); the server's queues are in its `load` line.
+    fn log_ahead(&self, world: &super::world::ClientWorld, camera: &super::world_render::Camera, aspect: f32, view: i32, reach: i32) {
+        static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+        {
+            let mut last = LAST.lock().unwrap();
+            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        if self.mask.is_empty() {
+            return;
+        }
+        let cam = glam::DVec2::new(camera.pos.x, camera.pos.z);
+        let ring = (view * 16 - 8).max(0) as f64;
+        let reach = reach.max(0) as f64;
+        let v = ahead::velocity();
+        let speed = glam::DVec2::new(v.x, v.z).length();
+        let f = camera.forward();
+        let look = glam::DVec2::new(f.x as f64, f.z as f64).try_normalize().unwrap_or(glam::DVec2::X);
+        let dir = if speed > 2.0 { glam::DVec2::new(v.x, v.z) / speed } else { look };
+        let wanted: FxHashSet<TileKey> = self.wanted.iter().copied().collect();
+        let key = |p: glam::DVec2, level: u32| {
+            let n = (CELLS << level) as f64;
+            TileKey { level, x: (p.x / n).floor() as i32, z: (p.y / n).floor() as i32 }
+        };
+        // What fails at `p`, `d` blocks from the camera; None when loaded or past the far tiles.
+        let fails = |p: glam::DVec2, d: f64| -> Option<&'static str> {
+            if d <= ring {
+                let col = IVec2::new((p.x / 16.0).floor() as i32, (p.y / 16.0).floor() as i32);
+                return (!self.column_ground_shown(col)).then_some("cube");
+            }
+            if d > reach {
+                return None;
+            }
+            let shown = (0..=MAX_LEVEL).find(|&l| self.frontier.contains(&key(p, l)));
+            let want = (0..=MAX_LEVEL).find(|&l| wanted.contains(&key(p, l)));
+            match (shown, want) {
+                (None, _) => Some("hole"),
+                (Some(s), Some(w)) if s > w => Some("coarse"),
+                _ => None,
+            }
+        };
+        // Along the flight, every 8 blocks.
+        let (mut ahead_d, mut ahead_kind) = (reach.max(ring), "none");
+        let mut d = 0.0;
+        while d <= reach.max(ring) {
+            if let Some(k) = fails(cam + dir * d, d) {
+                (ahead_d, ahead_kind) = (d, k);
+                break;
+            }
+            d += 8.0;
+        }
+        // In the view cone: near columns, then wanted far tiles not shown at their level.
+        let half_h = ((camera.fov.to_radians() * 0.5).tan() * aspect).atan() as f64 + 0.05;
+        let in_cone = |p: glam::DVec2| {
+            let to = p - cam;
+            to.length() < 24.0 || to.normalize_or_zero().dot(look) >= half_h.cos()
+        };
+        let (mut nearest, mut nearest_kind) = (f64::MAX, "none");
+        let mut within = [0u32; 3];
+        let mut note = |d: f64, k: &'static str| {
+            if d < nearest {
+                (nearest, nearest_kind) = (d, k);
+            }
+            if d <= 128.0 {
+                within[match k { "cube" => 0, "coarse" => 1, _ => 2 }] += 1;
+            }
+        };
+        let r = (ring / 16.0).ceil() as i32 + 1;
+        let c0 = IVec2::new((cam.x / 16.0).floor() as i32, (cam.y / 16.0).floor() as i32);
+        for z in -r..=r {
+            for x in -r..=r {
+                let col = c0 + IVec2::new(x, z);
+                let lo = (col * 16).as_dvec2();
+                let near = (lo - cam).max(cam - (lo + 16.0)).max(glam::DVec2::ZERO).length();
+                let mid = lo + 8.0;
+                if near > ring || mid.distance(cam) > ring || !in_cone(mid) {
+                    continue;
+                }
+                if !self.column_ground_shown(col) {
+                    note(near, "cube");
+                }
+            }
+        }
+        for &k in &self.wanted {
+            if self.frontier.contains(&k) {
+                continue;
+            }
+            let (near, far) = k.distance(cam);
+            if far <= ring || near > reach {
+                continue;
+            }
+            let lo = k.origin().as_dvec2();
+            let mid = lo + k.size() as f64 * 0.5;
+            let closest = cam.clamp(lo, lo + k.size() as f64);
+            if !in_cone(mid) && !in_cone(closest) {
+                continue;
+            }
+            if let Some(kind) = fails(mid, mid.distance(cam).clamp(ring + 1.0, reach.max(ring + 1.0))) {
+                note(near.max(ring), kind);
+            }
+        }
+        let q = world.near_queues();
+        log::debug!(
+            target: "load",
+            "lod ahead: speed={speed:.0} ring={ring:.0} reach={reach:.0} ahead={ahead_d:.0} ahead_kind={ahead_kind} cone_nearest={} cone_kind={nearest_kind} cone128_cube={} cone128_coarse={} cone128_hole={} settle={} to_mesh={} held={} meshing={} batched={}",
+            if nearest == f64::MAX { -1.0 } else { nearest.round() },
+            within[0],
+            within[1],
+            within[2],
+            q[0],
+            q[1],
+            q[2],
+            q[3],
+            q[4]
+        );
     }
 
     /// chiacraft (lod-ab, testkit): one in-flight sample every 0.25 s while `flight::leg()` is set,
