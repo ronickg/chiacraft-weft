@@ -348,12 +348,15 @@ impl CoverCache {
         self.listed = 0;
     }
 
-    fn forget(&mut self, cols: &[IVec2]) {
+    /// Drops the entries resting on `cols`, adding the tiles whose entry went to `dropped` (`FarSignals`).
+    fn forget(&mut self, cols: &[IVec2], dropped: &mut Vec<super::lod::TileKey>) {
         for col in cols {
             if let Some(tiles) = self.index.remove(col) {
                 self.listed -= tiles.len();
                 for t in tiles {
-                    self.entries.remove(&t);
+                    if self.entries.remove(&t).is_some() {
+                        dropped.push(t);
+                    }
                 }
             }
         }
@@ -378,6 +381,67 @@ impl CoverCache {
         }
         self.entries.insert(key, e);
     }
+}
+
+/// chiacraft (farsig, 12-08, for R4's GPU `FarTable`, `core:far_gpu_table`): what changed under the far
+/// tiles since the previous `draw`, made each frame before the far loop (`WorldRenderer::far_signals`).
+/// A tile the table holds goes back to the CPU loop when it shows up in `changed` or `cover_dropped`,
+/// when `hidden_gen` moved and its `behind` differs, or when `cover_all` / `globals_changed` (drop all).
+#[derive(Default)]
+#[allow(dead_code)] // read by R4's FarTable
+struct FarSignals {
+    /// Tiles uploaded or removed (`set_cpu_lod`, `remove_cpu_lod`), in order, repeats kept.
+    changed: Vec<super::lod::TileKey>,
+    /// Tiles whose `CoverEntry` was dropped over the mask columns that changed (`CoverCache::forget`).
+    cover_dropped: Vec<super::lod::TileKey>,
+    /// Every `CoverEntry` dropped (a remake, a range shift, the cache off or past its bound).
+    cover_all: bool,
+    /// Bumped whenever `lod_hidden` (behind nearer far land) changed: replaced, dropped or a tile left out.
+    hidden_gen: u64,
+    /// The settings every far record is made under (`KeptGlobals`) changed this frame.
+    globals_changed: bool,
+}
+
+/// chiacraft (farsig): the part of a far tile's records that the camera does not move: its quads, counts,
+/// heights and spill, whether it is done fading (`fade` 2.0: `Lod::solid_fade`, no transition), whether
+/// nearer far land hides it, and its cover scan as last found (`None`: not asked since its columns
+/// changed, or asked for other heights). Frustum, seen sides, `ground_kind`, `near_cubes` and the cover
+/// entry's window/centre/fade distance test stay per frame (the CPU closure in `draw`, or R4's cull).
+#[derive(Clone, Copy, PartialEq)]
+#[allow(dead_code)] // fields read by R4's FarTable
+struct FarStatic {
+    alloc: (u32, u32),
+    ys: (i32, i32, i32),
+    counts: super::lod::Counts,
+    settled: bool,
+    behind: bool,
+    cover: Option<(super::lod::Cover, bool)>,
+}
+
+/// The far tiles' quads, counts per part and side, heights and spill (`WorldRenderer::lod`).
+type FarTiles = FxHashMap<super::lod::TileKey, (Alloc, super::lod::Counts, (i32, i32), i32)>;
+
+/// chiacraft (farsig): `FarStatic` of `key` drawn at `fade`, from the renderer's maps (pure; `None`: no quads).
+/// `cover`: `None` leaves `FarStatic::cover` out (the CPU closure asks the cache itself, one lookup less).
+fn far_static(
+    tiles: &FarTiles,
+    hidden: Option<&HorizonCache>,
+    cover: Option<&FxHashMap<super::lod::TileKey, CoverEntry>>,
+    key: super::lod::TileKey,
+    fade: f32,
+) -> Option<FarStatic> {
+    let &(a, counts, (y0, y1), spill) = tiles.get(&key)?;
+    Some(FarStatic {
+        alloc: (a.page, a.offset),
+        ys: (y0, y1, spill),
+        counts,
+        settled: fade >= 2.0,
+        behind: hidden.is_some_and(|c| c.hidden.contains(&key)),
+        cover: cover
+            .and_then(|c| c.get(&key))
+            .filter(|e| e.tile == (y0, y1, spill))
+            .map(|e| (e.cover, e.settled)),
+    })
 }
 
 /// chiacraft (farkept): `core:far_records_kept` (off until measured) and `core:far_giveup_probe` (on).
@@ -1050,11 +1114,17 @@ pub struct WorldRenderer {
     /// chiacraft (farkept): `KeptTile`s by tile (`core:far_records_kept`), and the settings they were made under.
     lod_kept: FxHashMap<super::lod::TileKey, KeptTile>,
     lod_kept_globals: Option<KeptGlobals>,
+    /// chiacraft (farsig): this frame's `FarSignals`; the tiles uploaded or removed since the last `draw`;
+    /// `lod_hidden`'s generation; the far record settings last frame (whether or not records are kept).
+    far_signals: FarSignals,
+    lod_far_changed: Vec<super::lod::TileKey>,
+    lod_hidden_gen: u64,
+    lod_far_globals: Option<KeptGlobals>,
     /// Distant terrain tiles (`lod`): their quads (in `faces`, four words like a face), counts per
     /// part and side, the heights they span and how far past the tile they reach; the ones to draw
     /// this frame and their fade; and the columns whose cubes show
     /// their ground (`Lod::mask`, half its width), where their pixels are left to the cubes.
-    lod: FxHashMap<super::lod::TileKey, (Alloc, super::lod::Counts, (i32, i32), i32)>,
+    lod: FarTiles,
     lod_quads: usize,
     pub lod_draw: Vec<(super::lod::TileKey, f32)>,
     /// chiacraft (lod-morph): the height grids of the `lod_draw` tiles fading over their parents
@@ -1437,6 +1507,10 @@ impl WorldRenderer {
             lod_cover: CoverCache::default(),
             lod_kept: FxHashMap::default(),
             lod_kept_globals: None,
+            far_signals: FarSignals::default(),
+            lod_far_changed: Vec::new(),
+            lod_hidden_gen: 0,
+            lod_far_globals: None,
             lod: FxHashMap::default(),
             lod_quads: 0,
             lod_draw: Vec::new(),
@@ -3388,6 +3462,8 @@ impl WorldRenderer {
         self.table_only_regions.clear();
         self.table.destroy(gpu);
         self.set_forest(gpu, Vec::new());
+        // chiacraft (farsig): every far tile goes (`FarSignals::changed`).
+        self.lod_far_changed.extend(self.lod.keys().copied());
         self.lod.clear();
         self.far_lod.destroy(gpu);
         self.lod_quads = 0;
@@ -3620,17 +3696,20 @@ impl WorldRenderer {
         };
         // The tile's box may have grown (no longer known hidden); ground it had may be lower now.
         if old.is_some() {
-            self.lod_hidden = None;
+            self.drop_hidden();
             self.lod_occ_epoch += 1;
         } else {
-            if let Some(c) = &mut self.lod_hidden {
-                c.hidden.remove(&key);
+            if let Some(c) = &mut self.lod_hidden
+                && c.hidden.remove(&key)
+            {
+                self.lod_hidden_gen += 1;
             }
             if let Some(j) = &mut self.lod_job {
                 j.touched.push(key);
             }
         }
         self.lod.insert(key, (a, counts, y, spill));
+        self.lod_far_changed.push(key);
         self.lod_quads += quads.len();
         self.terrain_epoch += 1;
         if let Some(rt) = &mut self.rt {
@@ -3734,12 +3813,20 @@ impl WorldRenderer {
         self.remove_cpu_lod(key);
     }
 
+    /// chiacraft (farsig): `lod_hidden` dropped, its generation moved if there was one (`FarSignals::hidden_gen`).
+    fn drop_hidden(&mut self) {
+        if self.lod_hidden.take().is_some() {
+            self.lod_hidden_gen += 1;
+        }
+    }
+
     fn remove_cpu_lod(&mut self, key: super::lod::TileKey) {
         if self.lod_occ.remove(&key).is_some() {
-            self.lod_hidden = None;
+            self.drop_hidden();
             self.lod_occ_epoch += 1;
         }
         if let Some((a, _, _, _)) = self.lod.remove(&key) {
+            self.lod_far_changed.push(key);
             self.lod_quads -= a.len as usize;
             self.faces.free(a);
             self.terrain_epoch += 1;
@@ -4246,7 +4333,9 @@ impl WorldRenderer {
         // occluders whether in view or not (`horizon`).
         let horizon_mode = crate::settings::lod_horizon();
         if horizon_mode == 0 {
-            self.lod_hidden = None;
+            if self.lod_hidden.take().is_some() {
+                self.lod_hidden_gen += 1;
+            }
             // A run going finishes on its own; its result is dropped.
             self.lod_job = None;
         } else {
@@ -4263,6 +4352,7 @@ impl WorldRenderer {
                             c.hidden.remove(k);
                         }
                         self.lod_hidden = Some(c);
+                        self.lod_hidden_gen += 1;
                     }
                 }
             }
@@ -4278,7 +4368,9 @@ impl WorldRenderer {
                 if c.used.iter().all(|k| drawn.contains(k)) {
                     c.drawn = sum;
                 } else {
-                    self.lod_hidden = None;
+                    if self.lod_hidden.take().is_some() {
+                        self.lod_hidden_gen += 1;
+                    }
                 }
             }
             // Only for an eye within `horizon::EYE` of where it was found; farther, nothing is cut
@@ -4289,6 +4381,7 @@ impl WorldRenderer {
                 .is_some_and(|c| c.eye.distance(cam.pos) > horizon::EYE)
             {
                 self.lod_hidden = None;
+                self.lod_hidden_gen += 1;
             }
             if self.lod_hidden.is_none() {
                 uncut += 1;
@@ -4354,11 +4447,18 @@ impl WorldRenderer {
             let dirty = std::mem::take(&mut self.lod_mask_dirty.0);
             let all = std::mem::take(&mut self.lod_mask_dirty.1);
             let c = &mut self.lod_cover;
+            let sig = &mut self.far_signals;
+            sig.changed.clear();
+            sig.changed.append(&mut self.lod_far_changed);
+            sig.cover_dropped.clear();
+            sig.hidden_gen = self.lod_hidden_gen;
             // Tiles gone and columns not asked about again leave entries behind: start over past a bound.
-            if !cover_cache || all || c.entries.len() > 2 * self.lod.len() + 4096 || c.listed > 64 * (c.entries.len() + 1024) {
+            sig.cover_all =
+                !cover_cache || all || c.entries.len() > 2 * self.lod.len() + 4096 || c.listed > 64 * (c.entries.len() + 1024);
+            if sig.cover_all {
                 c.clear();
             } else {
-                c.forget(&dirty);
+                c.forget(&dirty, &mut sig.cover_dropped);
             }
         }
         // chiacraft (farkept): records kept per tile, while the settings they were made under hold.
@@ -4372,6 +4472,7 @@ impl WorldRenderer {
                 open,
                 end,
             );
+            self.far_signals.globals_changed = self.lod_far_globals.replace(globals) != Some(globals);
             if !kept || self.lod_kept_globals != Some(globals) || self.lod_kept.len() > 2 * self.lod.len() + 4096 {
                 self.lod_kept.clear();
             }
@@ -4384,10 +4485,9 @@ impl WorldRenderer {
         let morph_grids = &self.lod_morph;
         let forest = self.lod_extra.is_some();
         let tile = |key: super::lod::TileKey, fade: f32, out: &mut FarChunk| {
-            let hidden = hidden_set;
-            let Some(&(a, counts, (y0, y1), spill)) = tiles.get(&key) else { return };
-            let behind_hill = hidden
-                .is_some_and(|c| c.hidden.contains(&key));
+            // chiacraft (farsig): the camera-free part, shared with R4's `FarTable` (`far_static`).
+            let Some(st) = far_static(tiles, hidden_set, None, key, fade) else { return };
+            let ((page, offset), counts, (y0, y1, spill), behind_hill) = (st.alloc, st.counts, st.ys, st.behind);
             let o = key.origin();
             let half = Vec3::new(key.size() as f32, (y1 - y0) as f32, key.size() as f32) / 2.0;
             let center = Vec3::new(o.x as f32, y0 as f32, o.y as f32) + half - (cam_cube * 16).as_vec3() - cam_frac;
@@ -4496,7 +4596,7 @@ impl WorldRenderer {
             // chiacraft (farkept, `core:far_records_kept`): the same inputs as when last made, the same records
             // moved by the camera (a fading tile with a morph grid is made each frame: its fade changes anyway).
             let inputs = KeptInputs {
-                alloc: (a.page, a.offset),
+                alloc: st.alloc,
                 ys: (y0, y1, spill),
                 counts,
                 fade: fade.to_bits(),
@@ -4584,15 +4684,15 @@ impl WorldRenderer {
                         return;
                     }
                 }
-                out.push(((kind, layer, a.page, args, origin, center, super::mesher::WHOLE_CUBE), bounds));
+                out.push(((kind, layer, page, args, origin, center, super::mesher::WHOLE_CUBE), bounds));
             };
             let groups = counts[ALWAYS].iter().zip(seen).chain(
                 counts[BESIDE_CUBES]
                     .iter()
                     .zip(seen.map(|s| s && near_cubes)),
             );
-            runs(a.offset, groups, |s, len| draw(0, s, len, false));
-            let surface_at = a.offset
+            runs(offset, groups, |s, len| draw(0, s, len, false));
+            let surface_at = offset
                 + counts[ALWAYS]
                     .iter()
                     .chain(&counts[BESIDE_CUBES])
