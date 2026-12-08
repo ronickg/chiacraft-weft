@@ -527,6 +527,16 @@ pub static CUBES_MADE_GONE: AtomicU64 = AtomicU64::new(0);
 /// (`In::Saved`), and how many of them were dropped (`core:drop_saved_guesses`).
 pub static SAVED_GUESSES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
+/// chiacraft (cube-ground, 12-08): `core:import_guesses` (0: none). In a world whose saved cubes
+/// were not made by our terrain formula (an imported one: the server sent its far grid,
+/// `lod::imported`), a cube made here is a wrong guess by construction (our formula's mountain
+/// where the import has a forest: the grey walls of gw1A/A2 at cold 20x, 12k-15k of them dropped
+/// in 5 s); with 0 none is made and the far land stands in till the server's cube comes. Our own
+/// worlds keep their guesses (right there). 1 = guesses everywhere, as before.
+fn import_guesses(dim: u32) -> bool {
+    !super::lod::imported(dim) || crate::config::try_by_name("core:import_guesses").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
 /// `core:drop_saved_guesses` (on; off keeps a wrong guess drawn till the server's cube comes).
 fn drop_saved_guesses() -> bool {
     crate::config::try_by_name("core:drop_saved_guesses").is_none_or(|id| crate::config::get(id) != 0.0)
@@ -1147,6 +1157,11 @@ impl Terrain {
     /// fill reached (`core:client_visibility`), or every cube in view.
     fn request(&mut self) {
         if !self.active || self.view.radius == 0 {
+            return;
+        }
+        // chiacraft (cube-ground, 12-08, `core:import_guesses`): in an imported world nothing is
+        // made here: the server's cubes only, the far land standing in till they come.
+        if !import_guesses(self.dim) {
             return;
         }
         // The GPU answers a few frames later whatever the count: it needs far more asked at once
