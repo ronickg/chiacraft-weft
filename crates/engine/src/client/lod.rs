@@ -3333,6 +3333,23 @@ impl LodView {
 /// import's saved columns (`lod_tops`, `imported`).
 static IMPORTED_DIMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// chiacraft (cube-ground, 12-08): dimensions whose `ToClient::LodFar` (imported or not) came since
+/// the client last reset their terrain (`Client::reset_terrain`): till then the terrain thread
+/// makes no guesses (`core:import_wait_ms`), as it can't tell an imported world from ours yet.
+static IMPORT_KNOWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether dimension `dim`'s `ToClient::LodFar` came since its terrain was reset (`IMPORT_KNOWN`).
+pub(crate) fn import_known(dim: u32) -> bool {
+    dim >= 64 || IMPORT_KNOWN.load(std::sync::atomic::Ordering::Relaxed) >> dim & 1 != 0
+}
+
+/// Dimension `dim`'s terrain was reset (a join, a change of dimension): its `LodFar` comes again.
+pub(crate) fn forget_import(dim: u32) {
+    if dim < 64 {
+        IMPORT_KNOWN.fetch_and(!(1u64 << dim), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Whether dimension `dim`'s world is an imported one (`IMPORTED_DIMS`).
 pub(crate) fn imported(dim: u32) -> bool {
     dim < 64 && IMPORTED_DIMS.load(std::sync::atomic::Ordering::Relaxed) >> dim & 1 != 0
@@ -3760,10 +3777,15 @@ impl Lod {
         let bit = 1u64 << dim;
         let old = IMPORTED_DIMS.load(std::sync::atomic::Ordering::Relaxed);
         let new = if on { old | bit } else { old & !bit };
+        if new != old {
+            IMPORTED_DIMS.store(new, std::sync::atomic::Ordering::Relaxed);
+        }
+        // chiacraft (cube-ground, 12-08): known only after the imported bit is set, so the terrain
+        // thread never sees "known, not imported" in an imported world (`core:import_wait_ms`).
+        IMPORT_KNOWN.fetch_or(bit, std::sync::atomic::Ordering::Relaxed);
         if new == old {
             return;
         }
-        IMPORTED_DIMS.store(new, std::sync::atomic::Ordering::Relaxed);
         self.import_wait = (on && !(self.columns_dim == dim && self.columns_seen)).then(|| (dim, Instant::now()));
         if self.import_wait.is_some() {
             log::info!("lod: dimension {dim} is imported and its saved columns have not come: far land held till they do");

@@ -533,6 +533,18 @@ pub static SAVED_GUESSES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)
 /// where the import has a forest: the grey walls of gw1A/A2 at cold 20x, 12k-15k of them dropped
 /// in 5 s); with 0 none is made and the far land stands in till the server's cube comes. Our own
 /// worlds keep their guesses (right there). 1 = guesses everywhere, as before.
+/// chiacraft (cube-ground, 12-08): `core:import_wait_ms` (2000; 0 = off). After a join or a change
+/// of dimension the server's `LodFar` says whether the world is imported; till it comes (or this
+/// long passes: a server with no storage sends none) no guesses are made, so none from our formula
+/// land in an imported world before the client knows it is one.
+fn import_hold(dim: u32, since: std::time::Instant) -> bool {
+    if super::lod::import_known(dim) {
+        return false;
+    }
+    let ms = crate::config::try_by_name("core:import_wait_ms").map_or(2000.0, crate::config::get);
+    (since.elapsed().as_secs_f64() * 1000.0) < ms
+}
+
 fn import_guesses(dim: u32) -> bool {
     !super::lod::imported(dim) || crate::config::try_by_name("core:import_guesses").is_some_and(|id| crate::config::get(id) != 0.0)
 }
@@ -716,6 +728,10 @@ struct Terrain {
     whole: bool,
     /// chiacraft (lod-ab): when the waiting cubes were last joined (`insert_waiting`).
     inserted_at: std::time::Instant,
+    /// chiacraft (cube-ground, 12-08): when this terrain was made (a reset): `core:import_wait_ms`.
+    reset_at: std::time::Instant,
+    /// chiacraft (cube-ground, 12-08): the end of `core:import_wait_ms`'s hold was logged.
+    hold_logged: bool,
     /// chiacraft (near cubes, `core:load_times`): when the cube queue's line was last logged.
     queue_logged: std::time::Instant,
     /// chiacraft (T2, `core:bands_ahead`): the bands being worked out ahead, the columns they are
@@ -771,6 +787,8 @@ impl Terrain {
             gpu_on: false,
             whole: false,
             inserted_at: std::time::Instant::now(),
+            reset_at: std::time::Instant::now(),
+            hold_logged: false,
             queue_logged: std::time::Instant::now(),
             bands_job: None,
             bands_flight: FxHashSet::default(),
@@ -1164,6 +1182,21 @@ impl Terrain {
         }
         // chiacraft (cube-ground, 12-08, `core:import_guesses`): in an imported world nothing is
         // made here: the server's cubes only, the far land standing in till they come.
+        if import_hold(self.dim, self.reset_at) {
+            return;
+        }
+        if !self.hold_logged {
+            self.hold_logged = true;
+            log::info!(
+                target: "load",
+                "import wait: dimension {} after {} ms: told {}, imported {}; cubes asked before it {}",
+                self.dim,
+                self.reset_at.elapsed().as_millis(),
+                super::lod::import_known(self.dim),
+                super::lod::imported(self.dim),
+                self.generating.len() + self.waiting.len()
+            );
+        }
         if !import_guesses(self.dim) {
             return;
         }
