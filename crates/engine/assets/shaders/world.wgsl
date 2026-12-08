@@ -658,6 +658,33 @@ fn to_gamma(c: vec3<f32>) -> vec3<f32> {
     return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
 }
 
+// chiacraft (far-water-match, 12-08, `core:far_water_behind`, `scene.behind.w` bit 16): the far
+// ground under a far water pixel as near water shows its bed: the opaque world's copy
+// (`scene.behind`) at that pixel, its depth taken back to where it lies, and the sky light the water
+// above it holds back taken away, a level a block (the copy's far ground is lit dry). In gamma; `a`
+// 0 where there is no copy, the setting is off or nothing lies under it (the old floor then).
+// Before it, far water was opaque over one sand colour lit by the cell's mean depth: at the
+// handover a bay went from flat teal to see-through over its ledges in one frame (cg3G f997-998).
+fn far_bed_behind(clip: vec2<f32>, rel: vec3<f32>) -> vec4<f32> {
+    if scene.behind.z < 0.5 || (u32(scene.behind.w) & 16u) == 0u {
+        return vec4(0.0);
+    }
+    let px = vec2<i32>(clip);
+    let d = textureLoad(textures[u32(scene.behind.y)], px, 0).r;
+    if d <= 0.0 {
+        return vec4(0.0);
+    }
+    let size = vec2<f32>(textureDimensions(textures[u32(scene.behind.x)]));
+    let uv = clip / size;
+    let h = scene.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+    let bed = h.xyz / h.w;
+    let deep = clamp(rel.y - bed.y, 0.0, 15.0);
+    let full = lightmap(vec4(1.0, 0.0, 0.0, 0.0), scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+    let left = lightmap(vec4((15.0 - deep) / 15.0, 0.0, 0.0, 0.0), scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+    let under = to_gamma(textureLoad(textures[u32(scene.behind.x)], px, 0).rgb);
+    return vec4(under * left / max(full, vec3(1e-4)), 1.0);
+}
+
 @fragment
 fn fs_translucent(in: VOut) -> @location(0) vec4<f32> {
     return pass_tint(translucent_color(in), vec3(0.15, 0.35, 1.0), true);
@@ -1256,9 +1283,15 @@ fn fs_lod_surface(v: LodOut) -> @location(0) vec4<f32> {
     if depth != 0u {
         let lit = shade_unfogged(in, vec4(albedo.rgb, 1.0)).rgb;
         let left = vec4(f32(15u - min(depth, 15u)) / 15.0, 0.0, 0.0, 0.0);
-        let bed = FAR_BED_ALBEDO * lightmap(left, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
-        let water = pow(mix(bed, to_gamma(lit), albedo.a), vec3(2.2));
-        let c = vec4(fogged(water, plain_fog(eye_dist(in), in.rel)), 1.0);
+        var bed = FAR_BED_ALBEDO * lightmap(left, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+        var water = pow(mix(bed, to_gamma(lit), albedo.a), vec3(2.2));
+        var c = vec4(fogged(water, plain_fog(eye_dist(in), in.rel)), 1.0);
+        // chiacraft (far-water-match): over the far ground drawn under it, as near water.
+        let behind = far_bed_behind(in.clip.xy, in.rel);
+        if behind.a > 0.0 {
+            let top = to_gamma(fogged(lit, plain_fog(eye_dist(in), in.rel)));
+            c = vec4(pow(mix(behind.rgb, top, albedo.a), vec3(2.2)), 1.0);
+        }
         return pass_tint(first_fade(through_world_atmosphere(c, in.rel, in.clip.xy), in.backed), vec3(0.1, 1.0, 1.0), false);
     }
     return pass_tint(first_fade(through_world_atmosphere(shade(in, albedo), in.rel, in.clip.xy), in.backed), vec3(0.1, 1.0, 1.0), false);
@@ -1355,6 +1388,12 @@ fn fs_lod_far_water(in: FarOut) -> @location(0) vec4<f32> {
     let left = vec4(f32(15u - min(in.depth, 15u)) / 15.0, 0.0, 0.0, 0.0);
     let bed = FAR_BED_ALBEDO * lightmap(left, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
     let water = pow(mix(bed, to_gamma(lit), in.color.a), vec3(2.2));
-    let c = vec4(fogged(water, plain_fog(length(in.rel), in.rel)), 1.0);
+    var c = vec4(fogged(water, plain_fog(length(in.rel), in.rel)), 1.0);
+    // chiacraft (far-water-match): over the far ground drawn under it, as near water.
+    let behind = far_bed_behind(in.clip.xy, in.rel);
+    if behind.a > 0.0 {
+        let top = to_gamma(fogged(lit, plain_fog(length(in.rel), in.rel)));
+        c = vec4(pow(mix(behind.rgb, top, in.color.a), vec3(2.2)), 1.0);
+    }
     return pass_tint(through_world_atmosphere(c, in.rel, in.clip.xy), vec3(0.1, 1.0, 1.0), false);
 }

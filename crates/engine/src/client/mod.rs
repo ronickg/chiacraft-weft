@@ -4724,7 +4724,10 @@ impl Client {
                 (self.vanilla_fog() as u32
                     + 2 * crate::app::api::plain() as u32
                     + 4 * crate::app::api::mc_121_look() as u32
-                    + 8 * crate::app::api::mc_look() as u32) as f32,
+                    + 8 * crate::app::api::mc_look() as u32
+                    // chiacraft (far-water-match, 12-08): bit 16, far water over the far ground under it
+                    // (`core:far_water_behind`, `world.wgsl` `far_bed_behind`).
+                    + 16 * far_water_behind() as u32) as f32,
             ],
             clouds: self.sky.cloud_shade[0],
             cloud_cells: self.sky.cloud_shade[1],
@@ -6157,4 +6160,10 @@ mod use_repeat_tests {
         assert!(!use_repeats(false, true, 0.1, false));
         assert!(!use_repeats(false, false, -1.0, false));
     }
+}
+
+/// chiacraft (far-water-match, 12-08): `core:far_water_behind` (on): far water mixed over the far
+/// ground drawn under it, as near water over its bed (`world.wgsl` `far_bed_behind`). Live.
+fn far_water_behind() -> bool {
+    crate::config::try_by_name("core:far_water_behind").is_none_or(|id| crate::config::get(id) != 0.0)
 }
