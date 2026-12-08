@@ -1559,7 +1559,8 @@ impl Server {
     /// tried, as the sweep's.
     fn apply_lod_reads(&mut self) {
         let Some(storage) = self.storage.clone() else { return };
-        let Some(mut s) = storage.try_lock() else { return };
+        // chiacraft (lodspikes): timed as its own site (`near put`), so the lock log shows its holds.
+        let Some(mut s) = storage_lock::try_lock(&storage, storage_lock::Site::NearPut) else { return };
         for tops in s.lod.iter_mut() {
             tops.apply_near_reads(LOD_SWEEP_BUDGET / 2);
         }

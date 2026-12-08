@@ -1477,6 +1477,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // once-a-minute `quad_src` trim against a set, not a scan of `wanted` per entry (review 13).
         // 0 = before.
         number("core:quad_src_set", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lodspikes 12-08): an index region read near the players is put in memory a part
+        // a tick within the tick's budget, not whole (185-527 ms ticks on the 5090's x20 leg). 0 = whole.
+        number("core:near_put_split", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lodspikes 12-08): a finished far rebuild is put in without the server thread
+        // walking its 4 million columns or freeing the old maps (332-363 ms once). 0 = as before.
+        number("core:rebuild_handover", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (farbook 12-07, R6): the far inbox is sorted again only when tiles came in, a pick
         // changed what is shown, or the camera or the lead crossed 16 blocks. 0 = every frame.
         number("core:inbox_sort_once", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
