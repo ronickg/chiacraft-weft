@@ -3656,6 +3656,8 @@ pub struct Lod {
     grounds: FxHashMap<TileKey, Arc<[i16]>>,
     /// The most grounds held at once, logged (`load`) at each new 1024 (CPU memory: 2 KB each).
     grounds_peak: usize,
+    /// How many grounds the last trim kept (`trim_grounds` waits for 512 more).
+    grounds_kept: usize,
     solid: Vec<TileKey>,
     /// chiacraft (lod-coarsen, 12-07): the last `update`, for the frame time (`FRAME_US`).
     last_update: Option<Instant>,
@@ -3847,6 +3849,7 @@ impl Lod {
             first_shown: FxHashMap::default(),
             grounds: FxHashMap::default(),
             grounds_peak: 0,
+            grounds_kept: 0,
             solid: Vec::new(),
             frontier: FxHashSet::default(),
             drop_cover: [0; 2],
@@ -5259,18 +5262,46 @@ impl Lod {
         Some(grid.into())
     }
 
-    /// chiacraft (lod-morph): lets go of the grounds of tiles no longer made (`grounds`).
+    /// chiacraft (lod-morph): lets go of the grounds no fade can use (`grounds`). A fade is a shown
+    /// tile and its children or grandchildren (refining), or shown tiles and their parent or
+    /// grandparent (coarsening), so only those keep theirs: the shown set's tiles, their two levels
+    /// of ancestors, the tiles one or two levels under a shown tile, and the running fades' tiles.
+    /// Every made tile kept its ground before (lodall 12-07, lm1 at Ultra: 15-17k tiles, 30-34 MB);
+    /// a tile let go of that fades in later does so without the slide, as with morph off.
     fn trim_grounds(&mut self) {
         let n = self.grounds.len();
         if n / 1024 > self.grounds_peak / 1024 {
             log::debug!(target: "load", "lod morph grounds peak {n} tiles ({:.1} MB CPU)", (n * 2048) as f64 / 1048576.0);
         }
         self.grounds_peak = self.grounds_peak.max(n);
-        if self.grounds.len() > self.ready.len() + 256 || !morph_on() && !self.grounds.is_empty() {
-            let ready = &self.ready;
-            let on = morph_on();
-            self.grounds.retain(|k, _| on && ready.contains_key(k));
+        if !morph_on() {
+            self.grounds.clear();
+            self.grounds_kept = 0;
+            return;
         }
+        if n <= self.grounds_kept + 512 {
+            return;
+        }
+        let mut near: FxHashSet<TileKey> = FxHashSet::default();
+        for &k in &self.frontier {
+            let p = k.parent();
+            near.extend([k, p, p.parent()]);
+        }
+        for (&p, fade) in &self.transitions {
+            near.insert(p);
+            near.extend(fade.fine.iter().copied());
+        }
+        let (ready, frontier) = (&self.ready, &self.frontier);
+        self.grounds.retain(|k, _| {
+            ready.contains_key(k) && (near.contains(k) || frontier.contains(&k.parent()) || frontier.contains(&k.parent().parent()))
+        });
+        self.grounds_kept = self.grounds.len();
+        log::debug!(
+            target: "load",
+            "lod morph grounds trimmed {n} -> {} tiles ({:.1} MB CPU)",
+            self.grounds_kept,
+            (self.grounds_kept * 2048) as f64 / 1048576.0
+        );
     }
 
     /// chiacraft (lod-coarsen, 12-07, `core:hole_log`): a far tile that left the picture in one
@@ -5980,6 +6011,14 @@ impl Lod {
         // chiacraft (turnback-eye 12-07, #7): `core:mask_short`.
         let short = crate::config::try_by_name("core:mask_short").is_none_or(|id| crate::config::get(id) != 0.0);
         let (ready, wanted) = (&self.ready, &self.wanted);
+        let fades_at = header + info.len() + (w * w) as usize * layers;
+        let fade_words = ((w * w) as usize).div_ceil(4);
+        // chiacraft (cube-fade-in, 12-08): after the fade bytes, a layer word set per column, its "new"
+        // bits: the cubes its running fade is for (`cube_fade_byte` in `world.wgsl`). Always there,
+        // 0 with `core:lod_cube_fade_in` off (the shaders then fade all of a fading column's cubes).
+        let news_at = fades_at + fade_words;
+        let mask_len = news_at + (w * w) as usize * layers;
+        let fade_in = per_cube && cube_fade_in();
         let set = |mask: &mut Vec<u32>, col: IVec2| {
             let i = slot(col);
             let bit = 1u32 << (i % 32);
@@ -6030,6 +6069,9 @@ impl Lod {
             // chiacraft (lod-handover mask, 12-07, `core:mask_short`): the cubes of the column that
             // are here, still to pass: none left, every layer above is 0 (only a cube here shows).
             let mut left = if short { world.column_cubes(col) } else { u32::MAX };
+            // chiacraft (cube-fade-in): the layer bits set now that were not (per word), and all set.
+            let mut added = [0u32; 8];
+            let mut now_set = [0u32; 8];
             for (word, stored) in mask[offset..offset + layers].iter_mut().enumerate() {
                 let mut shown = 0u32;
                 if per_cube && left > 0 && (!gated || ground || surface) {
@@ -6060,17 +6102,44 @@ impl Lod {
                     }
                 }
                 changed |= *stored != shown;
+                if word < added.len() {
+                    added[word] = shown & !*stored;
+                    now_set[word] = shown;
+                }
                 *stored = shown;
             }
             if per_cube {
                 // The column fades in when its first cube is taken (`cubes_have`).
                 taken = !had && mask[offset..offset + layers].iter().any(|&w| w != 0);
             }
+            if fade_in && layers <= added.len() {
+                // chiacraft (cube-fade-in, 12-08): the cubes new to the column fade in, and only
+                // they. A cube joining a column already shown (a tower's upper cube) starts the
+                // column's fade again for itself; one joining a fade not yet half done joins it,
+                // so the cubes that came first don't step back to the far tile.
+                let at = (i % 4) * 8;
+                let byte = (mask[fades_at + i / 4] >> at) & 255;
+                let news = &mut mask[news_at + i * layers..news_at + (i + 1) * layers];
+                // Not within two columns of the eye: what a player builds there shows at once.
+                let any_added = added[..layers].iter().any(|&a| a != 0) && (col - center).abs().max_element() > 2;
+                if taken {
+                    news.copy_from_slice(&now_set[..layers]);
+                } else if any_added && byte != 255 && byte < 128 {
+                    for (n, a) in news.iter_mut().zip(&added[..layers]) {
+                        *n |= a;
+                    }
+                } else if any_added {
+                    news.copy_from_slice(&added[..layers]);
+                    taken = true;
+                }
+                // A cube gone is no longer new.
+                for (n, s) in news.iter_mut().zip(&now_set[..layers]) {
+                    *n &= s;
+                }
+            }
             (changed, taken.then_some(i))
         };
         let inside = |col: IVec2, at: IVec2| (col - at).abs().max_element() <= half;
-        let fades_at = header + info.len() + (w * w) as usize * layers;
-        let fade_words = ((w * w) as usize).div_ceil(4);
         let fade = fade_len();
         let now = Instant::now();
         let mut taken = Vec::new();
@@ -6087,13 +6156,13 @@ impl Lod {
             let (old_low, old_layers) = (self.mask[header] as i32, (self.mask[header + 1] & !PER_CUBE) as usize);
             let old_fades = header + info.len() + (w * w) as usize * old_layers;
             let old = std::mem::take(&mut self.mask);
-            self.mask = vec![0; fades_at + fade_words];
+            self.mask = vec![0; mask_len];
             self.mask[..header].copy_from_slice(&old[..header]);
             self.mask[header..header + info.len()].copy_from_slice(&info);
             if let Some(f) = old.get(old_fades..old_fades + fade_words) {
-                self.mask[fades_at..].copy_from_slice(f);
+                self.mask[fades_at..news_at].copy_from_slice(f);
             } else {
-                self.mask[fades_at..].fill(u32::MAX);
+                self.mask[fades_at..news_at].fill(u32::MAX);
                 self.fading.clear();
             }
             let shift = low - old_low;
@@ -6140,11 +6209,11 @@ impl Lod {
             self.mask_window = ((w * w) as usize, true);
             self.mask_changed = true;
             self.mask_dirty_all = true;
-        } else if half != self.half || self.mask.get(header..header + info.len()) != Some(&info) {
+        } else if half != self.half || self.mask.get(header..header + info.len()) != Some(&info) || self.mask.len() != mask_len {
             self.half = half;
-            self.mask = vec![0; fades_at + fade_words];
+            self.mask = vec![0; mask_len];
             self.mask[header..header + info.len()].copy_from_slice(&info);
-            self.mask[fades_at..].fill(u32::MAX);
+            self.mask[fades_at..news_at].fill(u32::MAX);
             self.fading.clear();
             self.center = center;
             self.mask_pending.clear();
@@ -6173,6 +6242,9 @@ impl Lod {
                             let i = slot(col);
                             self.mask[fades_at + i / 4] |= 255 << ((i % 4) * 8);
                         }
+                        // chiacraft (cube-fade-in): nor its new cubes.
+                        let i = slot(col);
+                        self.mask[news_at + i * layers..news_at + (i + 1) * layers].fill(0);
                         if budget.is_some() {
                             // Not known yet: the far tiles stand in (as for a column not loaded)
                             // until its turn in the queue.
@@ -6252,6 +6324,7 @@ impl Lod {
             }
         }
         let mut fades_changed = false;
+        let mut news_changed = false;
         if !self.fading.is_empty() {
             fades_changed = true;
             let mask = &mut self.mask;
@@ -6272,6 +6345,14 @@ impl Lod {
                     dirty.push(column(i));
                 }
                 *word = *word & !(255 << at) | byte << at;
+                if byte == 255 {
+                    // chiacraft (cube-fade-in): faded in, its cubes are no longer new.
+                    let news = &mut mask[news_at + i * layers..news_at + (i + 1) * layers];
+                    if news.iter().any(|&n| n != 0) {
+                        news.fill(0);
+                        news_changed = true;
+                    }
+                }
                 byte != 255
             });
         }
@@ -6374,7 +6455,9 @@ impl Lod {
             render.set_lod_mask(gpu, &self.mask);
             render.lod_mask_cpu.0.clone_from(&self.mask);
         } else if fades_changed {
-            render.set_lod_mask_from(gpu, fades_at, &self.mask[fades_at..]);
+            // chiacraft (cube-fade-in): the new bits only when they changed.
+            let end = if news_changed { self.mask.len() } else { news_at };
+            render.set_lod_mask_from(gpu, fades_at, &self.mask[fades_at..end]);
             render.lod_mask_cpu.0.clone_from(&self.mask);
         }
         // chiacraft (far ground cull, 12-06): the copy `WorldRenderer::draw` reads is the mask just
@@ -7206,17 +7289,29 @@ impl Lod {
             .is_none_or(|t| t.elapsed().as_secs() >= 60)
         {
             self.memory_logged = Some(Instant::now());
-            let (cells, made, spans, bytes) = self.merged.stats();
-            let (blocks, saved, saved_spans, saved_bytes, on_disk) = self.columns.stats();
-            log::info!(
-                "lod memory: merged cells {cells} slots, {made} with a column, {spans} spans, ~{} MB; saved columns {saved} in {blocks} blocks, {saved_spans} spans, ~{} MB held, ~{} MB on disk; ready quads {}; process {:.2} GB (peak {:.2})",
-                bytes >> 20,
-                saved_bytes >> 20,
-                on_disk >> 20,
-                self.ready.values().map(|t| t.quads).sum::<usize>(),
-                crate::diag::memory() as f64 / (1u64 << 30) as f64,
-                crate::diag::memory_peak() as f64 / (1u64 << 30) as f64
-            );
+            // chiacraft (lodall 12-08, `core:lod_memory_off_thread`, on): the walk over every merged
+            // cell and saved column (14.7M slots, 83M columns on hv8full) froze a frame 147-336 ms each
+            // minute (Far bookkeeping's as1A/as1B; tfallnw10 499 s, 277 ms). On a thread of its own now.
+            let quads = self.ready.values().map(|t| t.quads).sum::<usize>();
+            let (merged, columns) = (self.merged.clone(), self.columns.clone());
+            let report = move || {
+                let (cells, made, spans, bytes) = merged.stats();
+                let (blocks, saved, saved_spans, saved_bytes, on_disk) = columns.stats();
+                log::info!(
+                    "lod memory: merged cells {cells} slots, {made} with a column, {spans} spans, ~{} MB; saved columns {saved} in {blocks} blocks, {saved_spans} spans, ~{} MB held, ~{} MB on disk; ready quads {}; process {:.2} GB (peak {:.2})",
+                    bytes >> 20,
+                    saved_bytes >> 20,
+                    on_disk >> 20,
+                    quads,
+                    crate::diag::memory() as f64 / (1u64 << 30) as f64,
+                    crate::diag::memory_peak() as f64 / (1u64 << 30) as f64
+                );
+            };
+            if flag("core:lod_memory_off_thread") {
+                let _ = std::thread::Builder::new().name("lod memory log".into()).spawn(report);
+            } else {
+                report();
+            }
             // What the wanted set takes by level (quads as last meshed; GPU-made far tiles and tiles
             // not meshed yet unknown), against the far-tile budget.
             if self.made_quads.len() > 1 << 17 {
@@ -7363,6 +7458,41 @@ pub(crate) const PER_CUBE: u32 = 1 << 31;
 /// chiacraft (cube-ground, 12-08): `core:lod_cube_ground`, read live.
 fn cube_ground() -> bool {
     crate::config::try_by_name("core:lod_cube_ground").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (cube-fade-in, 12-08): `core:lod_cube_fade_in`, read live: cubes new to a column dither in
+/// as the far tile's complement while it fades, each joining cube on its own (`update_mask`'s new bits,
+/// `world.wgsl`'s `cube_fading_in`; `CubeTable`'s `FADE_IN` sends them to the fade pipelines).
+pub(crate) fn cube_fade_in() -> bool {
+    crate::config::try_by_name("core:lod_cube_fade_in").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (cube-fade-in, 12-08): what a copy of the mask (`WorldRenderer::lod_mask_cpu`, centred on
+/// `center`, `half` columns each way) says of the cube at `cube` (cube coordinates): whether its layer
+/// bit is set (the cubes have it), its column's fade byte (255: not fading) and whether it is one of
+/// the column's new cubes (`update_mask`). None outside the window or with no mask yet.
+pub(crate) fn cube_fade_state(mask: &[u32], center: IVec2, half: i32, cube: IVec3) -> Option<(bool, u32, bool)> {
+    let col = IVec2::new(cube.x, cube.z);
+    if mask.is_empty() || (col - center).abs().max_element() > half {
+        return None;
+    }
+    let w = 2 * half + 1;
+    let cols = (w * w) as usize;
+    let i = (col.y.rem_euclid(w) * w + col.x.rem_euclid(w)) as usize;
+    let header = 2 * cols.div_ceil(32);
+    let low = *mask.get(header)? as i32;
+    let stride = (*mask.get(header + 1)? & !PER_CUBE) as usize;
+    let layer = cube.y - low;
+    if layer < 0 || layer as usize >= stride * 32 {
+        return None;
+    }
+    let (word, bit) = (layer as usize / 32, layer as u32 % 32);
+    let set = mask.get(header + 2 + i * stride + word)? >> bit & 1 != 0;
+    let fades = header + 2 + cols * stride;
+    let byte = mask.get(fades + i / 4)? >> ((i % 4) * 8) & 255;
+    let news = fades + cols.div_ceil(4);
+    let new = mask.get(news + i * stride + word).is_some_and(|v| v >> bit & 1 != 0);
+    Some((set, byte, new))
 }
 
 /// chiacraft (lod-handover, 12-07): `core:lod_cube_handover`, read live.

@@ -4199,6 +4199,10 @@ impl WorldRenderer {
         // distant terrain came in, 11-04). Every region a thread of its own past that.
         let meshes: usize = seen.iter().map(|s| s.1.len()).sum();
         let split = if meshes <= SERIAL_CULL { usize::MAX } else { 1 };
+        // chiacraft (cube-fade-in, 12-08): a world cube's translucent layer (water, glass), drawn from this
+        // list, takes the fade pipelines while its column fades it in, as `CubeTable`'s `FADE_IN` does for
+        // the rest: near water dithers in as the far sea top's complement with the pack off too.
+        let fade_in_mask = (self.fade_pipes.is_some() && super::lod::cube_fade_in()).then_some(&self.lod_mask_cpu);
         let span = crate::diag::span("world/cull");
         let cull_part = crate::diag::part("rec: near cull");
         let faces_drawn: u64 = seen
@@ -4242,6 +4246,13 @@ impl WorldRenderer {
                             continue;
                         }
                         fading = far > fade as f32 - band as f32;
+                    }
+                    if !fading
+                        && key.0 == 0
+                        && let Some(mask) = fade_in_mask
+                    {
+                        fading = super::lod::cube_fade_state(&mask.0, mask.1.0, mask.1.1, key.1)
+                            .is_some_and(|(_, byte, new)| byte != 255 && new);
                     }
                     if planes.iter().all(|pl| pl.dot(center.extend(1.0)) > -13.86) {
                         let from = out.len();
@@ -5275,6 +5286,7 @@ impl WorldRenderer {
         }
         crate::diag::probe(early, "occlusion_test");
         if let Some(pipe) = self.occlusion.cull_pipe() {
+            self.table.hold_fade_in(&self.lod_mask_cpu);
             self.table.cull(gpu, early, frame.slot, pipe, vbuf, depths);
         }
         // chiacraft (far-gpu-table): the held far tiles' draws, against the same view and depth.
@@ -5651,6 +5663,11 @@ impl WorldRenderer {
 /// chiacraft (lod-ab, 11-29): `CubeEntry::bucket`'s bit for a place put lately (`CubeTable::fresh`), not
 /// tested against the last frame's depth; `occlusion.wgsl`'s `FRESH`.
 const FRESH: u32 = 1 << 30;
+/// chiacraft (cube-fade-in, 12-08): with `core:lod_cube_fade_in`, a place put lately (set and cleared with
+/// `FRESH`) draws in its bucket's fading twin, whose pipelines dither a cube new to its column in as the
+/// far tile's complement (`world.wgsl`'s `cube_fading_in`); a cube not new there draws whole. Only cubes
+/// put lately pay for the fade pipelines' lost early depth. `occlusion.wgsl`'s `FADE_IN`.
+const FADE_IN: u32 = 1 << 29;
 /// chiacraft (lod-ab, 11-29): a bucket's fading twin, `bucket | FADING`: `cull` sends the draws of
 /// cubes in the band before where they end (`lod_fade`, `fade_band`) there, drawn with the fade
 /// pipelines (`pipe_of` kinds 4 and 5) that dither them into distant terrain; the rest keep early
@@ -5685,6 +5702,12 @@ struct CubeTable {
     fresh: std::collections::VecDeque<(u32, std::time::Instant)>,
     /// Per place when it was last put (for `fresh`).
     put_at: Vec<std::time::Instant>,
+    /// chiacraft (cube-fade-in, 12-08): places with `FADE_IN`, oldest first, with when put: each keeps it
+    /// until its column has taken it and finished fading (`hold_fade_in`), so a take that comes late
+    /// (a column waits for its whole ground, `core:lod_cube_ground`) still fades it all the way. With
+    /// `FRESH`'s 500 ms the fade was cut off part way: a palm's crown went from half faded to whole in
+    /// one frame (cfiA2 frame 207's flick).
+    fade_in: std::collections::VecDeque<(u32, std::time::Instant)>,
     /// On the GPU, and how many places it has.
     buffer: BufferId,
     capacity: u32,
@@ -5878,6 +5901,7 @@ impl CubeTable {
             fresh: Default::default(),
             put_at: Vec::new(),
             buffer: gpu.create_buffer(ENTRY_BYTES * 1024, usage::STORAGE, "cube table"),
+            fade_in: std::collections::VecDeque::new(),
             capacity: 1024,
             per_bucket: Vec::new(),
             buckets: Vec::new(),
@@ -5899,7 +5923,7 @@ impl CubeTable {
         let fresh = !fresh_for().is_zero();
         let e = crate::gpu_layout::CubeEntry {
             cube: cube.to_array(),
-            bucket: if fresh { bucket | FRESH } else { bucket },
+            bucket: if fresh { bucket | FRESH | if super::lod::cube_fade_in() { FADE_IN } else { 0 } } else { bucket },
             start,
             counts,
             lo,
@@ -5919,6 +5943,9 @@ impl CubeTable {
         self.put_at[slot as usize] = now;
         if fresh {
             self.fresh.push_back((slot, now));
+            if e.bucket & FADE_IN != 0 {
+                self.fade_in.push_back((slot, now));
+            }
         }
         // Its fading twin (`FADING`) gets room for it too: any cube may stand in the band.
         if self.per_bucket.len() <= (bucket | FADING) as usize {
@@ -5983,12 +6010,41 @@ impl CubeTable {
     fn remove(&mut self, slots: [u32; 6]) {
         for slot in slots.into_iter().filter(|s| *s != u32::MAX) {
             let e = &mut self.entries[slot as usize];
-            self.per_bucket[(e.bucket & !FRESH) as usize] -= 1;
-            self.per_bucket[(e.bucket & !FRESH | FADING) as usize] -= 1;
+            self.per_bucket[(e.bucket & !(FRESH | FADE_IN)) as usize] -= 1;
+            self.per_bucket[(e.bucket & !(FRESH | FADE_IN) | FADING) as usize] -= 1;
             e.bucket = u32::MAX;
             self.free.push(slot);
             self.dirty.push(slot);
         }
+    }
+
+    /// chiacraft (cube-fade-in, 12-08): clears `FADE_IN` from places whose column has taken them and
+    /// finished fading in (by the copy of the far mask, `mask`), or that are out of the mask's window
+    /// or older than `FADE_IN_MAX`; the rest keep drawing with the fade pipelines.
+    fn hold_fade_in(&mut self, mask: &(Vec<u32>, (IVec2, i32))) {
+        const FADE_IN_MAX: std::time::Duration = std::time::Duration::from_secs(4);
+        if self.fade_in.is_empty() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let (entries, put_at, dirty) = (&mut self.entries, &self.put_at, &mut self.dirty);
+        self.fade_in.retain(|&(slot, at)| {
+            let e = &mut entries[slot as usize];
+            if e.bucket == u32::MAX || e.bucket & FADE_IN == 0 || put_at[slot as usize] != at {
+                return false;
+            }
+            let done = now.duration_since(at) >= FADE_IN_MAX
+                || match super::lod::cube_fade_state(&mask.0, mask.1.0, mask.1.1, IVec3::from_array(e.cube)) {
+                    // Taken, and its column's fade over (or it is not one of the cubes the fade is for).
+                    Some((set, byte, new)) => set && (byte == 255 || !new),
+                    None => now.duration_since(at) >= std::time::Duration::from_millis(500),
+                };
+            if done {
+                e.bucket &= !FADE_IN;
+                dirty.push(slot);
+            }
+            !done
+        });
     }
 
     /// Brings the GPU's copy up to date, in runs of neighbours.
@@ -6149,7 +6205,7 @@ impl CubeTable {
             if e.bucket == u32::MAX {
                 continue;
             }
-            let bucket = (e.bucket & !FRESH) as usize;
+            let bucket = (e.bucket & !(FRESH | FADE_IN)) as usize;
             let lo = (IVec3::from_array(e.cube) - cam_cube).as_vec3() * 16.0 - cam_frac;
             let hi = lo + Vec3::splat(16.0);
             let center = ((lo + hi) * 0.5).extend(1.0);

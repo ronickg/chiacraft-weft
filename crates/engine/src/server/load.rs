@@ -759,7 +759,21 @@ pub(super) fn send_far(
             .modified()
             .filter(|&q| in_told(q) && !p.announced.contains(&q))
             .collect();
-        if let Some(s) = storage {
+        // chiacraft (asyncsave, 12-08, `core:save_off_tick`): the storage only tried here, on the tick:
+        // held by an autosave writing off it, this looked again the next tick (`announced_view`
+        // cleared) instead of waiting out the save's hold.
+        let held = match storage {
+            Some(s) if super::save_off_tick() => {
+                let g = super::storage_lock::try_lock(s, super::storage_lock::Site::SavedIn);
+                if g.is_none() {
+                    p.announced_view = None;
+                }
+                g.map(|g| (s, g))
+            }
+            Some(s) => Some((s, super::storage_lock::lock(s, super::storage_lock::Site::SavedIn))),
+            None => None,
+        };
+        if let Some((s, mut st)) = held {
             // chiacraft (join-speed): only the regions the view touches are looked at (`saved_in`).
             let (lo_y, hi_y) = told.loaded_y(def);
             let lo = IVec3::new(center.x - told.radius, lo_y, center.z - told.radius);
@@ -771,18 +785,15 @@ pub(super) fn send_far(
                 // (`sync::send_cubes`, and below), so what the client made there meanwhile is
                 // dropped (`In::Saved`) before any of the server's cubes beside it come.
                 let (cubes, waiting, to_read) =
-                    super::storage_lock::lock(s, super::storage_lock::Site::SavedIn)
-                        .saved_in_known(p.dim, lo, hi, center, |q| in_told(q) && !announced.contains(&q));
+                    st.saved_in_known(p.dim, lo, hi, center, |q| in_told(q) && !announced.contains(&q));
+                drop(st);
                 new.extend(cubes);
                 p.headers_wait = waiting.into_iter().collect();
                 for (r, path) in to_read {
                     read_header_later(s, p.dim, r, path);
                 }
             } else {
-                new.extend(
-                    super::storage_lock::lock(s, super::storage_lock::Site::SavedIn)
-                        .saved_in(p.dim, lo, hi, |q| in_told(q) && !announced.contains(&q)),
-                );
+                new.extend(st.saved_in(p.dim, lo, hi, |q| in_told(q) && !announced.contains(&q)));
             }
         }
         new.sort_unstable_by_key(|q| (q.x, q.y, q.z));
