@@ -353,3 +353,11 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - 12-08 fade pair (tfallfade0/1, shared): aba2 nearflow 12: 73 vs 67, same bins; top events all near-camera. By eye (fadepair_sbs/sheet_1040_1076.png): same frame for frame, castle full cubes by 1040, no stipple. core:lod_cube_fade_in stays OFF (no benefit, no harm on this route).
 - aba2 floor: DH's FINAL maxed reference tfmcmax1 (both 20x legs, swap-free by eye) scores 116 swaps / 1083 frames (17 flicks) = 0.107/frame; ours 0.042-0.052/frame. DH's top = near parallax + animated water. aba2 counts are at/below the false-positive floor: swap verdicts need eye tracking or side-by-side with DH. Crowns over sand 197-203 also parallax (Far tree cover ftc33/34).
 - Correction (Manager, 12-08): one confirmed pop remains: the far-shore wooden structure (fade0 195, cold9 186) is missing from the settled view-16 far tile from the same camera. Far tree cover's ftc35 is finding the cause. DH scorecard has the side-by-side pop row vs tfmcmax1.
+
+## 12-08 REGRESSION on c89840e1a27, cold: far ring missing (DH side-by-side)
+- fade0 + fade1 frames 854-878: far sea missing in the left/right horizon thirds after the turn (sky, floating islands); fills by ~900. Not in cold9 (eeb2508da) or warm9/warm10. Sheet: images/act-cost/2026-12-08/fade0_findings_check/check_726_862.png
+- Tiles shown 3000-3500 / ~5600 (cold9 4300+ / 5800); warm10 5250.
+- ahead: far readers 6 -> 30-90 us each, 0 -> 2000+ dropped; median ahead 2032 -> 116-164; ticks stopped with cubes left 22 -> 137-172 /360; max tick 34 -> 270-301 ms.
+- Storage lock: near put (lodspikes, new site) max 47 ms -> 300.8 ms as the 20x flight starts (533-536 s); cube loads waited 21.7 s (cold9 0.9 s). The 29.7 s cube save in fade1 was at 75 s (setup), not the flight.
+- Suspect order: lodspikes near_put_split / rebuild_handover, then far_water_blend (client tint only, less likely). Arms with DH: tfalllsp0 (near_put_split=0,rebuild_handover=0), tfallfwb0 (far_water_blend=0); alone arms report frames 850-900 too. Sent to Far bookkeeping. Next deploy held until placed.
+- One-off: fade0 702-742 dark straight band on open water; not in fade1/warm10/cold9/warm9.
