@@ -4032,9 +4032,11 @@ impl WorldRenderer {
         if last_frame.is_some() && n > 0 {
             self.occlusion.test(early, vbuf, obuf, ibuf, n);
         }
+        crate::diag::probe(early, "occlusion_test");
         if let Some(pipe) = self.occlusion.cull_pipe() {
             self.table.cull(gpu, early, frame.slot, pipe, vbuf, depths);
         }
+        crate::diag::probe(early, "cull");
         let groups = self.table.groups();
         // The counts are two frames old: after a big turn or move since, they may be far too few,
         // so that frame draws every record (as without the cap).
@@ -4045,6 +4047,12 @@ impl WorldRenderer {
         // draws about as many as the culling wrote: a Mali-G57 issued 6956 a frame for 323 written.
         let gpu_count = INDIRECT_COUNT && gpu.draw_count();
         let capped = !gpu_count && cap_draws() && !turned;
+        // chiacraft (turn-stutter, 12-06): uncapped, a GPU that can't read the counts issued every
+        // record: 435k at Ultra (view 32) on the Mac, mostly empty, the world's pass 7-11 -> 36-60 ms for
+        // each turn's frame (two frames of 85-120 ms). Then each group issues at most what the cubes
+        // in this frame's frustum could write (`frustum_bound`, a CPU pass over the table): never
+        // fewer than the cull writes, so nothing goes missing.
+        let bound = (!gpu_count && !capped && turn_bound()).then(|| self.table.frustum_bound(&planes, cam_cube, cam_frac));
         let mut issued = (0u64, 0u64);
         // Everything opaque that never discards first, then all that may (cutout, the fade band,
         // distant terrain): a discarding fragment can't hide what is drawn after it, so Apple's
@@ -4114,7 +4122,11 @@ impl WorldRenderer {
                 .copied()
                 .flatten()
                 .map(|n| n.max(self.table.peak.get(id as usize).copied().unwrap_or(0)));
-            let draws = if capped { capped_draws(seen, max) } else { max };
+            let draws = match &bound {
+                _ if capped => capped_draws(seen, max),
+                Some(b) => b.get(id as usize).copied().unwrap_or(max).min(max),
+                None => max,
+            };
             if counted {
                 let (kind, layer, page, ..) = groups[i];
                 if layer < 2 && matches!(kind, 0 | 1 | 4 | 5) {
@@ -4316,6 +4328,12 @@ const FADING: u32 = 8;
 /// 0: never fresh (tested at once, as upstream).
 fn fresh_for() -> std::time::Duration {
     std::time::Duration::from_millis(crate::config::by_name("core:cube_fresh_ms").map_or(500, |id| crate::config::get(id).max(0.0) as u64))
+}
+
+/// chiacraft (turn-stutter, 12-06): `core:turn_bound`, whether a frame drawn without the cap (a turn or
+/// a jump) issues only what its frustum's cubes could write (`CubeTable::frustum_bound`), live.
+fn turn_bound() -> bool {
+    crate::config::by_name("core:turn_bound").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 /// Every cube of the world with something opaque or cutout to draw, kept on the GPU and changed only
@@ -4696,6 +4714,42 @@ impl CubeTable {
         list.push(Cmd::Barrier);
     }
 
+    /// chiacraft (turn-stutter, 12-06): per bucket the most records `cull` can write this frame: each
+    /// place whose whole cube is in the frustum (`planes`, relative to the camera as `cull`'s) counts as
+    /// many runs as it has sides with faces that face the camera (at most `DRAWS_PER_FACES`), quads one,
+    /// in its bucket and its fading twin. The whole cube holds the tight box `cull` tests and sees at
+    /// least its sides, so this is never under what the GPU writes.
+    fn frustum_bound(&self, planes: &[Vec4; 4], cam_cube: IVec3, cam_frac: Vec3) -> Vec<u32> {
+        let mut out = vec![0u32; self.per_bucket.len()];
+        for e in &self.entries {
+            if e.bucket == u32::MAX {
+                continue;
+            }
+            let bucket = (e.bucket & !FRESH) as usize;
+            let lo = (IVec3::from_array(e.cube) - cam_cube).as_vec3() * 16.0 - cam_frac;
+            let hi = lo + Vec3::splat(16.0);
+            let center = ((lo + hi) * 0.5).extend(1.0);
+            if planes.iter().any(|p| p.dot(center) <= -13.86) {
+                continue;
+            }
+            let n = if bucket & 4 != 0 {
+                1
+            } else {
+                let seen = [lo.x < 0.0, lo.y < 0.0, lo.z < 0.0, hi.x > 0.0, hi.y > 0.0, hi.z > 0.0];
+                let sides = (0..6)
+                    .filter(|&r| seen[r] && (e.counts[r / 2] >> ((r % 2) * 16)) & 0xffff != 0)
+                    .count() as u32;
+                sides.min(DRAWS_PER_FACES)
+            };
+            for b in [bucket, bucket | FADING as usize] {
+                if let Some(o) = out.get_mut(b) {
+                    *o += n;
+                }
+            }
+        }
+        out
+    }
+
     /// The buckets with anything in them, in drawing order, opaque before cutout before upper
     /// layers: kind, layer, page, bucket, where its draws start and how many it may have.
     fn groups(&self) -> Vec<(u8, u8, u32, u32, u32, u32)> {
@@ -4780,6 +4834,68 @@ pub struct Occlusion {
 /// chiacraft (lod-ab N4): the widest pyramid level read back for distant terrain (Call of Duty's
 /// feedback buffer is 240 x 136).
 const FEEDBACK_WIDTH: u32 = 256;
+
+/// chiacraft (entity-cull, 12-06): the last pyramid level `read_feedback` read back, kept for
+/// entities (`entity_render`): a reverse-Z depth per texel, the farthest under it (0 for sky), and
+/// the camera that frame was drawn from (its camera-relative `view_proj`, its place).
+pub mod hiz_cpu {
+    use glam::{DVec3, Mat4, Vec3};
+    use std::sync::{Arc, Mutex};
+
+    pub struct Level {
+        pub texels: Vec<f32>,
+        pub size: [u32; 2],
+        pub view_proj: Mat4,
+        pub pos: DVec3,
+    }
+
+    static LAST: Mutex<Option<Arc<Level>>> = Mutex::new(None);
+
+    pub fn set(level: Option<Level>) {
+        *LAST.lock().unwrap() = level.map(Arc::new);
+    }
+
+    pub fn get() -> Option<Arc<Level>> {
+        LAST.lock().unwrap().clone()
+    }
+
+    /// Texels a box may cover before the test gives up (it is near and large, so seldom hidden).
+    const MOST_TEXELS: u32 = 2048;
+
+    impl Level {
+        /// Whether the box from `min` to `max` lies behind what every texel under it showed. False
+        /// (seen) when it reaches off that frame's screen or behind its camera.
+        pub fn hides(&self, min: DVec3, max: DVec3) -> bool {
+            let (mut lo, mut hi, mut nearest) = (glam::Vec2::splat(f32::MAX), glam::Vec2::splat(f32::MIN), 0.0f32);
+            for i in 0..8 {
+                let corner = DVec3::new(
+                    if i & 1 == 0 { min.x } else { max.x },
+                    if i & 2 == 0 { min.y } else { max.y },
+                    if i & 4 == 0 { min.z } else { max.z },
+                );
+                let clip = self.view_proj * (corner - self.pos).as_vec3().extend(1.0);
+                if clip.w <= 1e-4 {
+                    return false;
+                }
+                let ndc: Vec3 = clip.truncate() / clip.w;
+                lo = lo.min(ndc.truncate());
+                hi = hi.max(ndc.truncate());
+                nearest = nearest.max(ndc.z);
+            }
+            if lo.x < -1.0 || lo.y < -1.0 || hi.x > 1.0 || hi.y > 1.0 {
+                return false;
+            }
+            let [w, h] = self.size;
+            let tx = |v: f32| (((v + 1.0) * 0.5 * w as f32) as u32).min(w - 1);
+            let ty = |v: f32| (((1.0 - v) * 0.5 * h as f32) as u32).min(h - 1);
+            let (x0, x1, y0, y1) = (tx(lo.x), tx(hi.x), ty(hi.y), ty(lo.y));
+            if (x1 - x0 + 1) * (y1 - y0 + 1) > MOST_TEXELS {
+                return false;
+            }
+            (y0..=y1).all(|y| (x0..=x1).all(|x| self.texels[(y * w + x) as usize] > nearest))
+        }
+    }
+}
 
 /// Frames a replaced occlusion buffer lives on (`Occlusion::retired`): past the frame whose list
 /// bound it.
@@ -5101,6 +5217,7 @@ impl Occlusion {
             for (b, ..) in self.feedback.drain(..).flatten() {
                 self.retired.push((b, RETIRE_FRAMES));
             }
+            hiz_cpu::set(None);
             return;
         }
         let frames = gpu.frames_in_flight().max(1);
@@ -5140,6 +5257,7 @@ impl Occlusion {
                 }
             }
             crate::client::lod::feedback::set(cells);
+            hiz_cpu::set(Some(hiz_cpu::Level { texels: texels.to_vec(), size: at, view_proj, pos }));
         }
         // This frame's: the first level no wider than `FEEDBACK_WIDTH` (levels from 1 on, half size first).
         let (mut s, mut at) = (size.map(|v| v.div_ceil(2)), 0u32);

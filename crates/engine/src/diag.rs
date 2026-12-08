@@ -235,6 +235,52 @@ unsafe impl GlobalAlloc for CountingAlloc {
     }
 }
 
+// chiacraft (batch-unpack, 12-06): mimalloc's own option calls (compiled into libmimalloc-sys
+// whatever its features; its Rust declarations need the `extended` feature and a crate more).
+unsafe extern "C" {
+    fn mi_option_get(option: std::ffi::c_int) -> std::ffi::c_long;
+    fn mi_option_set(option: std::ffi::c_int, value: std::ffi::c_long);
+}
+/// `mi_option_purge_delay` in the mimalloc v3 that libmimalloc-sys 0.1.49 builds by default.
+const MI_OPTION_PURGE_DELAY: std::ffi::c_int = 15;
+
+/// chiacraft (batch-unpack, 12-06): while held, memory mimalloc frees goes back to the system at
+/// once instead of after its purge delay (10 ms). With every import thread busy at once (none
+/// left waiting on the storage), the pages each kept within that delay raised the demo_world
+/// import's commit peak from 3.6-3.8 to 3.95 GB; MIMALLOC_PURGE_DELAY=0 brought it to 3.70 GB in
+/// the same 42 s. The delay before is put back on drop.
+pub struct PurgeAtOnce(std::ffi::c_long);
+
+impl PurgeAtOnce {
+    #[allow(clippy::new_without_default)] // a guard: made only to be held
+    pub fn new() -> PurgeAtOnce {
+        // SAFETY: plain option calls on the allocator this executable links (`CountingAlloc`).
+        let before = unsafe { mi_option_get(MI_OPTION_PURGE_DELAY) };
+        unsafe { mi_option_set(MI_OPTION_PURGE_DELAY, 0) };
+        PurgeAtOnce(before)
+    }
+}
+
+unsafe extern "C" {
+    fn mi_collect(force: bool);
+}
+
+/// chiacraft (batch-unpack, 12-06): every rayon thread hands the free pages its mimalloc heap
+/// still holds back to the system (`mi_collect(true)` only reaches the calling thread's heap).
+/// Run after the import, so what it freed is not carried into the far land's rebuild.
+pub fn collect_rayon_heaps() {
+    // SAFETY: a plain allocator call, on each pool thread's own heap.
+    rayon::broadcast(|_| unsafe { mi_collect(true) });
+    unsafe { mi_collect(true) };
+}
+
+impl Drop for PurgeAtOnce {
+    fn drop(&mut self) {
+        // SAFETY: as in `new`.
+        unsafe { mi_option_set(MI_OPTION_PURGE_DELAY, self.0) };
+    }
+}
+
 /// Resident memory of the process in bytes, 0 where unknown.
 #[cfg(windows)]
 pub fn memory() -> u64 {
@@ -259,6 +305,8 @@ pub fn memory() -> u64 {
     let mut c = Counters { cb: size_of::<Counters>() as u32, ..Default::default() };
     if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } != 0 {
         PEAK.fetch_max(c.peak_working_set as u64, Ordering::Relaxed);
+        COMMIT_PEAK.fetch_max(c.peak_pagefile as u64, Ordering::Relaxed);
+        COMMIT_NOW.store(c.pagefile as u64, Ordering::Relaxed);
         c.working_set as u64
     } else {
         0
@@ -275,6 +323,40 @@ pub fn memory_peak() -> u64 {
 
 #[cfg(windows)]
 static PEAK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (batch-unpack, 12-06): the most private memory the process has committed (Windows'
+/// `PeakPagefileUsage`), in bytes; 0 where unknown. Unlike the peak working set, Windows does not
+/// trim it when other programs want the RAM: one demo_world import commit read 2.16 and 2.97 GB
+/// of working set beside other games.
+#[cfg(windows)]
+pub fn commit_peak() -> u64 {
+    memory();
+    COMMIT_PEAK.load(Ordering::Relaxed)
+}
+
+#[cfg(windows)]
+static COMMIT_PEAK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (batch-unpack, 12-06): the private memory the process has committed now (Windows'
+/// `PagefileUsage`), in bytes; 0 where unknown. With `memory()`, for what an import left behind.
+#[cfg(windows)]
+pub fn commit_now() -> u64 {
+    memory();
+    COMMIT_NOW.load(Ordering::Relaxed)
+}
+
+#[cfg(windows)]
+static COMMIT_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(not(windows))]
+pub fn commit_now() -> u64 {
+    0
+}
+
+#[cfg(not(windows))]
+pub fn commit_peak() -> u64 {
+    0
+}
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn memory_peak() -> u64 {
@@ -522,7 +604,18 @@ impl Reporter {
                 .iter()
                 .map(|(k, v)| format!("{k} {v:.1}"))
                 .collect();
-            log::debug!(target: "frame", "slow frame {:.1} ms: cpu {}, between frames {:.1} | gpu {} | update {}", s.frame_ms, cpu.join(", "), s.gap_ms, gpu.join(", "), parts.join(", "));
+            // chiacraft (turn-stutter, 12-06): with `core:gpu_probes`, that GPU frame's probes over
+            // 2 ms each, the steps inside its parts (a turn's 45 ms "pre_world": which step).
+            let probes: Vec<String> = if s.stamps.iter().any(|t| t.is_some()) && s.gpu.len() == s.stamps.len() + 2 {
+                s.stamps
+                    .iter()
+                    .zip(&s.gpu[1..])
+                    .filter_map(|(t, &v)| t.filter(|_| v >= 2.0).map(|n| format!("{n} {v:.1}")))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            log::debug!(target: "frame", "slow frame {:.1} ms: cpu {}, between frames {:.1} | gpu {} | update {}{}", s.frame_ms, cpu.join(", "), s.gap_ms, gpu.join(", "), parts.join(", "), if probes.is_empty() { String::new() } else { format!(" | probes {}", probes.join(", ")) });
         }
         self.frames += 1;
         self.frame_sum += s.frame_ms as f64;
