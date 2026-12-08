@@ -1902,8 +1902,23 @@ fn mesh(
                 // other biome around it and its share, for `vs_lod` to mix the two waters' tints
                 // as the cubes blend theirs (one biome a cell: a hard step between two seas' colours).
                 let mut blend = 0;
+                // Only biomes known: in an imported world a sample whose saved column is not here yet
+                // (cold, a neighbour's not loaded) holds the formula's biome, not the import's, and
+                // read as a border it laid a straight band of the other water along the tile's edge
+                // until the tile was remade (tfallfade0 f702-742).
+                let known = |di: i32, dj: i32| {
+                    let (ni, nj) = (i + di, j + dj);
+                    let col = IVec2::new(origin.x + ni * s + s / 2, origin.y + nj * s + s / 2);
+                    if columns.is_empty()
+                        || columns.get(&col).and_then(|c| crate::server::lod_tops::light_biome(c.light)).is_some()
+                    {
+                        at(ni, nj).1
+                    } else {
+                        biome
+                    }
+                };
                 if part == SURFACE && tint == 3 && water_blend()
-                    && let Some((other, corners)) = water_blend_of(biome, water_blend_r(key.level), |di, dj| at(i + di, j + dj).1)
+                    && let Some((other, corners)) = water_blend_of(biome, water_blend_r(key.level), known)
                 {
                     // The corners' low 3 bits beside the depth; 0xFF stays "no depth, plain AO" (the
                     // one corner bit lost there is a quarter at one corner of a 15-deep cell).
