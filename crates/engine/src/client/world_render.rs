@@ -396,7 +396,8 @@ struct FarSignals {
     cover_dropped: Vec<super::lod::TileKey>,
     /// Every `CoverEntry` dropped (a remake, a range shift, the cache off or past its bound).
     cover_all: bool,
-    /// Bumped whenever `lod_hidden` (behind nearer far land) changed: replaced, dropped or a tile left out.
+    /// Bumped whenever `lod_hidden` (behind nearer far land) was replaced or dropped. A tile left out of it
+    /// on its upload moves nothing here: it is in `changed`.
     hidden_gen: u64,
     /// The settings every far record is made under (`KeptGlobals`) changed this frame.
     globals_changed: bool,
@@ -3699,10 +3700,9 @@ impl WorldRenderer {
             self.drop_hidden();
             self.lod_occ_epoch += 1;
         } else {
-            if let Some(c) = &mut self.lod_hidden
-                && c.hidden.remove(&key)
-            {
-                self.lod_hidden_gen += 1;
+            // chiacraft (farsig): no `lod_hidden_gen` move for one tile: it is in `FarSignals::changed` already.
+            if let Some(c) = &mut self.lod_hidden {
+                c.hidden.remove(&key);
             }
             if let Some(j) = &mut self.lod_job {
                 j.touched.push(key);
