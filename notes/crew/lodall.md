@@ -335,3 +335,7 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - `tester-tools/lodall/aba2.py`: every event now carries `par` (75th pct of flow beyond the frame's shift around the patch, 640-wide px/frame), written in aba2.txt. `--nearflow N` (default 0 = off) renames events over N to NEAR-* and leaves them out of the counts.
 - Calibrated on warm9/cold9: the castle walls under the camera (1080-1084) are par 12-18; sand 200 is 6.3, tower 1094 is 7.5. Use `--nearflow 12` (~36 px full size a frame, roughly <= 30 b at 20x).
 - With 12: warm9 82 swaps in 53 frames (6 flicks; 65 near left out), cold9 59 in 45 (6 flicks; 51 near). Warm still > cold: crowns over sand, structure -> forest.
+
+## 12-08 deploy c89840e1a27 to E:\lod\all (weft.exe 18:29:05)
+- Carries farhelp, prehelp, horizon-nojoin, sound-index, lodspikes, far_water_blend, cube-fade-in (off).
+- Asked DH: warm rerun (defaults); cold cube_fade_in 0/1; alone cold A X X A (X = far/near_frame_helpers, frame_thread_highest, horizon_no_join all 0); presets L/M/H/Max if room. I scan with aba2 --nearflow 12.
