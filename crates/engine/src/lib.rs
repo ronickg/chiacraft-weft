@@ -192,12 +192,28 @@ pub fn frame_par<T: Send>(n: usize, f: &(dyn Fn(usize) -> T + Sync)) -> Vec<T> {
 
 /// chiacraft (farhelp): `f` on every item of `items`, spread as `frame_par` does.
 pub fn frame_par_each<T: Send>(items: &mut [T], f: &(dyn Fn(&mut T) + Sync)) {
+    frame_par_mut(items, &|_, t| f(t));
+}
+
+/// chiacraft (prehelp, 12-08): `f(i, &mut items[i])` for every item, spread as `frame_par` does, the results
+/// in index order.
+pub fn frame_par_mut<T: Send, R: Send>(items: &mut [T], f: &(dyn Fn(usize, &mut T) -> R + Sync)) -> Vec<R> {
     struct Items<T>(*mut T);
     // SAFETY: each index is handed out once (`frame_par`), so no two threads hold the same item.
     unsafe impl<T: Send> Sync for Items<T> {}
     let at = Items(items.as_mut_ptr());
     let at = &at;
-    frame_par(items.len(), &|i| f(unsafe { &mut *at.0.add(i) }));
+    frame_par(items.len(), &|i| f(i, unsafe { &mut *at.0.add(i) }))
+}
+
+/// chiacraft (prehelp, 12-08): the frame thread's priority, highest (`core:frame_thread_highest`) or above
+/// normal as `init_workers` set it; set again only when the setting changes. Call from the frame thread.
+pub fn frame_thread_priority(highest: bool) {
+    static SET: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1);
+    let want = highest as i8;
+    if SET.swap(want, std::sync::atomic::Ordering::Relaxed) != want {
+        set_priority(if highest { PRIORITY_HIGHEST } else { PRIORITY_ABOVE_NORMAL });
+    }
 }
 
 mod frame_helpers {

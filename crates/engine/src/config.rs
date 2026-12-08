@@ -695,6 +695,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // and never asleep; off: on the `far_records` pool, the frame asleep until it is done (woke 10-40 ms late
         // with meshing on every core, cold 20x). The same records either way.
         number("core:far_frame_helpers", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (prehelp, 12-08): the world draw's near cull, run counts and writes on `frame_par` as the far
+        // work is (off: on the global pool, the frame asleep until done). The same draws either way.
+        number("core:near_frame_helpers", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (prehelp, 12-08): the frame thread at the highest priority, above the global pool's meshing,
+        // which shares its "above normal" and starved its serial shadow lists 19 ms in a frame (moPA1); off:
+        // above normal, as before.
+        number("core:frame_thread_highest", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-gpu-table, 12-08): settled far tiles drawn from a table on the GPU, their draws made by
         // `far_cull.wgsl` (`client::far_table`); off: every far tile's records made by the CPU, as before. Off by
         // default until its handover films pass. `core:far_gpu_table_check` (debug): both, the GPU's not drawn,

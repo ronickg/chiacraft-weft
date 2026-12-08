@@ -5311,6 +5311,8 @@ fn read_avatar(run_dir: &std::path::Path) -> Option<crate::net::AvatarData> {
 
 /// `info` is the screen's frame, `world` the size the 3D world is drawn at (`world_frame`).
 fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &weft_render::FrameInfo, scale: f32) {
+    // chiacraft (prehelp, 12-08): the frame thread above the global pool's meshing (`core:frame_thread_highest`).
+    crate::frame_thread_priority(crate::config::try_by_name("core:frame_thread_highest").is_none_or(|id| crate::config::get(id) != 0.0));
     r.list.clear();
     if r.previews.is_empty() {
         r.menu_preview_failed = false;
