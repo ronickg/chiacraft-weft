@@ -725,8 +725,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // fw2 12-08: far vs cubes 1.9 / 3.5 levels off where 1 was 8.5 / 7.5, 9 darker). Live.
         number("core:far_water_behind", ck::INT, 2.0, 0.0, 2.0, 1.0),
         // chiacraft (far-water-match, 12-08): checks only, 1 far and near water in its path's colour,
-        // 2 water as grey by its depth to what lies under it (`world.wgsl` `water_debug`). Live.
-        number("core:far_water_debug", ck::INT, 0.0, 0.0, 2.0, 1.0),
+        // 2 water as grey by its depth to what lies under it, 3 no water, the ground under it in its
+        // path's hue (`world.wgsl` `water_debug`, `ground_debug`). Live.
+        number("core:far_water_debug", ck::INT, 0.0, 0.0, 3.0, 1.0),
         // chiacraft (ringbudget, 12-03): the share of the far-tile memory the selection fills, in quads,
         // before the block ring (`core:lod_block_ring`) splits no further (`client::lod::ring_share`).
         number("core:lod_ring_share", ck::FLOAT, 0.75, 0.3, 1.0, 0.05),

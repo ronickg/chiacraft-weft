@@ -696,6 +696,13 @@ fn far_bed_behind(clip: vec2<f32>, rel: vec3<f32>, lit_wet: bool) -> vec4<f32> {
 // (`scene.behind`, white 15 blocks or more, red where nothing does).
 fn water_debug(clip: vec2<f32>, rel: vec3<f32>, path: vec3<f32>) -> vec4<f32> {
     let bits = u32(scene.behind.w);
+    // Bit 256 (`core:far_water_debug` 3): no water, the ground under it as drawn (`ground_debug`).
+    if (bits & 256u) != 0u {
+        if scene.behind.z < 0.5 || textureLoad(textures[u32(scene.behind.y)], vec2<i32>(clip), 0).r <= 0.0 {
+            return vec4(1.0, 0.0, 0.0, 1.0);
+        }
+        return vec4(textureLoad(textures[u32(scene.behind.x)], vec2<i32>(clip), 0).rgb, 1.0);
+    }
     if (bits & 64u) != 0u {
         return vec4(path, 1.0);
     }
@@ -715,7 +722,16 @@ fn water_debug(clip: vec2<f32>, rel: vec3<f32>, path: vec3<f32>) -> vec4<f32> {
 }
 
 fn water_debugging() -> bool {
-    return (u32(scene.behind.w) & 192u) != 0u;
+    return (u32(scene.behind.w) & 448u) != 0u;
+}
+
+// chiacraft (far-water-match, 12-08, `core:far_water_debug` 3, bit 256): far ground in its path's
+// hue at its own brightness, the CPU tiles' green, the GPU tiles' orange (cubes as they are).
+fn ground_debug(c: vec4<f32>, hue: vec3<f32>) -> vec4<f32> {
+    if (u32(scene.behind.w) & 256u) == 0u {
+        return c;
+    }
+    return vec4(c.rgb * hue, c.a);
 }
 
 @fragment
@@ -1248,7 +1264,7 @@ fn fs_lod(v: LodOut) -> @location(0) vec4<f32> {
     if c.a == 0.0 {
         discard;
     }
-    return pass_tint(first_fade(c, in.backed), vec3(0.15, 1.0, 0.15), false);
+    return pass_tint(first_fade(ground_debug(c, vec3(0.4, 1.0, 0.4)), in.backed), vec3(0.15, 1.0, 0.15), false);
 }
 
 // chiacraft (low-end Android, 12-04): the tiles wholly outside the cubes' mask (the engine's
@@ -1263,7 +1279,7 @@ fn fs_lod_open(v: LodOut) -> @location(0) vec4<f32> {
     let in = lod_input(v);
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
-    return pass_tint(first_fade(lod_face_color(v, in, du, dv, true), in.backed), vec3(0.15, 1.0, 0.15), false);
+    return pass_tint(first_fade(ground_debug(lod_face_color(v, in, du, dv, true), vec3(0.4, 1.0, 0.4)), in.backed), vec3(0.15, 1.0, 0.15), false);
 }
 
 // A distant face's colour, `fs_lod`'s and `fs_lod_open`'s. A cutout's clear texel (not leaves)
@@ -1407,7 +1423,7 @@ fn fs_lod_far(in: FarOut) -> @location(0) vec4<f32> {
     if cubes_have(p, 0u, in.clip.xy) && (in.dir == 3u || shown_beside(p + FACE_DIRS[in.dir] * 0.5)) {
         discard;
     }
-    return pass_tint(vec4(far_lit(in).rgb, 1.0), vec3(0.15, 1.0, 0.15), false);
+    return pass_tint(ground_debug(vec4(far_lit(in).rgb, 1.0), vec3(1.0, 0.55, 0.15)), vec3(0.15, 1.0, 0.15), false);
 }
 
 @fragment

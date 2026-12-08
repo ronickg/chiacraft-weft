@@ -4729,10 +4729,11 @@ impl Client {
                     // (`core:far_water_behind`, `world.wgsl` `far_bed_behind`).
                     + 16 * (far_water_behind() > 0) as u32
                     // bit 32, `core:far_water_behind` 2: the CPU tiles' wet ground not darkened again;
-                    // bits 64 and 128, `core:far_water_debug` 1 and 2 (`world.wgsl` `water_debug`).
+                    // bits 64, 128 and 256, `core:far_water_debug` 1, 2 and 3 (`world.wgsl` `water_debug`).
                     + 32 * (far_water_behind() == 2) as u32
                     + 64 * (far_water_debug() == 1) as u32
-                    + 128 * (far_water_debug() == 2) as u32) as f32,
+                    + 128 * (far_water_debug() == 2) as u32
+                    + 256 * (far_water_debug() == 3) as u32) as f32,
             ],
             clouds: self.sky.cloud_shade[0],
             cloud_cells: self.sky.cloud_shade[1],
