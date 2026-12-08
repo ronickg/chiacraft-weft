@@ -948,23 +948,27 @@ pub fn flush_shared(storage: &parking_lot::Mutex<Storage>) {
     use crate::server::storage_lock::{Site, lock};
     let c = crate::content::content();
     let t = std::time::Instant::now();
-    let (mut holds, mut held, mut longest) = (0u32, 0.0f64, 0.0f64);
-    let mut hold = |f: &mut dyn FnMut(&mut Storage)| {
+    let (mut holds, mut held, mut longest, mut longest_at) = (0u32, 0.0f64, 0.0f64, "");
+    // `at`: which part, named in the log line with the longest hold.
+    let mut hold = |at: &'static str, f: &mut dyn FnMut(&mut Storage)| {
         let mut s = lock(storage, Site::WorldSave);
         let h = std::time::Instant::now();
         f(&mut s);
         let ms = h.elapsed().as_secs_f64() * 1000.0;
-        (holds, held, longest) = (holds + 1, held + ms, longest.max(ms));
+        (holds, held) = (holds + 1, held + ms);
+        if ms > longest {
+            (longest, longest_at) = (ms, at);
+        }
     };
     let mut dims = 0;
-    hold(&mut |s| {
+    hold("light", &mut |s| {
         s.flush_light_stale();
         dims = s.lod.len();
     });
     let at_once = std::env::var_os("WEFT_TEST_INDEX_FAIL").is_some();
     for dim in 0..dims {
         let (mut dir, mut runs) = (PathBuf::new(), Vec::new());
-        hold(&mut |s| {
+        hold("runs to write", &mut |s| {
             dir = s.dim_dirs[dim].clone();
             runs = s.lod[dim].runs_to_write(&dir);
             s.lod[dim].writing.extend(runs.iter().copied());
@@ -974,24 +978,29 @@ pub fn flush_shared(storage: &parking_lot::Mutex<Storage>) {
             // A few rows a hold (`RUN_ROWS`): the near cube loads wait on none for long.
             let mut body = run_body_start();
             for z in (0..REGION).step_by(RUN_ROWS as usize) {
-                hold(&mut |s| {
+                hold("run rows", &mut |s| {
                     let Storage { lod, ids, .. } = s;
                     lod[dim].run_body_rows(r, z..z + RUN_ROWS, &mut body, &mut |x| ids.world_id(c, x));
                 });
             }
             let mut w = Some(write_run_file(&lod, r, std::mem::take(&mut body)));
-            hold(&mut |s| {
+            hold("run written", &mut |s| {
                 if let Some(w) = w.take() {
                     s.lod[dim].run_written(r, w);
                 }
             });
         }
+        // The index key (171 ms for one dimension on the 5090, as2B) is worked out off the lock:
+        // it needs only the content and the seed.
+        let mut seed = None;
+        hold("index key wanted", &mut |s| seed = s.lod[dim].key_wanted().then_some(s.meta.seed));
+        let key = seed.map(|seed| crate::server::lod_tops::index_key(c, dim as u32, seed));
         let mut plan = None;
-        hold(&mut |s| {
-            let Storage { lod, ids, meta, .. } = s;
+        hold("index begin", &mut |s| {
+            let Storage { lod, ids, .. } = s;
             let tops = &mut lod[dim];
-            if tops.key_wanted() {
-                tops.index_key = crate::server::lod_tops::index_key(c, dim as u32, meta.seed);
+            if let Some(key) = key.filter(|_| tops.key_wanted()) {
+                tops.index_key = key;
                 tops.index_key_pending = false;
             }
             plan = tops.index_begin(&dir);
@@ -1010,31 +1019,31 @@ pub fn flush_shared(storage: &parking_lot::Mutex<Storage>) {
             // A few rows a hold (`INDEX_ROWS`, 8192 columns), as the runs.
             let (mut cols, mut n) = (Vec::new(), 0);
             for z in (0..REGION_BLOCKS).step_by(INDEX_ROWS as usize) {
-                hold(&mut |s| {
+                hold("index rows", &mut |s| {
                     let Storage { lod, ids, .. } = s;
                     n += lod[dim].index_rows(r, z..z + INDEX_ROWS, &mut cols, &mut |x| ids.world_id(c, x));
                 });
             }
             let mut built = None;
-            hold(&mut |s| built = s.lod[dim].index_region_finish(&dir, &mut plan, r, &cols, n));
+            hold("index finish", &mut |s| built = s.lod[dim].index_region_finish(&dir, &mut plan, r, &cols, n));
             drop(cols);
             if let Some((path, b)) = built {
                 let ok = write_index_file(&path, &b);
                 drop(b);
-                hold(&mut |s| s.lod[dim].index_region_written(&mut plan, r, ok));
+                hold("index written", &mut |s| s.lod[dim].index_region_written(&mut plan, r, ok));
             }
         }
         let mut plan = Some(plan);
-        hold(&mut |s| {
+        hold("index end", &mut |s| {
             if let Some(p) = plan.take() {
                 s.lod[dim].index_end(&dir, p);
             }
         });
     }
-    hold(&mut |s| s.flush_rest());
+    hold("rest", &mut |s| s.flush_rest());
     log::debug!(
         target: "load",
-        "world flush off the lock: {holds} holds, longest {longest:.1} ms, {held:.1} ms held in {:.1} ms",
+        "world flush off the lock: {holds} holds, longest {longest:.1} ms ({longest_at}), {held:.1} ms held in {:.1} ms",
         t.elapsed().as_secs_f64() * 1000.0
     );
 }
