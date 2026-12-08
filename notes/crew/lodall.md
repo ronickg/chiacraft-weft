@@ -240,3 +240,4 @@ modified cubes), so the sA arm tells whether anything else holds a 20x flight th
 
 ## Bar from 12-08 (Ronald via Manager)
 Cold 20x must look like DH with every LOD already loaded (full distance, trees, everything), and warm perfect too. DH scorecard films a fully loaded DH reference after tfallnw9 and scores our cold and warm arms against it; done = cold matches that reference frame by frame, not only beats dev.
+- far-tree-cover 5ab960395 merged (12-08; 87de1393e grove queue nearest/in view first, one job per tile; 5ab960395 bare-time log): ftc24 stills 21.6 ms a tile, worst 80 ms (ftc21 32/358, 4 cap hits), 0 tiles shown without groves, one lost job resent. Its fly film did not run (bench window); Far tree cover films it after ftc25.
