@@ -171,3 +171,9 @@ mesh-once, prepass cubes, headers-async, farrec, farrec2, far-slab).
   - la11's holds were also cut: det 3900 -> 2400, cold 2100 -> 1500, near-gate arms 3000 -> 1200. la11 now waits on rounds3.
   - la2b took all four slots at 23:46, on its first try.
 - Tree all redeployed at 4c2d0ff514 (12-08 00:30, deploy-6.log) for DH scorecard's hv8c/d/e (Manager: the DH comparison shows tonight's fixes). la3 was stopped before it launched and restarted with la4-la5 as rounds4.sh, on the new exe. la11 waits on rounds4. alldev is not rebuilt (dev daf3c17b5 baseline). Tree all is not rebuilt again until DH scorecard's paired arms are done.
+
+### 12-08 02:3x: DH scorecard's ahead on tree all (4c2d0ff514): FAIL both arms
+- hv8full, pack off, view 16, lod 256: warm tfall8 34/100 fast s below ring+64 (min 0 cube at 120 b/s); cold tfallcold8 18/18 below, median 80.
+- Not generation (server 0.06 cores, wanted/gen ~0). Near meshing: to_mesh median 634 (max 1059) and **held equals to_mesh** while meshing median is 0:
+  the cubes sit in `held`, not in the mesher. Next: find what holds them (neighbour/light wait) while flying; files in images/act-cost/2026-12-08/tfall8, tfallcold8.
+- DH scorecard's paired arms done; its never-visited arm tfallnw8 (hv8e) still runs on tree all: tell DH scorecard before any rebuild. No dh_done yet (no code past 4c2d0ff514, so la11 won't rebuild).
