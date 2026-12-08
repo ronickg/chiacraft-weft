@@ -193,8 +193,8 @@ enum Done {
     /// chiacraft (sound-start, 12-08): the reader found the file too large to decode whole.
     Stream(String, PathBuf),
     Opened(u64, Option<StreamingSoundData<FromFileError>>),
-    Music(u64, String, Option<StreamingSoundData<FromFileError>>),
-    Bed(usize, String, Option<StreamingSoundData<FromFileError>>),
+    Music(u64, String, Option<Ready>),
+    Bed(usize, String, Option<Ready>),
 }
 
 /// chiacraft (sounds-freeze, 11-30): `core:sound_off_thread` (on): the game's music is opened on
@@ -216,6 +216,39 @@ fn start_budget() -> (Duration, usize) {
     let ms = get("core:sound_start_ms", 4.0);
     let count = get("core:sound_starts_per_frame", 32.0) as usize;
     (if ms == 0.0 { Duration::MAX } else { Duration::from_secs_f64(ms / 1000.0) }, if count == 0 { usize::MAX } else { count })
+}
+
+/// chiacraft (sound-index, 12-08): a music track or bed made ready to play on the sound files'
+/// thread. Kira's `play` of a stream seeks the file and starts its decoding thread
+/// (`StreamingSoundData::into_sound`) on the caller's: 3.9-4.5 ms of the frame's thread when music
+/// or a bed started (si_new, 12-08). Here `play` only hands it over.
+pub(crate) struct Ready(Box<dyn kira::sound::Sound>, StreamingSoundHandle<FromFileError>);
+
+impl kira::sound::SoundData for Ready {
+    type Error = std::convert::Infallible;
+    type Handle = StreamingSoundHandle<FromFileError>;
+
+    fn into_sound(self) -> Result<(Box<dyn kira::sound::Sound>, Self::Handle), Self::Error> {
+        Ok((self.0, self.1))
+    }
+}
+
+const FADE_IN: Tween = Tween { start_time: kira::StartTime::Immediate, duration: Duration::from_secs(3), easing: kira::Easing::Linear };
+
+/// Music fades in; a bed also loops and starts silent (its volume is set as it plays).
+fn ready(data: StreamingSoundData<FromFileError>, bed: bool) -> Result<Ready, FromFileError> {
+    let data = data.fade_in_tween(FADE_IN);
+    let data = if bed { data.loop_region(..).volume(Decibels::SILENCE) } else { data };
+    let (sound, handle) = kira::sound::SoundData::into_sound(data)?;
+    Ok(Ready(sound, handle))
+}
+
+/// A ready stream that won't play: played stopped, so its decoding thread ends (dropped
+/// unplayed, it would wait forever).
+fn discard(group: &mut TrackHandle, r: Ready) {
+    if let Ok(mut h) = group.play(r) {
+        h.stop(Tween::default());
+    }
 }
 
 /// chiacraft (sound-index, 12-08): `core:sound_keep_mb` in bytes, the small files the sound files'
@@ -339,14 +372,14 @@ pub struct Audio {
     /// chiacraft (sounds-freeze): the music track asked of the reading thread (its asking's
     /// number), and one it opened, to start at the next `music`. Leaving the world forgets both.
     music_open: Option<u64>,
-    music_ready: Option<(String, StreamingSoundData<FromFileError>)>,
+    music_ready: Option<(String, Ready)>,
     music_asks: u64,
     next_music: Instant,
     beds: FxHashMap<usize, Bed>,
     /// chiacraft (sound-beds, 12-07): beds whose track the reading thread is opening, and ones
     /// it opened, to start at the next `beds` (under `core:sound_off_thread`, like music).
     bed_open: FxHashSet<usize>,
-    bed_ready: FxHashMap<usize, (String, StreamingSoundData<FromFileError>)>,
+    bed_ready: FxHashMap<usize, (String, Ready)>,
     spots: FxHashMap<usize, Instant>,
     state: Acoustics,
     /// Per category, then the master volume.
@@ -667,7 +700,7 @@ fn reader(jobs: Receiver<Job>, done: Sender<Done>) {
                     }
                     // Opening reads the header and scans for the length; the stream decodes on
                     // kira's own thread.
-                    data = Some(StreamingSoundData::from_file(&path).map_err(|e| e.to_string())?);
+                    data = Some(ready(StreamingSoundData::from_file(&path).map_err(|e| e.to_string())?, false).map_err(|e| e.to_string())?);
                     Ok(())
                 });
                 log::debug!("music {track}: opened in {:.2} ms on the sound files' thread", t.elapsed().as_secs_f64() * 1000.0);
@@ -677,7 +710,7 @@ fn reader(jobs: Receiver<Job>, done: Sender<Done>) {
                 let t = Instant::now();
                 let mut data = None;
                 guard(&track, &mut || {
-                    data = Some(StreamingSoundData::from_file(&path).map_err(|e| e.to_string())?);
+                    data = Some(ready(StreamingSoundData::from_file(&path).map_err(|e| e.to_string())?, true).map_err(|e| e.to_string())?);
                     Ok(())
                 });
                 log::debug!("ambient {track}: opened in {:.2} ms on the sound files' thread", t.elapsed().as_secs_f64() * 1000.0);
@@ -1116,7 +1149,9 @@ impl Audio {
             self.ear_dim = None;
             self.clear_streams();
             self.music_open = None;
-            self.music_ready = None;
+            if let Some((_, r)) = self.music_ready.take() {
+                discard(&mut self.groups[crate::registry::MUSIC_CATEGORY as usize], r);
+            }
             if let Some(m) = &mut self.music {
                 m.stop(Tween { duration: Duration::from_secs(2), ..Default::default() });
                 self.music = None;
@@ -1300,7 +1335,9 @@ impl Audio {
             }
             if gain <= 0.0 || m.tracks.is_empty() {
                 // Opened for a bed that went quiet before it started: dropped.
-                self.bed_ready.remove(&i);
+                if let Some((_, r)) = self.bed_ready.remove(&i) {
+                    discard(&mut self.groups[m.category.unwrap_or(crate::registry::MUSIC_CATEGORY) as usize], r);
+                }
                 continue;
             }
             // chiacraft (sound-beds): opening a track reads its header and scans the file, on
@@ -1326,6 +1363,7 @@ impl Audio {
                 }
                 let t = Instant::now();
                 let Some(data) = StreamingSoundData::from_file(path)
+                    .and_then(|d| ready(d, true))
                     .inspect_err(|e| log::warn!("ambient {track}: {e}"))
                     .ok()
                 else {
@@ -1334,13 +1372,10 @@ impl Audio {
                 log::debug!("ambient {track}: opened in {:.2} ms on the frame's thread", t.elapsed().as_secs_f64() * 1000.0);
                 (track, data)
             };
-            let data = data
-                .loop_region(..)
-                .volume(db(f64::from(gain)))
-                .fade_in_tween(fade);
             let category = m.category.unwrap_or(crate::registry::MUSIC_CATEGORY);
             match self.groups[category as usize].play(data) {
-                Ok(handle) => {
+                Ok(mut handle) => {
+                    handle.set_volume(db(f64::from(gain)), Tween::default());
                     self.beds
                         .insert(i, Bed { handle, gain, silent_since: None });
                 }
@@ -1439,6 +1474,8 @@ impl Audio {
                     if self.music_open == Some(n) {
                         self.music_open = None;
                         self.music_ready = data.map(|d| (track, d));
+                    } else if let Some(r) = data {
+                        discard(&mut self.groups[crate::registry::MUSIC_CATEGORY as usize], r);
                     }
                 }
                 // A failed one stays asked: its bed keeps quiet instead of asking every frame.
@@ -1793,18 +1830,16 @@ impl Audio {
         let opened = StreamingSoundData::from_file(&path);
         drop(s);
         log::debug!("music {track}: opened in {:.2} ms on the frame's thread", t.elapsed().as_secs_f64() * 1000.0);
-        match opened {
+        match opened.and_then(|d| ready(d, false)) {
             Ok(data) => self.start_music(&track, data),
             Err(e) => log::warn!("music {track}: {e}"),
         }
     }
 
-    fn start_music(&mut self, track: &str, data: StreamingSoundData<FromFileError>) {
+    fn start_music(&mut self, track: &str, data: Ready) {
         let _s = crate::diag::span("sounds/music play");
         let t = Instant::now();
-        match self.groups[crate::registry::MUSIC_CATEGORY as usize]
-            .play(data.fade_in_tween(Tween { duration: Duration::from_secs(3), ..Default::default() }))
-        {
+        match self.groups[crate::registry::MUSIC_CATEGORY as usize].play(data) {
             Ok(h) => {
                 log::debug!("music: {track} (started in {:.2} ms)", t.elapsed().as_secs_f64() * 1000.0);
                 self.music = Some(h);
