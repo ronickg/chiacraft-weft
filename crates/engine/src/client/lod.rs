@@ -5931,7 +5931,6 @@ impl Lod {
         // chiacraft (lod-handover, 12-07): the stride's top bit tells the shaders the layer bits
         // hand over by cube (`core:lod_cube_handover`), with no column test before them.
         let per_cube = cube_handover();
-        let short = mask_short();
         // chiacraft (cube-ground, 12-08): `core:lod_cube_ground`, per cube only over complete ground.
         let gated = per_cube && cube_ground();
         let info = [low as u32, layers as u32 | if per_cube { PER_CUBE } else { 0 }];
@@ -7327,12 +7326,6 @@ fn tile_columns(
 
 /// chiacraft (lod-handover, 12-07): the top bit of the mask's layer stride (`Lod::update_mask`).
 pub(crate) const PER_CUBE: u32 = 1 << 31;
-
-/// `core:mask_short` (turnback-eye's setting, read by name; on where it isn't there): the mask
-/// stops asking for a column's cubes once it has passed every one that is here.
-fn mask_short() -> bool {
-    config::try_by_name("core:mask_short").is_none_or(|id| config::get(id) != 0.0)
-}
 
 /// chiacraft (cube-ground, 12-08): `core:lod_cube_ground`, read live.
 fn cube_ground() -> bool {
