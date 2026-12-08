@@ -1435,6 +1435,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (farbook 12-08): a far tile new to the shown set is checked against one set of the
         // tiles fades bring in, not every fade searched per tile (`first_shown`). The same. 0 = before.
         number("core:first_shown_set", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farbook 12-08): a far fade's morph grid looks each fine tile's ground up once, not
+        // once per cell (`morph_grid`). The same grid. 0 = before.
+        number("core:morph_hoist", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 11-30): cubes either way of a column's ground asked first (`client::terrain`
         // `band_of`); 0 is a test of `band_sky`'s correction (its guesses wrong under trees), live.
         number("core:band_margin", ck::INT, 2.0, 0.0, 4.0, 1.0),

@@ -4796,6 +4796,7 @@ impl Lod {
             let kept = old
                 .get(&parent)
                 .filter(|f| f.refining == refining && f.fine.len() == fine.len() && f.fine.iter().all(|k| fine.contains(k)));
+            let morph_part = crate::diag::part("lod frontier: morph");
             let morph = if morph_on() {
                 fine.iter()
                     .filter_map(|&k| {
@@ -4806,6 +4807,7 @@ impl Lod {
             } else {
                 Vec::new()
             };
+            drop(morph_part);
             self.transitions
                 .insert(parent, Fade { fine, refining, start, morph });
         }
@@ -4870,16 +4872,28 @@ impl Lod {
         grid[1] = if key.level == 0 { l::DETAIL_PAD as i32 } else { 0 };
         let s = 1i32 << key.level;
         let origin = key.origin();
+        // chiacraft (farbook 12-08, `core:morph_hoist`): each fine tile's ground looked up once, not per
+        // cell (1156 cells a grid, every fine tile of every new fade as a world opens: fb3's 166-316 ms
+        // `lod frontier: fades` frames). The fine tiles do not overlap, so the same cell finds the same one.
+        let hoist = flag("core:morph_hoist");
+        let fine_grounds: Vec<(TileKey, &[i16])> = if hoist {
+            fine.iter().filter_map(|&k| Some((k, &**self.grounds.get(&k)?))).collect()
+        } else {
+            Vec::new()
+        };
         for j in -1..side - 1 {
             for i in -1..side - 1 {
                 let p = origin + IVec2::new(i * s + s / 2, j * s + s / 2);
                 let word = if !inside(parent, p) {
                     i32::MIN
                 } else {
-                    let own = fine
-                        .iter()
-                        .find(|&&k| inside(k, p))
-                        .and_then(|&k| top(k, self.grounds.get(&k)?, p));
+                    let own = if hoist {
+                        fine_grounds.iter().find(|(k, _)| inside(*k, p)).and_then(|&(k, g)| top(k, g, p))
+                    } else {
+                        fine.iter()
+                            .find(|&&k| inside(k, p))
+                            .and_then(|&k| top(k, self.grounds.get(&k)?, p))
+                    };
                     match own {
                         None => NO_GROUND as u16 as i32,
                         Some(t) => {
