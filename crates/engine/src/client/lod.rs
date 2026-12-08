@@ -3001,13 +3001,19 @@ fn far_forest_floor_on() -> bool {
 const FAR_FLOOR_LEVELS: u32 = 4;
 
 /// chiacraft (far-tree-cover, 12-07): the longest a far tile waits for its groves before it shows
-/// without them (`Lod::showable`), logged when hit.
-const GROVE_WAIT: Duration = Duration::from_millis(1500);
+/// without them (`Lod::showable`), logged when hit. Till then the tile in its place stays drawn with
+/// its own groves, a level off for a moment, and the new one swaps in with its groves in one frame
+/// (Manager, Ronald's bar: an area never shows treeless and pops back). Only a guard: groves come in
+/// milliseconds (ftc13), a wait over `GROVE_SLOW` is logged.
+const GROVE_WAIT: Duration = Duration::from_millis(10_000);
+const GROVE_SLOW: Duration = Duration::from_millis(1500);
 
 /// chiacraft (far-tree-cover, 12-07): GPU-made far tiles' groves, made on the CPU by the finer
 /// tiles' rule (`Forest::far_records`) on a thread of their own, after the tile's ground was sent:
 /// jobs in, (tile, groves) out, written into the tile's trees region when they come
-/// (`FarLod::set_trees`). One thread, so they never take a worker from the tiles' ground.
+/// (`FarLod::set_trees`). Threads of their own, so they never take a worker from the tiles' ground:
+/// a quarter of the cores, 1 to 4 (ftc14: on one thread a tile's groves came 5-22 s late, a mod's
+/// per-site thinning hook costs milliseconds a grove).
 type GroveJob = (Arc<TileTerrain>, TileKey, Alive);
 type Groves = (Sender<GroveJob>, Receiver<(TileKey, Vec<[u32; 4]>)>);
 fn far_groves() -> &'static Groves {
@@ -3015,23 +3021,79 @@ fn far_groves() -> &'static Groves {
     GROVES.get_or_init(|| {
         let (jobs, inbox) = crossbeam_channel::unbounded::<GroveJob>();
         let (out, results) = crossbeam_channel::unbounded();
-        let _ = std::thread::Builder::new()
-            .name("far groves".into())
-            .spawn(move || {
-                for (terrain, key, alive) in inbox {
-                    if !alive.read().contains(&key) {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 4).clamp(1, 4);
+        for i in 0..threads {
+            let (inbox, out) = (inbox.clone(), out.clone());
+            let _ = std::thread::Builder::new().name(format!("far groves {i}")).spawn(move || {
+                for (terrain, key, alive) in inbox.iter() {
+                    let cut = !alive.read().contains(&key);
+                    let queued = grove_job_taken(key, cut);
+                    if cut {
                         continue;
                     }
                     let t = Instant::now();
+                    let waited = t.duration_since(queued);
+                    if waited >= GROVE_SLOW {
+                        log::info!("far trees: tile {key:?} groves waited {} ms in the queue ({} behind it)", waited.as_millis(), inbox.len());
+                    }
                     let trees = terrain.forest.far_records(content(), key);
-                    far_trees_timed(trees.len(), t.elapsed());
+                    let took = t.elapsed();
+                    if took >= Duration::from_millis(250) {
+                        let g = forest::last_grove_cost();
+                        log::info!(
+                            "far trees: tile {key:?} groves made in {} ms ({} groves; {} patches, {} columns {} ms, {} grounds {} ms, thinning {} ms)",
+                            took.as_millis(),
+                            trees.len(),
+                            g.patches,
+                            g.columns,
+                            g.column_us / 1000,
+                            g.grounds,
+                            g.ground_us / 1000,
+                            g.thin_us / 1000
+                        );
+                    }
+                    far_trees_timed(trees.len(), took);
+                    grove_jobs().lock().remove(&key);
                     if out.send((key, trees)).is_err() {
                         return;
                     }
                 }
             });
+        }
+        log::info!("far trees: {threads} grove threads");
         (jobs, results)
     })
+}
+
+/// chiacraft (far-tree-cover, 12-07): far tiles' grove jobs by tile, queued (`false`) or taken by a
+/// thread (`true`), since when; a job dropped for a tile cut meanwhile leaves none (ftc21far1: tiles
+/// whose groves took 32 ms on average still waited past the cap; the cap line says where its job is).
+fn grove_jobs() -> &'static parking_lot::Mutex<FxHashMap<TileKey, (Instant, bool)>> {
+    static JOBS: std::sync::OnceLock<parking_lot::Mutex<FxHashMap<TileKey, (Instant, bool)>>> = std::sync::OnceLock::new();
+    JOBS.get_or_init(Default::default)
+}
+
+fn send_groves(terrain: Arc<TileTerrain>, key: TileKey, alive: Alive) {
+    {
+        let mut jobs = grove_jobs().lock();
+        if jobs.len() >= 8192 {
+            jobs.clear();
+        }
+        jobs.insert(key, (Instant::now(), false));
+    }
+    let _ = far_groves().0.send((terrain, key, alive));
+}
+
+/// A thread takes tile `key`'s job (`cut`: dropped, its tile no longer wanted): when it was queued.
+fn grove_job_taken(key: TileKey, cut: bool) -> Instant {
+    let mut jobs = grove_jobs().lock();
+    let queued = jobs.get(&key).map_or_else(Instant::now, |j| j.0);
+    if cut {
+        jobs.remove(&key);
+    } else if let Some(j) = jobs.get_mut(&key) {
+        j.1 = true;
+    }
+    queued
 }
 
 /// chiacraft (far-tree-cover, 12-07): what the far tiles' CPU-made groves cost (`Forest::far_records`),
@@ -3047,7 +3109,7 @@ fn far_trees_timed(groves: usize, took: Duration) {
     US.fetch_add(us, Relaxed);
     WORST.fetch_max(us, Relaxed);
     let n = N.fetch_add(1, Relaxed) + 1;
-    if n.is_multiple_of(256) {
+    if n.is_multiple_of(64) {
         log::info!(
             "far trees: {n} tiles, {:.0} groves a tile, {:.2} ms a tile (worst {:.2})",
             GROVES.load(Relaxed) as f64 / n as f64,
@@ -3260,6 +3322,10 @@ pub struct Lod {
     /// since when: they don't replace a tile already covering their place till then (`showable`),
     /// at most `GROVE_WAIT`.
     grove_wait: FxHashMap<TileKey, Instant>,
+    /// Far tiles whose groves came before their ground was uploaded (`grove_wait` skips them).
+    groves_early: FxHashSet<TileKey>,
+    /// Far tiles shown at the cap without their groves, since when (logged when they come).
+    groves_capped: FxHashMap<TileKey, Instant>,
     /// chiacraft (ringbudget, 12-03): each tile's quads as last meshed, uploaded or not, so the
     /// lod memory line can say what the wanted set would take (a ring past the cubes overflowed the
     /// budget on the import: fc3b/fc3c).
@@ -3473,6 +3539,8 @@ impl Lod {
             refill: std::collections::VecDeque::new(),
             ready: FxHashMap::default(),
             grove_wait: FxHashMap::default(),
+            groves_early: FxHashSet::default(),
+            groves_capped: FxHashMap::default(),
             cached_heights: cache::Heights::default(),
             cache_misses: FxHashSet::default(),
             memory_min_level: 0,
@@ -4098,20 +4166,45 @@ impl Lod {
         // chiacraft (far-tree-cover, 12-07): far tiles' groves made since (`far_groves`), into their tiles.
         // Only for tiles still wanted or shown: a tile cut since gets none, and none are kept for it.
         for (key, trees) in far_groves().1.try_iter() {
-            self.grove_wait.remove(&key);
+            // Groves often beat their tile's ground through the upload queue: noted, so its upload
+            // doesn't wait for groves already in (ftc13: most of the 52 "the cap" lines).
+            if let Some(capped) = self.groves_capped.remove(&key) {
+                log::info!("far trees: tile {key:?} groves in {} ms after the cap", capped.elapsed().as_millis());
+            }
+            let waited = self.grove_wait.remove(&key);
+            if let Some(since) = waited
+                && since.elapsed() >= GROVE_SLOW
+            {
+                log::info!("far trees: tile {key:?} groves in after {} ms (slow)", since.elapsed().as_millis());
+            }
+            if waited.is_none() && !self.ready.contains_key(&key) {
+                if self.groves_early.len() >= 4096 {
+                    self.groves_early.clear();
+                }
+                self.groves_early.insert(key);
+            }
             if self.ready.contains_key(&key) || self.alive.read().contains(&key) {
                 render.set_far_trees(gpu, key, trees);
             }
         }
         if !self.grove_wait.is_empty() {
             let ready = &self.ready;
+            let capped = &mut self.groves_capped;
             self.grove_wait.retain(|key, since| {
                 if !ready.contains_key(key) {
                     return false;
                 }
                 let late = since.elapsed() >= GROVE_WAIT;
                 if late {
-                    log::info!("far trees: tile {key:?} shown without its groves after {} ms (the cap)", GROVE_WAIT.as_millis());
+                    let job = match grove_jobs().lock().get(key) {
+                        Some((at, false)) => format!("its job queued {} ms ago", at.elapsed().as_millis()),
+                        Some((at, true)) => format!("its job being made, queued {} ms ago", at.elapsed().as_millis()),
+                        None => "no job in the queue".into(),
+                    };
+                    log::info!("far trees: tile {key:?} shown without its groves after {} ms (the cap; {job})", GROVE_WAIT.as_millis());
+                    if capped.len() < 4096 {
+                        capped.insert(*key, Instant::now());
+                    }
                 }
                 !late
             });
@@ -4214,8 +4307,15 @@ impl Lod {
                 }
                 Ok(BuiltTile::Far(key, custom, trees)) => {
                     far_built += 1;
-                    if trees && grove_wait_on() {
+                    if trees && grove_wait_on() && !self.groves_early.remove(&key) {
                         self.grove_wait.insert(key, Instant::now());
+                        // Its job dropped while it was cut a moment (`grove_job_taken`): again now.
+                        if !grove_jobs().lock().contains_key(&key)
+                            && let Some(terrain) = &self.terrain
+                        {
+                            log::info!("far trees: tile {key:?} uploaded with no grove job: sent again");
+                            send_groves(terrain.clone(), key, self.alive.clone());
+                        }
                     }
                     if !render.upload_far_lod(gpu, key, custom, trees) {
                         if self.free_standins(Some(key), render, |r| r.lod_budget_used() <= ROOM_SHARE) == 0 {
@@ -6622,7 +6722,7 @@ impl Lod {
                     // chiacraft (far-tree-cover, 12-07): its groves after its ground, in their own job
                     // (the Manager: the ground's making must not wait on them).
                     if trees {
-                        let _ = far_groves().0.send((terrain.clone(), key, alive.clone()));
+                        send_groves(terrain.clone(), key, alive.clone());
                     }
                     timing::busy(false, busy);
                     return;

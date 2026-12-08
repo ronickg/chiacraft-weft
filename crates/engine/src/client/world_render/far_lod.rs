@@ -75,8 +75,9 @@ pub(in crate::client) struct FarLod {
     trees: Option<PipelineId>,
     tiles: FxHashMap<TileKey, Slot>,
     /// chiacraft: with its CPU-made features' heights (`terrain_gpu::tile_custom`).
-    /// Tiles to make: key, slot, CPU-made heights, whether the CPU wrote its groves (`add`).
-    build: Vec<(TileKey, Slot, Vec<i32>, bool)>,
+    /// Tiles to make: key, slot, CPU-made heights, the level word's flags (`add`: bit 8 the CPU
+    /// writes its groves, bit 9 they aren't in yet).
+    build: Vec<(TileKey, Slot, Vec<i32>, i32)>,
     retired: Vec<BufferId>,
     jobs: Vec<(BufferId, u32)>,
     description: Option<BufferId>,
@@ -102,7 +103,15 @@ pub(in crate::client) struct FarLod {
     /// and culled, draws of a tile without its range yet.
     stats: std::cell::Cell<[u64; 4]>,
     stats_at: Option<std::time::Instant>,
+    /// chiacraft (far-tree-cover, 12-07): tiles made before their groves came (shown at the cap),
+    /// with their CPU-made heights: made again with their groves' floor when the groves come
+    /// (ftc19own1: a capped hill kept its bare, shaded floor for 85 s, pink-brown at detail 1).
+    waiting: FxHashMap<TileKey, Vec<i32>>,
 }
+
+/// chiacraft (far-tree-cover, 12-07): a far job's level word flags (`terrain.wgsl` `lod_far`).
+const CPU_TREES: i32 = 1 << 8;
+const GROVES_WAIT: i32 = 1 << 9;
 
 impl FarLod {
     pub fn reload(&mut self, gpu: &mut dyn Backend, shader: &Shader) {
@@ -191,14 +200,24 @@ impl FarLod {
         }
         self.ranges.remove(&key);
         self.cpu_tree_box.remove(&key);
+        self.waiting.remove(&key);
+        let mut flags = 0;
         if cpu_trees {
             self.cpu_trees.insert(key);
-            let trees = self.early_trees.remove(&key).unwrap_or_default();
-            self.write_trees(gpu, key, slot, &trees);
+            flags = CPU_TREES;
+            match self.early_trees.remove(&key) {
+                Some(trees) => self.write_trees(gpu, key, slot, &trees),
+                // Shown at the cap: canopy colour till they come (`set_trees`), never bare ground.
+                None => {
+                    self.write_trees(gpu, key, slot, &[]);
+                    flags |= GROVES_WAIT;
+                    self.waiting.insert(key, custom.clone());
+                }
+            }
         } else {
             self.cpu_trees.remove(&key);
         }
-        self.build.push((key, slot, custom, cpu_trees));
+        self.build.push((key, slot, custom, flags));
         true
     }
 
@@ -254,7 +273,16 @@ impl FarLod {
     /// texture indices), into its trees region; kept for it if it isn't here yet.
     pub fn set_trees(&mut self, gpu: &mut dyn Backend, key: TileKey, trees: Vec<[u32; 4]>) {
         match self.tiles.get(&key) {
-            Some(&slot) if self.cpu_trees.contains(&key) => self.write_trees(gpu, key, slot, &trees),
+            Some(&slot) if self.cpu_trees.contains(&key) => {
+                self.write_trees(gpu, key, slot, &trees);
+                // Its ground again, with the floor under its groves, drawn from the same frame.
+                if let Some(custom) = self.waiting.remove(&key) {
+                    match self.build.iter_mut().find(|b| b.0 == key && b.1 == slot) {
+                        Some(b) => b.3 &= !GROVES_WAIT,
+                        None => self.build.push((key, slot, custom, CPU_TREES)),
+                    }
+                }
+            }
             Some(_) => {}
             // Its ground is on its way (the caller checked the tile is wanted); kept till `add`,
             // dropped by `remove`. Bounded all the same over a long flight.
@@ -294,6 +322,7 @@ impl FarLod {
         self.early_trees.remove(&key);
         self.ranges.remove(&key);
         self.cpu_tree_box.remove(&key);
+        self.waiting.remove(&key);
         if let Some(old) = self.tiles.remove(&key) {
             self.retire(old);
         }
@@ -395,13 +424,13 @@ impl FarLod {
         let land_words = if mode != 0 { layout::SAMPLES as usize } else { 0 };
         let stride = 4 + custom * layout::SAMPLES as usize + land_words;
         let mut all = vec![0i32; self.build.len() * stride];
-        for (i, (key, _, heights, cpu_trees)) in self.build.iter().enumerate() {
+        for (i, (key, _, heights, flags)) in self.build.iter().enumerate() {
             let o = key.origin();
             let r = i * stride;
             // chiacraft (far-tree-cover, 12-07): the level word's bit 8, the CPU wrote the groves;
-            // chiacraft (far-slab): bits 16-31, its range record + 1 (`read_ranges`).
+            // bit 9, they aren't in yet; chiacraft (far-slab): bits 16-31, its range record + 1 (`read_ranges`).
             let range = if i + 1 < 1 << 15 { (i as i32 + 1) << 16 } else { 0 };
-            let level = key.level as i32 | i32::from(*cpu_trees) << 8 | range;
+            let level = key.level as i32 | flags | range;
             // chiacraft (farwater-depth): the palette word's top bit asks for flat water (`core:far_water_depth` off).
             let flat = if crate::client::lod::water_depth() { 0 } else { i32::MIN };
             all[r..r + 4].copy_from_slice(&[o.x, o.y, level, palette as i32 | flat]);
