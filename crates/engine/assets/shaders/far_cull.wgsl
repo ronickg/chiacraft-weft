@@ -1,0 +1,215 @@
+// chiacraft (far-gpu-table, 12-08): the draws of the settled far tiles, made here each frame from a
+// table kept on the GPU (`client::world_render::far_table`), not by the CPU's far loop. One thread a
+// tile: the same choices as `WorldRenderer::draw`'s `tile` (its frustum test, in the cubes' mask or
+// past them, its ground kind, covered by cubes, the sides that face the camera, the runs of its
+// groups), and its records appended to its bucket (`page * FAR_BUCKETS + slot`). A tile wholly behind
+// the last frame's depth (`hidden`, as `occlusion.wgsl`'s `test` zeroed the CPU's records) writes none.
+// The prelude (`gpu_layout::far_cull_prelude`) declares the bindings, the structs and `hidden`.
+
+// What one tile's choices give its runs.
+struct Tile {
+    origin: vec4<i32>,
+    page: u32,
+    level: u32,
+    ground: u32,
+    covered: bool,
+    behind: bool,
+    hidden: bool,
+}
+
+fn slot_of(kind: u32, layer: u32) -> u32 {
+    if layer == 1u {
+        return 3u;
+    }
+    if layer == 2u {
+        return 4u;
+    }
+    if kind == 6u {
+        return 1u;
+    }
+    if kind == 7u {
+        return 2u;
+    }
+    return 0u;
+}
+
+fn ground_slot(kind: u32) -> u32 {
+    return select(select(0u, 1u, kind == 6u), 2u, kind == 7u);
+}
+
+// `tile`'s `draw`: one run of `len` quads from `s`, of `layer`, plants or not.
+fn draw(t: Tile, layer: u32, s: u32, len: u32, plants: bool) {
+    atomicAdd(&sums[min(t.level, 7u)], len);
+    if layer == 0u && t.covered {
+        return;
+    }
+    if t.behind && layer != 1u {
+        atomicAdd(&sums[11u], len);
+        if (far.flags & FAR_HORIZON_DROP) != 0u {
+            return;
+        }
+    }
+    var kind = 3u;
+    if layer == 0u && !plants {
+        kind = t.ground;
+    }
+    if layer == 0u {
+        let k = ground_slot(kind);
+        atomicAdd(&sums[8u + k], len);
+        if (far.skip_kinds & (1u << k)) != 0u {
+            return;
+        }
+    }
+    if t.hidden {
+        return;
+    }
+    let bucket = t.page * FAR_BUCKETS + slot_of(kind, layer);
+    let at = buckets[bucket].base + atomicAdd(&buckets[bucket].count, 1u);
+    let d = at * 5u;
+    out_draws[d] = len * 6u;
+    out_draws[d + 1u] = 1u;
+    out_draws[d + 2u] = 0u;
+    out_draws[d + 3u] = s * 4u;
+    out_draws[d + 4u] = at;
+    out_origins[at] = t.origin;
+    atomicAdd(&sums[FAR_SUMS_BUCKETS + 2u * bucket], 1u);
+    atomicAdd(&sums[FAR_SUMS_BUCKETS + 2u * bucket + 1u], len);
+}
+
+fn floor_div16(v: i32) -> i32 {
+    return select(v / 16, (v - 15) / 16, v < 0);
+}
+
+@compute @workgroup_size(64)
+fn far_cull(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= far.count {
+        return;
+    }
+    let i = places[id.x];
+    let e = table[i];
+    if (e.flags & FAR_ENTRY_FREE) != 0u {
+        return;
+    }
+    let cc = view.cam_cube.xyz;
+    let frac = view.cam_frac.xyz;
+    let o = e.org.xy;
+    let y0 = e.org.z;
+    let y1 = e.org.w;
+    let size = e.size;
+    let spill = e.spill;
+    let half = vec3<f32>(f32(size), f32(y1 - y0), f32(size)) * 0.5;
+    // Camera-relative in whole blocks first, then the camera's fraction: no f32 world positions.
+    let lo = vec3<i32>(o.x - cc.x * 16, y0 - cc.y * 16, o.y - cc.z * 16);
+    let center = vec3<f32>(lo) + half - frac;
+    let reach = length(half + vec3<f32>(f32(spill), 0.0, f32(spill)));
+    for (var p = 0u; p < 4u; p++) {
+        if !(dot(view.planes[p], vec4<f32>(center, 1.0)) > -reach) {
+            return;
+        }
+    }
+    let b_lo = vec3<i32>(lo.x - spill, lo.y, lo.z - spill);
+    let b_hi = vec3<i32>(lo.x + size + spill, lo.y + (y1 - y0), lo.z + size + spill);
+    let near_cubes = b_lo.x < far.masked.y && b_hi.x > far.masked.x && b_lo.z < far.masked.y && b_hi.z > far.masked.x;
+    let col0 = vec2<i32>(floor_div16(o.x), floor_div16(o.y)) - far.cam_col;
+    let col1 = vec2<i32>(floor_div16(o.x + size - 1), floor_div16(o.y + size - 1)) - far.cam_col;
+    let mh = far.mask_half;
+    let in_mask = col0.x <= mh && col1.x >= -mh && col0.y <= mh && col1.y >= -mh;
+    let far_xz = length(vec2<f32>(abs(center.x) + half.x, abs(center.z) + half.z));
+    let cull_covered = (far.flags & FAR_CULL_COVERED) != 0u;
+    // The camera and the tile's columns from the camera's cube corner, in blocks.
+    let c = frac.xz;
+    let o_rel = vec2<f32>(f32(lo.x), f32(lo.z));
+    // A settled tile's fade is 2: past 1.5.
+    var past_cubes = false;
+    if cull_covered && far.cubes_end >= 0.0 {
+        let r = f32(spill + 2 * (size / i32(FAR_CELLS)) + 2);
+        let a = o_rel - vec2<f32>(r);
+        let b = a + vec2<f32>(f32(size) + 2.0 * r);
+        past_cubes = length(clamp(c, a, b) - c) >= far.cubes_end + 1.0;
+    }
+    var ground = 6u;
+    if (in_mask && !past_cubes) || (far.flags & FAR_OPEN) == 0u {
+        ground = 3u;
+    } else if (far.flags & FAR_END) != 0u && far_xz > far.end_from {
+        ground = 7u;
+    }
+    var covered = false;
+    if cull_covered && ground == 3u && near_cubes && (e.flags & FAR_ENTRY_COVER) != 0u && (far.flags & FAR_MASK_OK) != 0u {
+        let first = e.cover.xy - far.cam_col;
+        let last = e.cover.zw - far.cam_col;
+        let m = max(max(abs(first.x), abs(first.y)), max(abs(last.x), abs(last.y)));
+        if m <= far.window {
+            let r = f32(spill + e.margin);
+            let a = o_rel - vec2<f32>(r);
+            let b = a + vec2<f32>(f32(size) + 2.0 * r);
+            let d = length(max(abs(a - c), abs(b - c)));
+            covered = far.fade_from < 0.0 || d + 1.0 <= far.fade_from;
+        }
+    }
+    let extent = half + vec3<f32>(1.0) + vec3<f32>(f32(spill), 0.0, f32(spill));
+    let s_lo = center - extent;
+    let s_hi = center + extent;
+    var seen = array<bool, 6>((s_lo.x < 0.0), (s_lo.y < 0.0), (s_lo.z < 0.0), (s_hi.x > 0.0), (s_hi.y > 0.0), (s_hi.z > 0.0));
+    var pad = 0;
+    if e.level == 0u {
+        pad = i32(FAR_DETAIL_PAD);
+    }
+    var t: Tile;
+    t.origin = vec4<i32>(o.x / 16 - cc.x - pad, -cc.y, o.y / 16 - cc.z - pad, e.data);
+    t.page = e.page;
+    t.level = e.level;
+    t.ground = ground;
+    t.covered = covered;
+    t.behind = (e.flags & FAR_ENTRY_BEHIND) != 0u;
+    t.hidden = (far.flags & FAR_CHECK) == 0u && hidden(vec3<f32>(b_lo) - frac, vec3<f32>(b_hi) - frac);
+    // Its ground: `ALWAYS` by side then `BESIDE_CUBES` by side (seen there only near the cubes), runs of
+    // neighbours drawn one draw (`runs`).
+    var off = e.offset;
+    var run_s = 0u;
+    var run_len = 0u;
+    for (var g = 0u; g < 12u; g++) {
+        let r = g % 6u;
+        let n = table[i].counts[g / 6u][r];
+        let drawn = seen[r] && (g < 6u || near_cubes);
+        if n > 0u && drawn {
+            if run_len == 0u {
+                run_s = off;
+            }
+            run_len += n;
+        } else if n > 0u && run_len > 0u {
+            draw(t, 0u, run_s, run_len, false);
+            run_len = 0u;
+        }
+        off += n;
+    }
+    if run_len > 0u {
+        draw(t, 0u, run_s, run_len, false);
+        run_len = 0u;
+    }
+    // Its see-through surfaces (layer 2), by side.
+    for (var r = 0u; r < 6u; r++) {
+        let n = table[i].counts[2][r];
+        if n > 0u && seen[r] {
+            if run_len == 0u {
+                run_s = off;
+            }
+            run_len += n;
+        } else if n > 0u && run_len > 0u {
+            draw(t, 2u, run_s, run_len, false);
+            run_len = 0u;
+        }
+        off += n;
+    }
+    if run_len > 0u {
+        draw(t, 2u, run_s, run_len, false);
+    }
+    let plants_at = off;
+    let plants = e.counts[3][0];
+    if plants > 0u {
+        draw(t, 0u, plants_at, plants, true);
+    }
+    let forest = e.counts[4][0];
+    if forest > 0u && (far.flags & FAR_FOREST) != 0u {
+        draw(t, 1u, plants_at + plants, forest, false);
+    }
+}

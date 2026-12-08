@@ -7,6 +7,7 @@ pub mod cube_times;
 pub mod data_textures;
 pub mod entity_render;
 pub mod environment;
+pub mod far_table;
 pub mod flames;
 pub mod frame_look;
 pub mod froxels;
