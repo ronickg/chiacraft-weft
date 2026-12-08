@@ -210,7 +210,7 @@ impl SharedRuns {
 pub struct DimTops {
     cubes: Arc<TopsMap>,
     /// Columns that differ from the terrain, as last worked out.
-    pub columns: FxHashMap<IVec2, LodColumn>,
+    pub columns: Columns,
     /// Columns that changed since `take_changed`.
     changed: Vec<IVec2>,
     edited_scatter: FxHashMap<IVec2, Vec<u32>>,
@@ -323,14 +323,128 @@ pub struct DimTops {
 /// chiacraft (lodspikes): an index region being put in memory, what is left of it.
 struct Putting {
     r: IVec2,
-    cols: std::vec::IntoIter<(IVec2, LodColumn)>,
+    cols: PutCols,
     marks: Vec<(IVec2, Vec<u32>)>,
+}
+
+/// chiacraft (lodspikes): an index region's columns as read: a list, put in a part at a time, or
+/// (`core:near_put_split`) the region's own map, made on the thread that read it and put in whole.
+enum PutCols {
+    List(std::vec::IntoIter<(IVec2, LodColumn)>),
+    Region(FxHashMap<IVec2, LodColumn>),
+}
+
+/// chiacraft (lodspikes, 12-08): the saved far columns, a map of their own for each index region
+/// (`REGION_BLOCKS` square). One map for all of them grew on the server thread as regions near
+/// the players came in: hashbrown moves every column when it grows, 47, 95, 188 then 301 ms with
+/// the storage lock held as the 5090's x20 leg began (tfallfade0, `near put`); a region read
+/// near the players (`keep_near`) is built on the thread that read it and put in, or let go,
+/// whole. Looked up by column as the one map was.
+#[derive(Default, Clone)]
+pub struct Columns {
+    regions: FxHashMap<IVec2, FxHashMap<IVec2, LodColumn>>,
+    len: usize,
+}
+
+impl Columns {
+    fn region_of(p: IVec2) -> IVec2 {
+        p.div_euclid(IVec2::splat(REGION_BLOCKS))
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn get(&self, p: &IVec2) -> Option<&LodColumn> {
+        self.regions.get(&Self::region_of(*p))?.get(p)
+    }
+
+    pub fn contains_key(&self, p: &IVec2) -> bool {
+        self.get(p).is_some()
+    }
+
+    pub fn insert(&mut self, p: IVec2, col: LodColumn) -> Option<LodColumn> {
+        let old = self.regions.entry(Self::region_of(p)).or_default().insert(p, col);
+        if old.is_none() {
+            self.len += 1;
+        }
+        old
+    }
+
+    /// `col` at `p` unless a column is there already.
+    fn insert_if_absent(&mut self, p: IVec2, col: LodColumn) {
+        if let std::collections::hash_map::Entry::Vacant(e) = self.regions.entry(Self::region_of(p)).or_default().entry(p) {
+            e.insert(col);
+            self.len += 1;
+        }
+    }
+
+    pub fn remove(&mut self, p: &IVec2) -> Option<LodColumn> {
+        let r = Self::region_of(*p);
+        let m = self.regions.get_mut(&r)?;
+        let old = m.remove(p)?;
+        self.len -= 1;
+        if m.is_empty() {
+            self.regions.remove(&r);
+        }
+        Some(old)
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &IVec2> {
+        self.regions.values().flat_map(|m| m.keys())
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &LodColumn> {
+        self.regions.values().flat_map(|m| m.values())
+    }
+
+    pub fn retain(&mut self, mut f: impl FnMut(&IVec2, &mut LodColumn) -> bool) {
+        for m in self.regions.values_mut() {
+            m.retain(|p, c| f(p, c));
+        }
+        self.regions.retain(|_, m| !m.is_empty());
+        self.len = self.regions.values().map(|m| m.len()).sum();
+    }
+
+    /// Region `r`'s columns taken out whole (to free on another thread).
+    fn take_region(&mut self, r: IVec2) -> Option<FxHashMap<IVec2, LodColumn>> {
+        let m = self.regions.remove(&r)?;
+        self.len -= m.len();
+        Some(m)
+    }
+
+    /// Region `r`'s columns as read put in whole; those in memory already (changed this run before
+    /// the region was read) stay as they are.
+    fn put_region(&mut self, r: IVec2, mut read: FxHashMap<IVec2, LodColumn>) {
+        if let Some(now) = self.regions.remove(&r) {
+            self.len -= now.len();
+            read.extend(now);
+        }
+        if !read.is_empty() {
+            self.len += read.len();
+            self.regions.insert(r, read);
+        }
+    }
+}
+
+impl std::ops::Index<&IVec2> for Columns {
+    type Output = LodColumn;
+
+    fn index(&self, p: &IVec2) -> &LodColumn {
+        self.get(p).expect("a column in memory")
+    }
 }
 
 /// chiacraft (lodstall): a region `keep_near`'s thread read: its runs or its index.
 enum NearRead {
     Runs(IVec2, Result<Vec<(IVec2, i32, CubeTops)>, String>),
     Index(IVec2, Option<IndexPart>),
+    /// chiacraft (lodspikes, `core:near_put_split`): an index region's columns as its own map.
+    IndexMap(IVec2, Option<(FxHashMap<IVec2, LodColumn>, Marks)>),
 }
 
 #[derive(Default)]
@@ -347,7 +461,7 @@ enum Rebuild {
 }
 
 struct Rebuilt {
-    columns: FxHashMap<IVec2, LodColumn>,
+    columns: Columns,
     edited_scatter: FxHashMap<IVec2, Vec<u32>>,
     /// chiacraft (lodstall, 12-05): the index the rebuild wrote on its own thread, if it did.
     index: Option<IndexWritten>,
@@ -376,7 +490,8 @@ fn drawn(c: &Content, s: u32) -> bool {
 }
 
 /// chiacraft (lodspikes 12-08): `core:near_put_split`, on unless set off: an index region read
-/// near the players is put in a part a tick, within the tick's budget (`apply_near_reads`).
+/// near the players is built as its own map (`Columns`) on the thread that read it and put in
+/// whole, and let go whole (`keep_near`); off, its columns go in a part a tick, as one by one.
 fn near_put_split() -> bool {
     crate::config::try_by_name("core:near_put_split").is_none_or(|id| crate::config::get(id) != 0.0)
 }
@@ -904,7 +1019,7 @@ impl DimTops {
             };
             // chiacraft (lodstale): each region written (or emptied, or left to the server) sent as
             // a swap: its columns now, and gone markers for the old index's columns it lost.
-            let send_swaps = |w: &IndexWritten, columns: &FxHashMap<IVec2, LodColumn>, keys: &[IVec2], mut old: FxHashMap<IVec2, Vec<IVec2>>| {
+            let send_swaps = |w: &IndexWritten, columns: &Columns, keys: &[IVec2], mut old: FxHashMap<IVec2, Vec<IVec2>>| {
                 let Some(tx) = &swap_tx else { return };
                 let regions: FxHashSet<IVec2> = w.regions.iter().chain(&w.emptied).chain(&w.skipped).copied().collect();
                 let mut by: FxHashMap<IVec2, Vec<LodColumn>> = FxHashMap::default();
@@ -1887,7 +2002,19 @@ impl DimTops {
             // columns that stay are moved to a new map and the old one dropped on its own thread:
             // the map's retain over an import's 92 million columns held the server 6.6 s on the
             // 5090 (lss_ls), freeing each column's spans.
-            if going.len() * 2 > self.index_resident.len() {
+            if near_put_split() {
+                // chiacraft (lodspikes): each region's own map taken out whole (`Columns`), all
+                // freed on a thread of their own.
+                let out: Vec<FxHashMap<IVec2, LodColumn>> = index_going.iter().filter_map(|&r| self.columns.take_region(r)).collect();
+                for r in &index_going {
+                    self.stop_letting_go(*r);
+                }
+                if !out.is_empty() {
+                    let _ = std::thread::Builder::new()
+                        .name("lod let go".into())
+                        .spawn(move || drop(out));
+                }
+            } else if going.len() * 2 > self.index_resident.len() {
                 let mut old = std::mem::take(&mut self.columns);
                 let staying: Vec<IVec2> = self
                     .index_resident
@@ -2021,6 +2148,7 @@ impl DimTops {
         }
         let (tx, rx) = crossbeam_channel::unbounded();
         let (dir, table, biomes) = (self.lod_dir.clone(), self.runtime.clone(), self.biome_runtime.clone());
+        let split = near_put_split();
         self.reading_runs = runs.iter().copied().collect();
         self.reading_index = index.iter().copied().collect();
         self.near_read_from = Some((std::time::Instant::now(), runs.len(), index.len()));
@@ -2037,10 +2165,13 @@ impl DimTops {
                     }
                 }
                 for r in index {
-                    if tx
-                        .send(NearRead::Index(r, read_index_file(&dir, r, &table, &biomes)))
-                        .is_err()
-                    {
+                    let part = read_index_file(&dir, r, &table, &biomes);
+                    let read = if split {
+                        NearRead::IndexMap(r, part.map(|(cols, marks)| (cols.into_iter().collect(), marks)))
+                    } else {
+                        NearRead::Index(r, part)
+                    };
+                    if tx.send(read).is_err() {
                         return;
                     }
                 }
@@ -2083,13 +2214,21 @@ impl DimTops {
                     if self.reading_index.remove(&r) && !self.index_resident.contains(&r) {
                         if !near_put_split() {
                             self.put_index(r, part);
-                        } else if let Some(mut p) = self.put_index_start(r, part)
+                        } else if let Some(mut p) = self.put_index_start(r, part.map(|(c, m)| (PutCols::List(c.into_iter()), m)))
                             && !self.put_index_some(&mut p, Some(t + budget))
                         {
                             self.putting = Some(p);
                             self.near_reads = Some(rx);
                             return;
                         }
+                    }
+                }
+                Ok(NearRead::IndexMap(r, part)) => {
+                    if self.reading_index.remove(&r)
+                        && !self.index_resident.contains(&r)
+                        && let Some(mut p) = self.put_index_start(r, part.map(|(c, m)| (PutCols::Region(c), m)))
+                    {
+                        self.put_index_some(&mut p, None);
                     }
                 }
                 Err(crossbeam_channel::TryRecvError::Empty) => break,
@@ -2202,15 +2341,20 @@ impl DimTops {
     /// `edited_scatter`; the columns put. One that couldn't be read is said so and the index is
     /// worked out whole at the next load (`index.bin` removed).
     fn put_index(&mut self, r: IVec2, part: Option<IndexPart>) -> usize {
-        let Some(mut p) = self.put_index_start(r, part) else { return 0 };
-        let n = p.cols.len();
-        self.put_index_some(&mut p, None);
+        let Some((cols, marks)) = part else {
+            self.put_index_start(r, None);
+            return 0;
+        };
+        let n = cols.len();
+        if let Some(mut p) = self.put_index_start(r, Some((PutCols::List(cols.into_iter()), marks))) {
+            self.put_index_some(&mut p, None);
+        }
         n
     }
 
     /// chiacraft (lodspikes): `put_index`'s start; None if the region could not be read (it is in
     /// memory then, with nothing, and the index is worked out again at the next load).
-    fn put_index_start(&mut self, r: IVec2, part: Option<IndexPart>) -> Option<Putting> {
+    fn put_index_start(&mut self, r: IVec2, part: Option<(PutCols, Marks)>) -> Option<Putting> {
         // Read now: whatever a thread is still reading of it is out of date when it comes.
         self.reading_index.remove(&r);
         self.stop_letting_go(r);
@@ -2226,7 +2370,7 @@ impl DimTops {
             self.index_broken = true;
             return None;
         };
-        Some(Putting { r, cols: cols.into_iter(), marks })
+        Some(Putting { r, cols, marks })
     }
 
     /// chiacraft (lodspikes, `core:near_put_split`): puts what is left of `p` in memory till
@@ -2234,17 +2378,20 @@ impl DimTops {
     /// is in, and the region with it (`index_resident`). Till then the region is not in memory:
     /// its far columns are read from its file, and it is neither let go nor written.
     fn put_index_some(&mut self, p: &mut Putting, until: Option<std::time::Instant>) -> bool {
-        loop {
+        match &mut p.cols {
             // A column changed this run before its region was read stays as it is now.
-            for (q, col) in p.cols.by_ref().take(4096) {
-                self.columns.entry(q).or_insert(col);
-            }
-            if p.cols.len() == 0 {
-                break;
-            }
-            if until.is_some_and(|u| std::time::Instant::now() >= u) {
-                return false;
-            }
+            PutCols::Region(cols) => self.columns.put_region(p.r, std::mem::take(cols)),
+            PutCols::List(cols) => loop {
+                for (q, col) in cols.by_ref().take(4096) {
+                    self.columns.insert_if_absent(q, col);
+                }
+                if cols.len() == 0 {
+                    break;
+                }
+                if until.is_some_and(|u| std::time::Instant::now() >= u) {
+                    return false;
+                }
+            },
         }
         for (q, m) in std::mem::take(&mut p.marks) {
             self.edited_scatter.entry(q).or_insert(m);
@@ -2731,7 +2878,7 @@ struct IndexWritten {
 fn write_index_regions(
     lod: &Path,
     mut cols: Vec<IVec2>,
-    columns: &FxHashMap<IVec2, LodColumn>,
+    columns: &Columns,
     edited_scatter: &FxHashMap<IVec2, Vec<u32>>,
     index_files: &FxHashSet<IVec2>,
     biome_world: &[u16],
@@ -3037,7 +3184,9 @@ fn take_u8(r: &mut &[u8]) -> Option<u8> {
 }
 
 /// One index region's columns and scatter marks.
-type IndexPart = (Vec<(IVec2, LodColumn)>, Vec<(IVec2, Vec<u32>)>);
+type IndexPart = (Vec<(IVec2, LodColumn)>, Marks);
+/// An index region's marks as read (`edited_scatter`'s).
+type Marks = Vec<(IVec2, Vec<u32>)>;
 
 /// One index region file (after `INDEX_MAGIC`); none if it is cut short or runs long.
 fn parse_index(mut r: &[u8], id: &impl Fn(u32) -> u32, biomes: &[u16]) -> Option<IndexPart> {
