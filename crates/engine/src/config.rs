@@ -1214,6 +1214,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // to about 90 b/s of loaded ground (tfall8: pinned at the cap the whole leg, the lock held
         // 20 ms a second warm, 100 cold). 0 = 256 a tick, as before.
         number("core:far_send_ms", ck::INT, 8.0, 0.0, 40.0, 1.0),
+        // chiacraft (far-send async, 12-08): those saved cubes read by three far reader threads, the
+        // storage lock held only to find each (`server::load::FarAsync`), the tick only sending what
+        // they read, nearest the stretch the player flies next first. 0 = read on the tick
+        // (`core:far_send_ms`).
+        number("core:far_send_async", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // How long a far tile fades into its finer or coarser level, and far tiles thin out over
         // a column the cubes just took (`client::lod` `fade_len`; 0: switched at once), live.
         number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),

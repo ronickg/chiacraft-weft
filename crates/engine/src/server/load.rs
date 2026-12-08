@@ -792,8 +792,9 @@ pub(super) fn send_far(
             p.conn
                 .send(ToClient::Saved { dim: p.dim, cubes: new.clone() });
             p.to_send_far.extend(new);
-            p.to_send_far
-                .sort_unstable_by_key(|q| std::cmp::Reverse((*q - center).length_squared()));
+            // chiacraft (far-send async, 12-08): nearest the stretch the player flies next first.
+            let key = p.far_async.order(center, p.pace.map_or(0.0, |x| x.1));
+            p.to_send_far.sort_unstable_by_key(|q| std::cmp::Reverse(key(*q)));
         }
     }
     let mut n = 0;
@@ -809,6 +810,38 @@ pub(super) fn send_far(
     let start = Instant::now();
     let mut sent_now = 0u64;
     let mut stopped = false;
+    // chiacraft (far-send async, 12-08, `core:far_send_async`): storage read by the far readers off
+    // the tick; here what they read is sent, and the next are asked for.
+    let asynchronous = far_async_on() && storage.is_some();
+    if asynchronous {
+        p.far_async.set_view(view);
+        for d in p.far_async.take_done() {
+            if p.sent.contains(&d.pos) {
+                continue;
+            }
+            if !in_view(d.pos) {
+                if in_told(d.pos) {
+                    ahead.push(d.pos);
+                }
+                continue;
+            }
+            let cube = match (dim.snapshot(d.pos), d.cube) {
+                (Some(cube), _) => cube,
+                (None, Some(mut cube)) => {
+                    dim.catch_up_edits(d.pos, &mut cube);
+                    Arc::new(cube)
+                }
+                (None, None) => continue,
+            };
+            p.send_terrain_cube(dim, d.pos, cube);
+            p.sent.insert(d.pos);
+            sent_now += 1;
+            if !dim.settled(d.pos) {
+                p.provisional.insert(d.pos);
+            }
+        }
+    }
+    let (cap, budget) = if asynchronous { (FAR_ASK_PER_TICK, None) } else { (cap, budget) };
     loop {
         if n >= cap || (n % 16 == 15 && budget.is_some_and(|b| start.elapsed() >= b)) {
             stopped = !p.to_send_far.is_empty();
@@ -826,6 +859,19 @@ pub(super) fn send_far(
         }
         let cube = match dim.snapshot(pos) {
             Some(cube) => cube,
+            None if asynchronous => {
+                if p.far_async.asked(pos) {
+                    continue;
+                }
+                if p.far_async.full() {
+                    p.to_send_far.push(pos);
+                    stopped = true;
+                    break;
+                }
+                n += 1;
+                p.far_async.ask(storage.unwrap(), p.dim, dim.seed(), pos);
+                continue;
+            }
             None => {
                 n += 1;
                 let Some((mut cube, _)) =
@@ -855,6 +901,169 @@ pub(super) fn send_far(
     }
 }
 
+/// chiacraft (far-send async, 12-08): cubes asked of the far readers a tick, and at most in flight
+/// for a player (2048 x ~20 KB read and not sent yet: 40 MB at worst).
+const FAR_ASK_PER_TICK: usize = 1024;
+const FAR_IN_FLIGHT: usize = 2048;
+
+fn far_async_on() -> bool {
+    crate::config::try_by_name("core:far_send_async").is_none_or(|id| crate::config::get(id) > 0.5)
+}
+
+/// A cube a far reader read (None: not stored after all, or dropped: its column left the view).
+pub(super) struct FarDone {
+    epoch: u64,
+    pos: IVec3,
+    cube: Option<Cube>,
+}
+
+struct FarJob {
+    storage: std::sync::Weak<Mutex<Storage>>,
+    dim: u32,
+    seed: u64,
+    pos: IVec3,
+    epoch: u64,
+    view: Arc<[std::sync::atomic::AtomicI32; 3]>,
+    done: crossbeam_channel::Sender<FarDone>,
+}
+
+/// chiacraft (far-send async, 12-08): a player's storage reads off the tick (`send_far`): asked,
+/// the channel the readers answer on, the view they drop jobs outside of, and the flight's
+/// direction for the send order.
+pub(super) struct FarAsync {
+    epoch: u64,
+    asked: FxHashSet<IVec3>,
+    tx: crossbeam_channel::Sender<FarDone>,
+    rx: crossbeam_channel::Receiver<FarDone>,
+    view: Arc<[std::sync::atomic::AtomicI32; 3]>,
+    last_center: Option<IVec3>,
+    dir: glam::DVec2,
+}
+
+impl Default for FarAsync {
+    fn default() -> Self {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        FarAsync {
+            epoch: 0,
+            asked: FxHashSet::default(),
+            tx,
+            rx,
+            view: Arc::new([const { std::sync::atomic::AtomicI32::new(0) }; 3]),
+            last_center: None,
+            dir: glam::DVec2::ZERO,
+        }
+    }
+}
+
+impl FarAsync {
+    /// A dimension change: what is asked or read is for the old one.
+    pub(super) fn reset(&mut self) {
+        self.epoch += 1;
+        self.asked.clear();
+        self.last_center = None;
+        self.dir = glam::DVec2::ZERO;
+    }
+
+    fn asked(&self, pos: IVec3) -> bool {
+        self.asked.contains(&pos)
+    }
+
+    fn full(&self) -> bool {
+        self.asked.len() >= FAR_IN_FLIGHT
+    }
+
+    fn set_view(&self, view: View) {
+        self.view[0].store(view.center.x, Ordering::Relaxed);
+        self.view[1].store(view.center.z, Ordering::Relaxed);
+        self.view[2].store(view.radius, Ordering::Relaxed);
+    }
+
+    fn ask(&mut self, storage: &Arc<Mutex<Storage>>, dim: u32, seed: u64, pos: IVec3) {
+        self.asked.insert(pos);
+        FAR_READS[0].fetch_add(1, Ordering::Relaxed);
+        far_reader().send(FarJob {
+            storage: Arc::downgrade(storage),
+            dim,
+            seed,
+            pos,
+            epoch: self.epoch,
+            view: self.view.clone(),
+            done: self.tx.clone(),
+        })
+        .ok();
+    }
+
+    fn take_done(&mut self) -> Vec<FarDone> {
+        let mut out = Vec::new();
+        while let Ok(d) = self.rx.try_recv() {
+            if d.epoch != self.epoch {
+                continue;
+            }
+            self.asked.remove(&d.pos);
+            out.push(d);
+        }
+        out
+    }
+
+    /// The send order's key (smaller first): flat distance in cubes to the stretch from `center`
+    /// to where the player is in 1.5 s at `speed` b/s along its smoothed direction, and height.
+    fn order(&mut self, center: IVec3, speed: f64) -> impl Fn(IVec3) -> i64 {
+        if let Some(last) = self.last_center.filter(|&l| l != center) {
+            let d = (center - last).as_dvec3();
+            let step = glam::DVec2::new(d.x, d.z).normalize_or_zero();
+            self.dir = (self.dir * 0.5 + step).normalize_or_zero();
+        }
+        self.last_center = Some(center);
+        let a = glam::DVec2::new(center.x as f64, center.z as f64);
+        let b = a + self.dir * (speed * 1.5 / 16.0).min(24.0);
+        move |q: IVec3| {
+            let p = glam::DVec2::new(q.x as f64, q.z as f64);
+            let ab = b - a;
+            let t = if ab.length_squared() > 0.0 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+            let flat = p.distance_squared(a + ab * t);
+            let dy = (q.y - center.y) as f64;
+            ((flat + dy * dy * 0.25) * 256.0) as i64
+        }
+    }
+}
+
+/// Far readers' counts since the last `far send:` line: asked, read, µs reading, dropped.
+static FAR_READS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+fn far_reader() -> &'static crossbeam_channel::Sender<FarJob> {
+    static TX: std::sync::OnceLock<crossbeam_channel::Sender<FarJob>> = std::sync::OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = crossbeam_channel::unbounded::<FarJob>();
+        for i in 0..3 {
+            let rx = rx.clone();
+            let _ = std::thread::Builder::new().name(format!("far reader {i}")).spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    let (cx, cz, r) = (job.view[0].load(Ordering::Relaxed), job.view[1].load(Ordering::Relaxed), job.view[2].load(Ordering::Relaxed));
+                    let (dx, dz) = (job.pos.x - cx, job.pos.z - cz);
+                    let gone = dx * dx + dz * dz > (r + 2) * (r + 2);
+                    let cube = if gone {
+                        FAR_READS[3].fetch_add(1, Ordering::Relaxed);
+                        None
+                    } else if let Some(s) = job.storage.upgrade() {
+                        let t = Instant::now();
+                        let cube = load_unlocked(&s, job.dim, job.pos).map(|(mut cube, _, _)| {
+                            restore_cave_biomes(content(), job.dim, job.seed, job.pos, &mut cube);
+                            cube
+                        });
+                        FAR_READS[1].fetch_add(1, Ordering::Relaxed);
+                        FAR_READS[2].fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
+                        cube
+                    } else {
+                        None
+                    };
+                    let _ = job.done.send(FarDone { epoch: job.epoch, pos: job.pos, cube });
+                }
+            });
+        }
+        tx
+    })
+}
+
 /// chiacraft (far-send probe, 12-08): sum, max and count of tick µs since the last `server tick:` line.
 pub(super) static TICK_US: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
@@ -875,6 +1084,7 @@ fn far_send_probe(p: &Player, view: View, read: u64, sent: u64, took: std::time:
         return;
     }
     let s: Vec<u64> = SUM.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+    let r: Vec<u64> = FAR_READS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
     let center = view.center;
     let mut bands = [0u32; 5];
     let mut nearest = i32::MAX;
@@ -903,6 +1113,17 @@ fn far_send_probe(p: &Player, view: View, read: u64, sent: u64, took: std::time:
         bands[4],
         if nearest == i32::MAX { -1 } else { nearest }
     );
+    if far_async_on() {
+        log::debug!(
+            target: "load",
+            "far readers: {} asked, {} read ({:.0} us each), {} dropped out of view; {} in flight",
+            r[0],
+            r[1],
+            r[2] as f64 / r[1].max(1) as f64,
+            r[3],
+            p.far_async.asked.len()
+        );
+    }
 }
 
 /// chiacraft (headers-async, 12-07): whether cube `pos` is within a cube of a region whose header

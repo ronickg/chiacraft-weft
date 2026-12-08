@@ -165,6 +165,8 @@ pub struct Player {
     /// read (`load::send_far`): no cube within a cube of one goes till it is in (`sync::send_cubes`).
     headers_wait: FxHashSet<IVec3>,
     to_send_far: Vec<IVec3>,
+    /// chiacraft (far-send async, 12-08): its storage reads off the tick (`load::send_far`).
+    far_async: load::FarAsync,
     known: FxHashSet<u64>,
     known_blocks: FxHashMap<u64, (crate::net::BlockView, bool)>,
     joined: bool,
@@ -807,6 +809,7 @@ impl Server {
                 announced_view: None,
                 headers_wait: FxHashSet::default(),
                 to_send_far: Vec::new(),
+                far_async: load::FarAsync::default(),
                 known: FxHashSet::default(),
                 known_blocks: FxHashMap::default(),
                 joined: false,
@@ -1768,6 +1771,7 @@ impl Server {
             p.announced_view = None;
             p.headers_wait.clear();
             p.to_send_far.clear();
+            p.far_async.reset();
             p.gen_done = None;
             p.unsent.clear();
             p.sync_range = None;
