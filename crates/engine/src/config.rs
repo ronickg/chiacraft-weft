@@ -691,6 +691,16 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // per run without the global sort (`client::world_render::FarChunk`); off: all on the frame thread.
         // The same records in the same order either way.
         number("core:far_records_parallel", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-gpu-table, 12-08): settled far tiles drawn from a table on the GPU, their draws made by
+        // `far_cull.wgsl` (`client::far_table`); off: every far tile's records made by the CPU, as before. Off by
+        // default until its handover films pass. `core:far_gpu_table_check` (debug): both, the GPU's not drawn,
+        // their per-bucket counts compared in the log.
+        number("core:far_gpu_table", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        number("core:far_gpu_table_check", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (no-draw-count proof, 12-08; debug): draw as a GPU without draw counts does (a phone): every
+        // indirect group capped at what its slot's culling wrote last time (`capped_draws`), the cubes' and the far
+        // table's, on a GPU that has them; the records left out are counted (`capped draws missed`).
+        number("core:debug_no_draw_count", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (farrec2, 12-07): far tiles' cover test (`covered_columns`, `fades_settled`) kept per tile and
         // asked again only over the mask columns that changed; `core:far_cover_check` (debug) runs both and
         // logs where they differ.
@@ -1407,6 +1417,17 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // cubes or is ground itself (`Lod::update_mask`), so the rest of a half-drawn column
         // still shows its tile (the "bed of nails" after a /tp). 0 = by column, as before.
         number("core:lod_cube_handover", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (cube-ground, 12-08): by cube, a column's cubes take over from its far tile only
+        // once its ground is complete (`ClientWorld::column_shown`: every cube from the view's top
+        // down to the first ground here and drawn, or known air). Before, a drawn cube anywhere in
+        // a half-arrived column hid the far land in its layers: black voids and flat far-water
+        // rectangles over near land at 20x (sbs8, gw1A frames 359-364). 0 = per cube at once.
+        number("core:lod_cube_ground", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (cube-ground, 12-08): in an imported world (the save has a far grid), the client
+        // makes no cubes of its own (`client::terrain` `request`): our formula's guesses are wrong
+        // there by construction (grey walls, islands, snowy forest at 20x); the far land stands in
+        // till the server's cubes come. Our own worlds keep their guesses. 1 = guesses, as before.
+        number("core:import_guesses", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-handover, 12-07): a far tile shown for the first time, with no coarser or
         // finer tile of its own to fade from (the reach's edge, after a /tp), comes out of the fog
         // colour over this many ms (`Lod::draw_frontier`). 0 = at once, as before.
@@ -1427,6 +1448,28 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (turnback-eye 12-07, #7): ms a frame the far mask may spend redoing columns
         // (nearest first, from a queue; a range change shifts its bits). 0 = all at once, as before.
         number("core:mask_budget", ck::FLOAT, 1.0, 0.0, 8.0, 0.25),
+        // chiacraft (farbook 12-07, CPU offload item 3): far-tile bookkeeping. `quad_src_set`: the
+        // once-a-minute `quad_src` trim against a set, not a scan of `wanted` per entry (review 13).
+        // 0 = before.
+        number("core:quad_src_set", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farbook 12-07, R6): the far inbox is sorted again only when tiles came in, a pick
+        // changed what is shown, or the camera or the lead crossed 16 blocks. 0 = every frame.
+        number("core:inbox_sort_once", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farbook 12-07, review 15): a frame's first far upload that needs room lets go of
+        // spares down to 75% of the budget in one batch, not to 85% again on every upload. 0 = before.
+        number("core:room_batch", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farbook 12-07, review 14): the pick's per-level quad means kept as tiles are made,
+        // not summed over every made tile per pick. 0 = before.
+        number("core:level_sums", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farbook 12-07): the hole log's dropped-tile test (`core:hole_log`) against a set of
+        // the next shown tiles' ancestors, not a scan per dropped tile. The same cuts. 0 = before.
+        number("core:cut_log_set", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farbook 12-08): a far tile new to the shown set is checked against one set of the
+        // tiles fades bring in, not every fade searched per tile (`first_shown`). The same. 0 = before.
+        number("core:first_shown_set", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farbook 12-08): a far fade's morph grid looks each fine tile's ground up once, not
+        // once per cell (`morph_grid`). The same grid. 0 = before.
+        number("core:morph_hoist", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 11-30): cubes either way of a column's ground asked first (`client::terrain`
         // `band_of`); 0 is a test of `band_sky`'s correction (its guesses wrong under trees), live.
         number("core:band_margin", ck::INT, 2.0, 0.0, 4.0, 1.0),
