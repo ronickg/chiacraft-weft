@@ -1920,6 +1920,9 @@ impl Client {
         self.world.dim = dim;
         self.terrain_resets += 1;
         self.terrain_view = (IVec3::MAX, 0);
+        // chiacraft (cube-ground, 12-08): the server's `LodFar` for `dim` follows; no guesses till it
+        // comes (`core:import_wait_ms`).
+        lod::forget_import(dim);
         fwd.push(terrain::In::Reset { dim, seed: self.seed });
     }
 

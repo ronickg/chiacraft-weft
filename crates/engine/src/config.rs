@@ -1418,6 +1418,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // there by construction (grey walls, islands, snowy forest at 20x); the far land stands in
         // till the server's cubes come. Our own worlds keep their guesses. 1 = guesses, as before.
         number("core:import_guesses", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (cube-ground, 12-08): after a join or a change of dimension, how long (ms) the
+        // client makes no guesses while it waits for the server to say whether the world is
+        // imported (`ToClient::LodFar`); it stops waiting as soon as that comes. 0 = no wait, as before.
+        number("core:import_wait_ms", ck::INT, 2000.0, 0.0, 10000.0, 100.0),
         // chiacraft (lod-handover, 12-07): a far tile shown for the first time, with no coarser or
         // finer tile of its own to fade from (the reach's edge, after a /tp), comes out of the fog
         // colour over this many ms (`Lod::draw_frontier`). 0 = at once, as before.
