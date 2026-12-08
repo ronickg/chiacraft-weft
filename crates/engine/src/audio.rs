@@ -182,6 +182,10 @@ enum Job {
     Music(u64, String, PathBuf),
     /// Opens an ambience bed's track (its name) for bed `i` (`Audio::bed_open`).
     Bed(usize, String, PathBuf),
+    /// chiacraft (sound-index): files to keep in memory, read while no other job waits.
+    Keep(Vec<(String, PathBuf)>),
+    /// Drops the kept files (their packs changed).
+    Forget,
 }
 
 enum Done {
@@ -189,8 +193,8 @@ enum Done {
     /// chiacraft (sound-start, 12-08): the reader found the file too large to decode whole.
     Stream(String, PathBuf),
     Opened(u64, Option<StreamingSoundData<FromFileError>>),
-    Music(u64, String, Option<StreamingSoundData<FromFileError>>),
-    Bed(usize, String, Option<StreamingSoundData<FromFileError>>),
+    Music(u64, String, Option<Ready>),
+    Bed(usize, String, Option<Ready>),
 }
 
 /// chiacraft (sounds-freeze, 11-30): `core:sound_off_thread` (on): the game's music is opened on
@@ -214,9 +218,43 @@ fn start_budget() -> (Duration, usize) {
     (if ms == 0.0 { Duration::MAX } else { Duration::from_secs_f64(ms / 1000.0) }, if count == 0 { usize::MAX } else { count })
 }
 
-/// The sound files of `ext` by name (`Assets::list`), from the index while `off_thread`.
-fn sound_files(assets: &Assets, ext: &str) -> Vec<(String, PathBuf)> {
-    if off_thread() { assets.list_known("sounds", ext) } else { assets.list("sounds", ext) }
+/// chiacraft (sound-index, 12-08): a music track or bed made ready to play on the sound files'
+/// thread. Kira's `play` of a stream seeks the file and starts its decoding thread
+/// (`StreamingSoundData::into_sound`) on the caller's: 3.9-4.5 ms of the frame's thread when music
+/// or a bed started (si_new, 12-08). Here `play` only hands it over.
+pub(crate) struct Ready(Box<dyn kira::sound::Sound>, StreamingSoundHandle<FromFileError>);
+
+impl kira::sound::SoundData for Ready {
+    type Error = std::convert::Infallible;
+    type Handle = StreamingSoundHandle<FromFileError>;
+
+    fn into_sound(self) -> Result<(Box<dyn kira::sound::Sound>, Self::Handle), Self::Error> {
+        Ok((self.0, self.1))
+    }
+}
+
+const FADE_IN: Tween = Tween { start_time: kira::StartTime::Immediate, duration: Duration::from_secs(3), easing: kira::Easing::Linear };
+
+/// Music fades in; a bed also loops and starts silent (its volume is set as it plays).
+fn ready(data: StreamingSoundData<FromFileError>, bed: bool) -> Result<Ready, FromFileError> {
+    let data = data.fade_in_tween(FADE_IN);
+    let data = if bed { data.loop_region(..).volume(Decibels::SILENCE) } else { data };
+    let (sound, handle) = kira::sound::SoundData::into_sound(data)?;
+    Ok(Ready(sound, handle))
+}
+
+/// A ready stream that won't play: played stopped, so its decoding thread ends (dropped
+/// unplayed, it would wait forever).
+fn discard(group: &mut TrackHandle, r: Ready) {
+    if let Ok(mut h) = group.play(r) {
+        h.stop(Tween::default());
+    }
+}
+
+/// chiacraft (sound-index, 12-08): `core:sound_keep_mb` in bytes, the small files the sound files'
+/// thread keeps in memory after joining (Unity's "compressed in memory", Minecraft's `preload`).
+fn keep_cap() -> u64 {
+    crate::config::try_by_name("core:sound_keep_mb").map_or(32.0, crate::config::get).max(0.0) as u64 * (1 << 20)
 }
 
 enum Handle {
@@ -334,14 +372,14 @@ pub struct Audio {
     /// chiacraft (sounds-freeze): the music track asked of the reading thread (its asking's
     /// number), and one it opened, to start at the next `music`. Leaving the world forgets both.
     music_open: Option<u64>,
-    music_ready: Option<(String, StreamingSoundData<FromFileError>)>,
+    music_ready: Option<(String, Ready)>,
     music_asks: u64,
     next_music: Instant,
     beds: FxHashMap<usize, Bed>,
     /// chiacraft (sound-beds, 12-07): beds whose track the reading thread is opening, and ones
     /// it opened, to start at the next `beds` (under `core:sound_off_thread`, like music).
     bed_open: FxHashSet<usize>,
-    bed_ready: FxHashMap<usize, (String, StreamingSoundData<FromFileError>)>,
+    bed_ready: FxHashMap<usize, (String, Ready)>,
     spots: FxHashMap<usize, Instant>,
     state: Acoustics,
     /// Per category, then the master volume.
@@ -362,6 +400,8 @@ pub struct Audio {
     volume_ids: Option<Vec<Option<u32>>>,
     /// Every event's files were looked for (`check_files`).
     checked: bool,
+    /// chiacraft (sound-index): the small files were handed to the reader to keep (`Job::Keep`).
+    keep_asked: bool,
 }
 
 fn audio_position(source: DVec3, listener: DVec3) -> glam::Vec3 {
@@ -540,10 +580,9 @@ impl LocalMusic {
     }
 }
 
+/// chiacraft (sound-index): from the index built when the files were listed, not the disk.
 fn sound_path(assets: &Assets, name: &str) -> Option<PathBuf> {
-    assets
-        .path(name, "sounds", "ogg")
-        .or_else(|| assets.path(name, "sounds", "wav"))
+    assets.sounds().file(name).map(|f| f.0.clone())
 }
 
 const QUICK: Tween = Tween { start_time: kira::StartTime::Immediate, duration: Duration::from_millis(400), easing: kira::Easing::Linear };
@@ -565,8 +604,46 @@ fn reader(jobs: Receiver<Job>, done: Sender<Done>) {
         Ok(Err(e)) => log::warn!("sound {what}: {e}"),
         Err(_) => log::warn!("sound {what}: its decoder failed, it plays nothing"),
     };
-    for job in jobs {
+    // chiacraft (sound-index): small files kept in memory (`Job::Keep`), read one at a time while
+    // no other job waits, so a sound asked for never queues behind them.
+    let mut kept: FxHashMap<String, std::sync::Arc<[u8]>> = FxHashMap::default();
+    let mut to_keep: std::collections::VecDeque<(String, PathBuf)> = Default::default();
+    let mut kept_bytes = 0u64;
+    loop {
+        let job = if to_keep.is_empty() {
+            match jobs.recv() {
+                Ok(j) => j,
+                Err(_) => return,
+            }
+        } else {
+            match jobs.try_recv() {
+                Ok(j) => j,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    if let Some((name, path)) = to_keep.pop_front()
+                        && !kept.contains_key(&name)
+                        && let Ok(bytes) = std::fs::read(&path)
+                    {
+                        kept_bytes += bytes.len() as u64;
+                        kept.insert(name, bytes.into());
+                        if to_keep.is_empty() {
+                            log::debug!("sound files: {} kept in memory, {:.1} MiB", kept.len(), kept_bytes as f64 / (1 << 20) as f64);
+                        }
+                    }
+                    continue;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+            }
+        };
         let sent = match job {
+            Job::Keep(files) => {
+                to_keep.extend(files);
+                continue;
+            }
+            Job::Forget => {
+                (kept, kept_bytes) = (FxHashMap::default(), 0);
+                to_keep.clear();
+                continue;
+            }
             Job::Decode(name, path) => {
                 // chiacraft (sound-start): the size, asked here instead of on the frame's thread.
                 match std::fs::metadata(&path).map(|m| m.len()) {
@@ -593,8 +670,15 @@ fn reader(jobs: Receiver<Job>, done: Sender<Done>) {
                     Ok(_) => {}
                 }
                 let mut data = None;
+                let bytes = kept.get(&name).cloned();
                 guard(&name, &mut || {
-                    data = Some(StaticSoundData::from_file(&path).map_err(|e| e.to_string())?);
+                    data = Some(
+                        match &bytes {
+                            Some(b) => StaticSoundData::from_cursor(std::io::Cursor::new(b.clone())),
+                            None => StaticSoundData::from_file(&path),
+                        }
+                        .map_err(|e| e.to_string())?,
+                    );
                     Ok(())
                 });
                 done.send(Done::Decoded(name, data))
@@ -616,7 +700,7 @@ fn reader(jobs: Receiver<Job>, done: Sender<Done>) {
                     }
                     // Opening reads the header and scans for the length; the stream decodes on
                     // kira's own thread.
-                    data = Some(StreamingSoundData::from_file(&path).map_err(|e| e.to_string())?);
+                    data = Some(ready(StreamingSoundData::from_file(&path).map_err(|e| e.to_string())?, false).map_err(|e| e.to_string())?);
                     Ok(())
                 });
                 log::debug!("music {track}: opened in {:.2} ms on the sound files' thread", t.elapsed().as_secs_f64() * 1000.0);
@@ -626,7 +710,7 @@ fn reader(jobs: Receiver<Job>, done: Sender<Done>) {
                 let t = Instant::now();
                 let mut data = None;
                 guard(&track, &mut || {
-                    data = Some(StreamingSoundData::from_file(&path).map_err(|e| e.to_string())?);
+                    data = Some(ready(StreamingSoundData::from_file(&path).map_err(|e| e.to_string())?, true).map_err(|e| e.to_string())?);
                     Ok(())
                 });
                 log::debug!("ambient {track}: opened in {:.2} ms on the sound files' thread", t.elapsed().as_secs_f64() * 1000.0);
@@ -719,6 +803,7 @@ impl Audio {
                 active: true,
                 volume_ids: None,
                 checked: false,
+                keep_asked: false,
             })
         })();
         match made {
@@ -761,6 +846,10 @@ impl Audio {
         self.files.retain(|_, f| matches!(f, File::Loading));
         self.cached = 0;
         self.globs.clear();
+        if let Some(j) = &self.jobs {
+            let _ = j.send(Job::Forget);
+        }
+        self.keep_asked = false;
     }
 
     /// Sounds playing now, and of them those a mod holds a handle to.
@@ -927,15 +1016,9 @@ impl Audio {
         for f in &def.files {
             // `hurt*`: the files whose names start so, found once.
             if let Some(prefix) = f.strip_suffix('*') {
+                // chiacraft (sound-index): a range of the index's sorted names.
                 let found = self.globs.entry(f.clone()).or_insert_with(|| {
-                    let mut v: Vec<String> = ["ogg", "wav"]
-                        .iter()
-                        .flat_map(|e| sound_files(assets, e))
-                        .map(|f| f.0)
-                        .filter(|n| n.starts_with(prefix))
-                        .collect();
-                    v.sort();
-                    v.dedup();
+                    let v = assets.sounds().starting(prefix).to_vec();
                     if v.is_empty() {
                         log::warn!("no sound files {f}");
                     }
@@ -962,31 +1045,20 @@ impl Audio {
     /// Where file `name` stands, asking the reading thread for it the first time.
     fn file(&mut self, assets: &Assets, name: &str) -> &File {
         if !self.files.contains_key(name) {
-            let f = match sound_path(assets, name) {
+            // chiacraft (sound-index): path and size from the index, no disk on this thread.
+            let f = match assets.sounds().file(name) {
                 None => {
                     log::warn!("missing sound {name}");
                     File::Failed
                 }
-                // chiacraft (sound-start): the reader stats it (`Job::Decode`); a large one comes back
-                // as `Done::Stream`.
-                Some(path) if off_thread() => match &self.jobs {
-                    Some(j) if j.send(Job::Decode(name.to_string(), path)).is_ok() => File::Loading,
+                Some(&(_, n)) if n > MAX_FILE => {
+                    log::warn!("sound {name}: {} MiB is too large, it plays nothing", n >> 20);
+                    File::Failed
+                }
+                Some((path, n)) if *n > STREAM_ABOVE => File::Stream(path.clone()),
+                Some((path, _)) => match &self.jobs {
+                    Some(j) if j.send(Job::Decode(name.to_string(), path.clone())).is_ok() => File::Loading,
                     _ => File::Failed,
-                },
-                Some(path) => match std::fs::metadata(&path).map(|m| m.len()) {
-                    Err(e) => {
-                        log::warn!("sound {name}: {e}");
-                        File::Failed
-                    }
-                    Ok(n) if n > MAX_FILE => {
-                        log::warn!("sound {name}: {} MiB is too large, it plays nothing", n >> 20);
-                        File::Failed
-                    }
-                    Ok(n) if n > STREAM_ABOVE => File::Stream(path),
-                    Ok(_) => match &self.jobs {
-                        Some(j) if j.send(Job::Decode(name.to_string(), path)).is_ok() => File::Loading,
-                        _ => File::Failed,
-                    },
                 },
             };
             self.files.insert(name.to_string(), f);
@@ -1008,6 +1080,7 @@ impl Audio {
     /// Settings, listener, environment, music, files read and sounds asked for, once a frame.
     /// `local_playing`: a jukebox's track plays (`LocalMusic`), so the game's music waits.
     pub fn update(&mut self, assets: &Assets, l: Option<&Listener>, local_playing: bool) {
+        let whole = Instant::now();
         let ids = self.volume_ids.get_or_insert_with(|| {
             let mut ids: Vec<Option<u32>> = crate::content::content()
                 .game
@@ -1056,7 +1129,9 @@ impl Audio {
             self.check_files(assets);
         }
         let s = crate::diag::span("sounds/read done");
+        let t_read = Instant::now();
         self.read_done();
+        let read = t_read.elapsed();
         drop(s);
         // Ended sounds give back their room and their handles.
         let live = &mut self.live;
@@ -1074,7 +1149,9 @@ impl Audio {
             self.ear_dim = None;
             self.clear_streams();
             self.music_open = None;
-            self.music_ready = None;
+            if let Some((_, r)) = self.music_ready.take() {
+                discard(&mut self.groups[crate::registry::MUSIC_CATEGORY as usize], r);
+            }
             if let Some(m) = &mut self.music {
                 m.stop(Tween { duration: Duration::from_secs(2), ..Default::default() });
                 self.music = None;
@@ -1114,6 +1191,10 @@ impl Audio {
                 }
             }
         }
+        if !self.keep_asked {
+            self.keep_asked = true;
+            self.keep(assets);
+        }
         let orientation = Quat::from_rotation_y(l.yaw) * Quat::from_rotation_x(l.pitch);
         self.listener.set_orientation(orientation, Tween::default());
         let s = crate::diag::span("sounds/queued");
@@ -1148,13 +1229,64 @@ impl Audio {
             );
         }
         drop(s);
+        let queued_took = t0.elapsed();
+        let t_music = Instant::now();
         if self.active && !local_playing {
             let _s = crate::diag::span("sounds/music");
             self.music(assets, l);
         }
+        let music = t_music.elapsed();
         // Beds follow `active` like music: when it's off they fade out.
-        let _s = crate::diag::span("sounds/beds");
+        let s = crate::diag::span("sounds/beds");
+        let t_beds = Instant::now();
         self.beds(assets, Some(l).filter(|_| self.active));
+        let beds = t_beds.elapsed();
+        drop(s);
+        // chiacraft (sound-index, probe): any frame whose sound work passes 2 ms, by part, so a run
+        // shows every one (slow-main lines show them only in slow frames).
+        if whole.elapsed() > Duration::from_millis(2) {
+            let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+            log::info!(
+                "sounds slow: {:.2} ms (read done {:.2}, queued {:.2} for {begun}, music {:.2}, beds {:.2}); files known {}",
+                ms(whole.elapsed()),
+                ms(read),
+                ms(queued_took),
+                ms(music),
+                ms(beds),
+                self.files.len()
+            );
+        }
+    }
+
+    /// chiacraft (sound-index): hands the reader the small files to keep in memory, up to
+    /// `keep_cap`: those of the game's sound events first, then the rest, each in name order.
+    fn keep(&self, assets: &Assets) {
+        let (cap, Some(jobs)) = (keep_cap(), &self.jobs) else { return };
+        if cap == 0 {
+            return;
+        }
+        let index = assets.sounds();
+        let c = content();
+        let mut used: FxHashSet<&str> = FxHashSet::default();
+        for d in &c.game.sounds {
+            for f in &d.files {
+                match f.strip_suffix('*') {
+                    Some(prefix) => used.extend(index.starting(prefix).iter().map(String::as_str)),
+                    None => used.extend(index.name(f)),
+                }
+            }
+        }
+        let small = || index.iter().filter(|f| f.2 <= STREAM_ABOVE);
+        let (mut total, mut files) = (0u64, Vec::new());
+        for (name, path, size) in small().filter(|f| used.contains(f.0.as_str())).chain(small().filter(|f| !used.contains(f.0.as_str()))) {
+            if total + size > cap {
+                break;
+            }
+            total += size;
+            files.push((name.clone(), path.clone()));
+        }
+        log::debug!("sound files: keeping {} in memory, {:.1} MiB of {} MiB", files.len(), total as f64 / (1 << 20) as f64, cap >> 20);
+        let _ = jobs.send(Job::Keep(files));
     }
 
     fn beds(&mut self, assets: &Assets, l: Option<&Listener>) {
@@ -1203,7 +1335,9 @@ impl Audio {
             }
             if gain <= 0.0 || m.tracks.is_empty() {
                 // Opened for a bed that went quiet before it started: dropped.
-                self.bed_ready.remove(&i);
+                if let Some((_, r)) = self.bed_ready.remove(&i) {
+                    discard(&mut self.groups[m.category.unwrap_or(crate::registry::MUSIC_CATEGORY) as usize], r);
+                }
                 continue;
             }
             // chiacraft (sound-beds): opening a track reads its header and scans the file, on
@@ -1229,6 +1363,7 @@ impl Audio {
                 }
                 let t = Instant::now();
                 let Some(data) = StreamingSoundData::from_file(path)
+                    .and_then(|d| ready(d, true))
                     .inspect_err(|e| log::warn!("ambient {track}: {e}"))
                     .ok()
                 else {
@@ -1237,13 +1372,10 @@ impl Audio {
                 log::debug!("ambient {track}: opened in {:.2} ms on the frame's thread", t.elapsed().as_secs_f64() * 1000.0);
                 (track, data)
             };
-            let data = data
-                .loop_region(..)
-                .volume(db(f64::from(gain)))
-                .fade_in_tween(fade);
             let category = m.category.unwrap_or(crate::registry::MUSIC_CATEGORY);
             match self.groups[category as usize].play(data) {
-                Ok(handle) => {
+                Ok(mut handle) => {
+                    handle.set_volume(db(f64::from(gain)), Tween::default());
                     self.beds
                         .insert(i, Bed { handle, gain, silent_since: None });
                 }
@@ -1342,6 +1474,8 @@ impl Audio {
                     if self.music_open == Some(n) {
                         self.music_open = None;
                         self.music_ready = data.map(|d| (track, d));
+                    } else if let Some(r) = data {
+                        discard(&mut self.groups[crate::registry::MUSIC_CATEGORY as usize], r);
                     }
                 }
                 // A failed one stays asked: its bed keeps quiet instead of asking every frame.
@@ -1696,18 +1830,16 @@ impl Audio {
         let opened = StreamingSoundData::from_file(&path);
         drop(s);
         log::debug!("music {track}: opened in {:.2} ms on the frame's thread", t.elapsed().as_secs_f64() * 1000.0);
-        match opened {
+        match opened.and_then(|d| ready(d, false)) {
             Ok(data) => self.start_music(&track, data),
             Err(e) => log::warn!("music {track}: {e}"),
         }
     }
 
-    fn start_music(&mut self, track: &str, data: StreamingSoundData<FromFileError>) {
+    fn start_music(&mut self, track: &str, data: Ready) {
         let _s = crate::diag::span("sounds/music play");
         let t = Instant::now();
-        match self.groups[crate::registry::MUSIC_CATEGORY as usize]
-            .play(data.fade_in_tween(Tween { duration: Duration::from_secs(3), ..Default::default() }))
-        {
+        match self.groups[crate::registry::MUSIC_CATEGORY as usize].play(data) {
             Ok(h) => {
                 log::debug!("music: {track} (started in {:.2} ms)", t.elapsed().as_secs_f64() * 1000.0);
                 self.music = Some(h);
@@ -1838,15 +1970,11 @@ pub(crate) fn sound_check(assets: &Assets) -> SoundCheck {
     let c = content();
     let mut missing: Vec<String> = Vec::new();
     // The folders are walked once, not once a pattern.
-    let listed: Vec<String> = ["ogg", "wav"]
-        .iter()
-        .flat_map(|e| sound_files(assets, e))
-        .map(|f| f.0)
-        .collect();
+    let index = assets.sounds();
     for d in &c.game.sounds {
         for f in &d.files {
             let found = match f.strip_suffix('*') {
-                Some(prefix) => listed.iter().any(|n| n.starts_with(prefix)),
+                Some(prefix) => !index.starting(prefix).is_empty(),
                 None => sound_path(assets, f).is_some(),
             };
             if !found {

@@ -935,6 +935,119 @@ pub fn save_shared(
     lock(storage, Site::CubeSave).save_write(c, dim, pos, done, Some(around));
 }
 
+/// chiacraft (asyncsave, 12-08, `core:flush_off_lock`): `Storage::flush` with the far files (the
+/// saved runs and index under `lod/`) built one region a hold of the storage lock, and packed and
+/// written without it. Held for all of them, an autosave held every cube load, far read and the
+/// tick's own look at the storage 160-310 ms on the 5090's imported world (lodall ahd: `world save`
+/// max 309 ms; one index region's 262,144 columns built, packed and written in 130-180 ms). As
+/// Minecraft's IO worker and Paper's region file IO thread: the data copied out by its owner, the
+/// packing and the file elsewhere. A region being written stays in memory (`DimTops::writing`).
+/// A whole index write (after a rebuild) and the index-fail test go at once, as before.
+pub fn flush_shared(storage: &parking_lot::Mutex<Storage>) {
+    use crate::server::lod_tops::{INDEX_ROWS, REGION, REGION_BLOCKS, RUN_ROWS, run_body_start, write_index_file, write_run_file};
+    use crate::server::storage_lock::{Site, lock};
+    let c = crate::content::content();
+    let t = std::time::Instant::now();
+    let (mut holds, mut held, mut longest, mut longest_at) = (0u32, 0.0f64, 0.0f64, "");
+    // `at`: which part, named in the log line with the longest hold.
+    let mut hold = |at: &'static str, f: &mut dyn FnMut(&mut Storage)| {
+        let mut s = lock(storage, Site::WorldSave);
+        let h = std::time::Instant::now();
+        f(&mut s);
+        let ms = h.elapsed().as_secs_f64() * 1000.0;
+        (holds, held) = (holds + 1, held + ms);
+        if ms > longest {
+            (longest, longest_at) = (ms, at);
+        }
+    };
+    let mut dims = 0;
+    hold("light", &mut |s| {
+        s.flush_light_stale();
+        dims = s.lod.len();
+    });
+    let at_once = std::env::var_os("WEFT_TEST_INDEX_FAIL").is_some();
+    for dim in 0..dims {
+        let (mut dir, mut runs) = (PathBuf::new(), Vec::new());
+        hold("runs to write", &mut |s| {
+            dir = s.dim_dirs[dim].clone();
+            runs = s.lod[dim].runs_to_write(&dir);
+            s.lod[dim].writing.extend(runs.iter().copied());
+        });
+        let lod = dir.join("lod");
+        for r in runs {
+            // A few rows a hold (`RUN_ROWS`): the near cube loads wait on none for long.
+            let mut body = run_body_start();
+            for z in (0..REGION).step_by(RUN_ROWS as usize) {
+                hold("run rows", &mut |s| {
+                    let Storage { lod, ids, .. } = s;
+                    lod[dim].run_body_rows(r, z..z + RUN_ROWS, &mut body, &mut |x| ids.world_id(c, x));
+                });
+            }
+            let mut w = Some(write_run_file(&lod, r, std::mem::take(&mut body)));
+            hold("run written", &mut |s| {
+                if let Some(w) = w.take() {
+                    s.lod[dim].run_written(r, w);
+                }
+            });
+        }
+        // The index key (171 ms for one dimension on the 5090, as2B) is worked out off the lock:
+        // it needs only the content and the seed.
+        let mut seed = None;
+        hold("index key wanted", &mut |s| seed = s.lod[dim].key_wanted().then_some(s.meta.seed));
+        let key = seed.map(|seed| crate::server::lod_tops::index_key(c, dim as u32, seed));
+        let mut plan = None;
+        hold("index begin", &mut |s| {
+            let Storage { lod, ids, .. } = s;
+            let tops = &mut lod[dim];
+            if let Some(key) = key.filter(|_| tops.key_wanted()) {
+                tops.index_key = key;
+                tops.index_key_pending = false;
+            }
+            plan = tops.index_begin(&dir);
+            if plan.as_ref().is_some_and(|p| p.all || at_once) {
+                let p = plan.take().unwrap();
+                tops.index_write_at_once(&dir, p, &mut |x| ids.world_id(c, x));
+            }
+            // Kept in memory from now till each is written (`index_rows`, `index_region_written`).
+            if let Some(p) = &plan {
+                tops.index_writing.extend(p.dirty.iter().copied());
+            }
+        });
+        let Some(mut plan) = plan else { continue };
+        let regions: Vec<IVec2> = plan.dirty.iter().copied().collect();
+        for r in regions {
+            // A few rows a hold (`INDEX_ROWS`, 8192 columns), as the runs.
+            let (mut cols, mut n) = (Vec::new(), 0);
+            for z in (0..REGION_BLOCKS).step_by(INDEX_ROWS as usize) {
+                hold("index rows", &mut |s| {
+                    let Storage { lod, ids, .. } = s;
+                    n += lod[dim].index_rows(r, z..z + INDEX_ROWS, &mut cols, &mut |x| ids.world_id(c, x));
+                });
+            }
+            let mut built = None;
+            hold("index finish", &mut |s| built = s.lod[dim].index_region_finish(&dir, &mut plan, r, &cols, n));
+            drop(cols);
+            if let Some((path, b)) = built {
+                let ok = write_index_file(&path, &b);
+                drop(b);
+                hold("index written", &mut |s| s.lod[dim].index_region_written(&mut plan, r, ok));
+            }
+        }
+        let mut plan = Some(plan);
+        hold("index end", &mut |s| {
+            if let Some(p) = plan.take() {
+                s.lod[dim].index_end(&dir, p);
+            }
+        });
+    }
+    hold("rest", &mut |s| s.flush_rest());
+    log::debug!(
+        target: "load",
+        "world flush off the lock: {holds} holds, longest {longest:.1} ms ({longest_at}), {held:.1} ms held in {:.1} ms",
+        t.elapsed().as_secs_f64() * 1000.0
+    );
+}
+
 /// chiacraft (server-load, 12-07, `core:save_unshare`, on): while a LOD rebuild's snapshot shares
 /// the dimension's saved runs, the first save after it copied them all under the storage lock
 /// (`DimTops::saved`'s `Arc::make_mut`); on the 5090's imported world a save held it 6.4-10.3 s
@@ -1651,6 +1764,21 @@ impl Storage {
 
     pub fn flush(&mut self) {
         let c = crate::content::content();
+        self.flush_light_stale();
+        for (dim, tops) in self.lod.iter_mut().enumerate() {
+            let ids = &mut self.ids;
+            tops.write(&self.dim_dirs[dim], &mut |s| ids.world_id(c, s));
+            if tops.key_wanted() {
+                tops.index_key = crate::server::lod_tops::index_key(c, dim as u32, self.meta.seed);
+                tops.index_key_pending = false;
+            }
+            tops.write_index(&self.dim_dirs[dim], &mut |s| ids.world_id(c, s));
+        }
+        self.flush_rest();
+    }
+
+    /// chiacraft (asyncsave): `flush`'s first part: which saved light is stale.
+    fn flush_light_stale(&mut self) {
         if std::mem::take(&mut self.light_stale_dirty) {
             // Only saved cubes have saved light to doubt.
             let mut stale = std::mem::take(&mut self.light_stale);
@@ -1663,15 +1791,10 @@ impl Storage {
                 write_light_stale(dim as u32, &self.dim_dirs[dim], &self.light_stale);
             }
         }
-        for (dim, tops) in self.lod.iter_mut().enumerate() {
-            let ids = &mut self.ids;
-            tops.write(&self.dim_dirs[dim], &mut |s| ids.world_id(c, s));
-            if tops.key_wanted() {
-                tops.index_key = crate::server::lod_tops::index_key(c, dim as u32, self.meta.seed);
-                tops.index_key_pending = false;
-            }
-            tops.write_index(&self.dim_dirs[dim], &mut |s| ids.world_id(c, s));
-        }
+    }
+
+    /// chiacraft (asyncsave): `flush`'s last part: the ids, biomes, world meta and region files.
+    fn flush_rest(&mut self) {
         self.ids.save(&self.meta.dir);
         self.biomes.save(&self.meta.dir);
         self.meta.last_played = now_secs();

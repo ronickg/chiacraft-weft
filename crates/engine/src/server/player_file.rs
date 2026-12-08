@@ -369,12 +369,36 @@ impl Server {
 }
 
 pub(super) fn save_player(s: &Storage, p: &Player, d: &Dim) {
-    let c = content();
-    let path = s.player_path(&p.identity.key);
+    if let Some(file) = player_text(p, d) {
+        write_player(s, &file);
+    }
+}
+
+/// chiacraft (asyncsave, 12-08): a player's file as written (`save_player`), made on the tick so
+/// an autosave writes it off it: the key, the name and the text.
+pub(super) struct PlayerFile {
+    key: String,
+    name: String,
+    text: String,
+}
+
+/// chiacraft (asyncsave): writes a player's file, whole or not at all.
+pub(super) fn write_player(s: &Storage, f: &PlayerFile) {
+    let path = s.player_path(&f.key);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let Some(e) = d.entities.get(p.entity) else { return };
+    // Whole or not at all: a crash in the middle must not leave half a player.
+    let tmp = path.with_extension("new");
+    if let Err(err) = std::fs::write(&tmp, &f.text).and_then(|_| std::fs::rename(&tmp, &path)) {
+        log::error!("saving player {}: {err}", f.name);
+    }
+}
+
+/// chiacraft (asyncsave): `save_player`'s text, none without the player's entity.
+pub(super) fn player_text(p: &Player, d: &Dim) -> Option<PlayerFile> {
+    let c = content();
+    let e = d.entities.get(p.entity)?;
     let comps = d
         .entities
         .comps
@@ -408,11 +432,7 @@ pub(super) fn save_player(s: &Storage, p: &Player, d: &Dim) {
     if p.lifted {
         text.push_str("probation = lifted\n");
     }
-    // Whole or not at all: a crash in the middle must not leave half a player.
-    let tmp = path.with_extension("new");
-    if let Err(err) = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)) {
-        log::error!("saving player {}: {err}", p.identity.name);
-    }
+    Some(PlayerFile { key: p.identity.key.clone(), name: p.identity.name.clone(), text })
 }
 
 impl Server {
