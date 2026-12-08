@@ -1407,6 +1407,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // cubes or is ground itself (`Lod::update_mask`), so the rest of a half-drawn column
         // still shows its tile (the "bed of nails" after a /tp). 0 = by column, as before.
         number("core:lod_cube_handover", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (cube-ground, 12-08): by cube, a column's cubes take over from its far tile only
+        // once its ground is complete (`ClientWorld::column_shown`: every cube from the view's top
+        // down to the first ground here and drawn, or known air). Before, a drawn cube anywhere in
+        // a half-arrived column hid the far land in its layers: black voids and flat far-water
+        // rectangles over near land at 20x (sbs8, gw1A frames 359-364). 0 = per cube at once.
+        number("core:lod_cube_ground", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-handover, 12-07): a far tile shown for the first time, with no coarser or
         // finer tile of its own to fade from (the reach's edge, after a /tp), comes out of the fog
         // colour over this many ms (`Lod::draw_frontier`). 0 = at once, as before.

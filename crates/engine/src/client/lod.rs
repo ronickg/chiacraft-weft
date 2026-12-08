@@ -5496,6 +5496,8 @@ impl Lod {
         // hand over by cube (`core:lod_cube_handover`), with no column test before them.
         let per_cube = cube_handover();
         let short = mask_short();
+        // chiacraft (cube-ground, 12-08): `core:lod_cube_ground`, per cube only over complete ground.
+        let gated = per_cube && cube_ground();
         let info = [low as u32, layers as u32 | if per_cube { PER_CUBE } else { 0 }];
         // chiacraft (turnback-eye 12-07, probe): ms of take, window, changed columns, fades, disc, upload.
         self.mask_parts = [0.0; 6];
@@ -5562,7 +5564,7 @@ impl Lod {
             let mut left = if short { world.column_cubes(col) } else { u32::MAX };
             for (word, stored) in mask[offset..offset + layers].iter_mut().enumerate() {
                 let mut shown = 0u32;
-                if per_cube && left > 0 {
+                if per_cube && left > 0 && (!gated || ground || surface) {
                     let first = low + word as i32 * 32;
                     for y in first..=high.min(first + 31) {
                         let Some((drawn, air)) = world.cube_shown_air(IVec3::new(col.x, y, col.y)) else {
@@ -6877,6 +6879,11 @@ pub(crate) const PER_CUBE: u32 = 1 << 31;
 /// stops asking for a column's cubes once it has passed every one that is here.
 fn mask_short() -> bool {
     config::try_by_name("core:mask_short").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (cube-ground, 12-08): `core:lod_cube_ground`, read live.
+fn cube_ground() -> bool {
+    crate::config::try_by_name("core:lod_cube_ground").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 /// chiacraft (lod-handover, 12-07): `core:lod_cube_handover`, read live.
