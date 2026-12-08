@@ -204,7 +204,7 @@ fn fs(in: VOut) -> ModelOut {
     if in.graded != 0u {
         return ModelOut(vec4(display(haze_lit(c.rgb, in.rel, in.sky)), SOLID_ALPHA), motion_texel(in.motion, in.clip.z));
     }
-    let f = fog_amount(in.dist, scene.params.x, scene.params.y);
+    let f = select(fog_amount(in.dist, scene.params.x, scene.params.y), 0.0, test_air_off() && open_sky());
     return ModelOut(vec4(mix(c.rgb, scene.fog_color.rgb, f), 1.0), motion_texel(in.motion, in.clip.z));
 }
 
