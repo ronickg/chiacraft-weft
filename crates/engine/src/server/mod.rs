@@ -1048,6 +1048,10 @@ impl Server {
         let us = start.elapsed().as_micros() as u64;
         self.shared.tick_us.store(us, Ordering::Relaxed);
         self.shared.tick_max_us.fetch_max(us, Ordering::Relaxed);
+        // chiacraft (far-send probe, 12-08): ticks' time over the second, for `server tick:` (`report_load`).
+        load::TICK_US[0].fetch_add(us, Ordering::Relaxed);
+        load::TICK_US[1].fetch_max(us, Ordering::Relaxed);
+        load::TICK_US[2].fetch_add(1, Ordering::Relaxed);
         if self.shared.stats.load(Ordering::Relaxed) {
             let phases = std::array::from_fn(|i| self.shared.phase_us[i].load(Ordering::Relaxed) as u32);
             self.shared.tick_samples.lock().push((us as u32, phases));

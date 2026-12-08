@@ -53,6 +53,17 @@ impl Server {
 
     /// `load` channel: where the pipeline stands; at trace level also why waiting cubes wait.
     pub(super) fn report_load(&mut self) {
+        // chiacraft (far-send probe, 12-08): whether far send's budget slows the tick.
+        {
+            let t: Vec<u64> = TICK_US.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+            log::debug!(
+                target: "load",
+                "server tick: {:.2} ms avg, {:.2} ms max over {} ticks",
+                t[0] as f64 / 1000.0 / t[2].max(1) as f64,
+                t[1] as f64 / 1000.0,
+                t[2]
+            );
+        }
         let sh = &self.shared;
         let (made, put) = (sh.generated.load(Ordering::Relaxed), sh.inserted.load(Ordering::Relaxed));
         let (made_before, put_before) = std::mem::replace(&mut self.load_seen, (made, put));
@@ -843,6 +854,9 @@ pub(super) fn send_far(
         p.to_send_far.splice(0..0, ahead);
     }
 }
+
+/// chiacraft (far-send probe, 12-08): sum, max and count of tick µs since the last `server tick:` line.
+pub(super) static TICK_US: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 /// chiacraft (far-send probe, 12-08): once a second at debug, `far send:` the saved cubes read from
 /// storage and sent to the player, the ms that took, the ticks the budget or cap stopped with cubes
