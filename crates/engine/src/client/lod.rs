@@ -4731,6 +4731,7 @@ impl Lod {
                 .entry(*parent)
                 .or_insert_with(|| (false, fade.fine.clone()));
         }
+        let fades_part = crate::diag::part("lod frontier: fades");
         let area = |key: TileKey| 1u64 << (key.level * 2);
         let mut solid = next.clone();
         let mut groups: Vec<_> = groups.into_iter().collect();
@@ -4782,15 +4783,34 @@ impl Lod {
         }
         // chiacraft (lod-handover, 12-07): a tile new to the shown set that no fade brings in (as a
         // refining child or a coarsening parent) would appear in one frame: it comes out of the fog.
+        drop(fades_part);
+        let _first_part = crate::diag::part("lod frontier: first shown");
         let first = first_fade_len();
         self.first_shown
             .retain(|k, t| now - *t < first && next.contains(k));
         if !first.is_zero() {
+            // chiacraft (farbook 12-08, `core:first_shown_set`): the tiles a fade brings in, gathered
+            // once, not every fade (and its fine tiles) searched per new tile: O(new x fades) was the
+            // 170-190 ms `lod frontier: change` frame as a world opens (fb2, every arm). The same set.
+            let fading: Option<FxHashSet<TileKey>> = flag("core:first_shown_set").then(|| {
+                let mut set = FxHashSet::default();
+                for (&parent, fade) in &self.transitions {
+                    if fade.refining {
+                        set.extend(fade.fine.iter().copied());
+                    } else {
+                        set.insert(parent);
+                    }
+                }
+                set
+            });
             for &key in next.difference(&self.frontier) {
-                let fading_in = self
-                    .transitions
-                    .iter()
-                    .any(|(&parent, fade)| if fade.refining { fade.fine.contains(&key) } else { parent == key });
+                let fading_in = match &fading {
+                    Some(set) => set.contains(&key),
+                    None => self
+                        .transitions
+                        .iter()
+                        .any(|(&parent, fade)| if fade.refining { fade.fine.contains(&key) } else { parent == key }),
+                };
                 if !fading_in {
                     self.first_shown.insert(key, now);
                 }
