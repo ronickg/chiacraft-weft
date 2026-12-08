@@ -343,3 +343,8 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 ## 12-08 tfallwarm10 (c89840e1a27, shared slot)
 - aba2 --nearflow 12: 69 swaps / 42 frames (4 flicks; 59 near out) vs warm9 82 (6). Left: crowns over sand 197/200, tower -> forest 1096, stone -> green 1082/1083, cherry crown 1127.
 - Timing (shared, not clean): ~45 far-led slow records 20-105 ms vs warm9 5 (alone, old build); 30 repeated capture frames. Probe: frame starts far records 22 ms late (212.4); helper holding a chunk 20 ms with no slow tile (436.4). Sent to Far draw records. Alone A X X A decides; if A worse, flip the four speed keys off in lodall and bisect.
+
+## 12-08 noboost merged (62f6c9f21, fast-forward); aba2 near tests
+- Far draw records: `core:priority_boost_off` (on, Windows): SetProcessPriorityBoost(process, TRUE) in record_passes, logged in load. Reason: warm10's "far records slow" shapes = our HIGHEST threads off-core 8-28 ms; wake boosts lift the pool's meshing (9) to tie them (10). First compiled on Windows at the next deploy.
+- Not deployed yet: DH's alone A X X A is on tree all (c89840e1a27). Added arm tfallB1 (core:far_records_parallel=0) after A2. Next deploy: arms A / X / B / C (C = priority_boost_off=0); read "far records slow" by shape, far-led slow records, p99.
+- aba2: Far tree cover showed warm10 1082/1083/1096 are near spires/roofs sliding off the background (box par = background's). Tried `--moved R` (box t-1 content found shifted in t): misses them (box mixes moving and still content) and drops small sand boxes: don't use. Trying `--nearring N` (grown N cells, 95th pct).
