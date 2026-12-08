@@ -186,6 +186,8 @@ enum Job {
 
 enum Done {
     Decoded(String, Option<StaticSoundData>),
+    /// chiacraft (sound-start, 12-08): the reader found the file too large to decode whole.
+    Stream(String, PathBuf),
     Opened(u64, Option<StreamingSoundData<FromFileError>>),
     Music(u64, String, Option<StreamingSoundData<FromFileError>>),
     Bed(usize, String, Option<StreamingSoundData<FromFileError>>),
@@ -198,6 +200,18 @@ enum Done {
 /// the 5090 when the first track started, about 20 s into a run.
 fn off_thread() -> bool {
     crate::config::by_name("core:sound_off_thread").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (sound-start, 12-08): `core:sound_start_ms` and `core:sound_starts_per_frame`, the
+/// frame's budget for starting queued sounds (held ones a mod starts, `client_sound_start`): past
+/// either, the rest start next frame. tfallnw10 at 20x froze one frame for 263 ms in
+/// `sounds/queued`. 0: no limit. With `core:sound_off_thread` a new file's size is also looked up
+/// on the sound files' thread, not the frame's.
+fn start_budget() -> (Duration, usize) {
+    let get = |n: &str, d: f64| crate::config::try_by_name(n).map_or(d, crate::config::get).max(0.0);
+    let ms = get("core:sound_start_ms", 4.0);
+    let count = get("core:sound_starts_per_frame", 32.0) as usize;
+    (if ms == 0.0 { Duration::MAX } else { Duration::from_secs_f64(ms / 1000.0) }, if count == 0 { usize::MAX } else { count })
 }
 
 /// The sound files of `ext` by name (`Assets::list`), from the index while `off_thread`.
@@ -554,6 +568,30 @@ fn reader(jobs: Receiver<Job>, done: Sender<Done>) {
     for job in jobs {
         let sent = match job {
             Job::Decode(name, path) => {
+                // chiacraft (sound-start): the size, asked here instead of on the frame's thread.
+                match std::fs::metadata(&path).map(|m| m.len()) {
+                    Err(e) => {
+                        log::warn!("sound {name}: {e}");
+                        if done.send(Done::Decoded(name, None)).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                    Ok(n) if n > MAX_FILE => {
+                        log::warn!("sound {name}: {} MiB is too large, it plays nothing", n >> 20);
+                        if done.send(Done::Decoded(name, None)).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                    Ok(n) if n > STREAM_ABOVE => {
+                        if done.send(Done::Stream(name, path)).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                    Ok(_) => {}
+                }
                 let mut data = None;
                 guard(&name, &mut || {
                     data = Some(StaticSoundData::from_file(&path).map_err(|e| e.to_string())?);
@@ -929,6 +967,12 @@ impl Audio {
                     log::warn!("missing sound {name}");
                     File::Failed
                 }
+                // chiacraft (sound-start): the reader stats it (`Job::Decode`); a large one comes back
+                // as `Done::Stream`.
+                Some(path) if off_thread() => match &self.jobs {
+                    Some(j) if j.send(Job::Decode(name.to_string(), path)).is_ok() => File::Loading,
+                    _ => File::Failed,
+                },
                 Some(path) => match std::fs::metadata(&path).map(|m| m.len()) {
                     Err(e) => {
                         log::warn!("sound {name}: {e}");
@@ -1078,7 +1122,17 @@ impl Audio {
         let queued = std::mem::take(&mut self.queue);
         let (count, t0) = (queued.len(), Instant::now());
         let mut slowest = (Duration::ZERO, 0u32);
-        for (id, p, looped, fade, lowpass) in queued {
+        let (budget, most) = start_budget();
+        let mut rest = queued.into_iter();
+        let mut begun = 0;
+        while let Some((id, p, looped, fade, lowpass)) = rest.next() {
+            if begun >= most || t0.elapsed() >= budget {
+                // The rest start next frame, before any queued meanwhile.
+                let later = std::mem::take(&mut self.queue);
+                self.queue = std::iter::once((id, p, looped, fade, lowpass)).chain(rest).chain(later).collect();
+                break;
+            }
+            begun += 1;
             let t = Instant::now();
             let sound = p.sound;
             self.begin(assets, id, p, looped, fade, lowpass, Duration::ZERO);
@@ -1087,7 +1141,7 @@ impl Audio {
         if t0.elapsed() > Duration::from_millis(20) {
             let name = content().game.sounds.get(slowest.1 as usize).map_or("?", |d| d.name.as_str());
             log::info!(
-                "sounds queued: {count} begun in {:.1} ms, slowest {name} {:.1} ms; files known {}",
+                "sounds queued: {begun} of {count} begun in {:.1} ms, slowest {name} {:.1} ms; files known {}",
                 t0.elapsed().as_secs_f64() * 1000.0,
                 slowest.0.as_secs_f64() * 1000.0,
                 self.files.len()
@@ -1255,6 +1309,27 @@ impl Audio {
                         match &ready {
                             Some(d) => self.go(id, |v, data| v.play_static(data), d.clone()),
                             None => self.forget(id),
+                        }
+                    }
+                }
+                Done::Stream(name, path) => {
+                    self.files.insert(name.clone(), File::Stream(path.clone()));
+                    let waiting: Vec<u64> = self
+                        .voices
+                        .iter_mut()
+                        .filter(|v| v.wait.as_ref().is_some_and(|w| w.file == name))
+                        .map(|v| {
+                            v.stream = true;
+                            v.id
+                        })
+                        .collect();
+                    for id in waiting {
+                        if self
+                            .jobs
+                            .as_ref()
+                            .is_none_or(|j| j.send(Job::Open(id, path.clone())).is_err())
+                        {
+                            self.forget(id);
                         }
                     }
                 }
