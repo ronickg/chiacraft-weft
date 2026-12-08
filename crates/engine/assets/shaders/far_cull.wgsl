@@ -101,7 +101,10 @@ fn far_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     // Camera-relative in whole blocks first, then the camera's fraction: no f32 world positions.
     let lo = vec3<i32>(o.x - cc.x * 16, y0 - cc.y * 16, o.y - cc.z * 16);
     let center = vec3<f32>(lo) + half - frac;
-    let reach = length(half + vec3<f32>(f32(spill), 0.0, f32(spill)));
+    // A little past `tile`'s bound (0.05 blocks): where the CPU's and this float test could round a tile on
+    // the bound differently, this one keeps it (drawn, unseen: the bound is a sphere round the tile), never
+    // drops one the CPU draws.
+    let reach = length(half + vec3<f32>(f32(spill), 0.0, f32(spill))) + 0.05;
     for (var p = 0u; p < 4u; p++) {
         if !(dot(view.planes[p], vec4<f32>(center, 1.0)) > -reach) {
             return;

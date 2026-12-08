@@ -394,6 +394,9 @@ impl FarTable {
         let nb = self.groups.len().max(e.per_bucket.len());
         let mut diffs = Vec::new();
         let (mut cpu_q, mut gpu_q) = (0u64, 0u64);
+        // With `far_cull.wgsl`'s frustum margin the GPU may keep a tile the CPU drops, never the reverse:
+        // a bucket the GPU has less in is the case that could show as a hole.
+        let mut below = 0u32;
         for id in 0..nb {
             let cpu = e.per_bucket.get(id).copied().unwrap_or((0, 0));
             let at = FAR_SUMS_BUCKETS as usize + 2 * id;
@@ -401,6 +404,7 @@ impl FarTable {
             cpu_q += cpu.1 as u64;
             gpu_q += gpu.1 as u64;
             if cpu != gpu {
+                below += u32::from(gpu.0 < cpu.0 || gpu.1 < cpu.1);
                 let (kind, layer) = SLOTS[id % FAR_BUCKETS as usize];
                 diffs.push(format!("p{} k{kind} l{layer}: cpu {}/{} gpu {}/{}", id / FAR_BUCKETS as usize, cpu.0, cpu.1, gpu.0, gpu.1));
             }
@@ -410,7 +414,7 @@ impl FarTable {
             self.check_logged = Some(std::time::Instant::now());
             log::info!(
                 target: "lod",
-                "far table check: {} tiles held ({} on a frustum edge), {} buckets differ (records/quads), quads cpu {cpu_q} gpu {gpu_q}{}{}",
+                "far table check: {} tiles held ({} on a frustum edge), {} buckets differ (records/quads; {below} with the GPU below the CPU), quads cpu {cpu_q} gpu {gpu_q}{}{}",
                 e.held,
                 e.edge,
                 diffs.len(),
