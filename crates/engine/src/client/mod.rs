@@ -4727,7 +4727,12 @@ impl Client {
                     + 8 * crate::app::api::mc_look() as u32
                     // chiacraft (far-water-match, 12-08): bit 16, far water over the far ground under it
                     // (`core:far_water_behind`, `world.wgsl` `far_bed_behind`).
-                    + 16 * far_water_behind() as u32) as f32,
+                    + 16 * (far_water_behind() > 0) as u32
+                    // bit 32, `core:far_water_behind` 2: the CPU tiles' wet ground not darkened again;
+                    // bits 64 and 128, `core:far_water_debug` 1 and 2 (`world.wgsl` `water_debug`).
+                    + 32 * (far_water_behind() == 2) as u32
+                    + 64 * (far_water_debug() == 1) as u32
+                    + 128 * (far_water_debug() == 2) as u32) as f32,
             ],
             clouds: self.sky.cloud_shade[0],
             cloud_cells: self.sky.cloud_shade[1],
@@ -6162,8 +6167,14 @@ mod use_repeat_tests {
     }
 }
 
-/// chiacraft (far-water-match, 12-08): `core:far_water_behind` (on): far water mixed over the far
-/// ground drawn under it, as near water over its bed (`world.wgsl` `far_bed_behind`). Live.
-fn far_water_behind() -> bool {
-    crate::config::try_by_name("core:far_water_behind").is_none_or(|id| crate::config::get(id) != 0.0)
+/// chiacraft (far-water-match, 12-08): `core:far_water_behind` (1): far water mixed over the far
+/// ground drawn under it, as near water over its bed (`world.wgsl` `far_bed_behind`); 2: the CPU
+/// tiles' ground, already lit by the water over it, not darkened again. Live.
+fn far_water_behind() -> u32 {
+    crate::config::try_by_name("core:far_water_behind").map_or(1, |id| crate::config::get(id) as u32)
+}
+
+/// chiacraft (far-water-match, 12-08, checks only): `core:far_water_debug` (`world.wgsl` `water_debug`).
+fn far_water_debug() -> u32 {
+    crate::config::try_by_name("core:far_water_debug").map_or(0, |id| crate::config::get(id) as u32)
 }

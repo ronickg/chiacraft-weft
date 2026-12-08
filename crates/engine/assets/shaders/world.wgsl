@@ -665,7 +665,9 @@ fn to_gamma(c: vec3<f32>) -> vec3<f32> {
 // 0 where there is no copy, the setting is off or nothing lies under it (the old floor then).
 // Before it, far water was opaque over one sand colour lit by the cell's mean depth: at the
 // handover a bay went from flat teal to see-through over its ledges in one frame (cg3G f997-998).
-fn far_bed_behind(clip: vec2<f32>, rel: vec3<f32>) -> vec4<f32> {
+// `lit_wet`: the ground is already lit by the water over it (the CPU tiles, `lod.rs` `light_of`):
+// with `core:far_water_behind` 2 (bit 32) it is taken as drawn, not darkened a second time.
+fn far_bed_behind(clip: vec2<f32>, rel: vec3<f32>, lit_wet: bool) -> vec4<f32> {
     if scene.behind.z < 0.5 || (u32(scene.behind.w) & 16u) == 0u {
         return vec4(0.0);
     }
@@ -682,7 +684,38 @@ fn far_bed_behind(clip: vec2<f32>, rel: vec3<f32>) -> vec4<f32> {
     let full = lightmap(vec4(1.0, 0.0, 0.0, 0.0), scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
     let left = lightmap(vec4((15.0 - deep) / 15.0, 0.0, 0.0, 0.0), scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
     let under = to_gamma(textureLoad(textures[u32(scene.behind.x)], px, 0).rgb);
+    if lit_wet && (u32(scene.behind.w) & 32u) != 0u {
+        return vec4(under, 1.0);
+    }
     return vec4(under * left / max(full, vec3(1e-4)), 1.0);
+}
+
+// chiacraft (far-water-match, 12-08, checks only, `core:far_water_debug`): bit 64, far water drawn
+// in its path's colour (CPU tiles with a depth cyan, without magenta; GPU tiles with a depth yellow,
+// without orange; near water blue); bit 128, any water as grey by the depth to what lies under it
+// (`scene.behind`, white 15 blocks or more, red where nothing does).
+fn water_debug(clip: vec2<f32>, rel: vec3<f32>, path: vec3<f32>) -> vec4<f32> {
+    let bits = u32(scene.behind.w);
+    if (bits & 64u) != 0u {
+        return vec4(path, 1.0);
+    }
+    if scene.behind.z < 0.5 {
+        return vec4(1.0, 0.0, 0.0, 1.0);
+    }
+    let px = vec2<i32>(clip);
+    let d = textureLoad(textures[u32(scene.behind.y)], px, 0).r;
+    if d <= 0.0 {
+        return vec4(1.0, 0.0, 0.0, 1.0);
+    }
+    let size = vec2<f32>(textureDimensions(textures[u32(scene.behind.x)]));
+    let uv = clip / size;
+    let h = scene.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+    let deep = clamp(rel.y - h.y / h.w, 0.0, 15.0) / 15.0;
+    return vec4(vec3(pow(deep, 2.2)), 1.0);
+}
+
+fn water_debugging() -> bool {
+    return (u32(scene.behind.w) & 192u) != 0u;
 }
 
 @fragment
@@ -703,6 +736,9 @@ fn translucent_color(in: VOut) -> vec4<f32> {
     // the colour picked first: NVIDIA inlines every call site, and its cloud tracing three times
     // made this entry 59k expressions (11.8 s to compile on a 3060 laptop, the join's wait).
     var color = lit;
+    if (in.backed & 2u) != 0u && water_debugging() {
+        return water_debug(in.clip.xy, in.rel, vec3(0.1, 0.2, 1.0));
+    }
     if (in.backed & 2u) != 0u && scene.behind.z > 0.5 {
         let px = vec2<i32>(in.clip.xy);
         // Nothing drawn under it (the sky's depth): over the dark sea floor far water lies on, as
@@ -1280,6 +1316,9 @@ fn fs_lod_surface(v: LodOut) -> @location(0) vec4<f32> {
     // mixes over the bed it shows (`translucent_color`): before it, one flat blue over a floor lit
     // dry (rvl 12-06, the lakes at poses 15 and 16 a whole band apart from the real chunks).
     let depth = select(0u, (v.flags >> LOD_SEA_SHIFT) & 15u, (v.flags & COVER_WALL) == 0u);
+    if water_debugging() && albedo.a < 0.999 {
+        return water_debug(in.clip.xy, in.rel, select(vec3(1.0, 0.0, 1.0), vec3(0.0, 1.0, 1.0), depth != 0u));
+    }
     if depth != 0u {
         let lit = shade_unfogged(in, vec4(albedo.rgb, 1.0)).rgb;
         let left = vec4(f32(15u - min(depth, 15u)) / 15.0, 0.0, 0.0, 0.0);
@@ -1287,7 +1326,7 @@ fn fs_lod_surface(v: LodOut) -> @location(0) vec4<f32> {
         var water = pow(mix(bed, to_gamma(lit), albedo.a), vec3(2.2));
         var c = vec4(fogged(water, plain_fog(eye_dist(in), in.rel)), 1.0);
         // chiacraft (far-water-match): over the far ground drawn under it, as near water.
-        let behind = far_bed_behind(in.clip.xy, in.rel);
+        let behind = far_bed_behind(in.clip.xy, in.rel, true);
         if behind.a > 0.0 {
             let top = to_gamma(fogged(lit, plain_fog(eye_dist(in), in.rel)));
             c = vec4(pow(mix(behind.rgb, top, albedo.a), vec3(2.2)), 1.0);
@@ -1377,6 +1416,9 @@ fn fs_lod_far_water(in: FarOut) -> @location(0) vec4<f32> {
     if !lod_fade_visible(far_draw.fade, in.clip.xy) || cubes_have(p, 1u, in.clip.xy) {
         discard;
     }
+    if water_debugging() {
+        return water_debug(in.clip.xy, in.rel, select(vec3(1.0, 0.5, 0.0), vec3(1.0, 1.0, 0.0), in.depth != 0u));
+    }
     if in.depth == 0u {
         return pass_tint(through_world_atmosphere(far_lit(in), in.rel, in.clip.xy), vec3(0.1, 1.0, 1.0), false);
     }
@@ -1390,7 +1432,7 @@ fn fs_lod_far_water(in: FarOut) -> @location(0) vec4<f32> {
     let water = pow(mix(bed, to_gamma(lit), in.color.a), vec3(2.2));
     var c = vec4(fogged(water, plain_fog(length(in.rel), in.rel)), 1.0);
     // chiacraft (far-water-match): over the far ground drawn under it, as near water.
-    let behind = far_bed_behind(in.clip.xy, in.rel);
+    let behind = far_bed_behind(in.clip.xy, in.rel, false);
     if behind.a > 0.0 {
         let top = to_gamma(fogged(lit, plain_fog(length(in.rel), in.rel)));
         c = vec4(pow(mix(behind.rgb, top, in.color.a), vec3(2.2)), 1.0);
