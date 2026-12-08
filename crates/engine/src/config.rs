@@ -697,6 +697,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // their per-bucket counts compared in the log.
         number("core:far_gpu_table", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:far_gpu_table_check", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (no-draw-count proof, 12-08; debug): draw as a GPU without draw counts does (a phone): every
+        // indirect group capped at what its slot's culling wrote last time (`capped_draws`), the cubes' and the far
+        // table's, on a GPU that has them; the records left out are counted (`capped draws missed`).
+        number("core:debug_no_draw_count", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (farrec2, 12-07): far tiles' cover test (`covered_columns`, `fades_settled`) kept per tile and
         // asked again only over the mask columns that changed; `core:far_cover_check` (debug) runs both and
         // logs where they differ.

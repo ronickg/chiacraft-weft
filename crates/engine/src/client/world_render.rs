@@ -5300,9 +5300,24 @@ impl WorldRenderer {
         self.table.looks = [Some(now), self.table.looks[0]];
         // chiacraft (12-04): a backend that issues every record itself (`Backend::draw_count`)
         // draws about as many as the culling wrote: a Mali-G57 issued 6956 a frame for 323 written.
-        let gpu_count = INDIRECT_COUNT && gpu.draw_count();
+        let gpu_count = INDIRECT_COUNT && gpu.draw_count() && !debug_no_draw_count();
         let capped = !gpu_count && cap_draws() && !turned;
         self.far_table_capped = capped;
+        // chiacraft (no-draw-count proof): what each far table bucket issues this frame, when capped, to set
+        // against what its culling wrote once this slot comes round again (`CapMiss`).
+        if self.far_table_draw {
+            let issued = capped.then(|| {
+                let mut v = Vec::new();
+                for (.., bucket, _, room) in self.far_table.groups() {
+                    if v.len() <= bucket as usize {
+                        v.resize(bucket as usize + 1, u32::MAX);
+                    }
+                    v[bucket as usize] = self.far_table_max(bucket, room);
+                }
+                v
+            });
+            self.far_table.cap_miss.note(self.far_table_slot, issued);
+        }
         // chiacraft (turn-stutter, 12-06): uncapped, a GPU that can't read the counts issued every
         // record: 435k at Ultra (view 32) on the Mac, mostly empty, the world's pass 7-11 -> 36-60 ms for
         // each turn's frame (two frames of 85-120 ms). Then each group issues at most what the cubes
@@ -5310,6 +5325,7 @@ impl WorldRenderer {
         // fewer than the cull writes, so nothing goes missing.
         let bound = (!gpu_count && !capped && turn_bound()).then(|| self.table.frustum_bound(&planes, cam_cube, cam_frac));
         let mut issued = (0u64, 0u64);
+        let mut issued_by_group: Vec<u32> = Vec::new();
         // Everything opaque that never discards first, then all that may (cutout, the fade band,
         // distant terrain): a discarding fragment can't hide what is drawn after it, so Apple's
         // hidden-surface removal stopped there, and other GPUs' early depth lost the occluders.
@@ -5393,6 +5409,12 @@ impl WorldRenderer {
                         .push((kind as u8, layer as u8, page as u32, id as u32, base as u32, draws as u32));
                 }
             }
+            if capped {
+                if issued_by_group.len() <= id as usize {
+                    issued_by_group.resize(id as usize + 1, u32::MAX);
+                }
+                issued_by_group[id as usize] = draws as u32;
+            }
             if counted {
                 issued = (issued.0 + draws as u64, issued.1 + max as u64);
             }
@@ -5405,6 +5427,9 @@ impl WorldRenderer {
             });
         }
         self.table.log_draws(gpu_count, capped, issued);
+        self.table.cap_miss.note(frame.slot, capped.then_some(issued_by_group));
+        self.table.cap_miss.log("cubes");
+        self.far_table.cap_miss.log("far table");
         if !cpu_opaque_drawn {
             self.emit(list, 0..firsts);
         }
@@ -5671,6 +5696,8 @@ struct CubeTable {
     /// looking up, and cubes went missing for a frame or two, the world black behind them (Ronald,
     /// 11-06).
     peak: Vec<u32>,
+    /// What capped draws left out (`core:debug_no_draw_count`'s reading).
+    cap_miss: CapMiss,
     /// The camera's look and place the last two frames: a big change since the counts were made
     /// draws every record that frame.
     looks: [Option<(Vec3, DVec3)>; 2],
@@ -5764,6 +5791,66 @@ fn cap_draws() -> bool {
 /// count is zeroed and draws nothing, so drawing more is only slower; drawing fewer would leave
 /// cubes out for a frame, so the room is generous. A small group's room is a sixteenth of it and 32
 /// (chiacraft, 12-04: a phone's many small groups each kept 256 empty draws).
+/// chiacraft (no-draw-count proof, 12-08): `core:debug_no_draw_count` (debug, off), live.
+fn debug_no_draw_count() -> bool {
+    crate::config::try_by_name("core:debug_no_draw_count").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (no-draw-count proof, 12-08): what capped draws (`capped_draws`) left out. Each frame slot keeps
+/// what its groups issued when capped (`note`); when the slot comes round again its culling's counts are read
+/// back (`check`) and every record written past what was issued is one not drawn: a hole for that frame.
+/// Logged once a second while any frame was capped (`--log frame=debug`).
+#[derive(Default)]
+pub(crate) struct CapMiss {
+    issued: Vec<Option<Vec<u32>>>,
+    capped: u64,
+    missed_frames: u64,
+    missed: u64,
+    worst: u64,
+    logged: Option<std::time::Instant>,
+}
+
+impl CapMiss {
+    /// This frame slot's draws per group (`u32::MAX`: not capped), or `None` when not capped.
+    pub(crate) fn note(&mut self, slot: usize, issued: Option<Vec<u32>>) {
+        if self.issued.len() <= slot {
+            self.issued.resize_with(slot + 1, || None);
+        }
+        self.issued[slot] = issued;
+    }
+
+    /// What `slot`'s culling wrote per group the frame it was noted (`None`: not read back).
+    pub(crate) fn check(&mut self, slot: usize, written: Option<impl Iterator<Item = u32>>) {
+        let Some(issued) = self.issued.get_mut(slot).and_then(Option::take) else { return };
+        let Some(written) = written else { return };
+        self.capped += 1;
+        let missed: u64 = written
+            .enumerate()
+            .map(|(id, w)| w.saturating_sub(issued.get(id).copied().unwrap_or(u32::MAX)) as u64)
+            .sum();
+        if missed > 0 {
+            self.missed_frames += 1;
+            self.missed += missed;
+            self.worst = self.worst.max(missed);
+        }
+    }
+
+    pub(crate) fn log(&mut self, what: &str) {
+        let now = std::time::Instant::now();
+        let since = *self.logged.get_or_insert(now);
+        if self.capped == 0 || now - since < std::time::Duration::from_secs(1) {
+            return;
+        }
+        log::debug!(
+            target: "frame",
+            "capped draws missed ({what}): {} records in {} of {} capped frames (worst {} in a frame)",
+            self.missed, self.missed_frames, self.capped, self.worst
+        );
+        (self.capped, self.missed_frames, self.missed, self.worst) = (0, 0, 0, 0);
+        self.logged = Some(now);
+    }
+}
+
 fn capped_draws(seen: Option<u32>, max: u32) -> u32 {
     let room = (32 + max / 16).min(256);
     seen.map_or(max, |n| n.saturating_add(n / 2).saturating_add(room).min(max))
@@ -5785,6 +5872,7 @@ impl CubeTable {
             out: None,
             seen: Vec::new(),
             peak: Vec::new(),
+            cap_miss: CapMiss::default(),
             looks: [None; 2],
             issued: (0, 0, 0, 0),
             logged: None,
@@ -5977,6 +6065,7 @@ impl CubeTable {
             let same = before == Some(buckets);
             self.seen.resize(self.per_bucket.len(), None);
             self.peak.resize(self.per_bucket.len(), 0);
+            self.cap_miss.check(slot, same.then(|| (0..self.per_bucket.len()).map(|id| words[id * 2])));
             for (id, (seen, peak)) in self.seen.iter_mut().zip(self.peak.iter_mut()).enumerate() {
                 *seen = same.then(|| words[id * 2]);
                 *peak = (*peak - *peak / 64).max(seen.unwrap_or(0));

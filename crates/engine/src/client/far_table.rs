@@ -106,6 +106,8 @@ pub struct FarTable {
     /// Per bucket what its slot's culling wrote last time (`CubeTable::seen`'s use, for a GPU without
     /// draw counts), and each bucket's first record and room this frame.
     pub seen: Vec<Option<u32>>,
+    /// What capped draws left out (`core:debug_no_draw_count`'s reading, `world_render::CapMiss`).
+    pub(crate) cap_miss: super::world_render::CapMiss,
     groups: Vec<(u32, u32, u32)>,
     expect: Vec<Option<Expect>>,
     /// The last frame's GPU sums read back: drawn quads by level, by ground kind, behind nearer far land.
@@ -312,6 +314,7 @@ impl FarTable {
             let same = before == Some(buckets);
             let words: &mut [u32] = bytemuck::cast_slice_mut(gpu.mapped(buckets));
             self.seen.resize(nb, None);
+            self.cap_miss.check(slot, same.then(|| (0..nb).map(|id| words[id * 2])));
             for (id, seen) in self.seen.iter_mut().enumerate() {
                 *seen = same.then(|| words[id * 2]);
             }
