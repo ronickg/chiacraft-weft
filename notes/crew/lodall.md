@@ -223,3 +223,6 @@ Risks: storage lock contention with the server's own cube loads (readers hold it
 waited 254 ms in tfall8's whole run), memory of in-flight cubes (2048 x ~20 KB = 40 MB worst), and the client's intake
 of ~10k cubes/s (watch `lod ahead:` bare_none vs far, and client settle/light). Seed worlds barely use this path (only
 modified cubes), so the sA arm tells whether anything else holds a 20x flight there.
+- 12-08: Near/far handover's cg1 runs on lodall acbb6880f + claude/cube-ground 4ec0c50f7 (d0f5410e1 `core:lod_cube_ground`:
+  per-cube layer bits only once the column's ground shows; 4ec0c50f7 `core:import_guesses` 0: no client guesses in an import),
+  tree E:\lod\gh. To merge into lodall when their A X A + G arms pass (they send the numbers).
