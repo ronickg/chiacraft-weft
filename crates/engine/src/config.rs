@@ -872,6 +872,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft: our soft clouds (`client::soft_clouds`), on unless a look test turns them off
         // (stage 1/2 like-for-like shots; kept until the A/B against upstream's clouds).
         number("core:soft_clouds", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (clear-air, 12-08, Ronald: "turn of fog and clouds for testing"): test switches
+        // so comparison runs show the land itself, on as made. `core:test_clouds` 0: no clouds of
+        // any kind (block, soft, the pack's layers) and no cloud shadows. `core:test_fog` 0: no
+        // distance fog or haze over the land, pack on (its option 190) or off; a liquid's or a
+        // block's own fog round the eye stay (`client::environment`), and with the pack a sunless
+        // dimension's fog. Clouds off also takes the rain's veil (its reach is the clouds').
+        number("core:test_clouds", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        number("core:test_fog", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft: the soft clouds' trace size, pixels each way per trace pixel (2 half, as Bliss's
         // CLOUDS_QUALITY; 4 a quarter, as before 11-25, 1 full): at a quarter, with their own
         // history, they came out about half as sharp as Bliss's (lkcb1).
