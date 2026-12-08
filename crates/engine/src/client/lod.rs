@@ -3392,6 +3392,8 @@ pub struct Lod {
     grounds: FxHashMap<TileKey, Arc<[i16]>>,
     /// The most grounds held at once, logged (`load`) at each new 1024 (CPU memory: 2 KB each).
     grounds_peak: usize,
+    /// How many grounds the last trim kept (`trim_grounds` waits for 512 more).
+    grounds_kept: usize,
     solid: Vec<TileKey>,
     /// chiacraft (lod-coarsen, 12-07): the last `update`, for the frame time (`FRAME_US`).
     last_update: Option<Instant>,
@@ -3544,6 +3546,7 @@ impl Lod {
             first_shown: FxHashMap::default(),
             grounds: FxHashMap::default(),
             grounds_peak: 0,
+            grounds_kept: 0,
             solid: Vec::new(),
             frontier: FxHashSet::default(),
             drop_cover: [0; 2],
@@ -4796,18 +4799,46 @@ impl Lod {
         Some(grid.into())
     }
 
-    /// chiacraft (lod-morph): lets go of the grounds of tiles no longer made (`grounds`).
+    /// chiacraft (lod-morph): lets go of the grounds no fade can use (`grounds`). A fade is a shown
+    /// tile and its children or grandchildren (refining), or shown tiles and their parent or
+    /// grandparent (coarsening), so only those keep theirs: the shown set's tiles, their two levels
+    /// of ancestors, the tiles one or two levels under a shown tile, and the running fades' tiles.
+    /// Every made tile kept its ground before (lodall 12-07, lm1 at Ultra: 15-17k tiles, 30-34 MB);
+    /// a tile let go of that fades in later does so without the slide, as with morph off.
     fn trim_grounds(&mut self) {
         let n = self.grounds.len();
         if n / 1024 > self.grounds_peak / 1024 {
             log::debug!(target: "load", "lod morph grounds peak {n} tiles ({:.1} MB CPU)", (n * 2048) as f64 / 1048576.0);
         }
         self.grounds_peak = self.grounds_peak.max(n);
-        if self.grounds.len() > self.ready.len() + 256 || !morph_on() && !self.grounds.is_empty() {
-            let ready = &self.ready;
-            let on = morph_on();
-            self.grounds.retain(|k, _| on && ready.contains_key(k));
+        if !morph_on() {
+            self.grounds.clear();
+            self.grounds_kept = 0;
+            return;
         }
+        if n <= self.grounds_kept + 512 {
+            return;
+        }
+        let mut near: FxHashSet<TileKey> = FxHashSet::default();
+        for &k in &self.frontier {
+            let p = k.parent();
+            near.extend([k, p, p.parent()]);
+        }
+        for (&p, fade) in &self.transitions {
+            near.insert(p);
+            near.extend(fade.fine.iter().copied());
+        }
+        let (ready, frontier) = (&self.ready, &self.frontier);
+        self.grounds.retain(|k, _| {
+            ready.contains_key(k) && (near.contains(k) || frontier.contains(&k.parent()) || frontier.contains(&k.parent().parent()))
+        });
+        self.grounds_kept = self.grounds.len();
+        log::debug!(
+            target: "load",
+            "lod morph grounds trimmed {n} -> {} tiles ({:.1} MB CPU)",
+            self.grounds_kept,
+            (self.grounds_kept * 2048) as f64 / 1048576.0
+        );
     }
 
     /// chiacraft (lod-coarsen, 12-07, `core:hole_log`): a far tile that left the picture in one
