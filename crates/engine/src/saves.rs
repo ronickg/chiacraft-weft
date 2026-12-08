@@ -698,6 +698,8 @@ pub struct Storage {
     /// (`PendingWrite`): what loads read meanwhile; and how many each region has (not let go).
     in_flight: FxHashMap<(u32, IVec3), std::sync::Arc<Vec<u8>>>,
     in_flight_regions: FxHashMap<(u32, IVec3), u32>,
+    /// chiacraft (cubesave): regions to let go once their writes in flight are done (`drop_region`).
+    drop_later: FxHashSet<(u32, IVec3)>,
 }
 
 /// chiacraft (light-load): a dimension's `light_stale.bin`: a count, then x, y, z of each cube.
@@ -1558,6 +1560,7 @@ impl Storage {
             light_stale_dirty: false,
             in_flight: FxHashMap::default(),
             in_flight_regions: FxHashMap::default(),
+            drop_later: FxHashSet::default(),
         }
     }
 
@@ -1987,7 +1990,7 @@ impl Storage {
         let Some(reg) = SaveParts::time(&mut parts.open, || self.region(dim, r)) else { return };
         if let Err(e) = SaveParts::time(&mut parts.write, || reg.write(i, &packed)) {
             log::error!("saving cube {pos}: {e}");
-            self.regions.remove(&(dim, r));
+            self.drop_region(dim, r);
             return;
         }
         *self.region_writes.entry((dim, r)).or_default() += 1;
@@ -2033,7 +2036,7 @@ impl Storage {
         let at = reg.end;
         if at + packed.len() as u64 > u32::MAX as u64 {
             log::error!("saving cube {pos}: region file over 4 GB until it is reopened and compacted");
-            self.regions.remove(&(dim, r));
+            self.drop_region(dim, r);
             return Ok(None);
         }
         reg.end = at + packed.len() as u64;
@@ -2066,6 +2069,9 @@ impl Storage {
             *n -= 1;
             if *n == 0 {
                 self.in_flight_regions.remove(&(w.dim, r));
+                if self.drop_later.remove(&(w.dim, r)) {
+                    self.regions.remove(&(w.dim, r));
+                }
             }
         }
         match result {
@@ -2077,8 +2083,20 @@ impl Storage {
             Err(e) => {
                 log::error!("saving cube {}: {e}", w.pos);
                 self.last_written.remove(&(w.dim, w.pos));
-                self.regions.remove(&(w.dim, r));
+                self.drop_region(w.dim, r);
             }
+        }
+    }
+
+    /// chiacraft (cubesave): an open region let go after a write to it failed; with writes to it
+    /// still in flight, once they are done (`save_end`): opened again meanwhile, it could be
+    /// compacted, and they would land in the old file, renamed away, with `last_written` saying
+    /// they were saved.
+    fn drop_region(&mut self, dim: u32, r: IVec3) {
+        if self.in_flight_regions.contains_key(&(dim, r)) {
+            self.drop_later.insert((dim, r));
+        } else {
+            self.regions.remove(&(dim, r));
         }
     }
 
