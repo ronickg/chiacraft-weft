@@ -177,3 +177,11 @@ mesh-once, prepass cubes, headers-async, farrec, farrec2, far-slab).
 - Not generation (server 0.06 cores, wanted/gen ~0). Near meshing: to_mesh median 634 (max 1059) and **held equals to_mesh** while meshing median is 0:
   the cubes sit in `held`, not in the mesher. Next: find what holds them (neighbour/light wait) while flying; files in images/act-cost/2026-12-08/tfall8, tfallcold8.
 - DH scorecard's paired arms done; its never-visited arm tfallnw8 (hv8e) still runs on tree all: tell DH scorecard before any rebuild. No dh_done yet (no code past 4c2d0ff514, so la11 won't rebuild).
+- 02:4x, read of tfall8 (correction to the line above): `held` is only already-drawn cubes marked again (`bump` puts a cube in `settling` only when `shown`),
+  waiting the remesh_settle window (200 ms, cap 800). to_mesh == held means **no new cube waits to mesh**: near meshing is not the bottleneck.
+  - 86 b/s seconds: ahead stops at 248 = the ring's last sample (columns at the load edge, under far tiles): a metric artefact, not a gap.
+  - 218 b/s seconds: real near gaps (ahead 0-150, up to 81 missing columns in the cone within 128) while client settle/to_mesh-new/meshing and the
+    server's wanted/gen/insert/unsent are all ~0: the missing cubes are in **no queue the line counts**. Candidates: the server's view/announce
+    cadence (`unload_unused` and announce every 10 ticks), storage reads of the imported world (headers async), the GPU terrain thread's hand-over.
+  - Next (needs a tree all rebuild, so after DH scorecard's tfallnw8): ahead line split "cube" into covered-by-far-tile vs bare, and count cubes
+    the client view holds but never received (server told vs sent vs arrived), to name the stage.
