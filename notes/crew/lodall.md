@@ -170,3 +170,4 @@ mesh-once, prepass cubes, headers-async, farrec, farrec2, far-slab).
   - la3's fc5 limit 5400 -> 3600 (game 4800 -> 3300): 5400 s is past any window's 75-min hard stop, so it could never start.
   - la11's holds were also cut: det 3900 -> 2400, cold 2100 -> 1500, near-gate arms 3000 -> 1200. la11 now waits on rounds3.
   - la2b took all four slots at 23:46, on its first try.
+- Tree all redeployed at 4c2d0ff514 (12-08 00:30, deploy-6.log) for DH scorecard's hv8c/d/e (Manager: the DH comparison shows tonight's fixes). la3 was stopped before it launched and restarted with la4-la5 as rounds4.sh, on the new exe. la11 waits on rounds4. alldev is not rebuilt (dev daf3c17b5 baseline). Tree all is not rebuilt again until DH scorecard's paired arms are done.
