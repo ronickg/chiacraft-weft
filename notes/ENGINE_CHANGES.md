@@ -1298,3 +1298,6 @@ What this sync left of ours on upstream's code, and why. The commit-by-commit li
 - **(chiacraft) Far records slow probe** (lodall, 12-07; `crates/engine/src/client/world_render.rs` far records, `FarChunk::probe`). With `--log frame=debug`, each far-records chunk notes its start, length and slowest tile; a frame whose far records take over 8 ms logs `far records slow:` with the latest chunks.
   - *Why:* sbX1's cold 20x had one 26.6 ms far-records frame (0.1-0.5 ms usually): this tells one heavy tile from a stalled pool thread.
   - *Upstream?* No (diagnostic).
+- **(chiacraft) Terrain GPU spans in parts** (lodall, 12-07; `crates/engine/src/app.rs` `terrain gpu/ready`, `crates/engine/src/client/terrain_gpu.rs` `frame`: `terrain gpu/cubes`, `terrain gpu/tiles`). Diagnostic spans only, shown in `slow record` lines.
+  - *Why:* sbX1's cold 20x had one 38 ms record with `terrain gpu` 30 ms of it: which part takes it.
+  - *Upstream?* No (diagnostic).

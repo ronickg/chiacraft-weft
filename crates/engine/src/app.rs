@@ -5437,10 +5437,13 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
     };
     if let Some(g) = &mut r.game {
         let s = crate::diag::span("terrain gpu");
+        // chiacraft (lodall, 12-07): in parts (`terrain gpu/ready`, `/cubes`, `/tiles`), as sbX1's cold 20x had one 30 ms frame here.
+        let part = crate::diag::span("terrain gpu/ready");
         // chiacraft (first-compile-5): its computes compiled after the join: up now.
         if let Some(shader) = g.client.gpu_terrain.ready_now(&mut *r.gpu, &r.assets) {
             g.client.lod.set_shader(shader);
         }
+        drop(part);
         g.client
             .gpu_terrain
             .frame(&mut *r.gpu, &mut r.list, info.slot);
