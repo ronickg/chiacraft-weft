@@ -1073,8 +1073,25 @@ impl Audio {
         let orientation = Quat::from_rotation_y(l.yaw) * Quat::from_rotation_x(l.pitch);
         self.listener.set_orientation(orientation, Tween::default());
         let s = crate::diag::span("sounds/queued");
-        for (id, p, looped, fade, lowpass) in std::mem::take(&mut self.queue) {
+        // chiacraft (lodall 12-08, probe): tfallnw10's one stutter was 263 ms in this loop (clip frames
+        // ~430-446 at 20x). A slow pass logs how many it began and the slowest, by name and part.
+        let queued = std::mem::take(&mut self.queue);
+        let (count, t0) = (queued.len(), Instant::now());
+        let mut slowest = (Duration::ZERO, 0u32);
+        for (id, p, looped, fade, lowpass) in queued {
+            let t = Instant::now();
+            let sound = p.sound;
             self.begin(assets, id, p, looped, fade, lowpass, Duration::ZERO);
+            slowest = slowest.max((t.elapsed(), sound));
+        }
+        if t0.elapsed() > Duration::from_millis(20) {
+            let name = content().game.sounds.get(slowest.1 as usize).map_or("?", |d| d.name.as_str());
+            log::info!(
+                "sounds queued: {count} begun in {:.1} ms, slowest {name} {:.1} ms; files known {}",
+                t0.elapsed().as_secs_f64() * 1000.0,
+                slowest.0.as_secs_f64() * 1000.0,
+                self.files.len()
+            );
         }
         drop(s);
         if self.active && !local_playing {
@@ -1430,6 +1447,7 @@ impl Audio {
             self.live.remove(&id);
             return;
         }
+        let picked = crate::diag::span("sounds/pick");
         let Some(name) = self.pick(assets, p.sound) else {
             self.live.remove(&id);
             return;
@@ -1439,7 +1457,10 @@ impl Audio {
         // Heard up to `range` blocks (further for loud ones), full volume within `full_within`.
         let reach = (def.reach(volume * def.volume) as f32).max(1.5);
         let near = def.full_within.clamp(0.0, reach - 0.5);
+        drop(picked);
+        let file = crate::diag::span("sounds/file");
         let stream = matches!(self.file(assets, &name), File::Stream(_));
+        drop(file);
         if !self.room(p.sound, def.voices, stream, (def.priority, audible(volume, p.pos, near, reach, self.ear))) {
             log::debug!("sound {}: no room", def.name);
             self.live.remove(&id);
