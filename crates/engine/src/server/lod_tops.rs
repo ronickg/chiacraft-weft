@@ -255,6 +255,8 @@ pub struct DimTops {
     /// players are (`keep_near`); the rest are read from their files when needed (`ensure`).
     /// Upstream kept every run of the dimension in memory (1.5 GB at 22,000 imported chunks).
     resident: FxHashSet<IVec2>,
+    /// chiacraft (cubesave): how many times `resident` gained a region (`runs_read_plan`).
+    resident_changes: u64,
     /// chiacraft: the index regions whose `columns` and `edited_scatter` are in memory: like the
     /// runs, only near players once the index is whole; read as needed before they change
     /// (`ensure_index`). A region not in `index_files` has nothing on disk to read.
@@ -615,6 +617,35 @@ pub fn imported_tops(c: &Content, cube: &Cube) -> ImportedTops {
     ImportedTops(tops)
 }
 
+/// chiacraft (cubesave, 12-08): a saved cube's runs worked out without the storage lock
+/// (`save_tops`), put in with `DimTops::saved_tops`.
+pub struct SaveTops(CubeTops);
+
+/// chiacraft (cubesave): a saved cube's runs (`DimTops::saved`'s), without the lock.
+pub fn save_tops(c: &Content, cube: &Cube, around: &Around) -> SaveTops {
+    SaveTops(tops_of(c, cube, around, false))
+}
+
+/// chiacraft (cubesave): a run region to read without the storage lock (`DimTops::runs_read_plan`).
+pub struct RunsRead {
+    r: IVec2,
+    lod: std::path::PathBuf,
+    table: Arc<Vec<u32>>,
+    biomes: Arc<Vec<u16>>,
+    seen: u64,
+}
+
+impl RunsRead {
+    pub fn read(&self) -> RunsDone {
+        let table = &self.table;
+        let id = |w: u32| if table.is_empty() { w } else { table.get(w as usize).copied().unwrap_or(0) };
+        RunsDone(read_runs_file(&self.lod, self.r, &id, &self.biomes))
+    }
+}
+
+/// chiacraft (cubesave): a run region as `RunsRead::read` read it.
+pub struct RunsDone(Result<Vec<(IVec2, i32, CubeTops)>, String>);
+
 fn tops_of(c: &Content, cube: &Cube, around: &Around, plants: bool) -> CubeTops {
     let mut at = Box::new([0u16; 257]);
     let mut runs = Vec::new();
@@ -678,7 +709,13 @@ impl DimTops {
     /// A cube was saved as `cube`. Its columns are sent once `check` has found which of them
     /// aren't as generated (`finish_checks`).
     pub fn saved(&mut self, c: &Content, dim: u32, seed: u64, pos: IVec3, cube: &Cube, around: &Around) {
-        let mut tops = tops_of(c, cube, around, false);
+        self.saved_tops(dim, seed, pos, save_tops(c, cube, around));
+    }
+
+    /// chiacraft (cubesave, 12-08): `saved` with the cube's runs worked out already
+    /// (`save_tops`, without the storage lock).
+    pub fn saved_tops(&mut self, dim: u32, seed: u64, pos: IVec3, tops: SaveTops) {
+        let mut tops = tops.0;
         let col = IVec2::new(pos.x, pos.z);
         let old = self.cubes.get(&col).and_then(|list| list.get(&pos.y));
         if old.is_some_and(|t| t.same_runs(&tops)) {
@@ -692,7 +729,7 @@ impl DimTops {
             .or_default()
             .insert(pos.y, tops.clone());
         self.dirty.insert(region(col));
-        self.resident.insert(region(col));
+        self.resident_insert(region(col));
         self.check(dim, seed, pos, tops);
     }
 
@@ -712,7 +749,7 @@ impl DimTops {
             .or_default()
             .insert(pos.y, Arc::new(tops));
         self.dirty.insert(region(col));
-        self.resident.insert(region(col));
+        self.resident_insert(region(col));
         self.imported = true;
         // Worked out whole at the first request (`request`), from all of them.
         self.rebuild = Rebuild::Deferred;
@@ -1911,8 +1948,43 @@ impl DimTops {
                 .entry(y)
                 .or_insert_with(|| Arc::new(tops));
         }
-        self.resident.insert(r);
+        self.resident_insert(r);
         n
+    }
+
+    /// chiacraft (cubesave): `resident` gains `r`, counted when it is new (`resident_changes`).
+    fn resident_insert(&mut self, r: IVec2) {
+        if self.resident.insert(r) {
+            self.resident_changes += 1;
+        }
+    }
+
+    /// chiacraft (cubesave, 12-08): what reading the run region of chunk column `col` before a
+    /// save takes (`ensure`), done without the storage lock; none when it is in memory or has no
+    /// file. Put in with `put_runs_read`.
+    pub fn runs_read_plan(&self, col: IVec2) -> Option<RunsRead> {
+        let r = region(col);
+        (!self.resident.contains(&r) && self.on_disk.contains_key(&r) && !self.unreadable.contains(&r)).then(|| RunsRead {
+            r,
+            lod: self.lod_dir.clone(),
+            table: self.runtime.clone(),
+            biomes: self.biome_runtime.clone(),
+            seen: self.resident_changes,
+        })
+    }
+
+    /// chiacraft (cubesave): a run region read without the lock (`RunsRead::read`) put in, as
+    /// `ensure` would have; false when regions came in meanwhile (its file may have been written
+    /// since), so it is read again.
+    pub fn put_runs_read(&mut self, plan: RunsRead, read: RunsDone) -> bool {
+        if self.resident.contains(&plan.r) {
+            return true;
+        }
+        if self.resident_changes != plan.seen {
+            return false;
+        }
+        self.put_runs(plan.r, read.0);
+        true
     }
 
     /// chiacraft: reads the run region of chunk column `col` if it is on disk and not read yet:

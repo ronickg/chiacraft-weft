@@ -1539,6 +1539,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (asyncsave 12-08): the far files of a save built a region a hold of the storage
         // lock and packed and written without it (`saves::flush_shared`). 0 = before.
         number("core:flush_off_lock", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (cubesave 12-08): a saved cube's region write, run region read and region open, and the
+        // world's small files, made without the storage lock (`saves::save_shared`, `flush_shared`). 0 = before.
+        number("core:save_io_off_lock", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 11-30): cubes either way of a column's ground asked first (`client::terrain`
         // `band_of`); 0 is a test of `band_sky`'s correction (its guesses wrong under trees), live.
         number("core:band_margin", ck::INT, 2.0, 0.0, 4.0, 1.0),

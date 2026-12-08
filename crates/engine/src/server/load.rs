@@ -657,6 +657,11 @@ fn load_unlocked(storage: &Arc<Mutex<Storage>>, dim: u32, pos: IVec3) -> Option<
                 raw = Some(p.read()?);
                 break;
             }
+            // chiacraft (cubesave): being written without the lock: its bytes from memory.
+            ReadPlan::Ready(r) => {
+                raw = Some(r);
+                break;
+            }
             ReadPlan::Open { dim, r, path, writes } => match OpenedRegion::open(path) {
                 Ok(opened) => lock(storage, Site::RegionOpen).install_region(dim, r, opened, writes),
                 Err(e) => {
