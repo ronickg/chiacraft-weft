@@ -386,3 +386,10 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - Proof rides the next tree-all deploy, as a concurrent cold tfall pair: defaults against core:save_io_off_lock=0. Read the cube save max, the probe parts (copied, shared), the cube-load waits and storage per cube.
 - Nit fixed: e34d57efe merged. drop_region defers dropping a region until its in-flight writes finish (drop_later). When save_end drops it, the in-memory header update finds no region, but the on-disk header is already written and a reopen reads it.
 - AXXA done: A2 matches A1 (record per frame p50/p95 0.547/1.998 ms, far records 0.100 ms, no horizon slow). With helpers on: A 0.55/0.10, against X (off) 0.63/0.145. That's -0.08 ms a frame and -30% far records, steady across both orders, with the ring full in all four. Verdict: core:far_frame_helpers, near_frame_helpers, frame_thread_highest and priority_boost_off stay on. Storage at 45 s (234/334/300/441) and ahead (2188/2256/2280/2140) follow no pattern with the arm: host noise.
+- 20:00 queue change (Manager's speed call): P1/P2 dropped, since the starvation cause is known and its fixes (Columns, cubesave) are in lodall. Order now:
+  - P3 (alleeb + Sd3, the old-build shared baseline), then redeploy tree all with the head;
+  - Q1: head + alleeb, concurrent;
+  - Q2: save_io_off_lock=0 + head;
+  - Q3: far_water_blend=0 + near_put_split=0;
+  - then B1 and det1 alone on the head.
+- alleeb is built at eeb2508da (19:56) with its packs copied, and DH has been told.
