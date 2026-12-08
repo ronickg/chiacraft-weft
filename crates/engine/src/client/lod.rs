@@ -117,18 +117,19 @@ pub(crate) fn water_blend() -> bool {
     config::try_by_name("core:far_water_blend").is_none_or(|id| config::get(id) != 0.0)
 }
 
-/// chiacraft (far-water-match, 12-08): over the 8 cells around a cell (`biome_at`, cell offsets),
-/// the biome other than `own` found most, and at each of the cell's corners (x + 2 z, 0/1 each) how
-/// many of the 3 other cells touching it are of that biome (0..3, two bits a corner): `vs_lod` mixes
-/// the two waters by k/4 at each corner, so the colour fades across the cell and meets the cell of
-/// the other biome at the same mix (one colour a cell drew a stepped edge; the cubes blend over 9x9
-/// blocks). None inside one biome, or for a biome past the 7 bits the record has for it
-/// (`lod_set_water_blend`).
-fn water_blend_of(own: u32, biome_at: impl Fn(i32, i32) -> u32) -> Option<(u32, u32)> {
-    let mut seen = [(0u32, 0u32); 9];
+/// chiacraft (far-water-match, 12-08): the biome other than `own` found most within `r` cells of a cell
+/// (`biome_at`, cell offsets; `r` 1 or 2, about the cubes' 4 blocks: `water_blend_r`) and, at each of
+/// the cell's corners (x + 2 z, 0/1 each), the share of that biome in the 2r x 2r cells around the
+/// corner in thirds (0..3, two bits a corner). `vs_lod` mixes the two waters by it at each corner
+/// and interpolates, so the tint fades across the border as the cubes' 9x9 blend does (one colour a
+/// cell drew the stepped edge; the far biome is a column's own, stepped as the import's). A tie
+/// rounds toward the lower biome id, so both sides of a border give a corner the same mix. None
+/// inside one biome, or for a biome past the 7 bits the record has for it (`lod_set_water_blend`).
+fn water_blend_of(own: u32, r: i32, biome_at: impl Fn(i32, i32) -> u32) -> Option<(u32, u32)> {
+    let mut seen = [(0u32, 0u32); 25];
     let mut kinds = 0;
-    for dj in -1..=1 {
-        for di in -1..=1 {
+    for dj in -r..=r {
+        for di in -r..=r {
             let b = biome_at(di, dj);
             if b == own {
                 continue;
@@ -146,18 +147,28 @@ fn water_blend_of(own: u32, biome_at: impl Fn(i32, i32) -> u32) -> Option<(u32, 
     if other >= 128 {
         return None;
     }
+    let all = (4 * r * r) as u32;
     let mut corners = 0;
     for c in 0..4 {
         let (cx, cz) = (c & 1, c >> 1);
-        let mut k = 0;
-        for dj in cz - 1..=cz {
-            for di in cx - 1..=cx {
-                k += ((di, dj) != (0, 0) && biome_at(di, dj) == other) as u32;
+        let mut n = 0;
+        for dj in cz - r..cz + r {
+            for di in cx - r..cx + r {
+                n += (biome_at(di, dj) == other) as u32;
             }
         }
-        corners |= k << (2 * c);
+        // Thirds: 3n / all, a tie (x.5) toward the lower id's side.
+        let (q, rem) = ((6 * n) / all, (6 * n) % all);
+        let k = if q % 2 == 1 && rem == 0 { (q + (own > other) as u32) / 2 } else { (q + 1) / 2 };
+        corners |= k.min(3) << (2 * c);
     }
     Some((other, corners))
+}
+
+/// The cells `water_blend_of` looks across at `level`: about the cubes' 4 blocks, within the tile's
+/// 2-cell border.
+fn water_blend_r(level: u32) -> i32 {
+    if level <= 1 { 2 } else { 1 }
 }
 
 /// `core:lod_split_keep`: how far over the split budget a tile split now may stay split (`select`).
@@ -1892,7 +1903,7 @@ fn mesh(
                 // as the cubes blend theirs (one biome a cell: a hard step between two seas' colours).
                 let mut blend = 0;
                 if part == SURFACE && tint == 3 && water_blend()
-                    && let Some((other, corners)) = water_blend_of(biome, |di, dj| at(i + di, j + dj).1)
+                    && let Some((other, corners)) = water_blend_of(biome, water_blend_r(key.level as u32), |di, dj| at(i + di, j + dj).1)
                 {
                     // The corners' low 3 bits beside the depth; 0xFF stays "no depth, plain AO" (the
                     // one corner bit lost there is a quarter at one corner of a 15-deep cell).

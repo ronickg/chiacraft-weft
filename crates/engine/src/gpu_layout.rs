@@ -636,7 +636,7 @@ pub fn lod_leaf_table(biome: u16, kind: u8) -> u16 {
 /// its block light bits (as a floor face keeps its biome there, `lod_set_floor`), corner bits 3-5
 /// in its sky light bits (a sea top is under the open sky: `vs_lod` reads it as full); bits 0-2 are
 /// in the AO byte (0x80 | bits << 4 | depth, `lod.rs`). `vs_lod` mixes the two biomes' water tints
-/// by k/4 at each corner.
+/// by k/3 at each corner.
 pub fn lod_set_water_blend(r: &mut [u32; 4], other: u32, corners: u32) {
     use lod_face as l;
     r[0] = (r[0] & !(7 << l::SKY_SHIFT)) | (((corners >> 3) & 7) << l::SKY_SHIFT);

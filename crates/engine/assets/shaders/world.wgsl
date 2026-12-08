@@ -966,7 +966,7 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     // chiacraft (far-water-match, 12-08, `core:far_water_blend`, `scene.behind.w` bit 512): a sea top by
     // a biome border (AO byte 0x80 | corner bits << 4 | depth, `lod.rs` `water_blend_of`) carries the
     // other biome and its corners' shares (`lod_set_water_blend`): its tint is the two waters mixed
-    // by k/4 at each corner below, interpolated across the cell, as the cubes blend.
+    // by k/3 at each corner below, interpolated across the cell, as the cubes blend.
     let ao_byte = w3 >> 24u;
     let water_mix = dir == 3u && !covered && kind_raw == WATER_TINT && (u32(scene.behind.w) & 512u) != 0u
         && (ao_byte & 0x80u) != 0u && ao_byte != 0xFFu;
@@ -1051,7 +1051,7 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
         let own = unpack_rgb(biomes[(w1 >> FACE_BIOME_SHIFT) * g.extra.z + kind - 1u]);
         let near = unpack_rgb(biomes[other * g.extra.z + kind - 1u]);
         let at = u32(corner.x > 0.5) + 2u * u32(corner.z > 0.5);
-        out.water = vec4(mix(own, near, f32((corners >> (2u * at)) & 3u) / 4.0), 1.0);
+        out.water = vec4(mix(own, near, f32((corners >> (2u * at)) & 3u) / 3.0), 1.0);
         // The face's flat tint (what reads `tint` alone): its own water.
         tint_bits = LOD_TINT_RGB | (biomes[(w1 >> FACE_BIOME_SHIFT) * g.extra.z + kind - 1u] & 0xffffffu);
         // Under the open sky: the sky bits hold corner shares.
