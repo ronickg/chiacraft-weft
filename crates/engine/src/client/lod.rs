@@ -7156,17 +7156,29 @@ impl Lod {
             .is_none_or(|t| t.elapsed().as_secs() >= 60)
         {
             self.memory_logged = Some(Instant::now());
-            let (cells, made, spans, bytes) = self.merged.stats();
-            let (blocks, saved, saved_spans, saved_bytes, on_disk) = self.columns.stats();
-            log::info!(
-                "lod memory: merged cells {cells} slots, {made} with a column, {spans} spans, ~{} MB; saved columns {saved} in {blocks} blocks, {saved_spans} spans, ~{} MB held, ~{} MB on disk; ready quads {}; process {:.2} GB (peak {:.2})",
-                bytes >> 20,
-                saved_bytes >> 20,
-                on_disk >> 20,
-                self.ready.values().map(|t| t.quads).sum::<usize>(),
-                crate::diag::memory() as f64 / (1u64 << 30) as f64,
-                crate::diag::memory_peak() as f64 / (1u64 << 30) as f64
-            );
+            // chiacraft (lodall 12-08, `core:lod_memory_off_thread`, on): the walk over every merged
+            // cell and saved column (14.7M slots, 83M columns on hv8full) froze a frame 147-336 ms each
+            // minute (Far bookkeeping's as1A/as1B; tfallnw10 499 s, 277 ms). On a thread of its own now.
+            let quads = self.ready.values().map(|t| t.quads).sum::<usize>();
+            let (merged, columns) = (self.merged.clone(), self.columns.clone());
+            let report = move || {
+                let (cells, made, spans, bytes) = merged.stats();
+                let (blocks, saved, saved_spans, saved_bytes, on_disk) = columns.stats();
+                log::info!(
+                    "lod memory: merged cells {cells} slots, {made} with a column, {spans} spans, ~{} MB; saved columns {saved} in {blocks} blocks, {saved_spans} spans, ~{} MB held, ~{} MB on disk; ready quads {}; process {:.2} GB (peak {:.2})",
+                    bytes >> 20,
+                    saved_bytes >> 20,
+                    on_disk >> 20,
+                    quads,
+                    crate::diag::memory() as f64 / (1u64 << 30) as f64,
+                    crate::diag::memory_peak() as f64 / (1u64 << 30) as f64
+                );
+            };
+            if flag("core:lod_memory_off_thread") {
+                let _ = std::thread::Builder::new().name("lod memory log".into()).spawn(report);
+            } else {
+                report();
+            }
             // What the wanted set takes by level (quads as last meshed; GPU-made far tiles and tiles
             // not meshed yet unknown), against the far-tile budget.
             if self.made_quads.len() > 1 << 17 {

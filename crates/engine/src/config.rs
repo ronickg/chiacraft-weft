@@ -1303,6 +1303,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // all around the camera (facing only: shows them at once) instead of fading every one out of the fog
         // (`client::lod::cut_keep`). Off: as before.
         number("core:lod_cut_keep", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lodall 12-08): the minute's `lod memory:` walk over the merged cells and saved columns
+        // on a thread of its own, not the frame's (147-336 ms frames on hv8full). Off: as before.
+        number("core:lod_memory_off_thread", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (farpath, 12-07): far tiles not made yet split on the conservative height envelope
         // within two tile sizes of the flight path, this many ms of the current velocity ahead
         // (`client::lod` `select_in`), so the land ahead is asked at its final level at once instead of
