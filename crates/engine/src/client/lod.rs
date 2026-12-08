@@ -159,7 +159,7 @@ fn water_blend_of(own: u32, r: i32, biome_at: impl Fn(i32, i32) -> u32) -> Optio
         }
         // Thirds: 3n / all, a tie (x.5) toward the lower id's side.
         let (q, rem) = ((6 * n) / all, (6 * n) % all);
-        let k = if q % 2 == 1 && rem == 0 { (q + (own > other) as u32) / 2 } else { (q + 1) / 2 };
+        let k = if q % 2 == 1 && rem == 0 { (q + u32::from(own > other)) / 2 } else { q.div_ceil(2) };
         corners |= k.min(3) << (2 * c);
     }
     Some((other, corners))
@@ -1903,7 +1903,7 @@ fn mesh(
                 // as the cubes blend theirs (one biome a cell: a hard step between two seas' colours).
                 let mut blend = 0;
                 if part == SURFACE && tint == 3 && water_blend()
-                    && let Some((other, corners)) = water_blend_of(biome, water_blend_r(key.level as u32), |di, dj| at(i + di, j + dj).1)
+                    && let Some((other, corners)) = water_blend_of(biome, water_blend_r(key.level), |di, dj| at(i + di, j + dj).1)
                 {
                     // The corners' low 3 bits beside the depth; 0xFF stays "no depth, plain AO" (the
                     // one corner bit lost there is a quarter at one corner of a 15-deep cell).
