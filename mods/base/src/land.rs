@@ -59,9 +59,6 @@ pub fn terrain(r: &mut Registry) {
     }
     finish(t);
 
-    // chiacraft (finish pool F1): cave mouths' grid kept per cube column (`mouth_column`); on by
-    // default since landmarks-column (12-06: 1.3 s of the 5090's join asked it again per cube).
-    crate::developer::page(r.config(&MOUTH_COLUMN).bool(true));
     crate::developer::page(r.config(&MOUTH_LAP).bool(false));
     crate::developer::page(r.config(&DECO_LAP).bool(false));
     crate::developer::page(r.config(&DECO_CUTS).bool(true));
@@ -653,8 +650,15 @@ fn cave_mouths(g: &mut Gen) {
     }
     lap.count(mouth_lap::PASSED);
     let seed = g.seed();
-    let nears = if MOUTH_COLUMN.get() {
-        mouth_column(g, seed, ox, oz, min_h, max_h, &mut lap)
+    // mouth-speed (12-06): each cube works out only its own columns, those whose rock or widened
+    // slit could be in it (rock from `h - 3` to `h`, the slit at `h`: see the writes below). The
+    // cube column's 256 kept for every worker (finish pool F1's `mouth_column`, gone) had the 2-4
+    // cubes of a hillside wait for the one working them out (m2_lap: 54-59 % of cave mouths' time);
+    // m4 (5090, 12-07/08, AB+BA): cave mouths 1.8-1.9 s of a join -> 0.9 (kept grid 1.7), the
+    // same picture. The other columns write nothing in the cube either way: the same blocks.
+    let nears = if MOUTH_LAZY.get() {
+        let want: [bool; 256] = std::array::from_fn(|i| (oy..=oy + 18).contains(&cols[i].height));
+        mouth_lazy(g, seed, ox, oz, min_h, max_h, &want, &mut lap)
     } else {
         mouth_nears(g, seed, ox, oz, min_h, max_h, &mut lap)
     };
@@ -672,18 +676,25 @@ fn cave_mouths(g: &mut Gen) {
             let (wx, wz) = (ox + x, oz + z);
             let h = g.column(wx, wz).height;
             let col = cols[(z * 16 + x) as usize];
-            let set = rocks(g, wx, wz, h, g.surface_block(wx, wz));
-            let mossy = WET.on_biome(col.biome) || WOODS.on_biome(col.biome);
             // The rock: in the mouth its walls four deep, beside it three, at the lip's edge the top.
             let deep = match near {
                 0 => 4,
                 1 => 3,
                 _ => 1,
             };
+            // mouth-speed (12-06): the column's rocks only once a block of its soil is in this cube
+            // (the other cubes of a mouth's column asked the surface block and the rock set for
+            // nothing). Its first soil block comes before any write of this column, so the surface
+            // block read is the same.
+            let mut rocks_here: Option<(l::RockSet, bool)> = None;
             for wy in (h - deep + 1).max(oy)..=h.min(oy + 15) {
                 let y = (wy - oy) as usize;
                 if soil.contains(&g.get(x as usize, y, z as usize)) {
-                    g.set(x as usize, y, z as usize, rock(set.block(seed, [wx, wy, wz], mossy)));
+                    let (set, mossy) = rocks_here.get_or_insert_with(|| {
+                        (rocks(g, wx, wz, h, g.surface_block(wx, wz)), WET.on_biome(col.biome) || WOODS.on_biome(col.biome))
+                    });
+                    let block = rock(set.block(seed, [wx, wy, wz], *mossy));
+                    g.set(x as usize, y, z as usize, block);
                 }
             }
             // Right beside a mouth the slit widens a block, where nothing stands on the ground.
@@ -698,8 +709,9 @@ fn cave_mouths(g: &mut Gen) {
 }
 
 /// chiacraft (cave-mouth-fast, 12-03): whether cave mouths time their parts in one cube in 16 and
-/// log them (`cave mouths lap`) every 4096 timed cubes; `base:mouth_lap`, on the Developer page,
-/// off. Only a measure: the same blocks either way.
+/// log them (`cave mouths lap`) every 256 timed cubes (4096 before mouth-speed, 12-06: a join
+/// times some 1800); `base:mouth_lap`, on the Developer page, off. Only a measure: the same blocks
+/// either way.
 pub static MOUTH_LAP: Config<bool> = Config::named("mouth_lap");
 
 /// Cave mouths' time by part (`MOUTH_LAP`): each `enter` closes the part before it; `count` and
@@ -719,21 +731,22 @@ mod mouth_lap {
     pub const NEAR: usize = 1;
     pub const OPEN_COLUMNS: usize = 2;
     pub const TESTED: usize = 3;
-    const TALLIES: [&str; 4] = ["past the filter", "with a mouth near", "open columns", "columns tested"];
+    const T: usize = 4;
+    const TALLIES: [&str; T] = ["past the filter", "with a mouth near", "open columns", "columns tested"];
     static NS: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
-    static TALLY: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    static TALLY: [AtomicU64; T] = [const { AtomicU64::new(0) }; T];
     static SEEN: AtomicU64 = AtomicU64::new(0);
     static TIMED: AtomicU64 = AtomicU64::new(0);
     pub struct Lap {
         at: Option<Instant>,
         cur: usize,
         ns: [u64; N],
-        tally: [u64; 4],
+        tally: [u64; T],
     }
     impl Lap {
         pub fn new(on: bool) -> Self {
             let at = (on && SEEN.fetch_add(1, Relaxed).is_multiple_of(16)).then(Instant::now);
-            Lap { at, cur: START, ns: [0; N], tally: [0; 4] }
+            Lap { at, cur: START, ns: [0; N], tally: [0; T] }
         }
         #[inline]
         pub fn enter(&mut self, part: usize) {
@@ -768,7 +781,7 @@ mod mouth_lap {
                 total.fetch_add(n, Relaxed);
             }
             let n = TIMED.fetch_add(1, Relaxed) + 1;
-            if n.is_multiple_of(4096) {
+            if n.is_multiple_of(256) {
                 let total: u64 = NS.iter().map(|a| a.load(Relaxed)).sum();
                 let parts: Vec<String> = (0..N)
                     .map(|i| {
@@ -925,10 +938,6 @@ mod deco_lap {
     }
 }
 
-/// Whether cave mouths keep their grid per cube column (`mouth_column`; `base:mouth_column`, on
-/// the Developer page, on by default since landmarks-column, 12-06): the same blocks either way.
-pub static MOUTH_COLUMN: Config<bool> = Config::named("mouth_column");
-
 /// chiacraft (finish pool F2, 12-02): whether rock faces take each column's fall from their cube
 /// column's, worked out once (`column_falls`), landmarks pass over a cube column with none near
 /// (`landmarks_near`) and tarn water keeps its cube column's tarns for every worker
@@ -1083,24 +1092,13 @@ fn landmarks_column(f: &weft_sdk::noise::fixed::Fields, seed: u64, dimension: u3
     })
 }
 
-/// No mouth near the column (or a lip's column outside its patches), in `mouth_column`'s array.
+/// No mouth near the column (or a lip's column outside its patches), in `mouth_nears`' array.
 const NO_MOUTH: u8 = u8::MAX;
 
-/// chiacraft (finish pool F1, 12-02): for cube column (`ox`, `oz`), how near a cave mouth each of
-/// its columns is (Chebyshev blocks, 0 in one; `NO_MOUTH` none, or a lip's column left out of the
-/// lip's patches), `None` with no mouth in reach. It depends on the cube column only (its heights
-/// and the caves), so it is worked out once and kept for every worker (`kept`) for the 2-4 cubes
-/// of a hillside's surface; before, every one of them worked it out again (the
-/// costliest decoration but the plants at Ultra 20x, nc film uwU). The same blocks.
-fn mouth_column(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32, lap: &mut mouth_lap::Lap) -> Option<[u8; 256]> {
-    static MOUTHS: ColumnKept<Option<std::sync::Arc<[u8; 256]>>> = column_kept();
-    kept(&MOUTHS, (seed, g.dimension(), ox, oz), || mouth_nears(g, seed, ox, oz, min_h, max_h, lap).map(std::sync::Arc::new)).map(|n| *n)
-}
-
+/// For cube column (`ox`, `oz`), how near a cave mouth each of its columns is (Chebyshev blocks, 0
+/// in one; `NO_MOUTH` none, or a lip's column left out of the lip's patches), `None` with no mouth
+/// in reach: every column's height and caves asked up front (`base:mouth_lazy` off).
 fn mouth_nears(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32, lap: &mut mouth_lap::Lap) -> Option<[u8; 256]> {
-    if MOUTH_LAZY.get() {
-        return mouth_lazy(g, seed, ox, oz, min_h, max_h, lap);
-    }
     lap.enter(mouth_lap::HEIGHTS);
     // The columns round the cube (as far as a mouth's reach and its five by five) and their
     // cells' corners.
@@ -1197,7 +1195,19 @@ pub static MOUTH_LAZY: Config<bool> = Config::named("mouth_lazy");
 /// 6 % for the caves' tests. The search only looks at mouths within `MOUTH_LIP` of the cube, and a
 /// mouth's five by five only past its own open middle, so most of the window's outer four rings is
 /// never asked. Some(nears) only with a mouth near (an empty grid writes nothing either way).
-fn mouth_lazy(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32, lap: &mut mouth_lap::Lap) -> Option<[u8; 256]> {
+///
+/// mouth-speed (12-06): only for the columns `want` says (the rest `NO_MOUTH`), so a cube asks
+/// only the search round its own columns.
+fn mouth_lazy(
+    g: &Gen,
+    seed: u64,
+    ox: i32,
+    oz: i32,
+    min_h: i32,
+    max_h: i32,
+    want: &[bool; 256],
+    lap: &mut mouth_lap::Lap,
+) -> Option<[u8; 256]> {
     const M: i32 = l::MOUTH_LIP + 2;
     const N: i32 = 16 + 2 * M;
     // Heights kept on a grid over the window and its cells' corners, as in `mouth_nears`.
@@ -1295,6 +1305,9 @@ fn mouth_lazy(g: &Gen, seed: u64, ox: i32, oz: i32, min_h: i32, max_h: i32, lap:
     let mut any = false;
     for z in 0..16i32 {
         for x in 0..16i32 {
+            if !want[(z * 16 + x) as usize] {
+                continue;
+            }
             let (i, j) = (x + M, z + M);
             // How near a mouth (Chebyshev, blocks): 0 in one.
             let mut near = None;
