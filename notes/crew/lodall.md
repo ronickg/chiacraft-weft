@@ -393,3 +393,7 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - Q3: far_water_blend=0 + near_put_split=0;
   - then B1 and det1 alone on the head.
 - alleeb is built at eeb2508da (19:56) with its packs copied, and DH has been told.
+- 12-08 Ronald's rule (via Manager): no improvement waits for a laptop test; 5090 proof is enough. Checked lodall.md for changes held only for one:
+  - `core:far_gpu_table`: Far uploads turns it on once its la1 films are clean.
+  - `core:far_records_kept` (farkept, off "until measured"): its laptop la9 A X X A never reported. Now it gets a 5090 alone arm on the head instead, after B1/det1 and once far_gpu_table's default is in, since the table takes over most of the tiles kept records would save.
+  - Nothing else is held for the laptop: sort_far_step was settled on c53/c54, and alloc_purge/vk_host_alloc are diagnostics.
