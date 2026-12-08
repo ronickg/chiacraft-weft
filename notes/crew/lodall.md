@@ -197,3 +197,29 @@ mesh-once, prepass cubes, headers-async, farrec, farrec2, far-slab).
   (+ bare_none: bare columns with no cube here), far-covered columns in the ring's last 64 b no longer fail.
 - ahd_chain.sh: tree E:\lod\ahd (clone of all + its target copied), DH's tfall8 route; aA far_send 8 / aB 0 in A B B A, sA seed 1.
   rounds4 stopped after la4 (la5 and la11 wait: Manager put this first).
+
+### 12-08: design, far send off the tick (Manager: ready when ahd's aA lands)
+Today `send_far` (server tick) pops `to_send_far` nearest-first and, per cube not loaded, takes the storage lock and runs
+`Storage::load` = `load_raw` (region read) + `RawCube::decode` (decompress, ids) all under the lock, then
+`restore_cave_biomes`, `catch_up_edits`, `send_terrain_cube`. Cold that is ~25 us a cube on the tick.
+Plan (`core:far_send_async`, default on; 0 = today's path with `core:far_send_ms`):
+1. **Order**: the tick keeps one `FarQueue` per player: told cubes in view not sent, scored by the client's own finish
+   score (`terrain_gpu::cube_score` against the stretch camera -> lead point, the lead from `note_pace`'s smoothed
+   velocity, ~1.5 s ahead) + height off the player's, re-scored when the player moved a cube or the lead moved 16 b.
+   Cubes behind and out of view drop out (as `to_send_far` does).
+2. **Readers**: a pool of 3 threads like `read_header_later`'s (crossbeam channel, weak `Storage`). The tick hands them
+   the best N not yet asked, keeping at most `IN_FLIGHT` (~2048) asked per player. A reader takes the lock only for
+   `load_raw` (one region read, µs), lets go, then decodes and `restore_cave_biomes` off the lock (content + seed are
+   static), and sends `(player, dim, pos, epoch, Cube, entities)` back. A job whose column left the view (an atomic
+   view centre/radius per player, like the client's `left_behind`) is dropped before reading.
+3. **Tick**: drains the done channel each tick (no time budget needed: send is a serialize + queue), skips cubes sent or
+   unloaded meanwhile, takes `dim.snapshot` instead when the cube got loaded in the meantime, runs `catch_up_edits`
+   (edits since the read are on the tick, so nothing races), `send_terrain_cube`, marks `sent` / `provisional` as now.
+   `loaded(dim, pos, cells, hash)` (unknown content, write-skip hash) goes back under the lock on the tick in one batch.
+4. **Epoch**: a dimension change or teleport bumps the player's epoch; stale results are dropped.
+5. **Probe**: `far send:` gains asked, in flight, read µs per cube on the readers, queue wait, and the told-not-sent bands
+   stay. Pass: at 218 b/s cold, told-not-sent within 128 b stays 0 and `lod ahead:` has no bare column in the cone.
+Risks: storage lock contention with the server's own cube loads (readers hold it only for the raw read; `cube load`
+waited 254 ms in tfall8's whole run), memory of in-flight cubes (2048 x ~20 KB = 40 MB worst), and the client's intake
+of ~10k cubes/s (watch `lod ahead:` bare_none vs far, and client settle/light). Seed worlds barely use this path (only
+modified cubes), so the sA arm tells whether anything else holds a 20x flight there.
