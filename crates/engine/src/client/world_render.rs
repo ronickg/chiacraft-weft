@@ -4865,7 +4865,20 @@ impl WorldRenderer {
         // bucket (records, quads) for `FarTable::expect`, then drawn with the rest.
         let table_expect = (table_check && table_on).then(|| {
             let mut out = FarChunk::default();
+            // Tiles whose frustum test is a near tie (within 0.05 blocks of `tile`'s bound): a float
+            // difference between `far_cull.wgsl` and this loop may keep one and drop the other, unseen
+            // either way (the bound is a sphere round the tile), so a differing check names how many.
+            let mut edge = 0u32;
             for &(key, fade) in &held_walk {
+                if let Some(&(_, _, (y0, y1), spill)) = tiles.get(&key) {
+                    let o = key.origin();
+                    let half = Vec3::new(key.size() as f32, (y1 - y0) as f32, key.size() as f32) / 2.0;
+                    let center = Vec3::new(o.x as f32, y0 as f32, o.y as f32) + half - (cam_cube * 16).as_vec3() - cam_frac;
+                    let reach = (half + Vec3::new(spill as f32, 0.0, spill as f32)).length();
+                    if planes.iter().any(|pl| (pl.dot(center.extend(1.0)) + reach).abs() < 0.05) {
+                        edge += 1;
+                    }
+                }
                 tile(key, fade, &mut out);
             }
             let mut per_bucket: Vec<(u32, u32)> = Vec::new();
@@ -4880,7 +4893,7 @@ impl WorldRenderer {
                 }
             }
             chunks.push(out);
-            (per_bucket, held_walk.len() as u32)
+            (per_bucket, held_walk.len() as u32, edge)
         });
         drop(span);
         let span = crate::diag::span("world/far sort");
@@ -5237,8 +5250,8 @@ impl WorldRenderer {
         {
             let span = crate::diag::span("world/far table cull");
             self.far_table.cull(gpu, early, frame.slot, pipe, vbuf, depths, params);
-            if let Some((per_bucket, held)) = table_expect {
-                self.far_table.expect(frame.slot, per_bucket, held);
+            if let Some((per_bucket, held, edge)) = table_expect {
+                self.far_table.expect(frame.slot, per_bucket, held, edge);
             }
             self.far_table_draw = !table_check;
             self.far_table_slot = frame.slot;

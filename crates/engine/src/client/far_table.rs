@@ -82,6 +82,8 @@ struct Out {
 struct Expect {
     per_bucket: Vec<(u32, u32)>,
     held: u32,
+    /// Held tiles on a frustum plane's edge (a near tie of the CPU's and the shader's float tests).
+    edge: u32,
 }
 
 #[derive(Default)]
@@ -381,11 +383,11 @@ impl FarTable {
 
     /// chiacraft (`core:far_gpu_table_check`): what the CPU's far loop counted this frame for the tiles the
     /// table held, per bucket (records, quads), compared with the GPU's when this slot comes round again.
-    pub fn expect(&mut self, slot: usize, per_bucket: Vec<(u32, u32)>, held: u32) {
+    pub fn expect(&mut self, slot: usize, per_bucket: Vec<(u32, u32)>, held: u32, edge: u32) {
         if self.expect.len() <= slot {
             self.expect.resize_with(slot + 1, || None);
         }
-        self.expect[slot] = Some(Expect { per_bucket, held });
+        self.expect[slot] = Some(Expect { per_bucket, held, edge });
     }
 
     fn compare(&mut self, e: &Expect, words: &[u32]) {
@@ -408,8 +410,9 @@ impl FarTable {
             self.check_logged = Some(std::time::Instant::now());
             log::info!(
                 target: "lod",
-                "far table check: {} tiles held, {} buckets differ (records/quads), quads cpu {cpu_q} gpu {gpu_q}{}{}",
+                "far table check: {} tiles held ({} on a frustum edge), {} buckets differ (records/quads), quads cpu {cpu_q} gpu {gpu_q}{}{}",
                 e.held,
+                e.edge,
                 diffs.len(),
                 if diffs.is_empty() { "" } else { ": " },
                 diffs.iter().take(8).cloned().collect::<Vec<_>>().join(", "),
