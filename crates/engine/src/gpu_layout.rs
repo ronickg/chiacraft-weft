@@ -1358,6 +1358,84 @@ pub struct CubeEntry {
     pub pad: [u32; 2],
 }
 
+/// chiacraft (far-gpu-table, 12-08): a settled far tile in `far_cull.wgsl`'s table: what of its draw
+/// records doesn't change with the camera (`client::world_render::far_table`).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct FarEntry {
+    /// Its lowest block corner x and z, and its heights y0 and y1.
+    pub org: [i32; 4],
+    /// Its size in blocks, its spill, its level and its page.
+    pub size: i32,
+    pub spill: i32,
+    pub level: u32,
+    pub page: u32,
+    /// Its first quad on the page, `FAR_ENTRY_*` flags, its cover's margin and its records' `origin.w`
+    /// (`lod_draw_data(level, 2.0)`).
+    pub offset: u32,
+    pub flags: u32,
+    pub margin: i32,
+    pub data: i32,
+    /// Its cover's first and last mask column (x, z each), when `FAR_ENTRY_COVER`.
+    pub cover: [i32; 4],
+    /// `lod::Counts`: quads by part (always, beside cubes, surface, plants, forest) and direction rank.
+    pub counts: [[u32; 6]; 5],
+    pub pad: [u32; 2],
+}
+
+/// `FarEntry::flags`: behind nearer far land (the horizon cull's set).
+pub const FAR_ENTRY_BEHIND: u32 = 1;
+/// `FarEntry::flags`: its cover scan found every column it reaches covered and settled.
+pub const FAR_ENTRY_COVER: u32 = 2;
+/// `FarEntry::flags`: a free place.
+pub const FAR_ENTRY_FREE: u32 = 4;
+
+/// chiacraft (far-gpu-table): what `far_cull.wgsl` goes by this frame beside `occlusion.wgsl`'s `View`:
+/// the far loop's inputs (`WorldRenderer::draw`).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct FarParams {
+    /// The camera's cube column (x, z), the mask's half size (`lod_half + 1`), the cover window's half.
+    pub cam_col: [i32; 2],
+    pub mask_half: i32,
+    pub window: i32,
+    /// The cubes' box across, from the camera's cube in blocks (`masked`).
+    pub masked: [i32; 2],
+    /// Where the cubes end and their fade begins, blocks from the camera (-1: none); where far land's
+    /// end fade begins.
+    pub cubes_end: f32,
+    pub fade_from: f32,
+    pub end_from: f32,
+    /// `FAR_*` flags.
+    pub flags: u32,
+    /// `core:lod_skip_kinds`; places in `active`; pages (buckets are `page * FAR_BUCKETS + slot`).
+    pub skip_kinds: u32,
+    pub count: u32,
+    pub pages: u32,
+    pub pad: [u32; 3],
+}
+
+/// `FarParams::flags`: the open and the end pipelines exist (kinds 6 and 7).
+pub const FAR_OPEN: u32 = 1;
+pub const FAR_END: u32 = 2;
+/// `core:lod_cull_covered`.
+pub const FAR_CULL_COVERED: u32 = 4;
+/// The CPU's mask copy is there and centred on the camera's column: covers may hold.
+pub const FAR_MASK_OK: u32 = 8;
+/// The distant forest is drawn (`lod_extra`).
+pub const FAR_FOREST: u32 = 16;
+/// `core:lod_horizon` 1: tiles behind nearer far land leave out all but their forest.
+pub const FAR_HORIZON_DROP: u32 = 32;
+/// `core:far_gpu_table_check`: no depth test, so the records match the CPU's.
+pub const FAR_CHECK: u32 = 64;
+/// `fade_from` holds (the cubes fade out from there); without it every cover's distance passes.
+pub const FAR_FADE_FROM: u32 = 128;
+/// Buckets a page has: ground kinds 3, 6 and 7, then forest (layer 1) and see-through (layer 2), kind 3.
+pub const FAR_BUCKETS: u32 = 5;
+/// `far_cull.wgsl`'s `sums` words: drawn quads by level (8), by ground kind (3), behind nearer far land
+/// (1), then per bucket records and quads.
+pub const FAR_SUMS_BUCKETS: u32 = 12;
+
 /// `particle_sim.wgsl`'s push constants.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -1642,6 +1720,18 @@ bindings! {
         OUT_DRAWS "out_draws": "array<u32>",
         OUT_ORIGINS "out_origins": "array<vec4<i32>>",
         FACES_DRAWN "faces_drawn": "Counter",
+    }
+    // chiacraft (far-gpu-table, 12-08): settled far tiles' draws, made on the GPU (`far_table`).
+    far_cull "far_cull.wgsl" {
+        DEPTHS "depths": "array<f32>",
+        VIEW "view": "View",
+        FAR "far": "FarParams",
+        TABLE "table": "array<FarEntry>",
+        PLACES "places": "array<u32>",
+        BUCKETS "buckets": "array<Bucket>",
+        OUT_DRAWS "out_draws": "array<u32>",
+        OUT_ORIGINS "out_origins": "array<vec4<i32>>",
+        SUMS "sums": "array<atomic<u32>>",
     }
     particle_sim "particle_sim.wgsl" {
         SIM "sim": "array<SimParticle>",
@@ -2866,16 +2956,58 @@ pub const CALM_ON: &str = "const CALM: bool = true;\n";
 pub const DRY_OFF: &str = "const DRY: bool = false;\n";
 pub const DRY_ON: &str = "const DRY: bool = true;\n";
 
+/// `occlusion.wgsl`'s `View` (`OcclusionView`), and `far_cull.wgsl`'s.
+const OCCLUSION_VIEW: &str = "struct View {\n    prev: mat4x4<f32>,\n    planes: array<vec4<f32>, 4>,\n    moved: vec4<f32>,\n    cam_frac: vec4<f32>,\n    cam_cube: vec4<i32>,\n    size: vec2<u32>,\n    skip: vec2<u32>,\n    levels: u32,\n    hiz: u32,\n    pad: vec2<u32>,\n}\n";
+
+/// chiacraft (far-gpu-table, 12-08): what goes in front of `far_cull.wgsl`: `occlusion.wgsl`'s view and
+/// depth test (`hiz.wgsl`), the far table's structs, bindings and constants.
+pub fn far_cull_prelude() -> String {
+    let mut s = String::from(OCCLUSION_VIEW);
+    s.push_str(
+        "struct FarEntry {\n    org: vec4<i32>,\n    size: i32,\n    spill: i32,\n    level: u32,\n    page: u32,\n    offset: u32,\n    flags: u32,\n    margin: i32,\n    data: i32,\n    cover: vec4<i32>,\n    counts: array<array<u32, 6>, 5>,\n    pad: vec2<u32>,\n}\nstruct FarParams {\n    cam_col: vec2<i32>,\n    mask_half: i32,\n    window: i32,\n    masked: vec2<i32>,\n    cubes_end: f32,\n    fade_from: f32,\n    end_from: f32,\n    flags: u32,\n    skip_kinds: u32,\n    count: u32,\n    pages: u32,\n    pad0: u32,\n    pad1: u32,\n    pad2: u32,\n}\nstruct Bucket {\n    count: atomic<u32>,\n    base: u32,\n}\n",
+    );
+    for (i, (name, ty)) in bindings("far_cull.wgsl").iter().enumerate() {
+        let access = if matches!(*name, "view" | "far" | "table" | "places") { "read" } else { "read_write" };
+        s.push_str(&format!("@group(1) @binding({i}) var<storage, {access}> {name}: {ty};\n"));
+    }
+    for (name, v) in [
+        ("OCCLUSION_TIGHT", OCCLUSION_TIGHT),
+        ("OCCLUSION_FINER", OCCLUSION_FINER),
+        ("FAR_ENTRY_BEHIND", FAR_ENTRY_BEHIND),
+        ("FAR_ENTRY_COVER", FAR_ENTRY_COVER),
+        ("FAR_ENTRY_FREE", FAR_ENTRY_FREE),
+        ("FAR_OPEN", FAR_OPEN),
+        ("FAR_END", FAR_END),
+        ("FAR_CULL_COVERED", FAR_CULL_COVERED),
+        ("FAR_MASK_OK", FAR_MASK_OK),
+        ("FAR_FOREST", FAR_FOREST),
+        ("FAR_HORIZON_DROP", FAR_HORIZON_DROP),
+        ("FAR_CHECK", FAR_CHECK),
+        ("FAR_FADE_FROM", FAR_FADE_FROM),
+        ("FAR_BUCKETS", FAR_BUCKETS),
+        ("FAR_SUMS_BUCKETS", FAR_SUMS_BUCKETS),
+        ("FAR_CELLS", crate::client::lod::CELLS as u32),
+        ("FAR_DETAIL_PAD", lod_face::DETAIL_PAD / 16),
+    ] {
+        s.push_str(&format!("const {name}: u32 = {v}u;\n"));
+    }
+    s.push_str(include_str!("../assets/shaders/hiz.wgsl"));
+    s
+}
+
 /// What goes in front of `occlusion.wgsl`.
 pub fn occlusion_prelude() -> String {
-    let mut s = String::from(
-        "struct View {\n    prev: mat4x4<f32>,\n    planes: array<vec4<f32>, 4>,\n    moved: vec4<f32>,\n    cam_frac: vec4<f32>,\n    cam_cube: vec4<i32>,\n    size: vec2<u32>,\n    skip: vec2<u32>,\n    levels: u32,\n    hiz: u32,\n    pad: vec2<u32>,\n}\nstruct Entry {\n    cube: vec3<i32>,\n    bucket: u32,\n    start: u32,\n    counts: array<u32, 3>,\n    lo: u32,\n    hi: u32,\n    pad: vec2<u32>,\n}\nstruct Bucket {\n    count: atomic<u32>,\n    base: u32,\n}\nstruct Counter {\n    count: atomic<u32>,\n}\nstruct Args {\n    size: vec2<u32>,\n    src: u32,\n    dst: u32,\n    count: u32,\n    pad: u32,\n}\nvar<immediate> args: Args;\n",
+    let mut s = String::from(OCCLUSION_VIEW);
+    s.push_str(
+        "struct Entry {\n    cube: vec3<i32>,\n    bucket: u32,\n    start: u32,\n    counts: array<u32, 3>,\n    lo: u32,\n    hi: u32,\n    pad: vec2<u32>,\n}\nstruct Bucket {\n    count: atomic<u32>,\n    base: u32,\n}\nstruct Counter {\n    count: atomic<u32>,\n}\nstruct Args {\n    size: vec2<u32>,\n    src: u32,\n    dst: u32,\n    count: u32,\n    pad: u32,\n}\nvar<immediate> args: Args;\n",
     );
     for (i, (name, ty)) in bindings("occlusion.wgsl").iter().enumerate() {
         let access = if matches!(*name, "origins" | "view" | "table") { "read" } else { "read_write" };
         s.push_str(&format!("@group(1) @binding({i}) var<storage, {access}> {name}: {ty};\n"));
     }
     s.push_str(&format!("const OCCLUSION_TIGHT: u32 = {OCCLUSION_TIGHT}u;\nconst OCCLUSION_FINER: u32 = {OCCLUSION_FINER}u;\n"));
+    // chiacraft (far-gpu-table, 12-08): the depth pyramid's test, shared with `far_cull.wgsl`.
+    s.push_str(include_str!("../assets/shaders/hiz.wgsl"));
     s
 }
 
