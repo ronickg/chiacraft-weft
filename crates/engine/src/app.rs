@@ -5778,7 +5778,12 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
                             .filter(|&l| r.lod_mask_level[l] > 0)
                             .map(|l| format!("L{l} {}k/{}k", r.lod_coverable_level[l] / 1000, r.lod_mask_level[l] / 1000))
                             .collect();
-                        if v.is_empty() { String::new() } else { format!("; mask ground held by cubes {}", v.join(" ")) }
+                        let table = if r.lod_table_tiles > 0 {
+                            format!(" (CPU tiles only: {} drawn from the GPU far table)", r.lod_table_tiles)
+                        } else {
+                            String::new()
+                        };
+                        if v.is_empty() { table } else { format!("{table}; mask ground held by cubes {}", v.join(" ")) }
                     },
                     g.client.render.lod_horizon_quads / 1000,
                     {

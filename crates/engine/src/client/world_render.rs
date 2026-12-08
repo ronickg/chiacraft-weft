@@ -1132,6 +1132,11 @@ pub struct WorldRenderer {
     /// chiacraft (far-gpu-table): on a GPU without draw counts, each bucket issues about what its slot's
     /// cull wrote last time and room (`capped_draws`), as the cube table's groups do; not after a turn.
     far_table_capped: bool,
+    /// chiacraft (far-gpu-table): the held tiles last marked behind nearer far land, cleared and marked
+    /// anew when `lod_hidden` is replaced or dropped (Far draw records' review: O(old + new hidden)).
+    far_table_behind: Vec<super::lod::TileKey>,
+    /// Far tiles drawn from the GPU table this frame (the `lod` log: the Hi-Z give-up counts leave them out).
+    pub lod_table_tiles: usize,
     lod_far_changed: Vec<super::lod::TileKey>,
     lod_hidden_gen: u64,
     lod_far_globals: Option<KeptGlobals>,
@@ -1529,6 +1534,8 @@ impl WorldRenderer {
             far_table_draw: false,
             far_table_slot: 0,
             far_table_capped: false,
+            far_table_behind: Vec::new(),
+            lod_table_tiles: 0,
             lod_far_changed: Vec::new(),
             lod_hidden_gen: 0,
             lod_far_globals: None,
@@ -4521,6 +4528,7 @@ impl WorldRenderer {
             let table = &mut self.far_table;
             if sig.globals_changed || sig.cover_all {
                 table.clear();
+                self.far_table_behind.clear();
             } else {
                 for &k in sig.changed.iter().chain(&sig.cover_dropped) {
                     table.remove(k);
@@ -4528,10 +4536,16 @@ impl WorldRenderer {
             }
             if self.far_table_hidden_gen != sig.hidden_gen {
                 self.far_table_hidden_gen = sig.hidden_gen;
-                let keys: Vec<_> = table.keys().collect();
-                for k in keys {
-                    let behind = self.lod_hidden.as_ref().is_some_and(|c| c.hidden.contains(&k));
-                    table.set_behind(k, behind);
+                for k in self.far_table_behind.drain(..) {
+                    table.set_behind(k, false);
+                }
+                if let Some(c) = &self.lod_hidden {
+                    for &k in &c.hidden {
+                        if table.slot(k).is_some() {
+                            table.set_behind(k, true);
+                            self.far_table_behind.push(k);
+                        }
+                    }
                 }
             }
             let mut held = Vec::new();
@@ -4577,7 +4591,9 @@ impl WorldRenderer {
             drop(span);
         } else if !self.far_table.is_empty() {
             self.far_table.clear();
+            self.far_table_behind.clear();
         }
+        self.lod_table_tiles = if table_on && !table_check { self.far_table.active_len() } else { 0 };
         let walk: &[(super::lod::TileKey, f32)] = if table_on { &far_walk } else { &self.lod_draw };
         let kept_tiles = &self.lod_kept;
         let cover_entries = &self.lod_cover.entries;
@@ -4915,6 +4931,9 @@ impl WorldRenderer {
                     }
                 };
                 let o = key.origin();
+                if st.behind {
+                    self.far_table_behind.push(key);
+                }
                 self.far_table.put(
                     key,
                     super::far_table::FarFacts {
