@@ -944,7 +944,7 @@ pub fn save_shared(
 /// packing and the file elsewhere. A region being written stays in memory (`DimTops::writing`).
 /// A whole index write (after a rebuild) and the index-fail test go at once, as before.
 pub fn flush_shared(storage: &parking_lot::Mutex<Storage>) {
-    use crate::server::lod_tops::{INDEX_ROWS, REGION, REGION_BLOCKS, RUN_ROWS, run_body_start, write_index_file, write_run_file};
+    use crate::server::lod_tops::{HOLD_BUDGET, REGION, REGION_BLOCKS, run_body_start, write_index_file, write_run_file};
     use crate::server::storage_lock::{Site, lock};
     let c = crate::content::content();
     let t = std::time::Instant::now();
@@ -975,12 +975,20 @@ pub fn flush_shared(storage: &parking_lot::Mutex<Storage>) {
         });
         let lod = dir.join("lod");
         for r in runs {
-            // A few rows a hold (`RUN_ROWS`): the near cube loads wait on none for long.
+            // A chunk column at a time till `HOLD_BUDGET` a hold: the near cube loads wait on none for long.
             let mut body = run_body_start();
-            for z in (0..REGION).step_by(RUN_ROWS as usize) {
+            let mut i = 0;
+            while i < REGION * REGION {
                 hold("run rows", &mut |s| {
                     let Storage { lod, ids, .. } = s;
-                    lod[dim].run_body_rows(r, z..z + RUN_ROWS, &mut body, &mut |x| ids.world_id(c, x));
+                    let t = std::time::Instant::now();
+                    loop {
+                        lod[dim].run_body_cols(r, i..i + 1, &mut body, &mut |x| ids.world_id(c, x));
+                        i += 1;
+                        if i >= REGION * REGION || t.elapsed() >= HOLD_BUDGET {
+                            break;
+                        }
+                    }
                 });
             }
             let mut w = Some(write_run_file(&lod, r, std::mem::take(&mut body)));
@@ -1016,12 +1024,19 @@ pub fn flush_shared(storage: &parking_lot::Mutex<Storage>) {
         let Some(mut plan) = plan else { continue };
         let regions: Vec<IVec2> = plan.dirty.iter().copied().collect();
         for r in regions {
-            // A few rows a hold (`INDEX_ROWS`, 8192 columns), as the runs.
-            let (mut cols, mut n) = (Vec::new(), 0);
-            for z in (0..REGION_BLOCKS).step_by(INDEX_ROWS as usize) {
+            // A row (512 columns) at a time till `HOLD_BUDGET` a hold, as the runs.
+            let (mut cols, mut n, mut z) = (Vec::new(), 0, 0);
+            while z < REGION_BLOCKS {
                 hold("index rows", &mut |s| {
                     let Storage { lod, ids, .. } = s;
-                    n += lod[dim].index_rows(r, z..z + INDEX_ROWS, &mut cols, &mut |x| ids.world_id(c, x));
+                    let t = std::time::Instant::now();
+                    loop {
+                        n += lod[dim].index_rows(r, z..z + 1, &mut cols, &mut |x| ids.world_id(c, x));
+                        z += 1;
+                        if z >= REGION_BLOCKS || t.elapsed() >= HOLD_BUDGET {
+                            break;
+                        }
+                    }
                 });
             }
             let mut built = None;
