@@ -111,6 +111,66 @@ fn water_beds() -> bool {
     config::try_by_name("core:far_water_beds").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (far-water-match, 12-08): `core:far_water_blend`, far sea tops by a biome border mixing
+/// the two waters' tints (on by default; far tiles made after a change).
+pub(crate) fn water_blend() -> bool {
+    config::try_by_name("core:far_water_blend").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (far-water-match, 12-08): the biome other than `own` found most within `r` cells of a cell
+/// (`biome_at`, cell offsets; `r` 1 or 2, about the cubes' 4 blocks: `water_blend_r`) and, at each of
+/// the cell's corners (x + 2 z, 0/1 each), the share of that biome in the 2r x 2r cells around the
+/// corner in thirds (0..3, two bits a corner). `vs_lod` mixes the two waters by it at each corner
+/// and interpolates, so the tint fades across the border as the cubes' 9x9 blend does (one colour a
+/// cell drew the stepped edge; the far biome is a column's own, stepped as the import's). A tie
+/// rounds toward the lower biome id, so both sides of a border give a corner the same mix. None
+/// inside one biome, or for a biome past the 7 bits the record has for it (`lod_set_water_blend`).
+fn water_blend_of(own: u32, r: i32, biome_at: impl Fn(i32, i32) -> u32) -> Option<(u32, u32)> {
+    let mut seen = [(0u32, 0u32); 25];
+    let mut kinds = 0;
+    for dj in -r..=r {
+        for di in -r..=r {
+            let b = biome_at(di, dj);
+            if b == own {
+                continue;
+            }
+            match seen[..kinds].iter_mut().find(|(id, _)| *id == b) {
+                Some((_, n)) => *n += 1,
+                None => {
+                    seen[kinds] = (b, 1);
+                    kinds += 1;
+                }
+            }
+        }
+    }
+    let &(other, _) = seen[..kinds].iter().max_by_key(|(id, n)| (*n, u32::MAX - *id))?;
+    if other >= 128 {
+        return None;
+    }
+    let all = (4 * r * r) as u32;
+    let mut corners = 0;
+    for c in 0..4 {
+        let (cx, cz) = (c & 1, c >> 1);
+        let mut n = 0;
+        for dj in cz - r..cz + r {
+            for di in cx - r..cx + r {
+                n += (biome_at(di, dj) == other) as u32;
+            }
+        }
+        // Thirds: 3n / all, a tie (x.5) toward the lower id's side.
+        let (q, rem) = ((6 * n) / all, (6 * n) % all);
+        let k = if q % 2 == 1 && rem == 0 { (q + u32::from(own > other)) / 2 } else { q.div_ceil(2) };
+        corners |= k.min(3) << (2 * c);
+    }
+    Some((other, corners))
+}
+
+/// The cells `water_blend_of` looks across at `level`: about the cubes' 4 blocks, within the tile's
+/// 2-cell border.
+fn water_blend_r(level: u32) -> i32 {
+    if level <= 1 { 2 } else { 1 }
+}
+
 /// `core:lod_split_keep`: how far over the split budget a tile split now may stay split (`select`).
 /// chiacraft (lod-block-ring, 12-03): `core:lod_block_ring`, blocks past where the cubes end
 /// (`view * 16 - 8`, as `lod_fade`) within which tiles are level 0; 0 off. The reach in blocks.
@@ -158,6 +218,16 @@ fn turn_free() -> bool {
 
 fn all_around() -> bool {
     config::try_by_name("core:lod_all_around").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (lodall turn fog, 12-08): `core:lod_cut_keep` (on). A pick after a turn past 90 degrees (a
+/// "cut") cleared the shown far tiles, so every tile of the new view counted as shown for the first time and
+/// came out of the fog (`core:lod_first_fade_ms`, 500 ms): tfallnw9's white far view for 0.47 s after its
+/// 180-degree turn at 20x, frames 701-729. With it, all around the camera (whose pick has no direction) a cut
+/// keeps the shown tiles and fades like any pick; facing only, a cut's tiles show at once, as before the
+/// first fade. Off: as before.
+fn cut_keep() -> bool {
+    config::try_by_name("core:lod_cut_keep").is_none_or(|id| config::get(id) != 0.0)
 }
 
 /// chiacraft (fardist, 12-07): `core:lod_by_distance` (on): all around the camera a far tile's level comes
@@ -1779,7 +1849,7 @@ fn mesh(
             });
             let (tex, tint) = face_of(top, 3);
             if cave_mouth(i, j).is_none() || cave_has_floor(words, i, j) {
-                faces.push(Face {
+                faces.push(Face { blend: 0,
                     dir: 3,
                     at: [i * s, y, j * s],
                     size: [s, 1, s],
@@ -1801,7 +1871,7 @@ fn mesh(
                         continue;
                     }
                     let (tex, tint) = face_of(terrain.stone, dir as usize);
-                    faces.push(Face {
+                    faces.push(Face { blend: 0,
                         dir,
                         at: [i * s, by, j * s],
                         size: [s, 1, s],
@@ -1827,8 +1897,23 @@ fn mesh(
                 // Water's only (tint 3, the shader's `WATER_TINT`, which alone reads it back): ice is
                 // see-through too, and its depth read as corner shade drew dark triangles over a
                 // frozen lake (ps_gen fwd, every preset).
-                let ao = if part == SURFACE && tint == 3 && water_depth() { (top_y - y).clamp(1, 15) as u32 } else { 0xFF };
-                faces.push(Face { dir: 3, at: [i * s, top_y, j * s], size: [s, 1, s], tex, tint, biome, ao, light, part, cover: None });
+                let mut ao = if part == SURFACE && tint == 3 && water_depth() { (top_y - y).clamp(1, 15) as u32 } else { 0xFF };
+                // chiacraft (far-water-match, 12-08, `core:far_water_blend`): by a biome border, the
+                // other biome around it and its share, for `vs_lod` to mix the two waters' tints
+                // as the cubes blend theirs (one biome a cell: a hard step between two seas' colours).
+                let mut blend = 0;
+                if part == SURFACE && tint == 3 && water_blend()
+                    && let Some((other, corners)) = water_blend_of(biome, water_blend_r(key.level), |di, dj| at(i + di, j + dj).1)
+                {
+                    // The corners' low 3 bits beside the depth; 0xFF stays "no depth, plain AO" (the
+                    // one corner bit lost there is a quarter at one corner of a 15-deep cell).
+                    ao = 0x80 | (corners & 7) << 4 | if ao == 0xFF { 0 } else { ao };
+                    if ao == 0xFF {
+                        ao = 0xEF;
+                    }
+                    blend = (other + 1) | corners << 16;
+                }
+                faces.push(Face { blend, dir: 3, at: [i * s, top_y, j * s], size: [s, 1, s], tex, tint, biome, ao, light, part, cover: None });
                 hi = hi.max(top_y + 1);
             }
         }
@@ -1889,7 +1974,7 @@ fn mesh(
                             let ao = ao_span_with(&h, i, j, dir, end - 1, start, |x, y, z| {
                                 cave_gap(words, x, z).is_some_and(|(floor, roof)| (floor..roof).contains(&y))
                             });
-                            faces.push(Face {
+                            faces.push(Face { blend: 0,
                                 dir: dir as u32,
                                 at: [i * s, start, j * s],
                                 size: [s, end - start, s],
@@ -1951,7 +2036,7 @@ fn mesh(
                     let end = (start + (cell.height * s as f32).round() as i32).min(y + 1);
                     if end > start {
                         if start > bottom {
-                            faces.push(Face {
+                            faces.push(Face { blend: 0,
                                 dir: dir as u32,
                                 at: [i * s, bottom, j * s],
                                 size: [s, start - bottom, s],
@@ -1964,7 +2049,7 @@ fn mesh(
                                 cover: None,
                             });
                         }
-                        faces.push(Face {
+                        faces.push(Face { blend: 0,
                             dir: dir as u32,
                             at: [i * s, start, j * s],
                             size: [s, end - start, s],
@@ -1981,7 +2066,7 @@ fn mesh(
                 }
                 if has_top && bottom <= y {
                     let (tex, tint) = face_of(top, dir);
-                    faces.push(Face {
+                    faces.push(Face { blend: 0,
                         dir: dir as u32,
                         at: [i * s, y, j * s],
                         size: [s, 1, s],
@@ -1995,7 +2080,7 @@ fn mesh(
                     });
                 }
                 if bottom < y {
-                    faces.push(Face {
+                    faces.push(Face { blend: 0,
                         dir: dir as u32,
                         at: [i * s, bottom, j * s],
                         size: [s, y - bottom, s],
@@ -2020,6 +2105,9 @@ fn mesh(
             if let Some(tex) = cover.pattern {
                 crate::gpu_layout::lod_set_cover_pattern(&mut q, tex);
             }
+        }
+        if f.blend != 0 {
+            crate::gpu_layout::lod_set_water_blend(&mut q, (f.blend & 0xFFFF) - 1, f.blend >> 16);
         }
         q
     };
@@ -2230,6 +2318,9 @@ struct Face {
     cover: Option<cover::Appearance>,
     /// Which of `Counts`' parts.
     part: usize,
+    /// chiacraft (far-water-match, 12-08, `core:far_water_blend`): a sea top's neighbouring biome
+    /// plus one (0: none) in the low 16 bits, its corners' shares above (`water_blend_of`).
+    blend: u32,
 }
 
 /// `faces` with neighbors alike made one face: a flat stretch of ground is a few quads, a straight
@@ -2252,7 +2343,7 @@ fn merged_along(mut faces: Vec<Face>, along: impl Fn(&Face) -> Option<usize>) ->
         if let Some(a) = a {
             pos[a] = 0;
         }
-        (f.dir, f.part, pos, f.size, f.tex, f.tint, f.biome, f.ao, f.light, f.cover, a.map_or(0, |a| f.at[a]))
+        (f.dir, f.part, pos, f.size, f.tex, f.tint, f.biome, f.ao, f.light, f.cover, f.blend, a.map_or(0, |a| f.at[a]))
     };
     faces.sort_unstable_by_key(key);
     let mut out: Vec<Face> = Vec::with_capacity(faces.len());
@@ -3333,6 +3424,23 @@ impl LodView {
 /// import's saved columns (`lod_tops`, `imported`).
 static IMPORTED_DIMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// chiacraft (cube-ground, 12-08): dimensions whose `ToClient::LodFar` (imported or not) came since
+/// the client last reset their terrain (`Client::reset_terrain`): till then the terrain thread
+/// makes no guesses (`core:import_wait_ms`), as it can't tell an imported world from ours yet.
+static IMPORT_KNOWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether dimension `dim`'s `ToClient::LodFar` came since its terrain was reset (`IMPORT_KNOWN`).
+pub(crate) fn import_known(dim: u32) -> bool {
+    dim >= 64 || IMPORT_KNOWN.load(std::sync::atomic::Ordering::Relaxed) >> dim & 1 != 0
+}
+
+/// Dimension `dim`'s terrain was reset (a join, a change of dimension): its `LodFar` comes again.
+pub(crate) fn forget_import(dim: u32) {
+    if dim < 64 {
+        IMPORT_KNOWN.fetch_and(!(1u64 << dim), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Whether dimension `dim`'s world is an imported one (`IMPORTED_DIMS`).
 pub(crate) fn imported(dim: u32) -> bool {
     dim < 64 && IMPORTED_DIMS.load(std::sync::atomic::Ordering::Relaxed) >> dim & 1 != 0
@@ -3548,6 +3656,8 @@ pub struct Lod {
     grounds: FxHashMap<TileKey, Arc<[i16]>>,
     /// The most grounds held at once, logged (`load`) at each new 1024 (CPU memory: 2 KB each).
     grounds_peak: usize,
+    /// How many grounds the last trim kept (`trim_grounds` waits for 512 more).
+    grounds_kept: usize,
     solid: Vec<TileKey>,
     /// chiacraft (lod-coarsen, 12-07): the last `update`, for the frame time (`FRAME_US`).
     last_update: Option<Instant>,
@@ -3739,6 +3849,7 @@ impl Lod {
             first_shown: FxHashMap::default(),
             grounds: FxHashMap::default(),
             grounds_peak: 0,
+            grounds_kept: 0,
             solid: Vec::new(),
             frontier: FxHashSet::default(),
             drop_cover: [0; 2],
@@ -3760,10 +3871,15 @@ impl Lod {
         let bit = 1u64 << dim;
         let old = IMPORTED_DIMS.load(std::sync::atomic::Ordering::Relaxed);
         let new = if on { old | bit } else { old & !bit };
+        if new != old {
+            IMPORTED_DIMS.store(new, std::sync::atomic::Ordering::Relaxed);
+        }
+        // chiacraft (cube-ground, 12-08): known only after the imported bit is set, so the terrain
+        // thread never sees "known, not imported" in an imported world (`core:import_wait_ms`).
+        IMPORT_KNOWN.fetch_or(bit, std::sync::atomic::Ordering::Relaxed);
         if new == old {
             return;
         }
-        IMPORTED_DIMS.store(new, std::sync::atomic::Ordering::Relaxed);
         self.import_wait = (on && !(self.columns_dim == dim && self.columns_seen)).then(|| (dim, Instant::now()));
         if self.import_wait.is_some() {
             log::info!("lod: dimension {dim} is imported and its saved columns have not come: far land held till they do");
@@ -4647,7 +4763,7 @@ impl Lod {
                     .truncate()
                     .dot(selection.projection.row(3).truncate())
                     < 0.0
-            });
+            }) && !(cut_keep() && all_around());
             let other = self
                 .wanted_at
                 .is_some_and(|v| v.tiles_per_screen != selection.tiles_per_screen || v.reach != reach);
@@ -4698,8 +4814,11 @@ impl Lod {
             if cut {
                 self.frontier.clear();
                 self.transitions.clear();
+                if cut_keep() {
+                    self.first_shown.clear();
+                }
             }
-            if animate {
+            if animate && !(cut && cut_keep()) {
                 self.change_frontier(next.into_iter().collect(), now);
             } else {
                 // The world preview already provides the transition into this view.
@@ -5143,18 +5262,46 @@ impl Lod {
         Some(grid.into())
     }
 
-    /// chiacraft (lod-morph): lets go of the grounds of tiles no longer made (`grounds`).
+    /// chiacraft (lod-morph): lets go of the grounds no fade can use (`grounds`). A fade is a shown
+    /// tile and its children or grandchildren (refining), or shown tiles and their parent or
+    /// grandparent (coarsening), so only those keep theirs: the shown set's tiles, their two levels
+    /// of ancestors, the tiles one or two levels under a shown tile, and the running fades' tiles.
+    /// Every made tile kept its ground before (lodall 12-07, lm1 at Ultra: 15-17k tiles, 30-34 MB);
+    /// a tile let go of that fades in later does so without the slide, as with morph off.
     fn trim_grounds(&mut self) {
         let n = self.grounds.len();
         if n / 1024 > self.grounds_peak / 1024 {
             log::debug!(target: "load", "lod morph grounds peak {n} tiles ({:.1} MB CPU)", (n * 2048) as f64 / 1048576.0);
         }
         self.grounds_peak = self.grounds_peak.max(n);
-        if self.grounds.len() > self.ready.len() + 256 || !morph_on() && !self.grounds.is_empty() {
-            let ready = &self.ready;
-            let on = morph_on();
-            self.grounds.retain(|k, _| on && ready.contains_key(k));
+        if !morph_on() {
+            self.grounds.clear();
+            self.grounds_kept = 0;
+            return;
         }
+        if n <= self.grounds_kept + 512 {
+            return;
+        }
+        let mut near: FxHashSet<TileKey> = FxHashSet::default();
+        for &k in &self.frontier {
+            let p = k.parent();
+            near.extend([k, p, p.parent()]);
+        }
+        for (&p, fade) in &self.transitions {
+            near.insert(p);
+            near.extend(fade.fine.iter().copied());
+        }
+        let (ready, frontier) = (&self.ready, &self.frontier);
+        self.grounds.retain(|k, _| {
+            ready.contains_key(k) && (near.contains(k) || frontier.contains(&k.parent()) || frontier.contains(&k.parent().parent()))
+        });
+        self.grounds_kept = self.grounds.len();
+        log::debug!(
+            target: "load",
+            "lod morph grounds trimmed {n} -> {} tiles ({:.1} MB CPU)",
+            self.grounds_kept,
+            (self.grounds_kept * 2048) as f64 / 1048576.0
+        );
     }
 
     /// chiacraft (lod-coarsen, 12-07, `core:hole_log`): a far tile that left the picture in one
@@ -5848,7 +5995,6 @@ impl Lod {
         // chiacraft (lod-handover, 12-07): the stride's top bit tells the shaders the layer bits
         // hand over by cube (`core:lod_cube_handover`), with no column test before them.
         let per_cube = cube_handover();
-        let short = mask_short();
         // chiacraft (cube-ground, 12-08): `core:lod_cube_ground`, per cube only over complete ground.
         let gated = per_cube && cube_ground();
         let info = [low as u32, layers as u32 | if per_cube { PER_CUBE } else { 0 }];
@@ -5865,6 +6011,14 @@ impl Lod {
         // chiacraft (turnback-eye 12-07, #7): `core:mask_short`.
         let short = crate::config::try_by_name("core:mask_short").is_none_or(|id| crate::config::get(id) != 0.0);
         let (ready, wanted) = (&self.ready, &self.wanted);
+        let fades_at = header + info.len() + (w * w) as usize * layers;
+        let fade_words = ((w * w) as usize).div_ceil(4);
+        // chiacraft (cube-fade-in, 12-08): after the fade bytes, a layer word set per column, its "new"
+        // bits: the cubes its running fade is for (`cube_fade_byte` in `world.wgsl`). Always there,
+        // 0 with `core:lod_cube_fade_in` off (the shaders then fade all of a fading column's cubes).
+        let news_at = fades_at + fade_words;
+        let mask_len = news_at + (w * w) as usize * layers;
+        let fade_in = per_cube && cube_fade_in();
         let set = |mask: &mut Vec<u32>, col: IVec2| {
             let i = slot(col);
             let bit = 1u32 << (i % 32);
@@ -5915,6 +6069,9 @@ impl Lod {
             // chiacraft (lod-handover mask, 12-07, `core:mask_short`): the cubes of the column that
             // are here, still to pass: none left, every layer above is 0 (only a cube here shows).
             let mut left = if short { world.column_cubes(col) } else { u32::MAX };
+            // chiacraft (cube-fade-in): the layer bits set now that were not (per word), and all set.
+            let mut added = [0u32; 8];
+            let mut now_set = [0u32; 8];
             for (word, stored) in mask[offset..offset + layers].iter_mut().enumerate() {
                 let mut shown = 0u32;
                 if per_cube && left > 0 && (!gated || ground || surface) {
@@ -5945,17 +6102,44 @@ impl Lod {
                     }
                 }
                 changed |= *stored != shown;
+                if word < added.len() {
+                    added[word] = shown & !*stored;
+                    now_set[word] = shown;
+                }
                 *stored = shown;
             }
             if per_cube {
                 // The column fades in when its first cube is taken (`cubes_have`).
                 taken = !had && mask[offset..offset + layers].iter().any(|&w| w != 0);
             }
+            if fade_in && layers <= added.len() {
+                // chiacraft (cube-fade-in, 12-08): the cubes new to the column fade in, and only
+                // they. A cube joining a column already shown (a tower's upper cube) starts the
+                // column's fade again for itself; one joining a fade not yet half done joins it,
+                // so the cubes that came first don't step back to the far tile.
+                let at = (i % 4) * 8;
+                let byte = (mask[fades_at + i / 4] >> at) & 255;
+                let news = &mut mask[news_at + i * layers..news_at + (i + 1) * layers];
+                // Not within two columns of the eye: what a player builds there shows at once.
+                let any_added = added[..layers].iter().any(|&a| a != 0) && (col - center).abs().max_element() > 2;
+                if taken {
+                    news.copy_from_slice(&now_set[..layers]);
+                } else if any_added && byte != 255 && byte < 128 {
+                    for (n, a) in news.iter_mut().zip(&added[..layers]) {
+                        *n |= a;
+                    }
+                } else if any_added {
+                    news.copy_from_slice(&added[..layers]);
+                    taken = true;
+                }
+                // A cube gone is no longer new.
+                for (n, s) in news.iter_mut().zip(&now_set[..layers]) {
+                    *n &= s;
+                }
+            }
             (changed, taken.then_some(i))
         };
         let inside = |col: IVec2, at: IVec2| (col - at).abs().max_element() <= half;
-        let fades_at = header + info.len() + (w * w) as usize * layers;
-        let fade_words = ((w * w) as usize).div_ceil(4);
         let fade = fade_len();
         let now = Instant::now();
         let mut taken = Vec::new();
@@ -5972,13 +6156,13 @@ impl Lod {
             let (old_low, old_layers) = (self.mask[header] as i32, (self.mask[header + 1] & !PER_CUBE) as usize);
             let old_fades = header + info.len() + (w * w) as usize * old_layers;
             let old = std::mem::take(&mut self.mask);
-            self.mask = vec![0; fades_at + fade_words];
+            self.mask = vec![0; mask_len];
             self.mask[..header].copy_from_slice(&old[..header]);
             self.mask[header..header + info.len()].copy_from_slice(&info);
             if let Some(f) = old.get(old_fades..old_fades + fade_words) {
-                self.mask[fades_at..].copy_from_slice(f);
+                self.mask[fades_at..news_at].copy_from_slice(f);
             } else {
-                self.mask[fades_at..].fill(u32::MAX);
+                self.mask[fades_at..news_at].fill(u32::MAX);
                 self.fading.clear();
             }
             let shift = low - old_low;
@@ -6025,11 +6209,11 @@ impl Lod {
             self.mask_window = ((w * w) as usize, true);
             self.mask_changed = true;
             self.mask_dirty_all = true;
-        } else if half != self.half || self.mask.get(header..header + info.len()) != Some(&info) {
+        } else if half != self.half || self.mask.get(header..header + info.len()) != Some(&info) || self.mask.len() != mask_len {
             self.half = half;
-            self.mask = vec![0; fades_at + fade_words];
+            self.mask = vec![0; mask_len];
             self.mask[header..header + info.len()].copy_from_slice(&info);
-            self.mask[fades_at..].fill(u32::MAX);
+            self.mask[fades_at..news_at].fill(u32::MAX);
             self.fading.clear();
             self.center = center;
             self.mask_pending.clear();
@@ -6058,6 +6242,9 @@ impl Lod {
                             let i = slot(col);
                             self.mask[fades_at + i / 4] |= 255 << ((i % 4) * 8);
                         }
+                        // chiacraft (cube-fade-in): nor its new cubes.
+                        let i = slot(col);
+                        self.mask[news_at + i * layers..news_at + (i + 1) * layers].fill(0);
                         if budget.is_some() {
                             // Not known yet: the far tiles stand in (as for a column not loaded)
                             // until its turn in the queue.
@@ -6137,6 +6324,7 @@ impl Lod {
             }
         }
         let mut fades_changed = false;
+        let mut news_changed = false;
         if !self.fading.is_empty() {
             fades_changed = true;
             let mask = &mut self.mask;
@@ -6157,6 +6345,14 @@ impl Lod {
                     dirty.push(column(i));
                 }
                 *word = *word & !(255 << at) | byte << at;
+                if byte == 255 {
+                    // chiacraft (cube-fade-in): faded in, its cubes are no longer new.
+                    let news = &mut mask[news_at + i * layers..news_at + (i + 1) * layers];
+                    if news.iter().any(|&n| n != 0) {
+                        news.fill(0);
+                        news_changed = true;
+                    }
+                }
                 byte != 255
             });
         }
@@ -6259,7 +6455,9 @@ impl Lod {
             render.set_lod_mask(gpu, &self.mask);
             render.lod_mask_cpu.0.clone_from(&self.mask);
         } else if fades_changed {
-            render.set_lod_mask_from(gpu, fades_at, &self.mask[fades_at..]);
+            // chiacraft (cube-fade-in): the new bits only when they changed.
+            let end = if news_changed { self.mask.len() } else { news_at };
+            render.set_lod_mask_from(gpu, fades_at, &self.mask[fades_at..end]);
             render.lod_mask_cpu.0.clone_from(&self.mask);
         }
         // chiacraft (far ground cull, 12-06): the copy `WorldRenderer::draw` reads is the mask just
@@ -7091,17 +7289,29 @@ impl Lod {
             .is_none_or(|t| t.elapsed().as_secs() >= 60)
         {
             self.memory_logged = Some(Instant::now());
-            let (cells, made, spans, bytes) = self.merged.stats();
-            let (blocks, saved, saved_spans, saved_bytes, on_disk) = self.columns.stats();
-            log::info!(
-                "lod memory: merged cells {cells} slots, {made} with a column, {spans} spans, ~{} MB; saved columns {saved} in {blocks} blocks, {saved_spans} spans, ~{} MB held, ~{} MB on disk; ready quads {}; process {:.2} GB (peak {:.2})",
-                bytes >> 20,
-                saved_bytes >> 20,
-                on_disk >> 20,
-                self.ready.values().map(|t| t.quads).sum::<usize>(),
-                crate::diag::memory() as f64 / (1u64 << 30) as f64,
-                crate::diag::memory_peak() as f64 / (1u64 << 30) as f64
-            );
+            // chiacraft (lodall 12-08, `core:lod_memory_off_thread`, on): the walk over every merged
+            // cell and saved column (14.7M slots, 83M columns on hv8full) froze a frame 147-336 ms each
+            // minute (Far bookkeeping's as1A/as1B; tfallnw10 499 s, 277 ms). On a thread of its own now.
+            let quads = self.ready.values().map(|t| t.quads).sum::<usize>();
+            let (merged, columns) = (self.merged.clone(), self.columns.clone());
+            let report = move || {
+                let (cells, made, spans, bytes) = merged.stats();
+                let (blocks, saved, saved_spans, saved_bytes, on_disk) = columns.stats();
+                log::info!(
+                    "lod memory: merged cells {cells} slots, {made} with a column, {spans} spans, ~{} MB; saved columns {saved} in {blocks} blocks, {saved_spans} spans, ~{} MB held, ~{} MB on disk; ready quads {}; process {:.2} GB (peak {:.2})",
+                    bytes >> 20,
+                    saved_bytes >> 20,
+                    on_disk >> 20,
+                    quads,
+                    crate::diag::memory() as f64 / (1u64 << 30) as f64,
+                    crate::diag::memory_peak() as f64 / (1u64 << 30) as f64
+                );
+            };
+            if flag("core:lod_memory_off_thread") {
+                let _ = std::thread::Builder::new().name("lod memory log".into()).spawn(report);
+            } else {
+                report();
+            }
             // What the wanted set takes by level (quads as last meshed; GPU-made far tiles and tiles
             // not meshed yet unknown), against the far-tile budget.
             if self.made_quads.len() > 1 << 17 {
@@ -7245,15 +7455,44 @@ fn tile_columns(
 /// chiacraft (lod-handover, 12-07): the top bit of the mask's layer stride (`Lod::update_mask`).
 pub(crate) const PER_CUBE: u32 = 1 << 31;
 
-/// `core:mask_short` (turnback-eye's setting, read by name; on where it isn't there): the mask
-/// stops asking for a column's cubes once it has passed every one that is here.
-fn mask_short() -> bool {
-    config::try_by_name("core:mask_short").is_none_or(|id| config::get(id) != 0.0)
-}
-
 /// chiacraft (cube-ground, 12-08): `core:lod_cube_ground`, read live.
 fn cube_ground() -> bool {
     crate::config::try_by_name("core:lod_cube_ground").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (cube-fade-in, 12-08): `core:lod_cube_fade_in`, read live: cubes new to a column dither in
+/// as the far tile's complement while it fades, each joining cube on its own (`update_mask`'s new bits,
+/// `world.wgsl`'s `cube_fading_in`; `CubeTable`'s `FADE_IN` sends them to the fade pipelines).
+pub(crate) fn cube_fade_in() -> bool {
+    crate::config::try_by_name("core:lod_cube_fade_in").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (cube-fade-in, 12-08): what a copy of the mask (`WorldRenderer::lod_mask_cpu`, centred on
+/// `center`, `half` columns each way) says of the cube at `cube` (cube coordinates): whether its layer
+/// bit is set (the cubes have it), its column's fade byte (255: not fading) and whether it is one of
+/// the column's new cubes (`update_mask`). None outside the window or with no mask yet.
+pub(crate) fn cube_fade_state(mask: &[u32], center: IVec2, half: i32, cube: IVec3) -> Option<(bool, u32, bool)> {
+    let col = IVec2::new(cube.x, cube.z);
+    if mask.is_empty() || (col - center).abs().max_element() > half {
+        return None;
+    }
+    let w = 2 * half + 1;
+    let cols = (w * w) as usize;
+    let i = (col.y.rem_euclid(w) * w + col.x.rem_euclid(w)) as usize;
+    let header = 2 * cols.div_ceil(32);
+    let low = *mask.get(header)? as i32;
+    let stride = (*mask.get(header + 1)? & !PER_CUBE) as usize;
+    let layer = cube.y - low;
+    if layer < 0 || layer as usize >= stride * 32 {
+        return None;
+    }
+    let (word, bit) = (layer as usize / 32, layer as u32 % 32);
+    let set = mask.get(header + 2 + i * stride + word)? >> bit & 1 != 0;
+    let fades = header + 2 + cols * stride;
+    let byte = mask.get(fades + i / 4)? >> ((i % 4) * 8) & 255;
+    let news = fades + cols.div_ceil(4);
+    let new = mask.get(news + i * stride + word).is_some_and(|v| v >> bit & 1 != 0);
+    Some((set, byte, new))
 }
 
 /// chiacraft (lod-handover, 12-07): `core:lod_cube_handover`, read live.

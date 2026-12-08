@@ -14,11 +14,87 @@ pub struct Assets {
     /// (and for optional ones like `.anim` that mostly do not exist), and each existence check
     /// costs a system call.
     files: FxHashSet<PathBuf>,
+    /// chiacraft (sound-index, 12-08): every sound file by name, built at each `rescan`.
+    sounds: std::sync::Arc<SoundIndex>,
+}
+
+/// chiacraft (sound-index, 12-08): the sound files resolved once, when the files are listed, so
+/// starting a sound is a lookup. `name*` patterns were listed from all the files on the frame's
+/// thread the first time each was played, and a file's size was asked of the disk there: 197-300 ms
+/// frames in `sounds/beds` at 20x (tfall8, tfallnw8), 263 ms in `sounds/queued` (tfallnw10).
+#[derive(Default)]
+pub struct SoundIndex {
+    /// By `ns:path` (no extension): the file `Assets::path` gives (an `.ogg` anywhere over a
+    /// `.wav`) and its size in bytes.
+    files: FxHashMap<String, (PathBuf, u64)>,
+    /// The names, sorted, for patterns.
+    names: Vec<String>,
+}
+
+impl SoundIndex {
+    /// Sound file `name` (`ns:path`, `core:` when it has none): its path and size.
+    pub fn file(&self, name: &str) -> Option<&(PathBuf, u64)> {
+        if name.contains(':') {
+            self.files.get(name)
+        } else {
+            self.files.get(&format!("core:{name}"))
+        }
+    }
+
+    /// The index's own key for `name` (`core:` added when it has none), if the file is there.
+    pub fn name(&self, name: &str) -> Option<&str> {
+        let full = if name.contains(':') { std::borrow::Cow::Borrowed(name) } else { std::borrow::Cow::Owned(format!("core:{name}")) };
+        self.files.get_key_value(full.as_ref()).map(|(k, _)| k.as_str())
+    }
+
+    /// The names that start with `prefix` (a `name*` pattern), sorted.
+    pub fn starting(&self, prefix: &str) -> &[String] {
+        let from = self.names.partition_point(|n| n.as_str() < prefix);
+        let to = from + self.names[from..].partition_point(|n| n.starts_with(prefix));
+        &self.names[from..to]
+    }
+
+    /// Every sound file: name, path, size.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &PathBuf, u64)> {
+        self.names.iter().filter_map(|n| self.files.get(n).map(|(p, b)| (n, p, *b)))
+    }
+
+    fn build(assets: &Assets) -> SoundIndex {
+        let mut files: FxHashMap<String, PathBuf> = assets.list_known("sounds", "ogg").into_iter().collect();
+        for (name, path) in assets.list_known("sounds", "wav") {
+            files.entry(name).or_insert(path);
+        }
+        let mut names: Vec<String> = files.keys().cloned().collect();
+        names.sort();
+        // Sizes asked on a few threads: a cold disk answers each in a millisecond or so.
+        let sized: Vec<Vec<(String, (PathBuf, u64))>> = std::thread::scope(|s| {
+            let chunk = names.len().div_ceil(8).max(1);
+            let jobs: Vec<_> = names
+                .chunks(chunk)
+                .map(|part| {
+                    let files = &files;
+                    s.spawn(move || {
+                        part.iter()
+                            .filter_map(|n| {
+                                let path = files.get(n)?.clone();
+                                let size = std::fs::metadata(&path).ok()?.len();
+                                Some((n.clone(), (path, size)))
+                            })
+                            .collect()
+                    })
+                })
+                .collect();
+            jobs.into_iter().map(|j| j.join().unwrap_or_default()).collect()
+        });
+        let files: FxHashMap<String, (PathBuf, u64)> = sized.into_iter().flatten().collect();
+        names.retain(|n| files.contains_key(n));
+        SoundIndex { files, names }
+    }
 }
 
 impl Assets {
     pub fn new(mods: impl IntoIterator<Item = (String, PathBuf)>, packs: Vec<PathBuf>) -> Assets {
-        let mut a = Assets { mods: mods.into_iter().collect(), packs, files: FxHashSet::default() };
+        let mut a = Assets { mods: mods.into_iter().collect(), packs, files: FxHashSet::default(), sounds: Default::default() };
         a.rescan();
         a
     }
@@ -56,6 +132,12 @@ impl Assets {
                 .collect()
         });
         self.files = found.into_iter().flatten().collect();
+        self.sounds = std::sync::Arc::new(SoundIndex::build(self));
+    }
+
+    /// The sound files found at the last `rescan` (chiacraft, sound-index).
+    pub fn sounds(&self) -> &SoundIndex {
+        &self.sounds
     }
 
     /// `kind` is the top folder ("textures", "lang", "ui", "shaders").
@@ -189,7 +271,8 @@ impl Assets {
         }
         let mut out: FxHashMap<String, (usize, PathBuf)> = FxHashMap::default();
         for p in &self.files {
-            if p.extension().and_then(|e| e.to_str()) != Some(ext) {
+            // Only files with a `kind` folder in their path can be under one of `dirs`.
+            if p.extension().and_then(|e| e.to_str()) != Some(ext) || !p.components().any(|c| c.as_os_str() == kind) {
                 continue;
             }
             for (dir, ns, rank) in &dirs {

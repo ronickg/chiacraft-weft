@@ -1333,6 +1333,9 @@ fn plain_srgb_decode(s: vec3<f32>) -> vec3<f32> {
 
 // The engine's `plain_fog`: vanilla's fog, and with distant terrain Distant Horizons' instead.
 fn plain_fog_at(dist: f32) -> f32 {
+    if test_air_off() && open_sky() {
+        return 0.0;
+    }
     let fog = fog_amount(dist, scene.params.x, scene.params.y);
     let near = f32(g.extra.w & 0x7FFFFFu) * 16.0;
     if abs(scene.params.x - 0.6 * scene.params.y) > 0.5 || near <= 0.0 || scene.params.y <= near {
@@ -2794,7 +2797,7 @@ fn faded(in: VOut) -> bool {
 // unfaded lies wholly nearer than the band (`far <= end - band` in its cull), where this is
 // false; a moving structure's blocks (`kind.y`) are drawn past the end as before.
 fn band_left(in: VOut) -> bool {
-    return in.kind.y == 0u && faded(in);
+    return in.kind.y == 0u && (faded(in) || cube_fading_in(in));
 }
 
 // `faded` for a place `rel` from the camera at `pixel` (lod-ab 11-29: `g.extra.y` is the end in its low
@@ -2816,7 +2819,7 @@ fn band_faded(rel: vec3<f32>, pixel: vec2<f32>) -> bool {
 @fragment
 fn fs_opaque_fade(in: VOut) -> WorldOut {
     look_init();
-    if faded(in) {
+    if faded(in) || (in.kind.y == 0u && cube_fading_in(in)) {
         discard;
     }
     return world_out(in, pass_tint(opaque(in), vec3(1.0, 0.15, 0.15), false));
@@ -3514,10 +3517,59 @@ fn lod_taken(pos: vec3<f32>, part: u32, pixel: vec2<f32>) -> bool {
     let w = 2 * half + 1;
     let col = vec2<i32>(floor(pos.xz / 16.0));
     let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
-    let header = 2u * ((u32(w * w) + 31u) / 32u);
-    let fades = header + 2u + u32(w * w) * (lod_mask[header + 1u] & 0x7FFFFFFFu);
-    let byte = (lod_mask[fades + i / 4u] >> ((i % 4u) * 8u)) & 255u;
+    let byte = cube_fade_byte(pos, false);
     return byte == 255u || lod_threshold(pixel) < f32(byte) / 254.0;
+}
+
+// chiacraft (cube-fade-in, 12-08): the fade byte of the column at `pos` for its cube there, 255 when
+// that cube shows whole (the engine's `cube_fade_byte`): with `core:lod_cube_fade_in` only a column's
+// new cubes (a layer word per column after the fade bytes) fade, the rest whole; a column with no new
+// bits fades all of them (as before), or none when `only_new`.
+fn cube_fade_byte(pos: vec3<f32>, only_new: bool) -> u32 {
+    let half = i32(g.extra.w & 0x7FFFFFu);
+    let col = vec2<i32>(floor(pos.xz / 16.0));
+    let d = col - g.cam_cube.xz;
+    if abs(d.x) > half || abs(d.y) > half {
+        return 255u;
+    }
+    let w = 2 * half + 1;
+    let cols = u32(w * w);
+    let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
+    let header = 2u * ((cols + 31u) / 32u);
+    let stride = lod_mask[header + 1u] & 0x7FFFFFFFu;
+    let fades = header + 2u + cols * stride;
+    let byte = (lod_mask[fades + i / 4u] >> ((i % 4u) * 8u)) & 255u;
+    if byte == 255u {
+        return 255u;
+    }
+    let news = fades + (cols + 3u) / 4u + i * stride;
+    if news + stride > arrayLength(&lod_mask) {
+        return select(byte, 255u, only_new);
+    }
+    var any = 0u;
+    for (var k = 0u; k < stride; k++) {
+        any |= lod_mask[news + k];
+    }
+    if any == 0u {
+        return select(byte, 255u, only_new);
+    }
+    let layer = i32(floor(pos.y / 16.0)) - bitcast<i32>(lod_mask[header]);
+    if layer < 0 || u32(layer) / 32u >= stride {
+        return 255u;
+    }
+    let bit = u32(layer);
+    if ((lod_mask[news + bit / 32u] >> (bit % 32u)) & 1u) != 0u {
+        return byte;
+    }
+    return 255u;
+}
+
+// chiacraft (cube-fade-in, 12-08): a pixel a cube new to its column leaves to the far tile while the
+// column fades in (the engine's `cube_fading_in`), the complement of `lod_taken`; read a little away
+// from the eye, inside the block whose face it is.
+fn cube_fading_in(in: VOut) -> bool {
+    let byte = cube_fade_byte(in.pos + normalize(in.rel) * 0.02, true);
+    return byte != 255u && !(lod_threshold(in.clip.xy) < f32(byte) / 254.0);
 }
 
 // Whether real cubes stand where this distant tile pixel is: then the tile is left out (the engine's

@@ -233,7 +233,15 @@ fn send(w: &World) {
         Some((_, _, h, _, until)) if w.game_time() < until => h,
         _ => now_heading(w),
     };
-    let list: Vec<BiomeAir> = biomes().iter().map(|&(id, c)| air_of(w, id, &c)).collect();
+    let mut list: Vec<BiomeAir> = biomes().iter().map(|&(id, c)| air_of(w, id, &c)).collect();
+    // `base:snow_cover` off (Ronald 12-08, "for testing"): no snow lies anywhere, near (`snow.rs`'s
+    // layers) or far (the pack's dusting by `base:snow_line` and the cover where the player is).
+    let cover = crate::snow::COVER.get();
+    if !cover {
+        for a in &mut list {
+            a.snow = 0.0;
+        }
+    }
     let set = matches!(*SET.lock().unwrap(), Some((.., until)) if w.game_time() < until);
     let (day, hour, season) = now(w);
     *SNOW.lock().unwrap() = list
@@ -241,7 +249,9 @@ fn send(w: &World) {
         .zip(biomes())
         .map(|(a, &(id, c))| {
             // `/air`'s snow lies alike at every height; a world without seasons keeps its cover.
-            let profile = if set || season.is_none() {
+            let profile = if !cover {
+                air::SnowProfile::flat(0.0)
+            } else if set || season.is_none() {
                 air::SnowProfile::flat(a.snow)
             } else {
                 let place = air::Place { celsius: c.celsius, humidity: c.humidity, seasons: c.seasons, rain: c.rain, calendar: true };

@@ -185,7 +185,7 @@ fn fog(in: VOut, rgb: vec3<f32>) -> vec3<f32> {
     if in.graded != 0u {
         return display(haze_lit(rgb, in.rel, in.sky));
     }
-    let f = fog_amount(in.dist, scene.params.x, scene.params.y);
+    let f = select(fog_amount(in.dist, scene.params.x, scene.params.y), 0.0, test_air_off() && open_sky());
     return mix(rgb, scene.fog_color.rgb, f);
 }
 

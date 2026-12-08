@@ -22,6 +22,10 @@ pub static SNOW_LAYER: Block = Block::named("snow_layer");
 /// join's cover came as ~1500 single edits over ~30 s, each meshing a cube near the player again).
 /// Later changes (snowfall, melt, ice) still go a layer a visit.
 pub static AT_ONCE: Config<bool> = Config::named("snow_at_once");
+/// Whether the weather's and seasons' snow lies at all (Ronald 12-08, "for testing": look and LOD
+/// comparisons run with it off). Off: no layers are laid and those lying go at the next visit, and
+/// far land has no dusting (`weather::send` tells every biome no snow). Snowy biomes' own blocks stay.
+pub static COVER: Config<bool> = Config::named("snow_cover");
 static LEAVES: Tag = Tag::named("leaves");
 
 pub fn register(r: &mut Registry) {
@@ -51,12 +55,17 @@ pub fn register(r: &mut Registry) {
             let pos = e.pos().to_array();
             let Some(snow) = cover_at(&w, pos) else { return };
             let have = layers(e.state());
+            if !COVER.get() {
+                w.set_block(pos, 0);
+                return;
+            }
             let want = air::snow_layers(snow);
             if want < have && melts(&w, pos) {
                 w.set_block(pos, with_layers(have - 1));
             }
         });
     crate::developer::page(r.config(&AT_ONCE).bool(true));
+    crate::developer::page(r.config(&COVER).bool(true));
     r.world_tick(tick);
 }
 
@@ -238,6 +247,10 @@ fn column(w: &World, x: i32, y: i32, z: i32, first: bool) -> bool {
     let Some(snow) = cover_at(w, above) else { return false };
     let want = air::snow_layers(snow);
     if SNOW_LAYER.is(state) {
+        if !COVER.get() {
+            w.set_block(pos, 0);
+            return true;
+        }
         let have = layers(state);
         if want > have {
             w.set_block(pos, with_layers(step_up(have, want, first)));

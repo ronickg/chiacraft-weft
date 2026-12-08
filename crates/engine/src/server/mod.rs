@@ -38,7 +38,7 @@ mod sync;
 pub use builtin::COMMANDS as BUILTIN_COMMANDS;
 pub use extend::explanation;
 use load::send_far;
-use player_file::save_player;
+use player_file::{player_text, save_player, write_player};
 mod grab;
 pub mod menu;
 pub mod persist;
@@ -347,6 +347,8 @@ pub struct Server {
     /// chiacraft (lodstall, 12-05): whole lists of saved far columns still being sent, a few
     /// regions a tick (`send_lod_sweep`).
     lod_sweeps: Vec<LodSweep>,
+    /// chiacraft (asyncsave, 12-08, `core:save_off_tick`): the autosave writing off the tick, if any.
+    save_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 /// chiacraft (lodstall, 12-05): a dimension's whole list of saved far columns on its way to the
@@ -437,6 +439,16 @@ impl Drop for ServerHandle {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// chiacraft (asyncsave, 12-08): `core:save_off_tick`, on unless set off.
+fn save_off_tick() -> bool {
+    crate::config::try_by_name("core:save_off_tick").is_none_or(|id| crate::config::get(id) > 0.5)
+}
+
+/// chiacraft (asyncsave, 12-08): `core:flush_off_lock`, on unless set off.
+fn flush_off_lock() -> bool {
+    crate::config::try_by_name("core:flush_off_lock").is_none_or(|id| crate::config::get(id) > 0.5)
 }
 
 /// What a server's threads take as theirs (chiacraft): its world's content and its own values of
@@ -711,6 +723,7 @@ impl Server {
             incoming,
             backlog: Default::default(),
             lod_sweeps: Vec::new(),
+            save_thread: None,
             wanted: FxHashSet::default(),
             storage: storage.map(|s| Arc::new(Mutex::new(s))),
             shared,
@@ -1387,6 +1400,8 @@ impl Server {
             .map(|(dim, tops)| {
                 let dim = dim as u32;
                 tops.finish_checks(c, dim, seed);
+                // chiacraft (lodspikes): the cubes saved during a rebuild, once their regions are in.
+                tops.refresh_later_some(c, dim, seed);
                 let all = tops.finish_rebuild(c, dim, seed);
                 // chiacraft (lodstale, 12-06): the regions a rebuild wrote, before the changes.
                 let swaps = tops.take_swaps();
@@ -1546,7 +1561,8 @@ impl Server {
     /// tried, as the sweep's.
     fn apply_lod_reads(&mut self) {
         let Some(storage) = self.storage.clone() else { return };
-        let Some(mut s) = storage.try_lock() else { return };
+        // chiacraft (lodspikes): timed as its own site (`near put`), so the lock log shows its holds.
+        let Some(mut s) = storage_lock::try_lock(&storage, storage_lock::Site::NearPut) else { return };
         for tops in s.lod.iter_mut() {
             tops.apply_near_reads(LOD_SWEEP_BUDGET / 2);
         }
@@ -1566,6 +1582,20 @@ impl Server {
     }
 
     fn save_all(&mut self, players: bool) {
+        // chiacraft (asyncsave, 12-08, `core:save_off_tick`): an autosave gathers what it saves on
+        // the tick (the cubes' bytes, the world's values, the players' files) and writes it on a
+        // thread of its own, as Minecraft's IO worker and Paper's region file IO thread do. Written
+        // here, every 30 s the tick stopped 70-370 ms (lodall ahd: `saved 6 cubes in 211 ms`), most of
+        // it the far files' flush under the storage lock (`saves::flush_shared`). One at a time: an
+        // autosave due while the last still writes is skipped; any other save waits for it first.
+        let off_tick = !players && save_off_tick();
+        if off_tick && self.save_thread.as_ref().is_some_and(|h| !h.is_finished()) {
+            log::debug!(target: "load", "autosave skipped: the last one is still writing");
+            return;
+        }
+        if let Some(h) = self.save_thread.take() {
+            let _ = h.join();
+        }
         for r in self.dims.iter_mut().flat_map(|d| d.regions.iter_mut()) {
             r.finish_moving(crate::content::content());
         }
@@ -1621,27 +1651,18 @@ impl Server {
                 }
             }
         }
-        {
-            use rayon::prelude::*;
-            // On the server's content and settings, as its own thread is (`Scope`).
-            let scope = Scope::current().unwrap_or_else(Scope::now);
-            jobs.par_iter().for_each(|(dim, pos, cube, around, bytes)| {
-                scope.with(|| crate::saves::save_shared(&storage, c, *dim, *pos, cube, around, bytes))
-            });
-        }
-        let mut s = storage_lock::lock(&storage, storage_lock::Site::WorldSave);
-        s.meta.times = self
+        let times: Vec<(String, u64)> = self
             .dims
             .iter()
             .map(|d| (c.dims[d.id as usize].name.clone(), d.time))
             .collect();
-        s.meta.day_offsets = self
+        let day_offsets: Vec<(String, i64)> = self
             .dims
             .iter()
             .filter(|d| d.day_offset != 0)
             .map(|d| (c.dims[d.id as usize].name.clone(), d.day_offset))
             .collect();
-        s.meta.weather = self
+        let weather: Vec<(String, String, u64)> = self
             .dims
             .iter()
             .filter_map(|d| {
@@ -1649,7 +1670,7 @@ impl Server {
                 Some((c.dims[d.id as usize].name.clone(), c.game.weathers[id as usize].name.clone(), d.weather_until))
             })
             .collect();
-        s.meta.timers = self
+        let timers: Vec<(String, u64, String, Vec<u8>)> = self
             .dims
             .iter()
             .flat_map(|d| {
@@ -1659,7 +1680,7 @@ impl Server {
                     .map(|(at, e, data)| (c.dims[d.id as usize].name.clone(), *at, c.game.events[*e as usize].name.clone(), data.to_vec()))
             })
             .collect();
-        s.meta.edits = self
+        let edits: Vec<(String, String)> = self
             .dims
             .iter()
             .flat_map(|d| {
@@ -1668,19 +1689,65 @@ impl Server {
                     .map(|e| (c.dims[d.id as usize].name.clone(), e.spec(c)))
             })
             .collect();
-        s.meta.configs = crate::config::world_values();
-        s.meta.forced = self.forced_specs(c);
-        s.meta.next_entity = self.next_id.load(Ordering::Relaxed);
-        for p in &mut self.players {
-            if p.joined || players {
-                if let Some(r) = self.dims[p.dim as usize].entity_region_ref(p.entity) {
-                    save_player(&s, p, r);
+        let configs = crate::config::world_values();
+        let forced = self.forced_specs(c);
+        let next_entity = self.next_id.load(Ordering::Relaxed);
+        let player_files: Vec<_> = self
+            .players
+            .iter()
+            .filter(|p| p.joined || players)
+            .filter_map(|p| player_text(p, self.dims[p.dim as usize].entity_region_ref(p.entity)?))
+            .collect();
+        let gathered = t.elapsed().as_secs_f64() * 1000.0;
+        let scope = Scope::current().unwrap_or_else(Scope::now);
+        let thread_scope = scope.clone();
+        let work = move || {
+            {
+                use rayon::prelude::*;
+                // On the server's content and settings, as its own thread is (`Scope`).
+                jobs.par_iter().for_each(|(dim, pos, cube, around, bytes)| {
+                    scope.with(|| crate::saves::save_shared(&storage, c, *dim, *pos, cube, around, bytes))
+                });
+            }
+            let off_lock = flush_off_lock();
+            {
+                let mut s = storage_lock::lock(&storage, storage_lock::Site::WorldSave);
+                s.meta.times = times;
+                s.meta.day_offsets = day_offsets;
+                s.meta.weather = weather;
+                s.meta.timers = timers;
+                s.meta.edits = edits;
+                s.meta.configs = configs;
+                s.meta.forced = forced;
+                s.meta.next_entity = next_entity;
+                for f in &player_files {
+                    write_player(&s, f);
+                }
+                if !off_lock {
+                    s.flush();
                 }
             }
+            if off_lock {
+                crate::saves::flush_shared(&storage);
+            }
+            if n > 0 {
+                log::info!(
+                    "saved {n} cubes in {:.1} ms{}",
+                    t.elapsed().as_secs_f64() * 1000.0,
+                    if off_tick { format!(" ({gathered:.1} ms of it on the tick)") } else { String::new() }
+                );
+            }
+        };
+        if !off_tick {
+            work();
+            return;
         }
-        s.flush();
-        if n > 0 {
-            log::info!("saved {n} cubes in {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+        match std::thread::Builder::new()
+            .name("autosave".into())
+            .spawn(move || thread_scope.with(work))
+        {
+            Ok(h) => self.save_thread = Some(h),
+            Err(e) => log::error!("autosave: no thread ({e}); not saved this time"),
         }
     }
 

@@ -1921,6 +1921,9 @@ impl Client {
         self.world.dim = dim;
         self.terrain_resets += 1;
         self.terrain_view = (IVec3::MAX, 0);
+        // chiacraft (cube-ground, 12-08): the server's `LodFar` for `dim` follows; no guesses till it
+        // comes (`core:import_wait_ms`).
+        lod::forget_import(dim);
         fwd.push(terrain::In::Reset { dim, seed: self.seed });
     }
 
@@ -4721,7 +4724,18 @@ impl Client {
                 (self.vanilla_fog() as u32
                     + 2 * crate::app::api::plain() as u32
                     + 4 * crate::app::api::mc_121_look() as u32
-                    + 8 * crate::app::api::mc_look() as u32) as f32,
+                    + 8 * crate::app::api::mc_look() as u32
+                    // chiacraft (far-water-match, 12-08): bit 16, far water over the far ground under it
+                    // (`core:far_water_behind`, `world.wgsl` `far_bed_behind`).
+                    + 16 * (far_water_behind() > 0) as u32
+                    // bit 32, `core:far_water_behind` 2: the CPU tiles' wet ground not darkened again;
+                    // bits 64, 128 and 256, `core:far_water_debug` 1, 2 and 3 (`world.wgsl` `water_debug`).
+                    + 32 * (far_water_behind() == 2) as u32
+                    + 64 * (far_water_debug() == 1) as u32
+                    + 128 * (far_water_debug() == 2) as u32
+                    + 256 * (far_water_debug() == 3) as u32
+                    // bit 512, `core:far_water_blend` (`world.wgsl` `lod_vertex`'s `water_mix`).
+                    + 512 * lod::water_blend() as u32) as f32,
             ],
             clouds: self.sky.cloud_shade[0],
             cloud_cells: self.sky.cloud_shade[1],
@@ -6154,4 +6168,16 @@ mod use_repeat_tests {
         assert!(!use_repeats(false, true, 0.1, false));
         assert!(!use_repeats(false, false, -1.0, false));
     }
+}
+
+/// chiacraft (far-water-match, 12-08): `core:far_water_behind` (1): far water mixed over the far
+/// ground drawn under it, as near water over its bed (`world.wgsl` `far_bed_behind`); 2: the CPU
+/// tiles' ground, already lit by the water over it, not darkened again (the default). Live.
+fn far_water_behind() -> u32 {
+    crate::config::try_by_name("core:far_water_behind").map_or(2, |id| crate::config::get(id) as u32)
+}
+
+/// chiacraft (far-water-match, 12-08, checks only): `core:far_water_debug` (`world.wgsl` `water_debug`).
+fn far_water_debug() -> u32 {
+    crate::config::try_by_name("core:far_water_debug").map_or(0, |id| crate::config::get(id) as u32)
 }

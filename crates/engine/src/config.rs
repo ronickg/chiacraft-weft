@@ -691,6 +691,20 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // per run without the global sort (`client::world_render::FarChunk`); off: all on the frame thread.
         // The same records in the same order either way.
         number("core:far_records_parallel", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farhelp, 12-08): that parallel work on `frame_par`, the frame thread working with its helpers
+        // and never asleep; off: on the `far_records` pool, the frame asleep until it is done (woke 10-40 ms late
+        // with meshing on every core, cold 20x). The same records either way.
+        number("core:far_frame_helpers", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (horizon-nojoin, 12-08): the horizon run's result over a channel, the frame never joining its
+        // thread (off: joined, as before; the join waited for the thread to exit, 11-49 ms, cT2). Same result.
+        number("core:horizon_no_join", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (prehelp, 12-08): the world draw's near cull, run counts and writes on `frame_par` as the far
+        // work is (off: on the global pool, the frame asleep until done). The same draws either way.
+        number("core:near_frame_helpers", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (prehelp, 12-08): the frame thread at the highest priority, above the global pool's meshing,
+        // which shares its "above normal" and starved its serial shadow lists 19 ms in a frame (moPA1); off:
+        // above normal, as before.
+        number("core:frame_thread_highest", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-gpu-table, 12-08): settled far tiles drawn from a table on the GPU, their draws made by
         // `far_cull.wgsl` (`client::far_table`); off: every far tile's records made by the CPU, as before. Off by
         // default until its handover films pass. `core:far_gpu_table_check` (debug): both, the GPU's not drawn,
@@ -718,6 +732,20 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (farwater-beds, 12-06): an imported world's lakes and seas drawn as water over their
         // saved bed (`client::lod::water_beds`); off: as the terrain formula says, as before.
         number("core:far_water_beds", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-water-match, 12-08): far water mixed over the far ground drawn under it
+        // (the world's copy before the see-through pass), that ground lit as the water above leaves
+        // it, as near water over its bed; 0: opaque over one sand colour, as before; 2: the CPU
+        // tiles' ground, already lit by the water over it, not darkened a second time (the default since
+        // fw2 12-08: far vs cubes 1.9 / 3.5 levels off where 1 was 8.5 / 7.5, 9 darker). Live.
+        number("core:far_water_behind", ck::INT, 2.0, 0.0, 2.0, 1.0),
+        // chiacraft (far-water-match, 12-08): checks only, 1 far and near water in its path's colour,
+        // 2 water as grey by its depth to what lies under it, 3 no water, the ground under it in its
+        // path's hue (`world.wgsl` `water_debug`, `ground_debug`). Live.
+        number("core:far_water_debug", ck::INT, 0.0, 0.0, 3.0, 1.0),
+        // chiacraft (far-water-match, 12-08): far sea tops by a biome border mix the two waters' tints
+        // (`client::lod::water_blend_of`), as the cubes blend theirs; off: one biome's a cell, a hard
+        // step between two seas' colours. Far tiles made after a change (far cache cleared, for an A/B).
+        number("core:far_water_blend", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (ringbudget, 12-03): the share of the far-tile memory the selection fills, in quads,
         // before the block ring (`core:lod_block_ring`) splits no further (`client::lod::ring_share`).
         number("core:lod_ring_share", ck::FLOAT, 0.75, 0.3, 1.0, 0.05),
@@ -903,6 +931,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft: our soft clouds (`client::soft_clouds`), on unless a look test turns them off
         // (stage 1/2 like-for-like shots; kept until the A/B against upstream's clouds).
         number("core:soft_clouds", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (clear-air, 12-08, Ronald: "turn of fog and clouds for testing"): test switches
+        // so comparison runs show the land itself, on as made. `core:test_clouds` 0: no clouds of
+        // any kind (block, soft, the pack's layers) and no cloud shadows. `core:test_fog` 0: no
+        // distance fog or haze over the land, pack on (its option 190) or off; a liquid's or a
+        // block's own fog round the eye stay (`client::environment`), and with the pack a sunless
+        // dimension's fog. Clouds off also takes the rain's veil (its reach is the clouds').
+        number("core:test_clouds", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        number("core:test_fog", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft: the soft clouds' trace size, pixels each way per trace pixel (2 half, as Bliss's
         // CLOUDS_QUALITY; 4 a quarter, as before 11-25, 1 full): at a quarter, with their own
         // history, they came out about half as sharp as Bliss's (lkcb1).
@@ -1282,6 +1318,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lodturn, 12-07): with `core:lod_all_around`, a turn in place keeps the far tiles' pick (`client::lod`
         // `turn_free`): the same tiles, none picked again each frame of a turn.
         number("core:lod_turn_free", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lodall turn fog, 12-08): a pick after a turn past 90 degrees keeps the shown far tiles
+        // all around the camera (facing only: shows them at once) instead of fading every one out of the fog
+        // (`client::lod::cut_keep`). Off: as before.
+        number("core:lod_cut_keep", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lodall 12-08): the minute's `lod memory:` walk over the merged cells and saved columns
+        // on a thread of its own, not the frame's (147-336 ms frames on hv8full). Off: as before.
+        number("core:lod_memory_off_thread", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (farpath, 12-07): far tiles not made yet split on the conservative height envelope
         // within two tile sizes of the flight path, this many ms of the current velocity ahead
         // (`client::lod` `select_in`), so the land ahead is asked at its final level at once instead of
@@ -1423,11 +1466,22 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // a half-arrived column hid the far land in its layers: black voids and flat far-water
         // rectangles over near land at 20x (sbs8, gw1A frames 359-364). 0 = per cube at once.
         number("core:lod_cube_ground", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (cube-fade-in, 12-08): cubes new to a column dither in as the far tile's exact
+        // complement while its fade runs (`core:lod_fade_ms`), each cube that joins a column already
+        // shown (a castle tower's upper cubes) fading on its own (`Lod::update_mask`'s new bits,
+        // `world.wgsl`'s `cube_fading_in`). Before, cubes drew whole on their first frame where nothing
+        // of the far tile stood to thin out (shorelines, towers popping at 20x, tfallnw10). 0 = as before;
+        // off until its 20x pair is proven.
+        number("core:lod_cube_fade_in", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (cube-ground, 12-08): in an imported world (the save has a far grid), the client
         // makes no cubes of its own (`client::terrain` `request`): our formula's guesses are wrong
         // there by construction (grey walls, islands, snowy forest at 20x); the far land stands in
         // till the server's cubes come. Our own worlds keep their guesses. 1 = guesses, as before.
         number("core:import_guesses", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (cube-ground, 12-08): after a join or a change of dimension, how long (ms) the
+        // client makes no guesses while it waits for the server to say whether the world is
+        // imported (`ToClient::LodFar`); it stops waiting as soon as that comes. 0 = no wait, as before.
+        number("core:import_wait_ms", ck::INT, 2000.0, 0.0, 10000.0, 100.0),
         // chiacraft (lod-handover, 12-07): a far tile shown for the first time, with no coarser or
         // finer tile of its own to fade from (the reach's edge, after a /tp), comes out of the fog
         // colour over this many ms (`Lod::draw_frontier`). 0 = at once, as before.
@@ -1452,6 +1506,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // once-a-minute `quad_src` trim against a set, not a scan of `wanted` per entry (review 13).
         // 0 = before.
         number("core:quad_src_set", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lodspikes 12-08): an index region read near the players is put in memory a part
+        // a tick within the tick's budget, not whole (185-527 ms ticks on the 5090's x20 leg). 0 = whole.
+        number("core:near_put_split", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lodspikes 12-08): a finished far rebuild is put in without the server thread
+        // walking its 4 million columns or freeing the old maps (332-363 ms once). 0 = as before.
+        number("core:rebuild_handover", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (farbook 12-07, R6): the far inbox is sorted again only when tiles came in, a pick
         // changed what is shown, or the camera or the lead crossed 16 blocks. 0 = every frame.
         number("core:inbox_sort_once", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
@@ -1470,6 +1530,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (farbook 12-08): a far fade's morph grid looks each fine tile's ground up once, not
         // once per cell (`morph_grid`). The same grid. 0 = before.
         number("core:morph_hoist", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (asyncsave 12-08): an autosave writes on a thread of its own, gathered on the tick
+        // (`Server::save_all`), and the tick only tries the storage (`saved_in`). 0 = before.
+        number("core:save_off_tick", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (asyncsave 12-08): the far files of a save built a region a hold of the storage
+        // lock and packed and written without it (`saves::flush_shared`). 0 = before.
+        number("core:flush_off_lock", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (near cubes, 11-30): cubes either way of a column's ground asked first (`client::terrain`
         // `band_of`); 0 is a test of `band_sky`'s correction (its guesses wrong under trees), live.
         number("core:band_margin", ck::INT, 2.0, 0.0, 4.0, 1.0),
@@ -1680,6 +1746,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // `name*` sound files listed from the asset index, not the disk (`audio::off_thread`); off:
         // both on the frame's thread as upstream (a 165-209 ms frame when a track started), live.
         number("core:sound_off_thread", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (sound-start, 12-08): the frame's budget for starting queued sounds (`audio::start_budget`);
+        // past it the rest start next frame (tfallnw10: one 263 ms frame in `sounds/queued` at 20x). 0: no limit.
+        number("core:sound_start_ms", ck::FLOAT, 4.0, 0.0, 50.0, 0.5),
+        number("core:sound_starts_per_frame", ck::INT, 32.0, 0.0, 512.0, 1.0),
+        // chiacraft (sound-index, 12-08): MiB of small sound files (up to 256 KiB each, compressed)
+        // the sound files' thread keeps in memory after joining, so their first plays never wait on
+        // the disk (`audio::keep_cap`). 0: none. Lower on phones. Read when a world is joined.
+        number("core:sound_keep_mb", ck::INT, if cfg!(any(target_os = "android", target_os = "ios")) { 8.0 } else { 32.0 }, 0.0, 256.0, 1.0),
         number("core:allow_avatars", ck::BOOL, 1.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         number("core:keep_inventory", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         rule("core:ship_thrust", ck::FLOAT, 7.0, 0.0, 64.0),

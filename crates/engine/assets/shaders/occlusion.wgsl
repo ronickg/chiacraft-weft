@@ -132,6 +132,9 @@ const FRESH: u32 = 1073741824u;
 // from bit 16) draw there, with
 // the pipelines that dither them into distant terrain; past the end they are distant terrain's.
 const FADING: u32 = 8u;
+// chiacraft (cube-fade-in, 12-08): a place put lately with `core:lod_cube_fade_in` on (`world_render`'s
+// `FADE_IN`): drawn by the fading twin, which dithers a cube new to its column in (`cube_fading_in`).
+const FADE_IN: u32 = 536870912u;
 
 @compute @workgroup_size(256)
 fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -143,7 +146,8 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let fresh = (e.bucket & FRESH) != 0u;
-    e.bucket = e.bucket & ~FRESH;
+    let fade_in = (e.bucket & FADE_IN) != 0u;
+    e.bucket = e.bucket & ~(FRESH | FADE_IN);
     let rel = e.cube - view.cam_cube.xyz;
     let corner0 = vec3<f32>(rel) * 16.0 - view.cam_frac.xyz;
     // chiacraft: the box its records take (`OCCLUSION_TIGHT`), else the whole cube.
@@ -175,6 +179,9 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         if far > end - f32(view.pad.y >> 16u) {
             e.bucket = e.bucket | FADING;
         }
+    }
+    if fade_in {
+        e.bucket = e.bucket | FADING;
     }
     if (e.bucket & 4u) != 0u {
         put_draw(e.bucket, rel, e.start, e.counts[0]);

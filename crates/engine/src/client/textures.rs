@@ -43,7 +43,14 @@ struct Entry {
     size: u32,
     /// A look's composed pixels at their own size, for held items' texel boxes.
     pixels: Option<(u32, Vec<u8>)>,
+    /// chiacraft (sound-index, 12-08): the first frame's mips of `SMALL` px and less, kept at
+    /// upload for `impostor_texels` (far palettes, cover, forest bakes), which re-read and
+    /// decoded the picture from disk on the frame's thread for each new texture.
+    small: Vec<Vec<u8>>,
 }
+
+/// The widest mip `Entry::small` keeps (the impostors ask for 1, 4 and 16).
+const SMALL: u32 = 16;
 
 struct Inner {
     entries: Vec<Entry>,
@@ -126,6 +133,7 @@ impl GameTextures {
                     requested: false,
                     size: 16,
                     pixels: None,
+                    small: Vec::new(),
                 });
                 entries.len() as u32 - 1
             })
@@ -237,6 +245,7 @@ impl GameTextures {
             requested: false,
             size: 16,
             pixels: None,
+            small: Vec::new(),
         });
         let entry = i.entries.len() as u32 - 1;
         i.ids.push(entry);
@@ -294,6 +303,7 @@ impl GameTextures {
             requested: false,
             size: 16,
             pixels: None,
+            small: Vec::new(),
         });
         let (entry, id) = (i.entries.len() as u32 - 1, i.ids.len() as u32);
         i.ids.push(entry);
@@ -389,16 +399,20 @@ impl GameTextures {
     pub(super) fn impostor_texels(&self, id: u32, side: usize) -> Box<[[u8; 4]]> {
         let i = self.inner.borrow();
         let Some(&entry) = i.ids.get(id as usize) else { return vec![[255, 0, 255, 255]; side * side].into_boxed_slice() };
+        // The mips kept at upload: the same pixels as a fresh load, without the disk.
+        let en = &i.entries[entry as usize];
+        if side.is_power_of_two() && side <= SMALL as usize && !en.small.is_empty() {
+            let level = en.size.ilog2().saturating_sub(side.ilog2());
+            let skip = en.size.ilog2().saturating_sub(SMALL.ilog2());
+            if let Some(mip) = en.small.get((level - skip) as usize) {
+                let width = (en.size >> level) as usize;
+                return sample(mip, width, side);
+            }
+        }
         let (image, _) = load_one(&i.entries, &i.assets, entry);
         let level = image.size.ilog2().saturating_sub(side.ilog2());
         let width = (image.size >> level) as usize;
-        let mip = &image.frames[0][level as usize];
-        (0..side * side)
-            .map(|k| {
-                let at = ((k / side * width / side) * width + (k % side * width / side)) * 4;
-                mip[at..at + 4].try_into().unwrap()
-            })
-            .collect()
+        sample(&image.frames[0][level as usize], width, side)
     }
 
     /// Block textures `ids` loaded now: a mesh about to be drawn uses them.
@@ -658,6 +672,16 @@ fn load(entries: &[Entry], assets: &Assets, ids: &[u32]) -> Vec<Loaded> {
         .collect()
 }
 
+/// `side` x `side` texels picked from mip `mip`, `width` px wide.
+fn sample(mip: &[u8], width: usize, side: usize) -> Box<[[u8; 4]]> {
+    (0..side * side)
+        .map(|k| {
+            let at = ((k / side * width / side) * width + (k % side * width / side)) * 4;
+            mip[at..at + 4].try_into().unwrap()
+        })
+        .collect()
+}
+
 fn load_one(entries: &[Entry], assets: &Assets, e: u32) -> (LoadedTexture, u64) {
     let en = &entries[e as usize];
     match &en.source {
@@ -756,7 +780,14 @@ fn upload(gpu: &mut dyn Backend, i: &mut Inner, l: Loaded) {
         glows.push(g);
         mats.push(m);
     }
+    let small = l.tex.frames.first().map_or_else(Vec::new, |mips| {
+        mips.iter()
+            .skip(size.max(1).ilog2().saturating_sub(SMALL.ilog2()) as usize)
+            .cloned()
+            .collect()
+    });
     let en = &mut i.entries[l.entry as usize];
+    en.small = small;
     for t in std::mem::replace(&mut en.images, images) {
         gpu.destroy_texture(t);
     }

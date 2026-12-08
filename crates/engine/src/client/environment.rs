@@ -488,6 +488,24 @@ impl Client {
                 }
             }
         }
+        // chiacraft (clear-air, 12-08): the test switches (`core:test_clouds`, `core:test_fog`, on as
+        // made). No cloud distance hides every cloud (`sky.rs` leaves the cloud object out: no block
+        // or soft clouds, no pack layers, no cloud shadow). Without the pack, the fog pushed past
+        // any land (1e9..2e9: never equal, so no zero-width smoothstep) unless the eye is in a liquid
+        // or a block with its own fog; with the pack, its option 190 takes the air off instead (the
+        // pack reads the fog's end as the land's for its sky march and depth tests).
+        let off = |name: &str| crate::config::try_by_name(name).is_some_and(|id| crate::config::get(id) == 0.0);
+        if off("core:test_clouds") {
+            values.cloud_fog_start = 0.0;
+            values.cloud_fog_end = 0.0;
+        }
+        if off("core:test_fog")
+            && !crate::packs::in_use()
+            && !env.active.keys().any(|k| k.starts_with("liquid/") || k.starts_with("block/"))
+        {
+            values.fog_start = 1e9;
+            values.fog_end = 2e9;
+        }
         values.sunlight = values.sunlight.max(0.0);
         values.fog_end = values.fog_end.max(values.fog_start + 0.001);
         values.cloud_fog_end = values.cloud_fog_end.max(0.0);

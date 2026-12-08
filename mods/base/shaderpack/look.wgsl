@@ -559,7 +559,7 @@ const OPT_SKY_PHYS: u32 = 71u;
 // twilight air; the surfaces keep only the border fog where the terrain ends.
 const OPT_FOG_ONE: u32 = 72u;
 fn one_fog_on() -> bool {
-    return scene.frame.x > 0.5 && fantasy_opt(OPT_FOG_ONE) > 0.5 && !remix_air_off();
+    return scene.frame.x > 0.5 && fantasy_opt(OPT_FOG_ONE) > 0.5 && !remix_air_off() && !test_air_off();
 }
 // `base:look_remix_air` (option 151): under the Remix grade, no air over the land as made (0), as the
 // demo runs Remix's atmosphere off (demo_rtx.conf; remix_source_diff row 6): neither `one_fog`'s march
@@ -571,6 +571,14 @@ fn one_fog_on() -> bool {
 const OPT_REMIX_AIR: u32 = 151u;
 fn remix_air_off() -> bool {
     return remix_grade() && fantasy_opt(OPT_REMIX_AIR) < 0.5;
+}
+// clear-air (12-08): the engine's `core:test_fog` (option 190, 1 as made): 0, for comparison runs,
+// takes the air off the land in a dimension with a sky (the one fog's march, `haze_air`'s haze,
+// fog, mist banks and border, the plain look's fog); in a liquid, or a dimension without a sky (its
+// own fog), the fog stays.
+const OPT_TEST_FOG: u32 = 190u;
+fn test_air_off() -> bool {
+    return fantasy_opt(OPT_TEST_FOG) < 0.5 && !in_liquid();
 }
 // `base:look_rt_alpha_exact` (option 152, 1 as made): the rays read a see-through texture's alpha
 // texel by texel (`RT_ALPHA_EXACT`, the engine's prelude): a solid leaf, vine or glass-frame texel
@@ -6254,6 +6262,9 @@ fn haze_lit(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
 }
 fn haze_air(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
     if remix_air_off() && !in_liquid() {
+        return c_in;
+    }
+    if test_air_off() && open_sky() {
         return c_in;
     }
     // Debug views 7 (the sun's cuts, `world.wgsl`), 11 and 12 (the clouds unfogged) unveiled.

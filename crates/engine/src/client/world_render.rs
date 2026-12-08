@@ -313,6 +313,19 @@ fn far_records_parallel() -> bool {
     crate::config::try_by_name("core:far_records_parallel").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
+/// chiacraft (prehelp, 12-08): `core:near_frame_helpers`, the world draw's near cull, run counts and writes on
+/// `crate::frame_par` (on); off: on the global pool, the frame thread asleep until they are done, as before.
+fn near_frame_helpers() -> bool {
+    crate::config::try_by_name("core:near_frame_helpers").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (farhelp, 12-08): `core:far_frame_helpers`, the parallel far work (`core:far_records_parallel`)
+/// on `crate::frame_par`, the frame thread taking chunks itself and never sleeping (on); off: on `far_records`
+/// with the frame thread waiting asleep, as before (it woke 10-40 ms late with meshing on every core).
+fn far_frame_helpers() -> bool {
+    crate::config::try_by_name("core:far_frame_helpers").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
 /// chiacraft (farrec2): `core:far_cover_cache` (on) and its debug check `core:far_cover_check` (off).
 fn far_cover_cache() -> bool {
     crate::config::try_by_name("core:far_cover_cache").is_none_or(|id| crate::config::get(id) != 0.0)
@@ -595,7 +608,9 @@ impl FarChunk {
             }
         }
         let near_first = |b: &mut FarBucket| b.1.sort_by_key(|d| d.0.5.length_squared().to_bits());
-        if parallel {
+        if parallel && far_frame_helpers() {
+            crate::frame_par_each(&mut out, &near_first);
+        } else if parallel {
             crate::far_records().install(|| out.par_iter_mut().for_each(near_first));
         } else {
             out.iter_mut().for_each(near_first);
@@ -979,9 +994,38 @@ struct HorizonCache {
 /// lands on the frame (20x flight's tail). `epoch`: `WorldRenderer::lod_occ_epoch` when it started
 /// (ground changed since: thrown away); `touched`: tiles uploaded since, left out of what it hid.
 struct HorizonJob {
-    run: std::thread::JoinHandle<(HorizonCache, f64)>,
+    run: HorizonRun,
     epoch: u64,
     touched: Vec<super::lod::TileKey>,
+}
+
+/// chiacraft (horizon-nojoin, 12-08): how a horizon run's result comes back. `Join`: the thread joined once
+/// it says it is finished, as before; on Windows the join waits for the OS thread to exit, and that thread,
+/// at normal priority under the global pool's above-normal meshing on every core, held the frame 11-49 ms
+/// (cT2 "world/lod horizon 49.38"). `Chan` (`core:horizon_no_join`): the result sent over a channel, the
+/// thread left to end on its own; the frame only polls.
+enum HorizonRun {
+    Join(std::thread::JoinHandle<Option<(HorizonCache, f64)>>),
+    Chan(std::sync::mpsc::Receiver<(HorizonCache, f64)>),
+}
+
+impl HorizonRun {
+    /// The result when the run is done; `Some(None)` for a run that ended without one (a panic).
+    fn take_done(&mut self) -> Option<Option<(HorizonCache, f64)>> {
+        match self {
+            HorizonRun::Join(h) => h.is_finished().then(|| None),
+            HorizonRun::Chan(rx) => match rx.try_recv() {
+                Ok(v) => Some(Some(v)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
+            },
+        }
+    }
+}
+
+/// chiacraft (horizon-nojoin, 12-08): `core:horizon_no_join` (on), see `HorizonRun`.
+fn horizon_no_join() -> bool {
+    crate::config::try_by_name("core:horizon_no_join").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 /// chiacraft (prepass-warm, 12-07): the rastered cube prepass is on (`core:prepass_cubes`) and is
@@ -4199,63 +4243,82 @@ impl WorldRenderer {
         // distant terrain came in, 11-04). Every region a thread of its own past that.
         let meshes: usize = seen.iter().map(|s| s.1.len()).sum();
         let split = if meshes <= SERIAL_CULL { usize::MAX } else { 1 };
+        // chiacraft (cube-fade-in, 12-08): a world cube's translucent layer (water, glass), drawn from this
+        // list, takes the fade pipelines while its column fades it in, as `CubeTable`'s `FADE_IN` does for
+        // the rest: near water dithers in as the far sea top's complement with the pack off too.
+        let fade_in_mask = (self.fade_pipes.is_some() && super::lod::cube_fade_in()).then_some(&self.lod_mask_cpu);
         let span = crate::diag::span("world/cull");
         let cull_part = crate::diag::part("rec: near cull");
-        let faces_drawn: u64 = seen
-            .par_iter()
-            .zip(parts.par_iter_mut())
-            .with_min_len(split)
-            .map(|((_, list), out)| {
-                out.clear();
-                let mut faces = 0u64;
-                for &(key, m) in list.iter() {
-                    let (lo, center, k) = if key.0 == 0 {
-                        let lo = (key.1 - cam_cube).as_vec3() * 16.0 - cam_frac;
-                        (lo, lo + Vec3::splat(8.0), 0)
-                    } else {
-                        let Some(k) = frames.iter().position(|f| f.0 == key.0) else { continue };
-                        let place = frames[k].1;
-                        let at = (key.1 * 16).as_dvec3();
-                        let center = (place.to_world(at + DVec3::splat(8.0)) - cam.pos).as_vec3();
-                        let pick = cube_pick.get(&key).copied().unwrap_or(k as i32 + 1);
-                        // A leaning structure's cubes are elsewhere than their place: drawn
-                        // whole, every face (chiacraft).
-                        if leans.contains_key(&key.0) {
-                            faces += mesh_draws(&m, key, center, pick, cam_cube, [true; 6], 0, out);
-                            continue;
-                        }
-                        ((at - place.to_local(cam.pos)).as_vec3(), center, pick)
-                    };
-                    // Near where the cubes end (`lod_fade`): past it left to distant terrain, in
-                    // the band before it drawn fading.
-                    // SYNC: the world's opaque and cutout layers are `CubeTable`'s now (drawn by
-                    // `cull` on the GPU), so only their translucent layer passes here: the cull must
-                    // also skip cubes past `lod_fade` and send the fading band's draws to the fade
-                    // pipelines (kinds 4 and 5), or the solid cubes draw past the end and don't fade
-                    // (Distant terrain's fade, chiacraft).
-                    let mut fading = false;
-                    if fade > 0 && key.0 == 0 {
-                        let (a, b) = (glam::Vec2::new(lo.x, lo.z), glam::Vec2::new(lo.x + 16.0, lo.z + 16.0));
-                        let near = glam::Vec2::ZERO.clamp(a, b).length();
-                        let far = a.abs().max(b.abs()).length();
-                        if near > fade as f32 {
-                            continue;
-                        }
-                        fading = far > fade as f32 - band as f32;
+        let cull_one = |i: usize, out: &mut Vec<DrawRecord>| -> u64 {
+            let list = &seen[i].1;
+            out.clear();
+            let mut faces = 0u64;
+            for &(key, m) in list.iter() {
+                let (lo, center, k) = if key.0 == 0 {
+                    let lo = (key.1 - cam_cube).as_vec3() * 16.0 - cam_frac;
+                    (lo, lo + Vec3::splat(8.0), 0)
+                } else {
+                    let Some(k) = frames.iter().position(|f| f.0 == key.0) else { continue };
+                    let place = frames[k].1;
+                    let at = (key.1 * 16).as_dvec3();
+                    let center = (place.to_world(at + DVec3::splat(8.0)) - cam.pos).as_vec3();
+                    let pick = cube_pick.get(&key).copied().unwrap_or(k as i32 + 1);
+                    // A leaning structure's cubes are elsewhere than their place: drawn
+                    // whole, every face (chiacraft).
+                    if leans.contains_key(&key.0) {
+                        faces += mesh_draws(&m, key, center, pick, cam_cube, [true; 6], 0, out);
+                        continue;
                     }
-                    if planes.iter().all(|pl| pl.dot(center.extend(1.0)) > -13.86) {
-                        let from = out.len();
-                        faces += mesh_draws(&m, key, center, k, cam_cube, camera_sides(lo), if k == 0 { 2 } else { 0 }, out);
-                        if fading {
-                            for d in out[from..].iter_mut() {
-                                d.0 |= 2;
-                            }
+                    ((at - place.to_local(cam.pos)).as_vec3(), center, pick)
+                };
+                // Near where the cubes end (`lod_fade`): past it left to distant terrain, in
+                // the band before it drawn fading.
+                // SYNC: the world's opaque and cutout layers are `CubeTable`'s now (drawn by
+                // `cull` on the GPU), so only their translucent layer passes here: the cull must
+                // also skip cubes past `lod_fade` and send the fading band's draws to the fade
+                // pipelines (kinds 4 and 5), or the solid cubes draw past the end and don't fade
+                // (Distant terrain's fade, chiacraft).
+                let mut fading = false;
+                if fade > 0 && key.0 == 0 {
+                    let (a, b) = (glam::Vec2::new(lo.x, lo.z), glam::Vec2::new(lo.x + 16.0, lo.z + 16.0));
+                    let near = glam::Vec2::ZERO.clamp(a, b).length();
+                    let far = a.abs().max(b.abs()).length();
+                    if near > fade as f32 {
+                        continue;
+                    }
+                    fading = far > fade as f32 - band as f32;
+                }
+                if !fading
+                    && key.0 == 0
+                    && let Some(mask) = fade_in_mask
+                {
+                    fading = super::lod::cube_fade_state(&mask.0, mask.1.0, mask.1.1, key.1)
+                        .is_some_and(|(_, byte, new)| byte != 255 && new);
+                }
+                if planes.iter().all(|pl| pl.dot(center.extend(1.0)) > -13.86) {
+                    let from = out.len();
+                    faces += mesh_draws(&m, key, center, k, cam_cube, camera_sides(lo), if k == 0 { 2 } else { 0 }, out);
+                    if fading {
+                        for d in out[from..].iter_mut() {
+                            d.0 |= 2;
                         }
                     }
                 }
-                faces
-            })
-            .sum();
+            }
+            faces
+        };
+        // chiacraft (prehelp): with `core:near_frame_helpers`, the frame thread culls beside its helpers, never asleep.
+        let helpers = split != usize::MAX && near_frame_helpers();
+        let faces_drawn: u64 = if helpers {
+            crate::frame_par_mut(&mut parts[..seen.len()], &cull_one).into_iter().sum()
+        } else {
+            parts[..seen.len()]
+                .par_iter_mut()
+                .enumerate()
+                .with_min_len(split)
+                .map(|(i, out)| cull_one(i, out))
+                .sum()
+        };
         drop(span);
         drop(cull_part);
         // Into runs of one pipeline and page (layer, kind, page; translucent last), written
@@ -4268,17 +4331,18 @@ impl WorldRenderer {
         // near over all of them.
         let nb = 16 * pages;
         let bucket = |d: &DrawRecord| ((d.0 as usize >> 1) * 8 + d.1 as usize * 2 + (d.0 & 1) as usize) * pages + d.2 as usize;
-        let counts: Vec<Vec<u32>> = seen_parts
-            .par_iter()
-            .with_min_len(split)
-            .map(|p| {
-                let mut c = vec![0u32; nb];
-                for d in p.iter().filter(|d| d.1 != 2) {
-                    c[bucket(d)] += 1;
-                }
-                c
-            })
-            .collect();
+        let count = |p: &Vec<DrawRecord>| {
+            let mut c = vec![0u32; nb];
+            for d in p.iter().filter(|d| d.1 != 2) {
+                c[bucket(d)] += 1;
+            }
+            c
+        };
+        let counts: Vec<Vec<u32>> = if helpers {
+            crate::frame_par(seen_parts.len(), &|i| count(&seen_parts[i]))
+        } else {
+            seen_parts.par_iter().with_min_len(split).map(count).collect()
+        };
         let mut totals = vec![0u32; nb];
         for c in &counts {
             for (t, v) in totals.iter_mut().zip(c) {
@@ -4373,9 +4437,15 @@ impl WorldRenderer {
             let at = std::time::Instant::now();
             let (mut ms, mut worker_ms, mut runs, frames, mut uncut) = self.lod_horizon_time.get();
             // A finished run: its tiles, less those uploaded since, unless ground changed under it.
-            if self.lod_job.as_ref().is_some_and(|j| j.run.is_finished()) {
+            let done = self.lod_job.as_mut().and_then(|j| j.run.take_done());
+            if let Some(sent) = done {
                 let j = self.lod_job.take().expect("checked");
-                if let Ok((mut c, took)) = j.run.join() {
+                let result = match (sent, j.run) {
+                    (Some(v), _) => Some(v),
+                    (None, HorizonRun::Join(h)) => h.join().ok().flatten(),
+                    (None, HorizonRun::Chan(_)) => None,
+                };
+                if let Some((mut c, took)) = result {
                     worker_ms += took;
                     runs += 1;
                     if j.epoch == self.lod_occ_epoch {
@@ -4387,6 +4457,7 @@ impl WorldRenderer {
                     }
                 }
             }
+            let t_result = at.elapsed();
             // The drawn tiles changed: still good while every tile whose ground it used is drawn.
             let sum = self
                 .lod_draw
@@ -4421,7 +4492,9 @@ impl WorldRenderer {
                 .lod_hidden
                 .as_ref()
                 .is_some_and(|c| c.eye.distance(cam.pos) <= horizon::EYE / 2.0);
-            if !near && self.lod_job.is_none() {
+            let t_check = at.elapsed();
+            let spawned = !near && self.lod_job.is_none();
+            if spawned {
                 let boxes: Vec<_> = self
                     .lod_draw
                     .iter()
@@ -4434,6 +4507,8 @@ impl WorldRenderer {
                     })
                     .collect();
                 let eye = cam.pos;
+                let chan = horizon_no_join().then(std::sync::mpsc::channel);
+                let (tx, rx) = chan.map_or((None, None), |(tx, rx)| (Some(tx), Some(rx)));
                 let run = std::thread::Builder::new()
                     .name("horizon".into())
                     .spawn(move || {
@@ -4455,13 +4530,40 @@ impl WorldRenderer {
                             .filter(|(_, h)| *h)
                             .map(|(b, _)| b.0)
                             .collect();
-                        (HorizonCache { eye, drawn: sum, used, hidden }, at.elapsed().as_secs_f64() * 1000.0)
+                        let out = (HorizonCache { eye, drawn: sum, used, hidden }, at.elapsed().as_secs_f64() * 1000.0);
+                        match tx {
+                            // A job dropped meanwhile (`core:lod_horizon` 0) has no receiver: the result goes.
+                            Some(tx) => {
+                                let _ = tx.send(out);
+                                None
+                            }
+                            None => Some(out),
+                        }
                     });
                 if let Ok(run) = run {
+                    let run = match rx {
+                        Some(rx) => HorizonRun::Chan(rx),
+                        None => HorizonRun::Join(run),
+                    };
                     self.lod_job = Some(HorizonJob { run, epoch: self.lod_occ_epoch, touched: Vec::new() });
                 }
             }
-            ms += at.elapsed().as_secs_f64() * 1000.0;
+            let took = at.elapsed();
+            // chiacraft (horizon-nojoin, 12-08): which part of a slow pass held the frame.
+            if took.as_secs_f64() > 0.005 {
+                let ms_of = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+                log::debug!(
+                    target: "frame",
+                    "horizon slow: {:.1} ms: result {:.1}, checks {:.1}, gather+spawn {:.1} (spawned {spawned}, no_join {}, tiles {})",
+                    ms_of(took),
+                    ms_of(t_result),
+                    ms_of(t_check - t_result),
+                    ms_of(took - t_check),
+                    horizon_no_join(),
+                    self.lod_draw.len()
+                );
+            }
+            ms += took.as_secs_f64() * 1000.0;
             self.lod_horizon_time
                 .set((ms, worker_ms, runs, frames + 1, uncut));
         }
@@ -4872,7 +4974,9 @@ impl WorldRenderer {
             }
             out
         };
-        let mut chunks: Vec<FarChunk> = if parallel {
+        let mut chunks: Vec<FarChunk> = if parallel && far_frame_helpers() {
+            crate::frame_par(walk.len().div_ceil(FAR_CHUNK), &|i| run(&walk[i * FAR_CHUNK..((i + 1) * FAR_CHUNK).min(walk.len())]))
+        } else if parallel {
             crate::far_records().install(|| walk.par_chunks(FAR_CHUNK).map(run).collect())
         } else {
             vec![run(walk)]
@@ -5163,17 +5267,22 @@ impl WorldRenderer {
             }
         };
         let span = crate::diag::span("world/write");
-        seen_parts
-            .par_iter()
-            .zip(starts.par_iter_mut())
-            .with_min_len(split)
-            .for_each(|(p, at)| {
-                for d in p.iter().filter(|d| d.1 != 2) {
-                    let b = bucket(d);
-                    put(at[b], d);
-                    at[b] += 1;
-                }
-            });
+        let write_one = |p: &Vec<DrawRecord>, at: &mut Vec<u32>| {
+            for d in p.iter().filter(|d| d.1 != 2) {
+                let b = bucket(d);
+                put(at[b], d);
+                at[b] += 1;
+            }
+        };
+        if helpers {
+            crate::frame_par_mut(&mut starts, &|i, at| write_one(&seen_parts[i], at));
+        } else {
+            seen_parts
+                .par_iter()
+                .zip(starts.par_iter_mut())
+                .with_min_len(split)
+                .for_each(|(p, at)| write_one(p, at));
+        }
         drop(span);
         // chiacraft (farrec): each run's records and boxes from where the runs before it end; the runs
         // written side by side on `far_records` when `core:far_records_parallel` is on.
@@ -5196,7 +5305,9 @@ impl WorldRenderer {
                 }
             }
         };
-        if parallel {
+        if parallel && far_frame_helpers() {
+            crate::frame_par(buckets.len(), &|i| write((&buckets[i], &far_starts[i])));
+        } else if parallel {
             crate::far_records().install(|| buckets.par_iter().zip(far_starts.par_iter()).for_each(write));
         } else {
             buckets.iter().zip(far_starts.iter()).for_each(write);
@@ -5275,6 +5386,7 @@ impl WorldRenderer {
         }
         crate::diag::probe(early, "occlusion_test");
         if let Some(pipe) = self.occlusion.cull_pipe() {
+            self.table.hold_fade_in(&self.lod_mask_cpu);
             self.table.cull(gpu, early, frame.slot, pipe, vbuf, depths);
         }
         // chiacraft (far-gpu-table): the held far tiles' draws, against the same view and depth.
@@ -5651,6 +5763,11 @@ impl WorldRenderer {
 /// chiacraft (lod-ab, 11-29): `CubeEntry::bucket`'s bit for a place put lately (`CubeTable::fresh`), not
 /// tested against the last frame's depth; `occlusion.wgsl`'s `FRESH`.
 const FRESH: u32 = 1 << 30;
+/// chiacraft (cube-fade-in, 12-08): with `core:lod_cube_fade_in`, a place put lately (set and cleared with
+/// `FRESH`) draws in its bucket's fading twin, whose pipelines dither a cube new to its column in as the
+/// far tile's complement (`world.wgsl`'s `cube_fading_in`); a cube not new there draws whole. Only cubes
+/// put lately pay for the fade pipelines' lost early depth. `occlusion.wgsl`'s `FADE_IN`.
+const FADE_IN: u32 = 1 << 29;
 /// chiacraft (lod-ab, 11-29): a bucket's fading twin, `bucket | FADING`: `cull` sends the draws of
 /// cubes in the band before where they end (`lod_fade`, `fade_band`) there, drawn with the fade
 /// pipelines (`pipe_of` kinds 4 and 5) that dither them into distant terrain; the rest keep early
@@ -5685,6 +5802,12 @@ struct CubeTable {
     fresh: std::collections::VecDeque<(u32, std::time::Instant)>,
     /// Per place when it was last put (for `fresh`).
     put_at: Vec<std::time::Instant>,
+    /// chiacraft (cube-fade-in, 12-08): places with `FADE_IN`, oldest first, with when put: each keeps it
+    /// until its column has taken it and finished fading (`hold_fade_in`), so a take that comes late
+    /// (a column waits for its whole ground, `core:lod_cube_ground`) still fades it all the way. With
+    /// `FRESH`'s 500 ms the fade was cut off part way: a palm's crown went from half faded to whole in
+    /// one frame (cfiA2 frame 207's flick).
+    fade_in: std::collections::VecDeque<(u32, std::time::Instant)>,
     /// On the GPU, and how many places it has.
     buffer: BufferId,
     capacity: u32,
@@ -5878,6 +6001,7 @@ impl CubeTable {
             fresh: Default::default(),
             put_at: Vec::new(),
             buffer: gpu.create_buffer(ENTRY_BYTES * 1024, usage::STORAGE, "cube table"),
+            fade_in: std::collections::VecDeque::new(),
             capacity: 1024,
             per_bucket: Vec::new(),
             buckets: Vec::new(),
@@ -5899,7 +6023,7 @@ impl CubeTable {
         let fresh = !fresh_for().is_zero();
         let e = crate::gpu_layout::CubeEntry {
             cube: cube.to_array(),
-            bucket: if fresh { bucket | FRESH } else { bucket },
+            bucket: if fresh { bucket | FRESH | if super::lod::cube_fade_in() { FADE_IN } else { 0 } } else { bucket },
             start,
             counts,
             lo,
@@ -5919,6 +6043,9 @@ impl CubeTable {
         self.put_at[slot as usize] = now;
         if fresh {
             self.fresh.push_back((slot, now));
+            if e.bucket & FADE_IN != 0 {
+                self.fade_in.push_back((slot, now));
+            }
         }
         // Its fading twin (`FADING`) gets room for it too: any cube may stand in the band.
         if self.per_bucket.len() <= (bucket | FADING) as usize {
@@ -5983,12 +6110,41 @@ impl CubeTable {
     fn remove(&mut self, slots: [u32; 6]) {
         for slot in slots.into_iter().filter(|s| *s != u32::MAX) {
             let e = &mut self.entries[slot as usize];
-            self.per_bucket[(e.bucket & !FRESH) as usize] -= 1;
-            self.per_bucket[(e.bucket & !FRESH | FADING) as usize] -= 1;
+            self.per_bucket[(e.bucket & !(FRESH | FADE_IN)) as usize] -= 1;
+            self.per_bucket[(e.bucket & !(FRESH | FADE_IN) | FADING) as usize] -= 1;
             e.bucket = u32::MAX;
             self.free.push(slot);
             self.dirty.push(slot);
         }
+    }
+
+    /// chiacraft (cube-fade-in, 12-08): clears `FADE_IN` from places whose column has taken them and
+    /// finished fading in (by the copy of the far mask, `mask`), or that are out of the mask's window
+    /// or older than `FADE_IN_MAX`; the rest keep drawing with the fade pipelines.
+    fn hold_fade_in(&mut self, mask: &(Vec<u32>, (IVec2, i32))) {
+        const FADE_IN_MAX: std::time::Duration = std::time::Duration::from_secs(4);
+        if self.fade_in.is_empty() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let (entries, put_at, dirty) = (&mut self.entries, &self.put_at, &mut self.dirty);
+        self.fade_in.retain(|&(slot, at)| {
+            let e = &mut entries[slot as usize];
+            if e.bucket == u32::MAX || e.bucket & FADE_IN == 0 || put_at[slot as usize] != at {
+                return false;
+            }
+            let done = now.duration_since(at) >= FADE_IN_MAX
+                || match super::lod::cube_fade_state(&mask.0, mask.1.0, mask.1.1, IVec3::from_array(e.cube)) {
+                    // Taken, and its column's fade over (or it is not one of the cubes the fade is for).
+                    Some((set, byte, new)) => set && (byte == 255 || !new),
+                    None => now.duration_since(at) >= std::time::Duration::from_millis(500),
+                };
+            if done {
+                e.bucket &= !FADE_IN;
+                dirty.push(slot);
+            }
+            !done
+        });
     }
 
     /// Brings the GPU's copy up to date, in runs of neighbours.
@@ -6149,7 +6305,7 @@ impl CubeTable {
             if e.bucket == u32::MAX {
                 continue;
             }
-            let bucket = (e.bucket & !FRESH) as usize;
+            let bucket = (e.bucket & !(FRESH | FADE_IN)) as usize;
             let lo = (IVec3::from_array(e.cube) - cam_cube).as_vec3() * 16.0 - cam_frac;
             let hi = lo + Vec3::splat(16.0);
             let center = ((lo + hi) * 0.5).extend(1.0);
