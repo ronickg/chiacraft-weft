@@ -1333,6 +1333,9 @@ fn plain_srgb_decode(s: vec3<f32>) -> vec3<f32> {
 
 // The engine's `plain_fog`: vanilla's fog, and with distant terrain Distant Horizons' instead.
 fn plain_fog_at(dist: f32) -> f32 {
+    if test_air_off() && open_sky() {
+        return 0.0;
+    }
     let fog = fog_amount(dist, scene.params.x, scene.params.y);
     let near = f32(g.extra.w & 0x7FFFFFu) * 16.0;
     if abs(scene.params.x - 0.6 * scene.params.y) > 0.5 || near <= 0.0 || scene.params.y <= near {
