@@ -1208,6 +1208,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // no mark came for this long (at most four times it), so neighbours arriving one by one
         // make one new mesh (`client::world` `settling`; 0: at once, as before), live.
         number("core:remesh_settle_ms", ck::INT, 200.0, 0.0, 2000.0, 50.0),
+        // chiacraft (far-send, 12-08): ms a server tick may spend reading a player's saved cubes
+        // from storage to send them (`server::load::send_far`, at most 4096 a tick). An imported
+        // world's near cubes come only this way, and the old 256 a tick (5120/s) held a 20x flight
+        // to about 90 b/s of loaded ground (tfall8: pinned at the cap the whole leg, the lock held
+        // 20 ms a second warm, 100 cold). 0 = 256 a tick, as before.
+        number("core:far_send_ms", ck::INT, 8.0, 0.0, 40.0, 1.0),
         // How long a far tile fades into its finer or coarser level, and far tiles thin out over
         // a column the cubes just took (`client::lod` `fade_len`; 0: switched at once), live.
         number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),

@@ -788,7 +788,21 @@ pub(super) fn send_far(
     let mut n = 0;
     // chiacraft (saved-guess): told about ahead of the view, kept for when it is in it.
     let mut ahead = Vec::new();
-    while n < FAR_PER_TICK {
+    // chiacraft (far-send, 12-08): by time (`core:far_send_ms`), not 256 a tick.
+    let budget_ms = crate::config::try_by_name("core:far_send_ms").map_or(8.0, crate::config::get);
+    let (cap, budget) = if budget_ms > 0.0 {
+        (4096, Some(std::time::Duration::from_secs_f64(budget_ms / 1000.0)))
+    } else {
+        (FAR_PER_TICK, None)
+    };
+    let start = Instant::now();
+    let mut sent_now = 0u64;
+    let mut stopped = false;
+    loop {
+        if n >= cap || (n % 16 == 15 && budget.is_some_and(|b| start.elapsed() >= b)) {
+            stopped = !p.to_send_far.is_empty();
+            break;
+        }
         let Some(pos) = p.to_send_far.pop() else { break };
         if p.sent.contains(&pos) {
             continue;
@@ -815,17 +829,66 @@ pub(super) fn send_far(
         };
         p.send_terrain_cube(dim, pos, cube);
         p.sent.insert(pos);
+        sent_now += 1;
         // Its light is final only once it settles here; till then it is the stored one, or what a
         // loaded cube has so far: sent again then (`send_cubes`).
         if !dim.settled(pos) {
             p.provisional.insert(pos);
         }
     }
+    far_send_probe(p, view, n as u64, sent_now, start.elapsed(), stopped, tick);
     // The farthest wait first in line from the end (nearest last).
     if !ahead.is_empty() {
         ahead.reverse();
         p.to_send_far.splice(0..0, ahead);
     }
+}
+
+/// chiacraft (far-send probe, 12-08): once a second at debug, `far send:` the saved cubes read from
+/// storage and sent to the player, the ms that took, the ticks the budget or cap stopped with cubes
+/// left, and what it was told about in view but not sent yet, by distance band (blocks, flat) with
+/// the nearest: told vs sent; the client's `lod ahead:` line has what arrived and shows.
+fn far_send_probe(p: &Player, view: View, read: u64, sent: u64, took: std::time::Duration, stopped: bool, tick: u64) {
+    use std::sync::atomic::AtomicU64;
+    static SUM: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+    let add = |i: usize, v: u64| SUM[i].fetch_add(v, Ordering::Relaxed);
+    add(0, read);
+    add(1, sent);
+    add(2, took.as_micros() as u64);
+    add(3, u64::from(stopped));
+    add(4, 1);
+    if !tick.is_multiple_of(super::TPS as u64) || !crate::log::on(crate::log::Channel::Load, log::Level::Debug) {
+        return;
+    }
+    let s: Vec<u64> = SUM.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+    let center = view.center;
+    let mut bands = [0u32; 5];
+    let mut nearest = i32::MAX;
+    for &q in &p.to_send_far {
+        if p.sent.contains(&q) || !view.column(q) {
+            continue;
+        }
+        let d = q - center;
+        let b = (((d.x * d.x + d.z * d.z) as f64).sqrt() * 16.0) as i32;
+        nearest = nearest.min(b);
+        bands[((b / 64) as usize).min(4)] += 1;
+    }
+    log::debug!(
+        target: "load",
+        "far send: {} read, {} sent in {:.1} ms over {} ticks, {} stopped with cubes left; told not sent in view {} (0-64 {}, 64-128 {}, 128-192 {}, 192-256 {}, 256+ {}), nearest {} b",
+        s[0],
+        s[1],
+        s[2] as f64 / 1000.0,
+        s[4],
+        s[3],
+        bands.iter().sum::<u32>(),
+        bands[0],
+        bands[1],
+        bands[2],
+        bands[3],
+        bands[4],
+        if nearest == i32::MAX { -1 } else { nearest }
+    );
 }
 
 /// chiacraft (headers-async, 12-07): whether cube `pos` is within a cube of a region whose header

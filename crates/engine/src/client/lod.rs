@@ -5186,11 +5186,24 @@ impl Lod {
             let n = (CELLS << level) as f64;
             TileKey { level, x: (p.x / n).floor() as i32, z: (p.y / n).floor() as i32 }
         };
+        // chiacraft (far-send probe, 12-08): a near column not shown yet is `far` when a far tile
+        // draws its ground meanwhile, `cube` (bare) when nothing does. In the last `HANDOVER` blocks
+        // of the ring a far-covered one is not a miss: the load edge, where far tiles hand over
+        // (tfall8's 86 b/s seconds all stopped at 248 = the ring's last sample).
+        const HANDOVER: f64 = 64.0;
+        let covered = |p: glam::DVec2| (0..=MAX_LEVEL).any(|l| self.frontier.contains(&key(p, l)));
         // What fails at `p`, `d` blocks from the camera; None when loaded or past the far tiles.
         let fails = |p: glam::DVec2, d: f64| -> Option<&'static str> {
             if d <= ring {
                 let col = IVec2::new((p.x / 16.0).floor() as i32, (p.y / 16.0).floor() as i32);
-                return (!self.column_ground_shown(col)).then_some("cube");
+                if self.column_ground_shown(col) {
+                    return None;
+                }
+                return match covered(p) {
+                    false => Some("cube"),
+                    true if d < ring - HANDOVER => Some("far"),
+                    true => None,
+                };
             }
             if d > reach {
                 return None;
@@ -5220,13 +5233,16 @@ impl Lod {
             to.length() < 24.0 || to.normalize_or_zero().dot(look) >= half_h.cos()
         };
         let (mut nearest, mut nearest_kind) = (f64::MAX, "none");
-        let mut within = [0u32; 3];
+        // cube (bare), coarse, hole, far (near column under a far tile); bare ones with no cube
+        // here at all (not arrived) and their nearest.
+        let mut within = [0u32; 4];
+        let (mut bare_none, mut bare_none_nearest) = (0u32, f64::MAX);
         let mut note = |d: f64, k: &'static str| {
             if d < nearest {
                 (nearest, nearest_kind) = (d, k);
             }
             if d <= 128.0 {
-                within[match k { "cube" => 0, "coarse" => 1, _ => 2 }] += 1;
+                within[match k { "cube" => 0, "coarse" => 1, "far" => 3, _ => 2 }] += 1;
             }
         };
         let r = (ring / 16.0).ceil() as i32 + 1;
@@ -5241,7 +5257,17 @@ impl Lod {
                     continue;
                 }
                 if !self.column_ground_shown(col) {
-                    note(near, "cube");
+                    if covered(mid) {
+                        if near < ring - HANDOVER {
+                            note(near, "far");
+                        }
+                    } else {
+                        note(near, "cube");
+                        if world.column_cubes(col) == 0 {
+                            bare_none += 1;
+                            bare_none_nearest = bare_none_nearest.min(near);
+                        }
+                    }
                 }
             }
         }
@@ -5266,11 +5292,14 @@ impl Lod {
         let q = world.near_queues();
         log::debug!(
             target: "load",
-            "lod ahead: speed={speed:.0} ring={ring:.0} reach={reach:.0} ahead={ahead_d:.0} ahead_kind={ahead_kind} cone_nearest={} cone_kind={nearest_kind} cone128_cube={} cone128_coarse={} cone128_hole={} settle={} to_mesh={} held={} meshing={} batched={}",
+            "lod ahead: speed={speed:.0} ring={ring:.0} reach={reach:.0} ahead={ahead_d:.0} ahead_kind={ahead_kind} cone_nearest={} cone_kind={nearest_kind} cone128_cube={} cone128_coarse={} cone128_hole={} cone128_far={} bare_none={} bare_none_nearest={} settle={} to_mesh={} held={} meshing={} batched={}",
             if nearest == f64::MAX { -1.0 } else { nearest.round() },
             within[0],
             within[1],
             within[2],
+            within[3],
+            bare_none,
+            if bare_none_nearest == f64::MAX { -1.0 } else { bare_none_nearest.round() },
             q[0],
             q[1],
             q[2],
