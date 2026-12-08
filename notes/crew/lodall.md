@@ -303,3 +303,10 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - Hitch: one 35 ms frame (world/far sort 31 ms, clip ~433) -> Far draw records. Sound stutter gone (1 repeated frame vs 15).
 - Correction: tfallnw10 177-205 was cathedral parallax (left) + crowns over sand (right), not late loads.
 - Top 3: castle handover (cube fade-in pair next deploy), crowns over sand, far sort spike.
+
+## 12-08 farhelp merged (5b110d09c, fast-forward)
+- Far draw records: `core:far_frame_helpers` (on). Far records / sort / write on `crate::frame_par`: the frame thread takes items itself and never sleeps; 2-4 helper threads at HIGHEST. Off = far_records().install as before; same records either way.
+- Cause of the 22-42 ms "world/far sort|records|write" frames (tfallfullcold9 540.6, 548.9, 573.5, 604.7): frame thread asleep on rayon's latch, woken late with meshing on every core.
+- Reviewed: open/close generation protocol, park/unpark, panic path. Clippy clean on its lines.
+- Proof pending: next round, cold 20x A X X A (X = core:far_frame_helpers=0): far-led slow records, "far records slow" lines, far span means, frame p99.
+- Later (not this branch): culling / taking terrain / pre_world use the same install-and-sleep (26 pre_world slow records).
