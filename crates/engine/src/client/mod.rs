@@ -6169,9 +6169,9 @@ mod use_repeat_tests {
 
 /// chiacraft (far-water-match, 12-08): `core:far_water_behind` (1): far water mixed over the far
 /// ground drawn under it, as near water over its bed (`world.wgsl` `far_bed_behind`); 2: the CPU
-/// tiles' ground, already lit by the water over it, not darkened again. Live.
+/// tiles' ground, already lit by the water over it, not darkened again (the default). Live.
 fn far_water_behind() -> u32 {
-    crate::config::try_by_name("core:far_water_behind").map_or(1, |id| crate::config::get(id) as u32)
+    crate::config::try_by_name("core:far_water_behind").map_or(2, |id| crate::config::get(id) as u32)
 }
 
 /// chiacraft (far-water-match, 12-08, checks only): `core:far_water_debug` (`world.wgsl` `water_debug`).

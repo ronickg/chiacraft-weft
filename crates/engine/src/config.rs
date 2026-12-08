@@ -721,8 +721,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (far-water-match, 12-08): far water mixed over the far ground drawn under it
         // (the world's copy before the see-through pass), that ground lit as the water above leaves
         // it, as near water over its bed; 0: opaque over one sand colour, as before; 2: the CPU
-        // tiles' ground, already lit by the water over it, not darkened a second time. Live.
-        number("core:far_water_behind", ck::INT, 1.0, 0.0, 2.0, 1.0),
+        // tiles' ground, already lit by the water over it, not darkened a second time (the default since
+        // fw2 12-08: far vs cubes 1.9 / 3.5 levels off where 1 was 8.5 / 7.5, 9 darker). Live.
+        number("core:far_water_behind", ck::INT, 2.0, 0.0, 2.0, 1.0),
         // chiacraft (far-water-match, 12-08): checks only, 1 far and near water in its path's colour,
         // 2 water as grey by its depth to what lies under it (`world.wgsl` `water_debug`). Live.
         number("core:far_water_debug", ck::INT, 0.0, 0.0, 2.0, 1.0),
