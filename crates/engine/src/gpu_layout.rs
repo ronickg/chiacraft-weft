@@ -631,13 +631,17 @@ pub fn lod_leaf_table(biome: u16, kind: u8) -> u16 {
     biome.min(1023) | u16::from(kind.min(63)) << 10
 }
 
-/// chiacraft (far-water-match, 12-08, `core:far_water_blend`): a far sea top's other biome (9 bits) in
-/// its block light bits, as a floor face keeps its biome there (`lod_set_floor`); its share is in
-/// the AO byte (0x80 | eighths << 4 | depth), and `vs_lod` mixes the two biomes' water tints.
-pub fn lod_set_water_blend(r: &mut [u32; 4], other: u32) {
+/// chiacraft (far-water-match, 12-08, `core:far_water_blend`): a far sea top's other biome (7 bits)
+/// and its corners' shares (`corners`, 2 bits a corner, x + 2 z): the biome and corner bits 6-7 in
+/// its block light bits (as a floor face keeps its biome there, `lod_set_floor`), corner bits 3-5
+/// in its sky light bits (a sea top is under the open sky: `vs_lod` reads it as full); bits 0-2 are
+/// in the AO byte (0x80 | bits << 4 | depth, `lod.rs`). `vs_lod` mixes the two biomes' water tints
+/// by k/4 at each corner.
+pub fn lod_set_water_blend(r: &mut [u32; 4], other: u32, corners: u32) {
     use lod_face as l;
+    r[0] = (r[0] & !(7 << l::SKY_SHIFT)) | (((corners >> 3) & 7) << l::SKY_SHIFT);
     r[2] = (r[2] & !(63 << l::LIGHT_RG_SHIFT)) | ((other & 63) << l::LIGHT_RG_SHIFT);
-    r[3] = (r[3] & !(7 << l::LIGHT_B_SHIFT)) | (((other >> 6) & 7) << l::LIGHT_B_SHIFT);
+    r[3] = (r[3] & !(7 << l::LIGHT_B_SHIFT)) | ((((other >> 6) & 1) | ((corners >> 6) & 3) << 1) << l::LIGHT_B_SHIFT);
 }
 
 pub fn lod_set_gain(r: &mut [u32; 4], gain: u16) {

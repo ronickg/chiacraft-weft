@@ -832,6 +832,9 @@ struct LodOut {
     @location(6) @interpolate(flat) pattern: u32,
     @location(7) rel: vec3<f32>,
     @location(8) @interpolate(flat) flags: u32,
+    // chiacraft (far-water-match, 12-08, `core:far_water_blend`): a sea top by a biome border, its two
+    // waters mixed at each corner (rgb) and 1 (a): interpolated, so the tint fades across the cell.
+    @location(9) water: vec4<f32>,
 }
 
 // A far plant (`flags`, above `COVER_SIZE_SHIFT`'s bits, which only a grass wall reads).
@@ -895,7 +898,7 @@ fn lod_input(v: LodOut) -> VOut {
     out.layer = v.layers & 0xffffu;
     out.layer2 = v.layers >> 16u;
     out.blend = v.blend;
-    out.color = lod_tint_of(v.tint) * v.shade;
+    out.color = select(lod_tint_of(v.tint), v.water.rgb, v.water.a > 0.5) * v.shade;
     out.light = lod_light_of(v.light_fade >> 16u);
     out.size = f32(v.pattern >> 16u);
     out.backed = bitcast<u32>(f32(v.light_fade & LOD_DRAW_FADE_MASK) / f32(LOD_DRAW_FADE_MASK) * 3.0 - 1.0);
@@ -961,8 +964,9 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     // chiacraft (farwater-depth, 12-06): a see-through sea's top carries its depth over the ground
     // (1..15) in the AO byte (`lod.rs`), not shade: to `fs_lod_surface` in the flags' top byte.
     // chiacraft (far-water-match, 12-08, `core:far_water_blend`, `scene.behind.w` bit 512): a sea top by
-    // a biome border (AO byte 0x80 | eighths << 4 | depth, `lod.rs` `water_blend_of`) carries the
-    // other biome in its block light bits: its tint is the two waters' mixed below, as the cubes blend.
+    // a biome border (AO byte 0x80 | corner bits << 4 | depth, `lod.rs` `water_blend_of`) carries the
+    // other biome and its corners' shares (`lod_set_water_blend`): its tint is the two waters mixed
+    // by k/4 at each corner below, interpolated across the cell, as the cubes blend.
     let ao_byte = w3 >> 24u;
     let water_mix = dir == 3u && !covered && kind_raw == WATER_TINT && (u32(scene.behind.w) & 512u) != 0u
         && (ao_byte & 0x80u) != 0u && ao_byte != 0xFFu;
@@ -1041,12 +1045,17 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
             light &= 7u;
         }
     } else if water_mix {
-        let other = ((w2 >> LOD_FACE_LIGHT_RG_SHIFT) & 63u) | (((w3 >> LOD_FACE_LIGHT_B_SHIFT) & 7u) << 6u);
+        let b_bits = (w3 >> LOD_FACE_LIGHT_B_SHIFT) & 7u;
+        let other = ((w2 >> LOD_FACE_LIGHT_RG_SHIFT) & 63u) | ((b_bits & 1u) << 6u);
+        let corners = ((ao_byte >> 4u) & 7u) | (((w0 >> LOD_FACE_SKY_SHIFT) & 7u) << 3u) | ((b_bits >> 1u) << 6u);
         let own = unpack_rgb(biomes[(w1 >> FACE_BIOME_SHIFT) * g.extra.z + kind - 1u]);
         let near = unpack_rgb(biomes[other * g.extra.z + kind - 1u]);
-        let q = vec3<u32>(round(mix(own, near, f32((ao_byte >> 4u) & 7u) / 8.0) * 255.0));
-        tint_bits = LOD_TINT_RGB | (q.x << 16u) | (q.y << 8u) | q.z;
-        light &= 7u;
+        let at = u32(corner.x > 0.5) + 2u * u32(corner.z > 0.5);
+        out.water = vec4(mix(own, near, f32((corners >> (2u * at)) & 3u) / 4.0), 1.0);
+        // The face's flat tint (what reads `tint` alone): its own water.
+        tint_bits = LOD_TINT_RGB | (biomes[(w1 >> FACE_BIOME_SHIFT) * g.extra.z + kind - 1u] & 0xffffffu);
+        // Under the open sky: the sky bits hold corner shares.
+        light = 7u;
     } else if kind != 0u {
         tint_bits = LOD_TINT_RGB | (biomes[(w1 >> FACE_BIOME_SHIFT) * g.extra.z + kind - 1u] & 0xffffffu);
     }

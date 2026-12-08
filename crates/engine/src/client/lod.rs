@@ -117,10 +117,13 @@ pub(crate) fn water_blend() -> bool {
     config::try_by_name("core:far_water_blend").is_none_or(|id| config::get(id) != 0.0)
 }
 
-/// chiacraft (far-water-match, 12-08): over a cell and the 8 around it (`biome_at`, cell offsets),
-/// the biome other than `own` found most and its share in eighths (1..6; the cubes blend over 9x9
-/// blocks, a far cell is 1 to 2^level blocks). None inside one biome, or for a biome past the 9
-/// bits the record has for it (`lod_set_water_blend`).
+/// chiacraft (far-water-match, 12-08): over the 8 cells around a cell (`biome_at`, cell offsets),
+/// the biome other than `own` found most, and at each of the cell's corners (x + 2 z, 0/1 each) how
+/// many of the 3 other cells touching it are of that biome (0..3, two bits a corner): `vs_lod` mixes
+/// the two waters by k/4 at each corner, so the colour fades across the cell and meets the cell of
+/// the other biome at the same mix (one colour a cell drew a stepped edge; the cubes blend over 9x9
+/// blocks). None inside one biome, or for a biome past the 7 bits the record has for it
+/// (`lod_set_water_blend`).
 fn water_blend_of(own: u32, biome_at: impl Fn(i32, i32) -> u32) -> Option<(u32, u32)> {
     let mut seen = [(0u32, 0u32); 9];
     let mut kinds = 0;
@@ -139,8 +142,22 @@ fn water_blend_of(own: u32, biome_at: impl Fn(i32, i32) -> u32) -> Option<(u32, 
             }
         }
     }
-    let &(other, n) = seen[..kinds].iter().max_by_key(|(id, n)| (*n, u32::MAX - *id))?;
-    (other < 512).then(|| (other, ((n * 8 + 4) / 9).clamp(1, 6)))
+    let &(other, _) = seen[..kinds].iter().max_by_key(|(id, n)| (*n, u32::MAX - *id))?;
+    if other >= 128 {
+        return None;
+    }
+    let mut corners = 0;
+    for c in 0..4 {
+        let (cx, cz) = (c & 1, c >> 1);
+        let mut k = 0;
+        for dj in cz - 1..=cz {
+            for di in cx - 1..=cx {
+                k += ((di, dj) != (0, 0) && biome_at(di, dj) == other) as u32;
+            }
+        }
+        corners |= k << (2 * c);
+    }
+    Some((other, corners))
 }
 
 /// `core:lod_split_keep`: how far over the split budget a tile split now may stay split (`select`).
@@ -1875,10 +1892,15 @@ fn mesh(
                 // as the cubes blend theirs (one biome a cell: a hard step between two seas' colours).
                 let mut blend = 0;
                 if part == SURFACE && tint == 3 && water_blend()
-                    && let Some((other, share)) = water_blend_of(biome, |di, dj| at(i + di, j + dj).1)
+                    && let Some((other, corners)) = water_blend_of(biome, |di, dj| at(i + di, j + dj).1)
                 {
-                    ao = 0x80 | share << 4 | if ao == 0xFF { 0 } else { ao };
-                    blend = other + 1;
+                    // The corners' low 3 bits beside the depth; 0xFF stays "no depth, plain AO" (the
+                    // one corner bit lost there is a quarter at one corner of a 15-deep cell).
+                    ao = 0x80 | (corners & 7) << 4 | if ao == 0xFF { 0 } else { ao };
+                    if ao == 0xFF {
+                        ao = 0xEF;
+                    }
+                    blend = (other + 1) | corners << 16;
                 }
                 faces.push(Face { blend, dir: 3, at: [i * s, top_y, j * s], size: [s, 1, s], tex, tint, biome, ao, light, part, cover: None });
                 hi = hi.max(top_y + 1);
@@ -2074,7 +2096,7 @@ fn mesh(
             }
         }
         if f.blend != 0 {
-            crate::gpu_layout::lod_set_water_blend(&mut q, f.blend - 1);
+            crate::gpu_layout::lod_set_water_blend(&mut q, (f.blend & 0xFFFF) - 1, f.blend >> 16);
         }
         q
     };
@@ -2286,7 +2308,7 @@ struct Face {
     /// Which of `Counts`' parts.
     part: usize,
     /// chiacraft (far-water-match, 12-08, `core:far_water_blend`): a sea top's neighbouring biome
-    /// plus one (0: none), its share in the AO byte (`water_blend_of`).
+    /// plus one (0: none) in the low 16 bits, its corners' shares above (`water_blend_of`).
     blend: u32,
 }
 
