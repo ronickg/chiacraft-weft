@@ -705,6 +705,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // which shares its "above normal" and starved its serial shadow lists 19 ms in a frame (moPA1); off:
         // above normal, as before.
         number("core:frame_thread_highest", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (noboost, 12-08; Windows): the process's dynamic priority boosts off, so the global pool's woken
+        // meshing threads never tie the frame's threads (`crate::priority_boost`); off: Windows' boosts, as before.
+        number("core:priority_boost_off", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-gpu-table, 12-08): settled far tiles drawn from a table on the GPU, their draws made by
         // `far_cull.wgsl` (`client::far_table`); off: every far tile's records made by the CPU, as before. Off by
         // default until its handover films pass. `core:far_gpu_table_check` (debug): both, the GPU's not drawn,

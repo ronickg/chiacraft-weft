@@ -216,6 +216,29 @@ pub fn frame_thread_priority(highest: bool) {
     }
 }
 
+/// chiacraft (noboost, 12-08): `core:priority_boost_off`, Windows' dynamic priority boosts off for the whole
+/// process (on), set again only when the setting changes. A thread woken from a wait gets +1 for a time slice:
+/// the global pool's meshing threads (above normal, 9), waking and sleeping all through loading, then tie the
+/// frame thread and `frame_par`'s helpers (highest, 10), and a tie waits for a time slice to end (tfallwarm10:
+/// a helper inside the far records job off its core 8-28 ms, the frame spinning on it). Without boosts the
+/// frame's threads stay strictly above them. Elsewhere nothing.
+pub fn priority_boost(off: bool) {
+    static SET: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1);
+    let want = off as i8;
+    #[cfg(windows)]
+    if SET.swap(want, std::sync::atomic::Ordering::Relaxed) != want {
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn SetProcessPriorityBoost(process: isize, disable: i32) -> i32;
+        }
+        // SAFETY: the current process's pseudo handle.
+        let ok = unsafe { SetProcessPriorityBoost(GetCurrentProcess(), off as i32) } != 0;
+        log::info!(target: "load", "priority boosts {} for the process ({})", if off { "off" } else { "on" }, if ok { "set" } else { "refused" });
+    }
+    #[cfg(not(windows))]
+    SET.store(want, std::sync::atomic::Ordering::Relaxed);
+}
+
 mod frame_helpers {
     use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Mutex, OnceLock};

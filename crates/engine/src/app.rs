@@ -5313,6 +5313,8 @@ fn read_avatar(run_dir: &std::path::Path) -> Option<crate::net::AvatarData> {
 fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &weft_render::FrameInfo, scale: f32) {
     // chiacraft (prehelp, 12-08): the frame thread above the global pool's meshing (`core:frame_thread_highest`).
     crate::frame_thread_priority(crate::config::try_by_name("core:frame_thread_highest").is_none_or(|id| crate::config::get(id) != 0.0));
+    // chiacraft (noboost, 12-08): no wake boosts lifting the pools to the frame's priority (`core:priority_boost_off`).
+    crate::priority_boost(crate::config::try_by_name("core:priority_boost_off").is_none_or(|id| crate::config::get(id) != 0.0));
     r.list.clear();
     if r.previews.is_empty() {
         r.menu_preview_failed = false;
