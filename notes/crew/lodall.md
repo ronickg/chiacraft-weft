@@ -254,3 +254,14 @@ lodall is the LOD round's branch: proven-safe and off-by-default changes merge h
 - f998 owners (Manager 12-08): (2) far water depth/colour vs near water -> Near/far handover (agrees the seam, hands back for the round); (1) handover fade -> me, with the round.
 - far-water-match (Near/far handover): f1361904b core:far_water_behind, world.wgsl only (fs_lod_surface, fs_lod_far_water, far_bed_behind); flag in scene.behind.w bit 16 (1,2,4,8 taken); water writes alpha 1 after mixing, the fade need not read it. Comes back after their proof, merged over lodall head.
 - E:\lod\all round build (12-08 10:33): lodall a7ccd0046 (BUILD OK, weft.exe 10:33:58): cube-ground + import_wait, async far send, far-tree-cover queue, farbook, far-gpu-table (off), cap growth. DH told for tfallnw9. la4 landed 09:44 (A2 pass=2).
+
+## ahd result (12-08 11:25, E:\lod\ahd acbb6880f, hv8full, tfall8 route, far cache cleared, pack off, view 16)
+| arm | send | told-not-sent within 128 b (fast s with any) | 64-128 max | 128-256 max | ticks stopped with cubes left | far send /s med (max) | server tick avg (max tick) | cone128 waiting s | below ring+64 s |
+|---|---|---|---|---|---|---|---|---|---|
+| aO1 | 256 a tick | 16 | 276 | 5601 | 1450/1960 | 4198 (5120 cap) | 3.65 ms (462 ms) | 7 | 2 |
+| aO2 | 256 a tick | 16 | 258 | 6346 | 1450/1940 | 4198 (5120 cap) | 3.38 ms (454 ms) | 8 | 2 |
+| aS1 | on tick, 8 ms | 1 | 118 | 4433 | 57/1960 | 3960 (15915) | 2.81 ms (226 ms) | 0 | 2 |
+| aA1 | async readers | 0 | 0 | 928 | 15/1960 | 3960 (13312) | 0.89 ms (72 ms) | 3 | 1 |
+| aA2 | async readers | 1 | 429 | 7008 | 20/1940 | 3960 (11088) | 1.14 ms (311 ms) | 2 | 1 |
+| sA1 | seed 1, async | 0 | 0 | 0 | 0 | 0 (client generates) | 0.28 ms (6.5 ms) | 0 | 1 (far, at 572 b/s) |
+Async keeps the told backlog near zero and the tick under ~1 ms; the old cap leaves 16 fast seconds with unsent columns 64-128 b ahead. aA2's one bad second (ahead 0, 429 unsent within 128) is t 13.9 at 1097 b/s, the route's opening /tp arrival, not the flight; aA1's is 104 b at 289 b/s. The remaining 1-3 s of cone waiting is the client (cube kind) after arrival. Max-tick spikes every 30 s, also at rest, are the autosave (cube save lock up to 90 ms), not the far send. Default stays core:far_send_async 1 (already in lodall).
