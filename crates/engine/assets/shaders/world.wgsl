@@ -466,7 +466,7 @@ fn cube_faded(rel: vec3<f32>, pixel: vec2<f32>) -> bool {
 
 @fragment
 fn fs_opaque_fade(in: VOut) -> @location(0) vec4<f32> {
-    if cube_faded(in.rel, in.clip.xy) {
+    if cube_faded(in.rel, in.clip.xy) || cube_fading_in(in.rel, in.clip.xy) {
         discard;
     }
     return pass_tint(opaque_color(in), vec3(1.0, 0.15, 0.15), false);
@@ -474,7 +474,7 @@ fn fs_opaque_fade(in: VOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_cutout_fade(in: VOut) -> @location(0) vec4<f32> {
-    if cube_faded(in.rel, in.clip.xy) {
+    if cube_faded(in.rel, in.clip.xy) || cube_fading_in(in.rel, in.clip.xy) {
         discard;
     }
     return pass_tint(cutout_color(in), vec3(1.0, 0.15, 0.15), false);
@@ -482,7 +482,7 @@ fn fs_cutout_fade(in: VOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_translucent_fade(in: VOut) -> @location(0) vec4<f32> {
-    if cube_faded(in.rel, in.clip.xy) {
+    if cube_faded(in.rel, in.clip.xy) || cube_fading_in(in.rel, in.clip.xy) {
         discard;
     }
     return pass_tint(translucent_color(in), vec3(0.15, 0.35, 1.0), true);
@@ -1099,12 +1099,66 @@ fn cubes_have(pos: vec3<f32>, part: u32, pixel: vec2<f32>) -> bool {
     let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
     let words = (u32(w * w) + 31u) / 32u;
     let mask_header = 2u * words;
-    let fades = mask_header + 2u + u32(w * w) * (lod_mask[mask_header + 1u] & 0x7FFFFFFFu);
-    let byte = (lod_mask[fades + i / 4u] >> ((i % 4u) * 8u)) & 255u;
+    let byte = cube_fade_byte(pos, false);
     if byte == 255u {
         return true;
     }
     return lod_threshold(pixel) < f32(byte) / 254.0;
+}
+
+// chiacraft (cube-fade-in, 12-08): the fade byte (`Lod::update_mask`) of the column at `pos` for its
+// cube there, 255 when that cube shows whole. With `core:lod_cube_fade_in` a column's "new" bits
+// (a layer word set per column after the fade bytes) say which of its cubes the fade is for: only
+// those fade, the rest of the column shows whole, so a tower's cube added to a column already shown
+// fades on its own. A column with no new bits fades all its cubes (as before), or none when `only_new`.
+fn cube_fade_byte(pos: vec3<f32>, only_new: bool) -> u32 {
+    let half = i32(g.extra.w & 0x7FFFFFu);
+    let col = vec2<i32>(floor(pos.xz / 16.0));
+    let d = col - g.cam_cube.xz;
+    if abs(d.x) > half || abs(d.y) > half {
+        return 255u;
+    }
+    let w = 2 * half + 1;
+    let cols = u32(w * w);
+    let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
+    let mask_header = 2u * ((cols + 31u) / 32u);
+    let stride = lod_mask[mask_header + 1u] & 0x7FFFFFFFu;
+    let fades = mask_header + 2u + cols * stride;
+    let byte = (lod_mask[fades + i / 4u] >> ((i % 4u) * 8u)) & 255u;
+    if byte == 255u {
+        return 255u;
+    }
+    let news = fades + (cols + 3u) / 4u + i * stride;
+    if news + stride > arrayLength(&lod_mask) {
+        return select(byte, 255u, only_new);
+    }
+    var any = 0u;
+    for (var k = 0u; k < stride; k++) {
+        any |= lod_mask[news + k];
+    }
+    if any == 0u {
+        return select(byte, 255u, only_new);
+    }
+    let layer = i32(floor(pos.y / 16.0)) - bitcast<i32>(lod_mask[mask_header]);
+    if layer < 0 || u32(layer) / 32u >= stride {
+        return 255u;
+    }
+    let bit = u32(layer);
+    if ((lod_mask[news + bit / 32u] >> (bit % 32u)) & 1u) != 0u {
+        return byte;
+    }
+    return 255u;
+}
+
+// chiacraft (cube-fade-in, 12-08): a pixel a cube new to its column leaves to the far tile while the
+// column fades in (`cube_fade_byte`): the exact complement of `cubes_have`, so each pixel shows one
+// of the two. The point is moved a little away from the eye, into the block whose face it is, so a
+// face on a cube's border reads its own cube. The fade pipelines draw cubes put lately (`CubeTable`'s
+// `FADE_IN`); a cube in no new bits draws whole.
+fn cube_fading_in(rel: vec3<f32>, pixel: vec2<f32>) -> bool {
+    let pos = rel + normalize(rel) * 0.02 + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz;
+    let byte = cube_fade_byte(pos, true);
+    return byte != 255u && !(lod_threshold(pixel) < f32(byte) / 254.0);
 }
 
 // chiacraft (lod-handover, 12-07): a tile shown for the first time, with no coarser or finer tile

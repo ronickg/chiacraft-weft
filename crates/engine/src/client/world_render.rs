@@ -5651,6 +5651,11 @@ impl WorldRenderer {
 /// chiacraft (lod-ab, 11-29): `CubeEntry::bucket`'s bit for a place put lately (`CubeTable::fresh`), not
 /// tested against the last frame's depth; `occlusion.wgsl`'s `FRESH`.
 const FRESH: u32 = 1 << 30;
+/// chiacraft (cube-fade-in, 12-08): with `core:lod_cube_fade_in`, a place put lately (set and cleared with
+/// `FRESH`) draws in its bucket's fading twin, whose pipelines dither a cube new to its column in as the
+/// far tile's complement (`world.wgsl`'s `cube_fading_in`); a cube not new there draws whole. Only cubes
+/// put lately pay for the fade pipelines' lost early depth. `occlusion.wgsl`'s `FADE_IN`.
+const FADE_IN: u32 = 1 << 29;
 /// chiacraft (lod-ab, 11-29): a bucket's fading twin, `bucket | FADING`: `cull` sends the draws of
 /// cubes in the band before where they end (`lod_fade`, `fade_band`) there, drawn with the fade
 /// pipelines (`pipe_of` kinds 4 and 5) that dither them into distant terrain; the rest keep early
@@ -5899,7 +5904,7 @@ impl CubeTable {
         let fresh = !fresh_for().is_zero();
         let e = crate::gpu_layout::CubeEntry {
             cube: cube.to_array(),
-            bucket: if fresh { bucket | FRESH } else { bucket },
+            bucket: if fresh { bucket | FRESH | if super::lod::cube_fade_in() { FADE_IN } else { 0 } } else { bucket },
             start,
             counts,
             lo,
@@ -5983,8 +5988,8 @@ impl CubeTable {
     fn remove(&mut self, slots: [u32; 6]) {
         for slot in slots.into_iter().filter(|s| *s != u32::MAX) {
             let e = &mut self.entries[slot as usize];
-            self.per_bucket[(e.bucket & !FRESH) as usize] -= 1;
-            self.per_bucket[(e.bucket & !FRESH | FADING) as usize] -= 1;
+            self.per_bucket[(e.bucket & !(FRESH | FADE_IN)) as usize] -= 1;
+            self.per_bucket[(e.bucket & !(FRESH | FADE_IN) | FADING) as usize] -= 1;
             e.bucket = u32::MAX;
             self.free.push(slot);
             self.dirty.push(slot);
@@ -6003,7 +6008,7 @@ impl CubeTable {
             self.fresh.pop_front();
             let e = &mut self.entries[slot as usize];
             if e.bucket != u32::MAX && e.bucket & FRESH != 0 && self.put_at[slot as usize] == at {
-                e.bucket &= !FRESH;
+                e.bucket &= !(FRESH | FADE_IN);
                 self.dirty.push(slot);
             }
         }
@@ -6149,7 +6154,7 @@ impl CubeTable {
             if e.bucket == u32::MAX {
                 continue;
             }
-            let bucket = (e.bucket & !FRESH) as usize;
+            let bucket = (e.bucket & !(FRESH | FADE_IN)) as usize;
             let lo = (IVec3::from_array(e.cube) - cam_cube).as_vec3() * 16.0 - cam_frac;
             let hi = lo + Vec3::splat(16.0);
             let center = ((lo + hi) * 0.5).extend(1.0);

@@ -1444,6 +1444,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // a half-arrived column hid the far land in its layers: black voids and flat far-water
         // rectangles over near land at 20x (sbs8, gw1A frames 359-364). 0 = per cube at once.
         number("core:lod_cube_ground", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (cube-fade-in, 12-08): cubes new to a column dither in as the far tile's exact
+        // complement while its fade runs (`core:lod_fade_ms`), each cube that joins a column already
+        // shown (a castle tower's upper cubes) fading on its own (`Lod::update_mask`'s new bits,
+        // `world.wgsl`'s `cube_fading_in`). Before, cubes drew whole on their first frame where nothing
+        // of the far tile stood to thin out (shorelines, towers popping at 20x, tfallnw10). 0 = as before;
+        // off until its 20x pair is proven.
+        number("core:lod_cube_fade_in", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (cube-ground, 12-08): in an imported world (the save has a far grid), the client
         // makes no cubes of its own (`client::terrain` `request`): our formula's guesses are wrong
         // there by construction (grey walls, islands, snowy forest at 20x); the far land stands in
