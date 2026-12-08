@@ -143,7 +143,7 @@ fn far_cull(@builtin(global_invocation_id) id: vec3<u32>) {
             let a = o_rel - vec2<f32>(r);
             let b = a + vec2<f32>(f32(size) + 2.0 * r);
             let d = length(max(abs(a - c), abs(b - c)));
-            covered = far.fade_from < 0.0 || d + 1.0 <= far.fade_from;
+            covered = (far.flags & FAR_FADE_FROM) == 0u || d + 1.0 <= far.fade_from;
         }
     }
     let extent = half + vec3<f32>(1.0) + vec3<f32>(f32(spill), 0.0, f32(spill));

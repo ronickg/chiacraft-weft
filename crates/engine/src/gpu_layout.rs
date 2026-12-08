@@ -1428,6 +1428,8 @@ pub const FAR_FOREST: u32 = 16;
 pub const FAR_HORIZON_DROP: u32 = 32;
 /// `core:far_gpu_table_check`: no depth test, so the records match the CPU's.
 pub const FAR_CHECK: u32 = 64;
+/// `fade_from` holds (the cubes fade out from there); without it every cover's distance passes.
+pub const FAR_FADE_FROM: u32 = 128;
 /// Buckets a page has: ground kinds 3, 6 and 7, then forest (layer 1) and see-through (layer 2), kind 3.
 pub const FAR_BUCKETS: u32 = 5;
 /// `far_cull.wgsl`'s `sums` words: drawn quads by level (8), by ground kind (3), behind nearer far land
@@ -2962,7 +2964,7 @@ const OCCLUSION_VIEW: &str = "struct View {\n    prev: mat4x4<f32>,\n    planes:
 pub fn far_cull_prelude() -> String {
     let mut s = String::from(OCCLUSION_VIEW);
     s.push_str(
-        "struct FarEntry {\n    org: vec4<i32>,\n    size: i32,\n    spill: i32,\n    level: u32,\n    page: u32,\n    offset: u32,\n    flags: u32,\n    margin: i32,\n    data: i32,\n    cover: vec4<i32>,\n    counts: array<array<u32, 6>, 5>,\n    pad: vec2<u32>,\n}\nstruct FarParams {\n    cam_col: vec2<i32>,\n    mask_half: i32,\n    window: i32,\n    masked: vec2<i32>,\n    cubes_end: f32,\n    fade_from: f32,\n    end_from: f32,\n    flags: u32,\n    skip_kinds: u32,\n    count: u32,\n    pages: u32,\n    pad: vec3<u32>,\n}\nstruct Bucket {\n    count: atomic<u32>,\n    base: u32,\n}\n",
+        "struct FarEntry {\n    org: vec4<i32>,\n    size: i32,\n    spill: i32,\n    level: u32,\n    page: u32,\n    offset: u32,\n    flags: u32,\n    margin: i32,\n    data: i32,\n    cover: vec4<i32>,\n    counts: array<array<u32, 6>, 5>,\n    pad: vec2<u32>,\n}\nstruct FarParams {\n    cam_col: vec2<i32>,\n    mask_half: i32,\n    window: i32,\n    masked: vec2<i32>,\n    cubes_end: f32,\n    fade_from: f32,\n    end_from: f32,\n    flags: u32,\n    skip_kinds: u32,\n    count: u32,\n    pages: u32,\n    pad0: u32,\n    pad1: u32,\n    pad2: u32,\n}\nstruct Bucket {\n    count: atomic<u32>,\n    base: u32,\n}\n",
     );
     for (i, (name, ty)) in bindings("far_cull.wgsl").iter().enumerate() {
         let access = if matches!(*name, "view" | "far" | "table" | "places") { "read" } else { "read_write" };
@@ -2981,6 +2983,7 @@ pub fn far_cull_prelude() -> String {
         ("FAR_FOREST", FAR_FOREST),
         ("FAR_HORIZON_DROP", FAR_HORIZON_DROP),
         ("FAR_CHECK", FAR_CHECK),
+        ("FAR_FADE_FROM", FAR_FADE_FROM),
         ("FAR_BUCKETS", FAR_BUCKETS),
         ("FAR_SUMS_BUCKETS", FAR_SUMS_BUCKETS),
         ("FAR_CELLS", crate::client::lod::CELLS as u32),

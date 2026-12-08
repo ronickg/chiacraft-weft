@@ -444,6 +444,9 @@ fn far_static(
     })
 }
 
+/// chiacraft (far-gpu-table): far tiles put into the table a frame at most (each may scan its cover).
+const FAR_TABLE_PUTS: usize = 2048;
+
 /// chiacraft (farkept): `core:far_records_kept` (off until measured) and `core:far_giveup_probe` (on).
 fn far_records_kept() -> bool {
     crate::config::try_by_name("core:far_records_kept").is_some_and(|id| crate::config::get(id) != 0.0)
@@ -1117,6 +1120,14 @@ pub struct WorldRenderer {
     /// chiacraft (farsig): this frame's `FarSignals`; the tiles uploaded or removed since the last `draw`;
     /// `lod_hidden`'s generation; the far record settings last frame (whether or not records are kept).
     far_signals: FarSignals,
+    /// chiacraft (far-gpu-table, `core:far_gpu_table`): the settled far tiles whose draws the GPU makes
+    /// (`far_cull.wgsl`), the horizon set it last read (`lod_hidden_gen`), this frame's tiles left to the
+    /// CPU's far loop, whether the table's draws go out this frame, and the frame slot they were made in.
+    far_table: super::far_table::FarTable,
+    far_table_hidden_gen: u64,
+    far_walk: Vec<(super::lod::TileKey, f32)>,
+    far_table_draw: bool,
+    far_table_slot: usize,
     lod_far_changed: Vec<super::lod::TileKey>,
     lod_hidden_gen: u64,
     lod_far_globals: Option<KeptGlobals>,
@@ -1508,6 +1519,11 @@ impl WorldRenderer {
             lod_kept: FxHashMap::default(),
             lod_kept_globals: None,
             far_signals: FarSignals::default(),
+            far_table: Default::default(),
+            far_table_hidden_gen: 0,
+            far_walk: Vec::new(),
+            far_table_draw: false,
+            far_table_slot: 0,
             lod_far_changed: Vec::new(),
             lod_hidden_gen: 0,
             lod_far_globals: None,
@@ -3461,6 +3477,7 @@ impl WorldRenderer {
         self.table_only.clear();
         self.table_only_regions.clear();
         self.table.destroy(gpu);
+        self.far_table.destroy(gpu);
         self.set_forest(gpu, Vec::new());
         // chiacraft (farsig): every far tile goes (`FarSignals::changed`).
         self.lod_far_changed.extend(self.lod.keys().copied());
@@ -4478,6 +4495,86 @@ impl WorldRenderer {
             }
             self.lod_kept_globals = kept.then_some(globals);
         }
+        // chiacraft (far-gpu-table, R4, `core:far_gpu_table`): the settled tiles the table holds are drawn
+        // from it (`far_cull.wgsl`, dispatched after the cubes' cull); the loop below walks only the rest
+        // (`far_walk`: fading, morphing, new or changed tiles), in `lod_draw`'s order. Not with the GPU
+        // probes or the cover check (they want every tile walked), nor without the cover cache (the table's
+        // covers are its entries). `core:far_gpu_table_check`: the held tiles walked too, into a chunk of
+        // their own whose per-bucket counts the GPU's are compared with; only the CPU's are drawn.
+        let table_check = super::far_table::far_gpu_table_check();
+        let table_on = (super::far_table::far_gpu_table() || table_check)
+            && cover_cache
+            && !split_probe
+            && !cover_check
+            && self.occlusion.far_cull_pipe().is_some();
+        let mut far_walk = std::mem::take(&mut self.far_walk);
+        far_walk.clear();
+        let mut held_walk: Vec<(super::lod::TileKey, f32)> = Vec::new();
+        let mut far_params = None;
+        if table_on {
+            let span = crate::diag::span("world/far table");
+            let sig = &self.far_signals;
+            let table = &mut self.far_table;
+            if sig.globals_changed || sig.cover_all {
+                table.clear();
+            } else {
+                for &k in sig.changed.iter().chain(&sig.cover_dropped) {
+                    table.remove(k);
+                }
+            }
+            if self.far_table_hidden_gen != sig.hidden_gen {
+                self.far_table_hidden_gen = sig.hidden_gen;
+                let keys: Vec<_> = table.keys().collect();
+                for k in keys {
+                    let behind = self.lod_hidden.as_ref().is_some_and(|c| c.hidden.contains(&k));
+                    table.set_behind(k, behind);
+                }
+            }
+            let mut held = Vec::new();
+            for &(key, fade) in &self.lod_draw {
+                match table.slot(key).filter(|_| fade >= 2.0) {
+                    Some(slot) => {
+                        held.push(slot);
+                        if table_check {
+                            held_walk.push((key, fade));
+                        }
+                    }
+                    None => far_walk.push((key, fade)),
+                }
+            }
+            table.set_active(held);
+            let mut flags = 0;
+            for (on, flag) in [
+                (open, crate::gpu_layout::FAR_OPEN),
+                (end, crate::gpu_layout::FAR_END),
+                (cull_covered, crate::gpu_layout::FAR_CULL_COVERED),
+                (!mask_cpu.0.is_empty() && mask_cpu.1.0 == cam_col, crate::gpu_layout::FAR_MASK_OK),
+                (self.lod_extra.is_some(), crate::gpu_layout::FAR_FOREST),
+                (horizon_mode == 1, crate::gpu_layout::FAR_HORIZON_DROP),
+                (table_check, crate::gpu_layout::FAR_CHECK),
+                (fade_from.is_some(), crate::gpu_layout::FAR_FADE_FROM),
+            ] {
+                if on {
+                    flags |= flag;
+                }
+            }
+            far_params = Some(crate::gpu_layout::FarParams {
+                cam_col: cam_col.to_array(),
+                mask_half,
+                window: mask_cpu.1.1,
+                masked,
+                cubes_end: cubes_end.map_or(-1.0, |e| e as f32),
+                fade_from: fade_from.unwrap_or(0.0) as f32,
+                end_from,
+                flags,
+                skip_kinds: skip_kinds as u32,
+                ..bytemuck::Zeroable::zeroed()
+            });
+            drop(span);
+        } else if !self.far_table.is_empty() {
+            self.far_table.clear();
+        }
+        let walk: &[(super::lod::TileKey, f32)] = if table_on { &far_walk } else { &self.lod_draw };
         let kept_tiles = &self.lod_kept;
         let cover_entries = &self.lod_cover.entries;
         let tiles = &self.lod;
@@ -4724,11 +4821,10 @@ impl WorldRenderer {
             }
         };
         let span = crate::diag::span("world/far records");
-        let parallel = far_records_parallel() && self.lod_draw.len() >= FAR_CHUNK;
+        let parallel = far_records_parallel() && walk.len() >= FAR_CHUNK;
         let mut chunks: Vec<FarChunk> = if parallel {
             crate::far_records().install(|| {
-                self.lod_draw
-                    .par_chunks(FAR_CHUNK)
+                walk.par_chunks(FAR_CHUNK)
                     .map(|c| {
                         let mut out = FarChunk::default();
                         for &(key, fade) in c {
@@ -4740,11 +4836,32 @@ impl WorldRenderer {
             })
         } else {
             let mut out = FarChunk::default();
-            for &(key, fade) in &self.lod_draw {
+            for &(key, fade) in walk {
                 tile(key, fade, &mut out);
             }
             vec![out]
         };
+        // chiacraft (far-gpu-table check): the held tiles' records as the CPU makes them, counted per table
+        // bucket (records, quads) for `FarTable::expect`, then drawn with the rest.
+        let table_expect = (table_check && table_on).then(|| {
+            let mut out = FarChunk::default();
+            for &(key, fade) in &held_walk {
+                tile(key, fade, &mut out);
+            }
+            let mut per_bucket: Vec<(u32, u32)> = Vec::new();
+            for ((_, kind, layer, page), recs) in &out.buckets {
+                let Some(b) = super::far_table::FarTable::bucket(*page, *kind, *layer) else { continue };
+                if per_bucket.len() <= b as usize {
+                    per_bucket.resize(b as usize + 1, (0, 0));
+                }
+                for r in recs {
+                    per_bucket[b as usize].0 += 1;
+                    per_bucket[b as usize].1 += r.0.3.indices / 6;
+                }
+            }
+            chunks.push(out);
+            (per_bucket, held_walk.len() as u32)
+        });
         drop(span);
         let span = crate::diag::span("world/far sort");
         let cover_new: Vec<_> = chunks
@@ -4762,6 +4879,58 @@ impl WorldRenderer {
             self.lod_cover.insert(key, e);
         }
         drop(span);
+        // chiacraft (far-gpu-table): walked tiles done fading go into the table, their camera-free facts
+        // (`far_static`) and, with `core:lod_cull_covered`, their cover scan (made here if the loop didn't
+        // ask, kept in `lod_cover` so a change over its columns lets the tile go again). At most
+        // `FAR_TABLE_PUTS` a frame: turning it on spreads the scans over a few frames.
+        if table_on {
+            let span = crate::diag::span("world/far table put");
+            let mut room = FAR_TABLE_PUTS;
+            for &(key, fade) in &far_walk {
+                if room == 0 {
+                    break;
+                }
+                if fade < 2.0 || self.far_table.slot(key).is_some() {
+                    continue;
+                }
+                let Some(st) = far_static(&self.lod, self.lod_hidden.as_ref(), Some(&self.lod_cover.entries), key, fade) else { continue };
+                let (y0, y1, spill) = st.ys;
+                let cover = if !cull_covered {
+                    None
+                } else {
+                    use super::lod::Cover;
+                    let (c, settled) = st.cover.unwrap_or_else(|| {
+                        let c = super::lod::cover_scan(&mask_cpu.0, mask_cpu.1.1, key, (y0, y1), spill);
+                        let settled = matches!(c, Cover::Covered(f, l, _) if fades_settled(&mask_cpu.0, mask_cpu.1.1, f, l));
+                        self.lod_cover.insert(key, CoverEntry { tile: st.ys, cover: c, settled });
+                        (c, settled)
+                    });
+                    match c {
+                        Cover::Covered(f, l, m) if settled => Some((f.to_array(), l.to_array(), m as i32)),
+                        _ => None,
+                    }
+                };
+                let o = key.origin();
+                self.far_table.put(
+                    key,
+                    super::far_table::FarFacts {
+                        org: [o.x, o.y, y0, y1],
+                        size: key.size(),
+                        spill,
+                        level: key.level,
+                        page: st.alloc.0,
+                        offset: st.alloc.1,
+                        behind: st.behind,
+                        cover,
+                        counts: st.counts,
+                        data: crate::gpu_layout::lod_draw_data(key.level, 2.0),
+                    },
+                );
+                room -= 1;
+            }
+            drop(span);
+        }
+        self.far_walk = far_walk;
         if kept {
             let span = crate::diag::span("world/far kept");
             for (key, k) in kept_new {
@@ -4802,6 +4971,18 @@ impl WorldRenderer {
         self.lod_horizon_quads = sums.horizon_quads;
         self.lod_mask_level = sums.mask_level;
         self.lod_coverable_level = sums.coverable_level;
+        // chiacraft (far-gpu-table): what the table's tiles drew, as the GPU counted it (frames late).
+        if table_on && !table_check {
+            let t = &self.far_table;
+            self.lod_drawn += t.drawn_level.iter().sum::<u64>();
+            for k in 0..8 {
+                self.lod_drawn_level[k] += t.drawn_level[k];
+            }
+            for k in 0..3 {
+                self.lod_drawn_kind[k] += t.drawn_kind[k];
+            }
+            self.lod_horizon_quads += t.horizon_quads;
+        }
         // What is opaque first; see-through surfaces after all of it, in `draw_translucent` (`FarChunk::join`).
         let lods = buckets.iter().map(|b| b.1.len()).sum::<usize>() as u32;
         let n = opaque + lods + trans.len() as u32;
@@ -5026,6 +5207,20 @@ impl WorldRenderer {
         if let Some(pipe) = self.occlusion.cull_pipe() {
             self.table.cull(gpu, early, frame.slot, pipe, vbuf, depths);
         }
+        // chiacraft (far-gpu-table): the held far tiles' draws, against the same view and depth.
+        self.far_table_draw = false;
+        if let Some(params) = far_params
+            && let Some(pipe) = self.occlusion.far_cull_pipe()
+        {
+            let span = crate::diag::span("world/far table cull");
+            self.far_table.cull(gpu, early, frame.slot, pipe, vbuf, depths, params);
+            if let Some((per_bucket, held)) = table_expect {
+                self.far_table.expect(frame.slot, per_bucket, held);
+            }
+            self.far_table_draw = !table_check;
+            self.far_table_slot = frame.slot;
+            drop(span);
+        }
         crate::diag::probe(early, "cull");
         let groups_part = crate::diag::part("rec: groups");
         let groups = self.table.groups();
@@ -5145,6 +5340,7 @@ impl WorldRenderer {
             self.emit(list, 0..firsts);
         }
         self.emit(list, firsts..self.translucent);
+        self.emit_far_table(list, false);
         // upstream Weft's GPU-made far tiles (`far_lod`); chiacraft (far-slab): those in view.
         self.far_cull = far_lod::slab_on().then(|| far_lod::FarCull { planes: frustum_planes(view_proj), cam_cube, cam_frac });
         if let Some((_, obuf, ..)) = self.buffers {
@@ -5173,6 +5369,31 @@ impl WorldRenderer {
         let n = self.runs.len();
         if self.buffers.is_some() && self.translucent < n {
             self.emit(list, self.translucent..n);
+        }
+        self.emit_far_table(list, true);
+    }
+
+    /// chiacraft (far-gpu-table): the far table's buckets (`far_cull.wgsl`), opaque (ground and forest) or
+    /// see-through, each a count draw of what the cull wrote, with the CPU's far runs' pipelines.
+    fn emit_far_table(&self, list: &mut CommandList, see_through: bool) {
+        if !self.far_table_draw || self.buffers.is_none() {
+            return;
+        }
+        let Some((draws, origins, counts)) = self.far_table.out(self.far_table_slot) else { return };
+        for (kind, layer, page, bucket, base, room) in self.far_table.groups() {
+            if (layer == 2) != see_through {
+                continue;
+            }
+            let (pipe, buf) = self.pipe_of(kind, layer, page);
+            let pipe = self.lod_equal_pipe(kind, layer).unwrap_or(pipe);
+            self.bind_run(list, pipe, buf, origins);
+            list.push(Cmd::DrawIndexedIndirectCount {
+                buffer: draws,
+                offset: base as u64 * 20,
+                count_buffer: counts,
+                count_offset: bucket as u64 * 8,
+                max: room,
+            });
         }
     }
 
@@ -5827,6 +6048,9 @@ pub struct Occlusion {
     flight_pipe: Option<PipelineId>,
     flight: Vec<Option<(BufferId, [u32; 2], Mat4, DVec3)>>,
     flight_next: usize,
+    /// chiacraft (far-gpu-table): `far_cull.wgsl`'s pipeline for the far table (`FarTable::cull`); None
+    /// (logged) if it fails, and the far loop draws every tile itself.
+    far_pipe: Option<PipelineId>,
     /// Depth and its smaller copies; its size; how many levels.
     depths: Option<(BufferId, [u32; 2], u32)>,
     /// This frame's camera, and the last one's if `depths` has its depth.
@@ -5926,6 +6150,7 @@ impl Occlusion {
             flight_pipe: Self::named_pipe(gpu, assets, "flight_copy"),
             flight: Vec::new(),
             flight_next: 0,
+            far_pipe: Self::far_pipe(gpu, assets),
             depths: None,
             now: None,
             last: None,
@@ -5970,8 +6195,21 @@ impl Occlusion {
             .ok()
     }
 
+    /// chiacraft (far-gpu-table): `far_cull.wgsl`'s `far_cull`, None (logged) if it fails.
+    fn far_pipe(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Option<PipelineId> {
+        let s = crate::packs::engine_shader(assets, "far_cull.wgsl", &crate::gpu_layout::far_cull_prelude())
+            .map_err(|e| log::error!("far cull shader: {}", e.0))
+            .ok()?;
+        gpu.create_compute(&ComputeDesc { label: "far cull", shader: &s, entry: "far_cull" })
+            .map_err(|e| log::error!("far cull shader: {}", e.0))
+            .ok()
+    }
+
     fn reload(&mut self, gpu: &mut dyn Backend, assets: &crate::assets::Assets) {
         for p in std::mem::replace(&mut self.flight_pipe, Self::named_pipe(gpu, assets, "flight_copy")) {
+            gpu.destroy_pipeline(p);
+        }
+        for p in std::mem::replace(&mut self.far_pipe, Self::far_pipe(gpu, assets)) {
             gpu.destroy_pipeline(p);
         }
         match Self::pipes(gpu, assets) {
@@ -6001,7 +6239,7 @@ impl Occlusion {
         if let Some((b, ..)) = self.depths.take() {
             gpu.destroy_buffer(b);
         }
-        for p in self.flight_pipe.take() {
+        for p in self.flight_pipe.take().into_iter().chain(self.far_pipe.take()) {
             gpu.destroy_pipeline(p);
         }
         for (b, ..) in self.flight.drain(..).flatten() {
@@ -6054,6 +6292,11 @@ impl Occlusion {
 
     fn cull_pipe(&self) -> Option<PipelineId> {
         self.pipes.map(|p| p[2])
+    }
+
+    /// chiacraft (far-gpu-table): the far table's cull, with its Hi-Z (`depths`, as `cull_pipe`).
+    fn far_cull_pipe(&self) -> Option<PipelineId> {
+        self.far_pipe
     }
 
     /// Takes what the last frame shows to be hidden out of the draws the CPU made.

@@ -131,6 +131,11 @@ impl FarTable {
         }
     }
 
+    /// The tiles it holds.
+    pub fn keys(&self) -> impl Iterator<Item = TileKey> + '_ {
+        self.slot_of.keys().copied()
+    }
+
     /// The facts kept for `key`, if any.
     pub fn facts(&self, key: TileKey) -> Option<&FarFacts> {
         let &slot = self.slot_of.get(&key)?;

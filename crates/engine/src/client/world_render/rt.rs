@@ -1229,6 +1229,22 @@ impl WorldRenderer {
             if let Some(l) = last {
                 crate::diag::probe(list, PRE_LOD_PROBES[l]);
             }
+            // chiacraft (far-gpu-table): the far table's ground buckets too.
+            if self.far_table_draw
+                && let Some((draws, origins, counts)) = self.far_table.out(self.far_table_slot)
+            {
+                for (kind, layer, page, bucket, base, room) in self.far_table.groups() {
+                    let Some(k) = super::lod_depth_slot(kind).filter(|&k| layer == 0 && self.lod_pre_kinds & (1 << k) != 0) else { continue };
+                    self.bind_run(list, p[k], self.pipe_of(kind, layer, page).1, origins);
+                    list.push(Cmd::DrawIndexedIndirectCount {
+                        buffer: draws,
+                        offset: base as u64 * 20,
+                        count_buffer: counts,
+                        count_offset: bucket as u64 * 8,
+                        max: room,
+                    });
+                }
+            }
         }
         list.push(Cmd::EndPass);
         true
