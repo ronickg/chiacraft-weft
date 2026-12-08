@@ -324,3 +324,9 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - Fix: `core:horizon_no_join` (on): result over an mpsc channel, the frame polls `try_recv`, never joins. Off = as before. Same result.
 - Probe: `horizon slow: X ms: result / checks / gather+spawn` (frame=debug) for any pass > 5 ms, to confirm the part in the next round.
 - Proof next round: count world/lod horizon-led slow records and `horizon slow:` lines, on vs core:horizon_no_join=0.
+
+## 12-08 tfallfullwarm9 (eeb2508da03) warm list
+- aba2 147 swaps / 84 frames (15 flicks, 132 steps) vs cold 110: warm not perfect. 200/203 crowns over sand also warm (Far tree cover, not loading). 1083/1094 structure -> forest (structure-tops plan). 1080-1094 counts inflated by near parallax under the camera (aba2 needs a near mask).
+- Capture window clean of hitches. Outside it far sort 20-95 ms (farhelp), horizon 17 ms (horizon-nojoin).
+- ahead FAIL: median 4096, min 0, 6 s below ring+margin.
+- Deploy of c89840e1a to E:\lod\all started.
