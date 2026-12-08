@@ -185,3 +185,15 @@ mesh-once, prepass cubes, headers-async, farrec, farrec2, far-slab).
     cadence (`unload_unused` and announce every 10 ticks), storage reads of the imported world (headers async), the GPU terrain thread's hand-over.
   - Next (needs a tree all rebuild, so after DH scorecard's tfallnw8): ahead line split "cube" into covered-by-far-tile vs bare, and count cubes
     the client view holds but never received (server told vs sent vs arrived), to name the stage.
+
+### 12-08 04:xx: the 20x gap is the server's far send cap (imported worlds)
+- In an imported world the client cannot generate near cubes; they come only through `server::load::send_far`, 256 storage
+  reads a tick (`FAR_PER_TICK`, 5120/s). The fast view cut (`note_pace`: view NEAR=2 above 40 b/s) leaves saved cubes to it.
+- tfall8 fast leg 531-577 s: far send loads 3900-4470/s every second (the cap at ~16.5 ticks with loads), the lock held
+  only 15-60 ms/s (~4 us a read); tfallcold8: 31 of 38 s at the cap, 100 ms/s held (~25 us). Needed at 218 b/s, view 16:
+  ~450 new columns/s x ~24 cubes = ~10k cubes/s; at 86 b/s ~4.3k, right at the cap: matches where ahead fails.
+- 61b5784d8: `core:far_send_ms` (8 ms a tick, at most 4096; 0 = 256 as before), the `far send:` probe line once a second
+  (read, sent, ms, ticks stopped with cubes left, told-not-sent in view by 64-b band, nearest), `lod ahead:` far/bare split
+  (+ bare_none: bare columns with no cube here), far-covered columns in the ring's last 64 b no longer fail.
+- ahd_chain.sh: tree E:\lod\ahd (clone of all + its target copied), DH's tfall8 route; aA far_send 8 / aB 0 in A B B A, sA seed 1.
+  rounds4 stopped after la4 (la5 and la11 wait: Manager put this first).
