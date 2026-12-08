@@ -2858,3 +2858,7 @@ block.base.brown_bed = Коричневая кровать
 block.base.green_bed = Зелёная кровать
 block.base.red_bed = Красная кровать
 block.base.black_bed = Чёрная кровать
+
+# Snow at once (snow.rs, join-stall 12-07)
+config.base.snow_at_once = Снег ложится сразу
+config.base.snow_at_once.tooltip = Земля, увиденная впервые, сразу получает весь снежный покров (и окрестности игрока, когда он приходит), а не по слою за раз; дальнейший снегопад и таяние остаются постепенными

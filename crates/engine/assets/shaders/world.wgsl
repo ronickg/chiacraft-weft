@@ -757,6 +757,10 @@ struct LodOut {
 
 // A far plant (`flags`, above `COVER_SIZE_SHIFT`'s bits, which only a grass wall reads).
 const LOD_PLANT: u32 = 0x1000000u;
+// chiacraft (farwater-depth, 12-06): a far sea's depth (1-15) in `LodOut::flags` bits 8-11, under LOD_PLANT's bit
+// (at 24 the odd depths read as plants: the cubes' mask was read at the column's middle). Bits 8 up are COVER_SIZE
+// only with COVER_WALL, which no sea has.
+const LOD_SEA_SHIFT: u32 = 8u;
 // `LodOut::tint`'s kinds, in its top 2 bits: none (white), a covered face's rgb565 (times
 // `LOD_FACE_COVER_GAIN`) and a biome colour's 0xRRGGBB (`unpack_rgb`).
 const LOD_TINT_565: u32 = 0x40000000u;
@@ -771,6 +775,21 @@ fn lod_tint_of(t: u32) -> vec3<f32> {
         return f32(LOD_FACE_COVER_GAIN) * vec3(f32(rgb >> 11u) / 31.0, f32((rgb >> 5u) & 63u) / 63.0, f32(rgb & 31u) / 31.0);
     }
     return vec3(1.0);
+}
+
+// chiacraft (forest-floor, 12-07): a far top with floor patches (`lod_set_floor`): its ground
+// tinted from the live biome table (the seasons), the floor's colour (`gain`, RGB565) mixed in after
+// by its share (the tint field's level), as an RGB565 tint. Its block light bits hold the biome.
+fn lod_floor_tint(gain: u32, kind: u32, w2: u32, w3: u32) -> u32 {
+    let bits = ((w2 >> LOD_FACE_LIGHT_RG_SHIFT) & 63u) | (((w3 >> LOD_FACE_LIGHT_B_SHIFT) & 7u) << 6u);
+    var ground = vec3(1.0);
+    if (bits >> 8u) != 0u {
+        ground = unpack_rgb(biomes[(bits & 255u) * g.extra.z]);
+    }
+    let share = f32(kind - LOD_FACE_FLOOR + 1u) / f32(LOD_FACE_FLOOR_LEVELS);
+    let t = clamp(mix(ground, lod_tint_of(LOD_TINT_565 | (gain & 0xffffu)), share) / f32(LOD_FACE_COVER_GAIN), vec3(0.0), vec3(1.0));
+    let q = vec3<u32>(round(t * vec3(31.0, 63.0, 31.0)));
+    return LOD_TINT_565 | (q.x << 11u) | (q.y << 5u) | q.z;
 }
 
 // A far face's light bits (`lod_light`'s): sky, then red, green and blue, 3 bits each.
@@ -851,6 +870,8 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     // on a covered face: elsewhere the field is the tint kind, and kind 3 is water (fc3: far water
     // tinted as grass, a pale yellow bay).
     let table_leaves = covered && kind_raw == LOD_FACE_TABLE_LEAVES;
+    // chiacraft (forest-floor, 12-07): a far top with floor patches (`lod_set_floor`).
+    let floor = covered && kind_raw >= LOD_FACE_FLOOR;
     let kind = select(kind_raw, LOD_FACE_FILLED_LEAVES, table_leaves);
     let plant = partial && covered && kind == LOD_FACE_PLANT;
     // chiacraft: a merged far cell of leaves (whole, not a box part) is leaves, not a grass wall:
@@ -858,7 +879,10 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     // and flat (lu25 hills, Manager 11-28).
     let cell_leaves = covered && !partial && kind == LOD_FACE_FILLED_LEAVES;
     let grass_wall = covered && !partial && dir != 3u && !cell_leaves;
-    let a = select(lod_ao(w3), vec4(3u), grass_wall);
+    // chiacraft (farwater-depth, 12-06): a see-through sea's top carries its depth over the ground
+    // (1..15) in the AO byte (`lod.rs`), not shade: to `fs_lod_surface` in the flags' top byte.
+    let sea_depth = select(0u, w3 >> 24u, dir == 3u && !covered && !partial && kind_raw == WATER_TINT && (w3 >> 24u) <= 15u);
+    let a = select(lod_ao(w3), vec4(3u), grass_wall || sea_depth != 0u);
     var c = vi % 4u;
     if a.x + a.z < a.y + a.w {
         c = (c + 1u) % 4u;
@@ -872,6 +896,8 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
         let edge = vec4<f32>(vec4<u32>(w3, w3 >> 5u, w3 >> 10u, w3 >> 15u) & vec4(LOD_FACE_EDGE_MASK)) / 16.0;
         shape = vec3(mix(edge.x, edge.y, u), shape.y, mix(edge.z, edge.w, u));
     }
+    // chiacraft (lod-morph): fading over its parent, the ground slides to it (`lod_morph`).
+    shape.y += lod_morph(data, w0, w2, shape);
     let local = (lod_pos(w0, w2) + shape) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
     let pos = finish(local, vec4<i32>(origin.xyz, 0));
     out.clip = scene.view_proj * pos;
@@ -879,7 +905,8 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     out.clip.z -= abs(out.clip.z) * 0.00001;
     let fade = data & LOD_DRAW_FADE_MASK;
     out.rel = pos.xyz;
-    out.flags = (dir << LOD_DIR_SHIFT) | select(0u, LOD_BOX, partial) | select(0u, LOD_CUTOUT, (partial && covered) || cell_leaves);
+    out.flags = (dir << LOD_DIR_SHIFT) | select(0u, LOD_BOX, partial) | select(0u, LOD_CUTOUT, (partial && covered && !floor) || cell_leaves);
+    out.flags |= sea_depth << LOD_SEA_SHIFT;
     let o = origin + g.cam_cube;
     let world = vec3<f32>(o.xyz * 16) + local + vec3(0.0, 0.125, 0.0);
     out.uv = lod_uv(dir, world);
@@ -908,6 +935,10 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
             if k != 0u {
                 tint_bits = LOD_TINT_RGB | (biomes[(rgb & 1023u) * g.extra.z + k - 1u] & 0xffffffu);
             }
+        }
+        if floor {
+            tint_bits = lod_floor_tint(rgb, kind_raw, w2, w3);
+            light &= 7u;
         }
         if grass_wall {
             // The texture represents the grass emerging from the lower step.
@@ -947,13 +978,16 @@ fn shown_by_cubes(pos: vec3<f32>, part: u32) -> bool {
     let w = 2 * half + 1;
     let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
     let words = (u32(w * w) + 31u) / 32u;
+    let mask_header = 2u * words;
+    // chiacraft (lod-handover, 12-07): the stride's top bit, `core:lod_cube_handover`: the layer
+    // bits alone say which cubes are the cubes' (`Lod::update_mask`), with no column test first.
+    let per_cube = (lod_mask[mask_header + 1u] >> 31u) != 0u;
     let shown = ((lod_mask[i / 32u + part * words] >> (i % 32u)) & 1u) != 0u;
-    if !shown {
+    if !shown && !per_cube {
         return false;
     }
-    let mask_header = 2u * words;
     let layer = i32(floor(pos.y / 16.0)) - bitcast<i32>(lod_mask[mask_header]);
-    let stride = lod_mask[mask_header + 1u];
+    let stride = lod_mask[mask_header + 1u] & 0x7FFFFFFFu;
     if layer < 0 || u32(layer) / 32u >= stride {
         return false;
     }
@@ -1002,12 +1036,24 @@ fn cubes_have(pos: vec3<f32>, part: u32, pixel: vec2<f32>) -> bool {
     let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
     let words = (u32(w * w) + 31u) / 32u;
     let mask_header = 2u * words;
-    let fades = mask_header + 2u + u32(w * w) * lod_mask[mask_header + 1u];
+    let fades = mask_header + 2u + u32(w * w) * (lod_mask[mask_header + 1u] & 0x7FFFFFFFu);
     let byte = (lod_mask[fades + i / 4u] >> ((i % 4u) * 8u)) & 255u;
     if byte == 255u {
         return true;
     }
     return lod_threshold(pixel) < f32(byte) / 254.0;
+}
+
+// chiacraft (lod-handover, 12-07): a tile shown for the first time, with no coarser or finer tile
+// drawn before it to fade from (a new root at the reach's edge, all of them after a /tp), comes out
+// of the fog colour: a `backed` between 1 and 2 is how far its fade has got (`Lod::draw_frontier`,
+// `core:lod_first_fade_ms`); 2 and over is a tile shown whole.
+fn first_fade(c: vec4<f32>, backed: u32) -> vec4<f32> {
+    let f = bitcast<f32>(backed);
+    if f <= 1.0 || f >= 1.995 {
+        return c;
+    }
+    return vec4(fogged(c.rgb, 2.0 - f), c.a);
 }
 
 fn lod_fade_visible(fade: f32, pixel: vec2<f32>) -> bool {
@@ -1037,7 +1083,7 @@ fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
 @vertex
 fn vs_forest_far(@builtin(vertex_index) vi: u32) -> VOut {
     let tri = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
-    let f = FAR_TILE_TREES_AT + 4u + (vi / 6u) * 4u;
+    let f = far_draw.base + FAR_TILE_TREES_AT + 4u + (vi / 6u) * 4u;
     return forest_vertex(f, tri[vi % 6u], far_draw.cube, f32(far_draw.step) / 16.0, far_draw.fade);
 }
 
@@ -1115,7 +1161,7 @@ fn fs_forest(in: VOut) -> @location(0) vec4<f32> {
     if p.a < 0.32 {
         discard;
     }
-    return pass_tint(vec4(shade(in, vec4(p.rgb / p.a, 1.0)).rgb, 1.0), vec3(1.0, 1.0, 0.1), false);
+    return pass_tint(first_fade(vec4(shade(in, vec4(p.rgb / p.a, 1.0)).rgb, 1.0), in.backed), vec3(1.0, 1.0, 0.1), false);
 }
 
 @fragment
@@ -1139,7 +1185,7 @@ fn fs_lod(v: LodOut) -> @location(0) vec4<f32> {
     if c.a == 0.0 {
         discard;
     }
-    return pass_tint(c, vec3(0.15, 1.0, 0.15), false);
+    return pass_tint(first_fade(c, in.backed), vec3(0.15, 1.0, 0.15), false);
 }
 
 // chiacraft (low-end Android, 12-04): the tiles wholly outside the cubes' mask (the engine's
@@ -1154,7 +1200,7 @@ fn fs_lod_open(v: LodOut) -> @location(0) vec4<f32> {
     let in = lod_input(v);
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
-    return pass_tint(lod_face_color(v, in, du, dv, true), vec3(0.15, 1.0, 0.15), false);
+    return pass_tint(first_fade(lod_face_color(v, in, du, dv, true), in.backed), vec3(0.15, 1.0, 0.15), false);
 }
 
 // A distant face's colour, `fs_lod`'s and `fs_lod_open`'s. A cutout's clear texel (not leaves)
@@ -1201,13 +1247,29 @@ fn fs_lod_surface(v: LodOut) -> @location(0) vec4<f32> {
         discard;
     }
     let nuv = nearest_uv(in.size, fract(in.uv), du, dv);
-    return pass_tint(through_world_atmosphere(shade(in, sample(in, nuv, du, dv)), in.rel, in.clip.xy), vec3(0.1, 1.0, 1.0), false);
+    let albedo = sample(in, nuv, du, dv);
+    // chiacraft (farwater-depth, 12-06): a sea whose depth is known (`vs_lod`, flags >> LOD_SEA_SHIFT) over
+    // its bed lit as the water above leaves it, a sky level a block, mixed in gamma as near water
+    // mixes over the bed it shows (`translucent_color`): before it, one flat blue over a floor lit
+    // dry (rvl 12-06, the lakes at poses 15 and 16 a whole band apart from the real chunks).
+    let depth = select(0u, (v.flags >> LOD_SEA_SHIFT) & 15u, (v.flags & COVER_WALL) == 0u);
+    if depth != 0u {
+        let lit = shade_unfogged(in, vec4(albedo.rgb, 1.0)).rgb;
+        let left = vec4(f32(15u - min(depth, 15u)) / 15.0, 0.0, 0.0, 0.0);
+        let bed = FAR_BED_ALBEDO * lightmap(left, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+        let water = pow(mix(bed, to_gamma(lit), albedo.a), vec3(2.2));
+        let c = vec4(fogged(water, plain_fog(eye_dist(in), in.rel)), 1.0);
+        return pass_tint(first_fade(through_world_atmosphere(c, in.rel, in.clip.xy), in.backed), vec3(0.1, 1.0, 1.0), false);
+    }
+    return pass_tint(first_fade(through_world_atmosphere(shade(in, albedo), in.rel, in.clip.xy), in.backed), vec3(0.1, 1.0, 1.0), false);
 }
 
 struct FarDraw {
     cube: vec3<i32>,
     step: i32,
     fade: f32,
+    // chiacraft (far-slab, 12-07): the tile's first word in `records`, its slot in the slab.
+    base: u32,
 }
 
 var<immediate> far_draw: FarDraw;
@@ -1217,6 +1279,8 @@ struct FarOut {
     @location(0) rel: vec3<f32>,
     @location(1) @interpolate(flat) color: vec4<f32>,
     @location(2) @interpolate(flat) dir: u32,
+    // chiacraft (farwater-depth): a water top's depth over its ground (`terrain.wgsl`), 1..15.
+    @location(3) @interpolate(flat) depth: u32,
 }
 
 @vertex
@@ -1225,7 +1289,7 @@ fn vs_lod_far(@builtin(vertex_index) vi: u32) -> FarOut {
 }
 
 fn far_vertex(vi: u32) -> FarOut {
-    let at = 8u + (vi / 6u) * 3u;
+    let at = far_draw.base + 8u + (vi / 6u) * 3u;
     let face = records[at];
     let y = records[at + 1u];
     let rgba = records[at + 2u];
@@ -1237,7 +1301,7 @@ fn far_vertex(vi: u32) -> FarOut {
     // chiacraft (fartops): a ground top sloped through its corners (`far_sloped`, the prelude's).
     var y_here = mix(lo, hi, corner.y);
     if far_sloped(vi / 6u, dir) {
-        y_here = far_corner_top(face, corner);
+        y_here = far_corner_top(far_draw.base, face, corner);
     }
     let local = vec3(
         (f32(face & 31u) + corner.x) * f32(far_draw.step),
@@ -1248,7 +1312,8 @@ fn far_vertex(vi: u32) -> FarOut {
     var clip = scene.view_proj * vec4(rel, 1.0);
     clip.z -= abs(clip.z) * 0.00001;
     let color = vec4<f32>((vec4(rgba) >> vec4(0u, 8u, 16u, 24u)) & vec4(255u)) / 255.0;
-    return FarOut(clip, rel, color, dir);
+    let depth = select(0u, u32(clamp(hi - lo, 0.0, 15.0)), dir == 3u);
+    return FarOut(clip, rel, color, dir, depth);
 }
 
 fn far_lit(in: FarOut) -> vec4<f32> {
@@ -1279,5 +1344,17 @@ fn fs_lod_far_water(in: FarOut) -> @location(0) vec4<f32> {
     if !lod_fade_visible(far_draw.fade, in.clip.xy) || cubes_have(p, 1u, in.clip.xy) {
         discard;
     }
-    return pass_tint(through_world_atmosphere(far_lit(in), in.rel, in.clip.xy), vec3(0.1, 1.0, 1.0), false);
+    if in.depth == 0u {
+        return pass_tint(through_world_atmosphere(far_lit(in), in.rel, in.clip.xy), vec3(0.1, 1.0, 1.0), false);
+    }
+    // chiacraft (farwater-depth, 12-06): over its bed lit as the water above leaves it, mixed in
+    // gamma, as `fs_lod_surface` and near water (`translucent_color`): one flat blue before.
+    let sky_light = lightmap(vec4(1.0, 0.0, 0.0, 0.0), scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+    let light = min(vec3(1.0), sky_light + lightning_ground(scene, in.rel, 1.0)) * SHADE[in.dir];
+    let lit = srgb_decode(srgb_encode(in.color.rgb) * light);
+    let left = vec4(f32(15u - min(in.depth, 15u)) / 15.0, 0.0, 0.0, 0.0);
+    let bed = FAR_BED_ALBEDO * lightmap(left, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+    let water = pow(mix(bed, to_gamma(lit), in.color.a), vec3(2.2));
+    let c = vec4(fogged(water, plain_fog(length(in.rel), in.rel)), 1.0);
+    return pass_tint(through_world_atmosphere(c, in.rel, in.clip.xy), vec3(0.1, 1.0, 1.0), false);
 }

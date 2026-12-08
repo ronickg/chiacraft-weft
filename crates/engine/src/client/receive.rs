@@ -722,6 +722,14 @@ impl Client {
         let counting = super::cube_times::on();
         let mut cubes = 0u64;
         let mut cut = 0u64;
+        // chiacraft (lod-flight, `core:end_batch_budget`): cubes earlier batches left to make
+        // ready go first, then new batches carry theirs over too.
+        let carry = end_batch_budget();
+        if carry {
+            let _p = crate::diag::part("end batch: settle");
+            self.world
+                .settle(self.budget.saturating_sub(start.elapsed()).max(SETTLE_MIN));
+        }
         while start.elapsed() < self.budget {
             let batch = match self.terrain_left.take() {
                 Some(b) => b,
@@ -752,7 +760,14 @@ impl Client {
                 }
             }
             let _p = crate::diag::part("end batch (no budget)");
-            self.world.end_batch();
+            // A batch a landing waits for is made ready now (`finish_landings` reads it).
+            self.world.end_batch(carry && landings.is_empty());
+            drop(_p);
+            if carry {
+                let _p = crate::diag::part("end batch: settle");
+                self.world
+                    .settle(self.budget.saturating_sub(start.elapsed()).max(SETTLE_MIN));
+            }
             for frame in landings {
                 if let Some(landing) = self.landings.get_mut(&frame) {
                     landing.ready = true;
@@ -800,3 +815,13 @@ impl Client {
         }
     }
 }
+
+/// chiacraft (lod-flight, 12-07): a loading batch's cubes are made ready a budget at a time
+/// (`ClientWorld::settle`), not all in the frame the batch ends (`core:end_batch_budget`, off
+/// until measured), live.
+fn end_batch_budget() -> bool {
+    crate::config::by_name("core:end_batch_budget").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// What settling gets a frame even when taking terrain used the budget up: the queue keeps moving.
+const SETTLE_MIN: std::time::Duration = std::time::Duration::from_micros(500);

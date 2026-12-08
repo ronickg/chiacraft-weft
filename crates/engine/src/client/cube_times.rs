@@ -101,6 +101,13 @@ pub const PHASE_B: usize = 5;
 pub const CUSTOM: usize = 6;
 pub const WARM: usize = 7;
 static BUSY_NS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+/// chiacraft (near-threads, 12-06): of `BUSY_NS`, the time the pool's threads were on a core
+/// (`crate::thread_cpu_ns`): the rest they waited inside their tasks (locks, another thread's work).
+static BUSY_CPU_NS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+/// chiacraft (near-threads): time finish tasks waited for another thread working out a column's
+/// starts (`features::column_starts`), and how many waits.
+pub static STARTS_WAIT_NS: AtomicU64 = AtomicU64::new(0);
+pub static STARTS_WAITS: AtomicU64 = AtomicU64::new(0);
 
 /// Phase B of two-phase finishing: how many were done and their time, how many were meshed again
 /// (it changed a cell that can be seen) and how many had their features placed again whole.
@@ -464,9 +471,10 @@ pub fn busy<R>(i: usize, f: impl FnOnce() -> R) -> R {
     if !on() {
         return f();
     }
-    let t = Instant::now();
+    let (t, cpu) = (Instant::now(), crate::thread_cpu_ns());
     let r = f();
     BUSY_NS[i].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    BUSY_CPU_NS[i].fetch_add(crate::thread_cpu_ns().saturating_sub(cpu), Ordering::Relaxed);
     r
 }
 
@@ -517,9 +525,13 @@ pub fn tick() {
             asked_in: FxHashMap::default(),
             band_asked: [[0; 3]; 3],
         });
-        for b in &BUSY_NS {
+        for b in BUSY_NS.iter().chain(&BUSY_CPU_NS) {
             b.store(0, Ordering::Relaxed);
         }
+        STARTS_WAIT_NS.store(0, Ordering::Relaxed);
+        weft_noise::cache::WAIT_NS.store(0, Ordering::Relaxed);
+        weft_noise::cache::WAITS.store(0, Ordering::Relaxed);
+        STARTS_WAITS.store(0, Ordering::Relaxed);
         if !want {
             crate::features::warm_stats::reset();
         }
@@ -552,9 +564,21 @@ pub fn tick() {
         .enumerate()
         .map(|(i, name)| {
             let ns = BUSY_NS[i].swap(0, Ordering::Relaxed) as f64;
-            format!("{name} {:.0}% of {}", ns / 1e9 / secs / threads(i) as f64 * 100.0, threads(i))
+            let cpu = BUSY_CPU_NS[i].swap(0, Ordering::Relaxed) as f64;
+            // chiacraft (near-threads): and how much of that its threads were on a core.
+            let on_core = if ns > 0.0 { format!(" (on a core {:.0}%)", cpu / ns * 100.0) } else { String::new() };
+            format!("{name} {:.0}% of {}{on_core}", ns / 1e9 / secs / threads(i) as f64 * 100.0, threads(i))
         })
         .collect();
+    let (sw, swn) = (STARTS_WAIT_NS.swap(0, Ordering::Relaxed), STARTS_WAITS.swap(0, Ordering::Relaxed));
+    let pools = {
+        let mut pools = pools;
+        pools.push(format!("column starts waited on {swn} times, {:.0} ms", sw as f64 / 1e6));
+        // chiacraft (near-threads): every column or grid-cell cache (heights, biomes, starts).
+        let (cw, cwn) = (weft_noise::cache::WAIT_NS.swap(0, Ordering::Relaxed), weft_noise::cache::WAITS.swap(0, Ordering::Relaxed));
+        pools.push(format!("column caches waited on {cwn} times, {:.0} ms", cw as f64 / 1e6));
+        pools
+    };
     let (b, b_ns, remeshed, replayed) = (
         PHASE_B_DONE.swap(0, Ordering::Relaxed),
         PHASE_B_NS.swap(0, Ordering::Relaxed),

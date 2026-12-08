@@ -155,6 +155,9 @@ impl<'a> Detail<'a> {
                     spans: Vec::new(),
                     removed_scatter: Vec::new(),
                     plant: 0,
+                    // chiacraft (farwater-beds, 12-06): no water of its own.
+                    water: 0,
+                    water_y: 0,
                 })
             });
             let column = Arc::make_mut(column);

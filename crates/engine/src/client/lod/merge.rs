@@ -338,9 +338,10 @@ fn merge_cells(
         .map(|i| &children[i])
         .filter(|c| c.top != 0)
         .or_else(|| children.iter().filter(|c| c.top != 0).max_by_key(|c| c.y));
-    let (y, top, under, light, plant) = match ground {
-        Some(g) => (g.y, g.top, g.under, g.light, g.plant),
-        None => (0, 0, 0, children[0].light, 0),
+    // chiacraft (farwater-beds, 12-06): the ground's water (an imported lake over its bed) with it.
+    let (y, top, under, light, plant, water, water_y) = match ground {
+        Some(g) => (g.y, g.top, g.under, g.light, g.plant, g.water, g.water_y),
+        None => (0, 0, 0, children[0].light, 0, 0, 0),
     };
     // chiacraft (far-cover): the ground's plant is laid on the merged cell's top (`top_y`), so only
     // where that top is the block it grew on (a slope's higher grass, not a neighbour's crown: hv65,
@@ -361,7 +362,10 @@ fn merge_cells(
         .iter()
         .all(|c| c.spans.is_empty() && c.removed_scatter.is_empty())
     {
-        return (LodColumn { x, z, y, top, under, light, spans: Vec::new(), removed_scatter: Vec::new(), plant }, [0; MAX_SPANS]);
+        return (
+            LodColumn { x, z, y, top, under, light, spans: Vec::new(), removed_scatter: Vec::new(), plant, water, water_y },
+            [0; MAX_SPANS],
+        );
     }
     // Every height where a part's span starts or ends cuts the column; with a ground, only what
     // stands over it is kept.
@@ -467,7 +471,7 @@ fn merge_cells(
     for (k, c) in cover.iter().enumerate() {
         kept[k] = (*c).min(255) as u8;
     }
-    (LodColumn { x, z, y, top, under, light, spans, removed_scatter, plant }, kept)
+    (LodColumn { x, z, y, top, under, light, spans, removed_scatter, plant, water, water_y }, kept)
 }
 
 /// chiacraft (lod-ab step 2, `core:lod_crowns`): a merged column's trees. A trunk with a crown
@@ -531,6 +535,8 @@ mod tests {
                 .collect(),
             removed_scatter: Vec::new(),
             plant: 0,
+            water: 0,
+            water_y: 0,
         })
     }
 

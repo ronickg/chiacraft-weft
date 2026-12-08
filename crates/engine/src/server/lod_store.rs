@@ -49,7 +49,13 @@ struct Record {
     scatter: bool,
     /// chiacraft (far-cover): `LodColumn::plant`.
     plant: u32,
+    /// chiacraft (farwater-beds, 12-06): `LodColumn::water` and `water_y`.
+    water: u32,
+    water_y: i32,
 }
+
+/// chiacraft (farwater-beds, 12-06): a record's bytes on disk (32: `water` and `water_y` added).
+const RECORD_BYTES: usize = 32;
 
 /// A span with heights as i16 (distant tiles keep heights as i16 too).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,7 +90,19 @@ impl Block {
             .map(|s| Span { bottom: s.bottom as i32, top: s.top as i32, block: s.block, light: s.light })
             .collect();
         let removed_scatter = if r.scatter { self.scatter.get(&(i as u16)).cloned().unwrap_or_default() } else { Vec::new() };
-        Some(LodColumn { x, z, y: r.y as i32, top: r.top, under: r.under, light: r.light, spans, removed_scatter, plant: r.plant })
+        Some(LodColumn {
+            x,
+            z,
+            y: r.y as i32,
+            top: r.top,
+            under: r.under,
+            light: r.light,
+            spans,
+            removed_scatter,
+            plant: r.plant,
+            water: r.water,
+            water_y: r.water_y,
+        })
     }
 
     /// Made again from its columns as they are after `changes` (None: gone).
@@ -118,6 +136,8 @@ impl Block {
                 len: (out.spans.len() - at) as u8,
                 scatter,
                 plant: col.plant,
+                water: col.water,
+                water_y: col.water_y,
             });
             out.index[i] = out.records.len() as u16;
         }
@@ -151,7 +171,7 @@ impl Block {
     /// Its bytes as they go to disk (before lz4): counts, the index, records, spans, scatter,
     /// all little-endian. Step 2's file format and the swap's are the same.
     fn encode(&self) -> Vec<u8> {
-        let mut b = Vec::with_capacity(12 + COLUMNS * 2 + self.records.len() * 24 + self.spans.len() * 12);
+        let mut b = Vec::with_capacity(12 + COLUMNS * 2 + self.records.len() * RECORD_BYTES + self.spans.len() * 12);
         for n in [self.records.len(), self.spans.len(), self.scatter.len()] {
             b.extend_from_slice(&(n as u32).to_le_bytes());
         }
@@ -166,6 +186,8 @@ impl Block {
             b.push(r.len);
             b.push(r.scatter as u8);
             b.extend_from_slice(&r.plant.to_le_bytes());
+            b.extend_from_slice(&r.water.to_le_bytes());
+            b.extend_from_slice(&r.water_y.to_le_bytes());
         }
         for s in &self.spans {
             b.extend_from_slice(&s.bottom.to_le_bytes());
@@ -199,8 +221,8 @@ impl Block {
             .chunks_exact(2)
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
-        let records = take(records * 24)?
-            .chunks_exact(24)
+        let records = take(records * RECORD_BYTES)?
+            .chunks_exact(RECORD_BYTES)
             .map(|c| Record {
                 top: u32_(&c[0..4]),
                 under: u32_(&c[4..8]),
@@ -210,6 +232,8 @@ impl Block {
                 len: c[18],
                 scatter: c[19] != 0,
                 plant: u32_(&c[20..24]),
+                water: u32_(&c[24..28]),
+                water_y: u32_(&c[28..32]) as i32,
             })
             .collect();
         let spans = take(spans * 12)?
@@ -603,6 +627,8 @@ mod tests {
                 .collect(),
             removed_scatter: Vec::new(),
             plant: 0,
+            water: 0,
+            water_y: 0,
         }
     }
 

@@ -26,6 +26,11 @@ var<workgroup> far_water_count: atomic<u32>;
 // the biome's trees may stand on (set by `far_corner`), and how many groves the tile has.
 var<workgroup> far_tree_ok: array<u32, FAR_LOD_SAMPLES>;
 var<workgroup> far_tree_count: atomic<u32>;
+// chiacraft (far-slab, 12-07): the tile's drawn height range and how far its groves reach past
+// its sides, for the CPU's frustum test (`far_range`, `far_lod::FarLod::draw`).
+var<workgroup> far_lo: atomic<i32>;
+var<workgroup> far_hi: atomic<i32>;
+var<workgroup> far_spread: atomic<i32>;
 
 fn far_rgba(c: u32) -> vec4<u32> {
     return (vec4(c) >> vec4(0u, 8u, 16u, 24u)) & vec4(255u);
@@ -54,7 +59,7 @@ fn far_side(block: u32, biome: u32, palette: u32) -> u32 {
 const FAR_STATE_WORDS: u32 = 4u;
 // chiacraft (far-colour): the biome table's words (`far_description`): cover, leaves, ceiling;
 // (far-tree-cover #9) the tree layer's main scatter (kept, spacing) and its four grove models.
-const FAR_BIOME_WORDS: u32 = 8u;
+const FAR_BIOME_WORDS: u32 = 10u;
 // chiacraft (far-tree-cover #9): a grove model's scatter cells per side (`forest::GROVE`).
 const FAR_TREE_GROVE: f32 = 4.0;
 // Grove slots per tile side: one every two cells, on the samples at even corners, so a level's
@@ -185,6 +190,13 @@ fn far_corner(x: i32, z: i32, palette: u32, job: u32, k: u32) -> FarSample {
     var side = mix(fill, rim, FAR_RISER_TOP) * vec4(vec3(FAR_RISER_SHADE), 1.0);
     if cover != 0u && surface == 0u && c.biome >= 0 && ((u32(desc[palette + 3u + u32(top) * FAR_STATE_WORDS + 1u]) >> 16u) & 1u) == 1u {
         let at = cover + u32(c.biome) * FAR_BIOME_WORDS;
+        // chiacraft (forest-floor, 12-07): the biome's floor patches (leaf litter, moss, dirt) on its
+        // ground, mixed in by the share they cover (`Cover::biome_floors`), as the finer tiles' tops.
+        let floor = u32(desc[at + 8u]);
+        let floor_share = f32(desc[at + 9u]) / 255.0;
+        if floor != 0u && floor_share > 0.0 {
+            land = far_pack(vec4<u32>(round(mix(vec4<f32>(far_rgba(land)), vec4<f32>(far_rgba(floor)), floor_share))));
+        }
         let w = u32(desc[at]);
         let leaves = desc[at + 1u];
         let crowns = f32((w >> 8u) & 255u);
@@ -272,7 +284,9 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
     let level = u32(jobs[job + 2u]);
     let step = 1 << (level & 255u);
     let cpu_trees = ((level >> 8u) & 1u) != 0u;
-    let palette = u32(jobs[job + 3u]);
+    // chiacraft (farwater-depth): the palette word's top bit asks for flat water (`core:far_water_depth` off).
+    let palette = u32(jobs[job + 3u]) & 0x7FFFFFFFu;
+    let flat_water = (u32(jobs[job + 3u]) >> 31u) != 0u;
     for (var k = t; k < FAR_LOD_SAMPLES; k += 256u) {
         let x = jobs[job] + (i32(k % FAR_LOD_SIDE) - 1) * step;
         let z = jobs[job + 1u] + (i32(k / FAR_LOD_SIDE) - 1) * step;
@@ -295,6 +309,9 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
         atomicStore(&far_solid_count, FAR_LOD_CELLS * FAR_LOD_CELLS);
         atomicStore(&far_water_count, 0u);
         atomicStore(&far_tree_count, 0u);
+        atomicStore(&far_lo, 32767);
+        atomicStore(&far_hi, -32768);
+        atomicStore(&far_spread, 0);
     }
     storageBarrier();
     workgroupBarrier();
@@ -314,6 +331,8 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
         // of a 32-64 block cell up a hill sand, where the finer tiles had a beach a few wide.
         let lo = min(min(a.y, b.y), min(c.y, d.y));
         let hi = max(max(a.y, b.y), max(c.y, d.y));
+        atomicMin(&far_lo, lo);
+        atomicMax(&far_hi, hi + 1);
         let wa = far_held(a, palette, lo, hi);
         let wb = far_held(b, palette, lo, hi);
         let wc = far_held(c, palette, lo, hi);
@@ -366,7 +385,12 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
             if count > 0u {
                 let at = atomicAdd(&far_water_count, 1u) + FAR_LOD_SOLID_MAX;
                 let wet = far_pack((far_water(a) + far_water(b) + far_water(c) + far_water(d)) / count);
-                far_face(FAR_LOD_HEADER + at * FAR_LOD_WORDS, x, z, 3u, sea, sea, wet, a.biome);
+                // chiacraft (farwater-depth, 12-06): the water's depth over the cell's mean ground,
+                // 1..15, in the face's low y (a flat water top reads only its high one): the bed
+                // under it lit as near water's (`fs_lod_far_water`).
+                let deep = select(clamp(sea - (ya + yb + yc + yd) / 4, 1, 15), 0, flat_water);
+                far_face(FAR_LOD_HEADER + at * FAR_LOD_WORDS, x, z, 3u, sea - deep, sea, wet, a.biome);
+                atomicMax(&far_hi, sea);
             }
         }
     }
@@ -390,6 +414,15 @@ fn lod_far(@builtin(local_invocation_index) t: u32) {
         outp[5] = 1u;
         outp[6] = FAR_LOD_SOLID_MAX * 6u;
         outp[7] = 0u;
+        // chiacraft (far-slab, 12-07): the level word's bits 16-31, where this tile's range goes + 1.
+        let range = level >> 16u;
+        if range != 0u {
+            let at = (range - 1u) * 4u;
+            far_range[at] = atomicLoad(&far_lo);
+            far_range[at + 1u] = atomicLoad(&far_hi);
+            far_range[at + 2u] = atomicLoad(&far_spread);
+            far_range[at + 3u] = 1;
+        }
     }
 }
 
@@ -451,6 +484,14 @@ fn far_trees(t: u32, job: u32, step: i32, palette: u32) {
         outp[r + 1u] = (bitcast<u32>(i32(floor(base)) + 1) & 65535u) | (((word >> 16u) & 255u) << 16u);
         outp[r + 2u] = bitcast<u32>(radius);
         outp[r + 3u] = (word & 65535u) | (min(a.biome + 1u, 65535u) << 16u);
+        // chiacraft (far-slab): the grove's quad turns to the camera (`forest_vertex`), so it may
+        // reach sqrt(3) times its larger half-size from its centre every way.
+        let half = f32((word >> 16u) & 255u) * 0.5;
+        let reach_out = i32(ceil(1.75 * max(half, radius)));
+        let middle = i32(floor(base)) + 1 + i32(half);
+        atomicMax(&far_hi, middle + reach_out + 1);
+        atomicMin(&far_lo, middle - reach_out - 1);
+        atomicMax(&far_spread, reach_out);
     }
 }
 
@@ -1791,7 +1832,18 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
     // of the cave corners from one call of `column_at` in a loop: NVIDIA inlines each call, the
     // landform with it. The sample first, kept for after the barrier.
     var c: Column;
-    let corners_n = select(0u, u32(span.x * span.y), caves && s < 8);
+    // chiacraft (lod-morph, `lod::prefilter`, the job's fourth word): each cell's ground the highest
+    // of its middle column and its four corners. With caves below 8 blocks a cell the cave corners
+    // are those corners; else this group's (`LOD_GROUP_SIDE` + 1 a side, `cell_corners`), their
+    // CPU-made heights after the samples', `LOD_SIDE` + 1 a row.
+    let cave_corners = caves && s < 8;
+    let prefilter = jobs[job + 3u] != 0;
+    let cell_corners = prefilter && !cave_corners;
+    let cell_side = LOD_GROUP_SIDE + 1u;
+    var corners_n = select(0u, u32(span.x * span.y), cave_corners);
+    if cell_corners {
+        corners_n = cell_side * cell_side;
+    }
     var own = inside;
     var n = lane;
     loop {
@@ -1800,9 +1852,19 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
             if (n >= corners_n) {
                 break;
             }
-            let cg = grid + vec2(i32(n) % span.x, i32(n) / span.x);
-            let g = cg - corner0;
-            p = vec3(cg * 4, i32(LOD_SAMPLES + u32(g.y) * LOD_CUSTOM_CORNERS + u32(g.x)));
+            if cell_corners {
+                let ci = vec2<i32>(wg.xy * LOD_GROUP_SIDE) + vec2(i32(n % cell_side), i32(n / cell_side));
+                if any(ci > vec2(i32(LOD_SIDE))) {
+                    // Past the tile's last corner: no lane inside reads it.
+                    n += LOD_GROUP_SIDE * LOD_GROUP_SIDE;
+                    continue;
+                }
+                p = vec3(origin + (ci - i32(LOD_BORDER)) * s, i32(LOD_SAMPLES + u32(ci.y) * (LOD_SIDE + 1u) + u32(ci.x)));
+            } else {
+                let cg = grid + vec2(i32(n) % span.x, i32(n) / span.x);
+                let g = cg - corner0;
+                p = vec3(cg * 4, i32(LOD_SAMPLES + u32(g.y) * LOD_CUSTOM_CORNERS + u32(g.x)));
+            }
         }
         let r = column_at(p.x, p.y, job + 4u, LOD_CUSTOM_WORDS, u32(p.z));
         if (own) {
@@ -1825,18 +1887,31 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
     var soil = 0u;
     var over = 0u;
     var open_floor = 0u;
-    var y = c.height;
+    // chiacraft (lod-morph): the prefiltered ground (see `prefilter` above); the caves below
+    // still look from the middle column's own, and an opening they find keeps theirs.
+    var high = c.height;
+    if prefilter {
+        var n0 = (id.y % LOD_GROUP_SIDE) * cell_side + id.x % LOD_GROUP_SIDE;
+        var row = cell_side;
+        if cave_corners {
+            let cell = (offset + vec2<i32>(id.xy % vec2(LOD_GROUP_SIDE)) * s) >> vec2(2u);
+            n0 = u32(cell.y * span.x + cell.x);
+            row = u32(span.x);
+        }
+        high = max(high, max(max(lod_corners[n0], lod_corners[n0 + 1u]), max(lod_corners[n0 + row], lod_corners[n0 + row + 1u])));
+    }
+    var y = high;
     let biome = c.biome;
     var ice = -1;
     let ri = u32(c.rule);
     if ri < nr {
         let r = u32(desc[D_RULE_OFF]) + ri * WORDS_RULE;
-        let bare = desc[r + 13u] != 0 && c.height > desc[r + 14u];
+        let bare = desc[r + 13u] != 0 && high > desc[r + 14u];
         if !bare {
             if desc[r + 5u] >= 0 {
                 top = desc[r + 5u];
             }
-            if desc[r + 10u] >= 0 && c.height < desc[r + 11u] {
+            if desc[r + 10u] >= 0 && high < desc[r + 11u] {
                 top = desc[r + 10u];
             }
             if desc[r + 6u] >= 0 && desc[r + 7u] > 0 {
@@ -1853,8 +1928,8 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
         }
         over = (u32(desc[D_SEA]) & 65535u) | (u32(surface) << 16u);
     }
-    var ground = y * 16;
-    if caves && (desc[D_HAS_SEA] == 0 || y > desc[D_SEA]) {
+    var ground = c.height * 16;
+    if caves && (desc[D_HAS_SEA] == 0 || c.height > desc[D_SEA]) {
         if s < 8 {
             let cell = (offset + vec2<i32>(id.xy % vec2(LOD_GROUP_SIDE)) * s) >> vec2(2u);
             let n = u32(cell.y * span.x + cell.x);
@@ -1864,11 +1939,11 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
             ground = (lod_corners[n] * (4 - fx) + lod_corners[n + 1u] * fx) * (4 - fz)
                 + (lod_corners[n + row] * (4 - fx) + lod_corners[n + row + 1u] * fx) * fz;
         }
-        let lo = y - i32(LOD_CAVE_REACH) * select(1, 2, s == 1);
-        let gap = lod_cave(bx, bz, ground, y, lo, lo, true);
-        if gap.x < y {
+        let lo = c.height - i32(LOD_CAVE_REACH) * select(1, 2, s == 1);
+        let gap = lod_cave(bx, bz, ground, c.height, lo, lo, true);
+        if gap.x < c.height {
             open_floor = select(LOD_CAVE_OPEN_FLOOR, 0u, gap.z != 0);
-            over = u32(y - gap.x);
+            over = u32(c.height - gap.x);
             y = gap.x;
             top = stone;
             under = stone;

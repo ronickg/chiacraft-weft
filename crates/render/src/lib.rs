@@ -807,6 +807,9 @@ pub struct BackendDesc<'a> {
     /// chiacraft (phone-passes 12-06): the swapchain's images (`core:swapchain_images`): 0 the
     /// surface's least + 1, else that many within what the surface allows. The Vulkan backend only.
     pub swapchain_images: u32,
+    /// chiacraft (host-alloc, 12-07): count the Vulkan driver's own CPU memory through allocation
+    /// callbacks and log it every 5 s (`core:vk_host_alloc`, a diagnostic). The Vulkan backend only.
+    pub host_alloc_report: bool,
 }
 
 /// chiacraft (first-compile-4): `Backend::warm_prep`'s handle.

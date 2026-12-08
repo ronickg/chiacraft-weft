@@ -53,6 +53,17 @@ impl Server {
 
     /// `load` channel: where the pipeline stands; at trace level also why waiting cubes wait.
     pub(super) fn report_load(&mut self) {
+        // chiacraft (far-send probe, 12-08): whether far send's budget slows the tick.
+        {
+            let t: Vec<u64> = TICK_US.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+            log::debug!(
+                target: "load",
+                "server tick: {:.2} ms avg, {:.2} ms max over {} ticks",
+                t[0] as f64 / 1000.0 / t[2].max(1) as f64,
+                t[1] as f64 / 1000.0,
+                t[2]
+            );
+        }
         let sh = &self.shared;
         let (made, put) = (sh.generated.load(Ordering::Relaxed), sh.inserted.load(Ordering::Relaxed));
         let (made_before, put_before) = std::mem::replace(&mut self.load_seen, (made, put));
@@ -66,6 +77,23 @@ impl Server {
             made - made_before,
             put - put_before,
         );
+        // chiacraft (lodall, 12-07): the workers' time per cube made since the last line, and how many
+        // cores that kept busy: whether a 20x flight's loading is short of raw speed or of order.
+        {
+            static PREV: std::sync::Mutex<Option<(Instant, u64, u64)>> = std::sync::Mutex::new(None);
+            let gen_ns = sh.gen_ns.load(Ordering::Relaxed);
+            let mut prev = PREV.lock().unwrap();
+            if let Some((t, m, g)) = *prev {
+                let (dm, dg, dt) = (made.saturating_sub(m), gen_ns.saturating_sub(g), t.elapsed().as_secs_f64());
+                log::debug!(
+                    target: "load",
+                    "generation since the last line: {dm} cubes in {dt:.2} s, {:.0} us each on a worker, {:.2} cores busy",
+                    dg as f64 / 1000.0 / dm.max(1) as f64,
+                    dg as f64 / 1e9 / dt.max(1e-3)
+                );
+            }
+            *prev = Some((Instant::now(), made, gen_ns));
+        }
         let n = made.max(1) as f64 * 1000.0;
         let stages: Vec<String> = dim::GEN_STAGES
             .iter()
@@ -387,7 +415,7 @@ impl Server {
         let storage = self.storage.clone();
         let shared = self.shared.clone();
         let scope = Scope::current().unwrap_or_else(Scope::now);
-        crate::background().spawn(move || {
+        let job = move || {
             // Every queued cube has its job, so an empty queue means another job took this one's
             // cube, or the cube was dropped.
             // A cube whose column's starts another worker is working out would wait for them here:
@@ -421,7 +449,16 @@ impl Server {
                 shared.generated.fetch_add(1, Ordering::Relaxed);
                 let _ = tx.send(Generated { dim, pos, cube: Some(cube), entities, conn, lit, fresh });
             })
-        });
+        };
+        // chiacraft (server-load, 12-07, `core:load_pool`, 2; 0 off): a twin of each job on a small
+        // pool of the server's own, below normal. Both take the best queued cube when they start
+        // (the one that finds the queue empty returns), so the best cube waits at most for one
+        // of these, not behind `background`'s far tile starts and LOD work: on the 5090's
+        // imported worlds a cube load waited 266-509 ms for a worker there.
+        if let Some(pool) = load_pool() {
+            pool.spawn(job.clone());
+        }
+        crate::background().spawn(job);
     }
 
     /// chiacraft (light-load): cubes light taken back missed this tick (`Lighter::missed`), still
@@ -705,25 +742,48 @@ pub(super) fn send_far(
     let def = &c.dims[p.dim as usize];
     let center = view.center;
     let in_view = |q: IVec3| view.loaded(def, q);
+    // chiacraft (saved-guess, 12-07): told about `saved_ahead()` cubes past the view too (the
+    // margin both ends keep, `sync::send_cubes`' `keep` and `client::terrain`'s): the client's view
+    // runs ahead of the one the server has by a tick or two, and what it was not told about it
+    // made from the formula (an imported world's 20x flight: our mountain where its lake is).
+    // Only those in view are sent; the rest wait in `to_send_far` till they are.
+    let told = view.grown(saved_ahead());
+    let in_told = |q: IVec3| told.loaded(def, q);
     // A view it has not been told about yet is told at once, before `send_cubes` sends any of its
     // cubes this tick: the client generates what it is not told about, and a cube it generated
     // where the server has its own (open sky over a cave) gave its light to the server's cubes.
-    if tick % 10 == 0 || p.announced.is_empty() || p.announced_view != Some(view) {
+    // chiacraft (headers-async): looked at every tick while headers it waits on are being read.
+    if tick % 10 == 0 || p.announced.is_empty() || p.announced_view != Some(view) || !p.headers_wait.is_empty() {
         p.announced_view = Some(view);
         let mut new: Vec<IVec3> = dim
             .modified()
-            .filter(|&q| in_view(q) && !p.announced.contains(&q))
+            .filter(|&q| in_told(q) && !p.announced.contains(&q))
             .collect();
         if let Some(s) = storage {
             // chiacraft (join-speed): only the regions the view touches are looked at (`saved_in`).
-            let (lo_y, hi_y) = view.loaded_y(def);
-            let lo = IVec3::new(center.x - view.radius, lo_y, center.z - view.radius);
-            let hi = IVec3::new(center.x + view.radius, hi_y, center.z + view.radius);
+            let (lo_y, hi_y) = told.loaded_y(def);
+            let lo = IVec3::new(center.x - told.radius, lo_y, center.z - told.radius);
+            let hi = IVec3::new(center.x + told.radius, hi_y, center.z + told.radius);
             let announced = &p.announced;
-            new.extend(
-                super::storage_lock::lock(s, super::storage_lock::Site::SavedIn)
-                    .saved_in(p.dim, lo, hi, |q| in_view(q) && !announced.contains(&q)),
-            );
+            if headers_async() {
+                // chiacraft (headers-async, 12-07): headers not read yet are read off the tick and
+                // the lock; till theirs are in, cubes within a cube of those regions wait
+                // (`sync::send_cubes`, and below), so what the client made there meanwhile is
+                // dropped (`In::Saved`) before any of the server's cubes beside it come.
+                let (cubes, waiting, to_read) =
+                    super::storage_lock::lock(s, super::storage_lock::Site::SavedIn)
+                        .saved_in_known(p.dim, lo, hi, center, |q| in_told(q) && !announced.contains(&q));
+                new.extend(cubes);
+                p.headers_wait = waiting.into_iter().collect();
+                for (r, path) in to_read {
+                    read_header_later(s, p.dim, r, path);
+                }
+            } else {
+                new.extend(
+                    super::storage_lock::lock(s, super::storage_lock::Site::SavedIn)
+                        .saved_in(p.dim, lo, hi, |q| in_told(q) && !announced.contains(&q)),
+                );
+            }
         }
         new.sort_unstable_by_key(|q| (q.x, q.y, q.z));
         new.dedup();
@@ -732,18 +792,86 @@ pub(super) fn send_far(
             p.conn
                 .send(ToClient::Saved { dim: p.dim, cubes: new.clone() });
             p.to_send_far.extend(new);
-            p.to_send_far
-                .sort_unstable_by_key(|q| std::cmp::Reverse((*q - center).length_squared()));
+            // chiacraft (far-send async, 12-08): nearest the stretch the player flies next first.
+            let key = p.far_async.order(center, p.pace.map_or(0.0, |x| x.1));
+            p.to_send_far.sort_unstable_by_key(|q| std::cmp::Reverse(key(*q)));
         }
     }
     let mut n = 0;
-    while n < FAR_PER_TICK {
+    // chiacraft (saved-guess): told about ahead of the view, kept for when it is in it.
+    let mut ahead = Vec::new();
+    // chiacraft (far-send, 12-08): by time (`core:far_send_ms`), not 256 a tick.
+    let budget_ms = crate::config::try_by_name("core:far_send_ms").map_or(8.0, crate::config::get);
+    let (cap, budget) = if budget_ms > 0.0 {
+        (4096, Some(std::time::Duration::from_secs_f64(budget_ms / 1000.0)))
+    } else {
+        (FAR_PER_TICK, None)
+    };
+    let start = Instant::now();
+    let mut sent_now = 0u64;
+    let mut stopped = false;
+    // chiacraft (far-send async, 12-08, `core:far_send_async`): storage read by the far readers off
+    // the tick; here what they read is sent, and the next are asked for.
+    let asynchronous = far_async_on() && storage.is_some();
+    if asynchronous {
+        p.far_async.set_view(view);
+        for d in p.far_async.take_done() {
+            if p.sent.contains(&d.pos) {
+                continue;
+            }
+            if !in_view(d.pos) {
+                if in_told(d.pos) {
+                    ahead.push(d.pos);
+                }
+                continue;
+            }
+            let cube = match (dim.snapshot(d.pos), d.cube) {
+                (Some(cube), _) => cube,
+                (None, Some(mut cube)) => {
+                    dim.catch_up_edits(d.pos, &mut cube);
+                    Arc::new(cube)
+                }
+                (None, None) => continue,
+            };
+            p.send_terrain_cube(dim, d.pos, cube);
+            p.sent.insert(d.pos);
+            sent_now += 1;
+            if !dim.settled(d.pos) {
+                p.provisional.insert(d.pos);
+            }
+        }
+    }
+    let (cap, budget) = if asynchronous { (FAR_ASK_PER_TICK, None) } else { (cap, budget) };
+    loop {
+        if n >= cap || (n % 16 == 15 && budget.is_some_and(|b| start.elapsed() >= b)) {
+            stopped = !p.to_send_far.is_empty();
+            break;
+        }
         let Some(pos) = p.to_send_far.pop() else { break };
-        if p.sent.contains(&pos) || !in_view(pos) {
+        if p.sent.contains(&pos) {
+            continue;
+        }
+        if !in_view(pos) || near_headers_wait(&p.headers_wait, pos) {
+            if in_told(pos) {
+                ahead.push(pos);
+            }
             continue;
         }
         let cube = match dim.snapshot(pos) {
             Some(cube) => cube,
+            None if asynchronous => {
+                if p.far_async.asked(pos) {
+                    continue;
+                }
+                if p.far_async.full() {
+                    p.to_send_far.push(pos);
+                    stopped = true;
+                    break;
+                }
+                n += 1;
+                p.far_async.ask(storage.unwrap(), p.dim, dim.seed(), pos);
+                continue;
+            }
             None => {
                 n += 1;
                 let Some((mut cube, _)) =
@@ -758,12 +886,323 @@ pub(super) fn send_far(
         };
         p.send_terrain_cube(dim, pos, cube);
         p.sent.insert(pos);
+        sent_now += 1;
         // Its light is final only once it settles here; till then it is the stored one, or what a
         // loaded cube has so far: sent again then (`send_cubes`).
         if !dim.settled(pos) {
             p.provisional.insert(pos);
         }
     }
+    far_send_probe(p, view, n as u64, sent_now, start.elapsed(), stopped, tick);
+    // The farthest wait first in line from the end (nearest last).
+    if !ahead.is_empty() {
+        ahead.reverse();
+        p.to_send_far.splice(0..0, ahead);
+    }
+}
+
+/// chiacraft (far-send async, 12-08): cubes asked of the far readers a tick, and at most in flight
+/// for a player (2048 x ~20 KB read and not sent yet: 40 MB at worst).
+const FAR_ASK_PER_TICK: usize = 1024;
+const FAR_IN_FLIGHT: usize = 2048;
+
+fn far_async_on() -> bool {
+    crate::config::try_by_name("core:far_send_async").is_none_or(|id| crate::config::get(id) > 0.5)
+}
+
+/// A cube a far reader read (None: not stored after all, or dropped: its column left the view).
+pub(super) struct FarDone {
+    epoch: u64,
+    pos: IVec3,
+    cube: Option<Cube>,
+}
+
+struct FarJob {
+    storage: std::sync::Weak<Mutex<Storage>>,
+    dim: u32,
+    seed: u64,
+    pos: IVec3,
+    epoch: u64,
+    view: Arc<[std::sync::atomic::AtomicI32; 3]>,
+    done: crossbeam_channel::Sender<FarDone>,
+}
+
+/// chiacraft (far-send async, 12-08): a player's storage reads off the tick (`send_far`): asked,
+/// the channel the readers answer on, the view they drop jobs outside of, and the flight's
+/// direction for the send order.
+pub(super) struct FarAsync {
+    epoch: u64,
+    asked: FxHashSet<IVec3>,
+    tx: crossbeam_channel::Sender<FarDone>,
+    rx: crossbeam_channel::Receiver<FarDone>,
+    view: Arc<[std::sync::atomic::AtomicI32; 3]>,
+    last_center: Option<IVec3>,
+    dir: glam::DVec2,
+}
+
+impl Default for FarAsync {
+    fn default() -> Self {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        FarAsync {
+            epoch: 0,
+            asked: FxHashSet::default(),
+            tx,
+            rx,
+            view: Arc::new([const { std::sync::atomic::AtomicI32::new(0) }; 3]),
+            last_center: None,
+            dir: glam::DVec2::ZERO,
+        }
+    }
+}
+
+impl FarAsync {
+    /// A dimension change: what is asked or read is for the old one.
+    pub(super) fn reset(&mut self) {
+        self.epoch += 1;
+        self.asked.clear();
+        self.last_center = None;
+        self.dir = glam::DVec2::ZERO;
+    }
+
+    fn asked(&self, pos: IVec3) -> bool {
+        self.asked.contains(&pos)
+    }
+
+    fn full(&self) -> bool {
+        self.asked.len() >= FAR_IN_FLIGHT
+    }
+
+    fn set_view(&self, view: View) {
+        self.view[0].store(view.center.x, Ordering::Relaxed);
+        self.view[1].store(view.center.z, Ordering::Relaxed);
+        self.view[2].store(view.radius, Ordering::Relaxed);
+    }
+
+    fn ask(&mut self, storage: &Arc<Mutex<Storage>>, dim: u32, seed: u64, pos: IVec3) {
+        self.asked.insert(pos);
+        FAR_READS[0].fetch_add(1, Ordering::Relaxed);
+        far_reader().send(FarJob {
+            storage: Arc::downgrade(storage),
+            dim,
+            seed,
+            pos,
+            epoch: self.epoch,
+            view: self.view.clone(),
+            done: self.tx.clone(),
+        })
+        .ok();
+    }
+
+    fn take_done(&mut self) -> Vec<FarDone> {
+        let mut out = Vec::new();
+        while let Ok(d) = self.rx.try_recv() {
+            if d.epoch != self.epoch {
+                continue;
+            }
+            self.asked.remove(&d.pos);
+            out.push(d);
+        }
+        out
+    }
+
+    /// The send order's key (smaller first): flat distance in cubes to the stretch from `center`
+    /// to where the player is in 1.5 s at `speed` b/s along its smoothed direction, and height.
+    fn order(&mut self, center: IVec3, speed: f64) -> impl Fn(IVec3) -> i64 {
+        if let Some(last) = self.last_center.filter(|&l| l != center) {
+            let d = (center - last).as_dvec3();
+            let step = glam::DVec2::new(d.x, d.z).normalize_or_zero();
+            self.dir = (self.dir * 0.5 + step).normalize_or_zero();
+        }
+        self.last_center = Some(center);
+        let a = glam::DVec2::new(center.x as f64, center.z as f64);
+        let b = a + self.dir * (speed * 1.5 / 16.0).min(24.0);
+        move |q: IVec3| {
+            let p = glam::DVec2::new(q.x as f64, q.z as f64);
+            let ab = b - a;
+            let t = if ab.length_squared() > 0.0 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+            let flat = p.distance_squared(a + ab * t);
+            let dy = (q.y - center.y) as f64;
+            ((flat + dy * dy * 0.25) * 256.0) as i64
+        }
+    }
+}
+
+/// Far readers' counts since the last `far send:` line: asked, read, µs reading, dropped.
+static FAR_READS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+fn far_reader() -> &'static crossbeam_channel::Sender<FarJob> {
+    static TX: std::sync::OnceLock<crossbeam_channel::Sender<FarJob>> = std::sync::OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = crossbeam_channel::unbounded::<FarJob>();
+        for i in 0..3 {
+            let rx = rx.clone();
+            let _ = std::thread::Builder::new().name(format!("far reader {i}")).spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    let (cx, cz, r) = (job.view[0].load(Ordering::Relaxed), job.view[1].load(Ordering::Relaxed), job.view[2].load(Ordering::Relaxed));
+                    let (dx, dz) = (job.pos.x - cx, job.pos.z - cz);
+                    let gone = dx * dx + dz * dz > (r + 2) * (r + 2);
+                    let cube = if gone {
+                        FAR_READS[3].fetch_add(1, Ordering::Relaxed);
+                        None
+                    } else if let Some(s) = job.storage.upgrade() {
+                        let t = Instant::now();
+                        let cube = load_unlocked(&s, job.dim, job.pos).map(|(mut cube, _, _)| {
+                            restore_cave_biomes(content(), job.dim, job.seed, job.pos, &mut cube);
+                            cube
+                        });
+                        FAR_READS[1].fetch_add(1, Ordering::Relaxed);
+                        FAR_READS[2].fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
+                        cube
+                    } else {
+                        None
+                    };
+                    let _ = job.done.send(FarDone { epoch: job.epoch, pos: job.pos, cube });
+                }
+            });
+        }
+        tx
+    })
+}
+
+/// chiacraft (far-send probe, 12-08): sum, max and count of tick µs since the last `server tick:` line.
+pub(super) static TICK_US: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// chiacraft (far-send probe, 12-08): once a second at debug, `far send:` the saved cubes read from
+/// storage and sent to the player, the ms that took, the ticks the budget or cap stopped with cubes
+/// left, and what it was told about in view but not sent yet, by distance band (blocks, flat) with
+/// the nearest: told vs sent; the client's `lod ahead:` line has what arrived and shows.
+fn far_send_probe(p: &Player, view: View, read: u64, sent: u64, took: std::time::Duration, stopped: bool, tick: u64) {
+    use std::sync::atomic::AtomicU64;
+    static SUM: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+    let add = |i: usize, v: u64| SUM[i].fetch_add(v, Ordering::Relaxed);
+    add(0, read);
+    add(1, sent);
+    add(2, took.as_micros() as u64);
+    add(3, u64::from(stopped));
+    add(4, 1);
+    if !tick.is_multiple_of(super::TPS as u64) || !crate::log::on(crate::log::Channel::Load, log::Level::Debug) {
+        return;
+    }
+    let s: Vec<u64> = SUM.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+    let r: Vec<u64> = FAR_READS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+    let center = view.center;
+    let mut bands = [0u32; 5];
+    let mut nearest = i32::MAX;
+    for &q in &p.to_send_far {
+        if p.sent.contains(&q) || !view.column(q) {
+            continue;
+        }
+        let d = q - center;
+        let b = (((d.x * d.x + d.z * d.z) as f64).sqrt() * 16.0) as i32;
+        nearest = nearest.min(b);
+        bands[((b / 64) as usize).min(4)] += 1;
+    }
+    log::debug!(
+        target: "load",
+        "far send: {} read, {} sent in {:.1} ms over {} ticks, {} stopped with cubes left; told not sent in view {} (0-64 {}, 64-128 {}, 128-192 {}, 192-256 {}, 256+ {}), nearest {} b",
+        s[0],
+        s[1],
+        s[2] as f64 / 1000.0,
+        s[4],
+        s[3],
+        bands.iter().sum::<u32>(),
+        bands[0],
+        bands[1],
+        bands[2],
+        bands[3],
+        bands[4],
+        if nearest == i32::MAX { -1 } else { nearest }
+    );
+    if far_async_on() {
+        log::debug!(
+            target: "load",
+            "far readers: {} asked, {} read ({:.0} us each), {} dropped out of view; {} in flight",
+            r[0],
+            r[1],
+            r[2] as f64 / r[1].max(1) as f64,
+            r[3],
+            p.far_async.asked.len()
+        );
+    }
+}
+
+/// chiacraft (headers-async, 12-07): whether cube `pos` is within a cube of a region whose header
+/// is still being read (`Player::headers_wait`): light crosses at most one cube (15 < 16 blocks),
+/// so only those could take light from a cube the client made where the server has its own.
+pub(super) fn near_headers_wait(wait: &FxHashSet<IVec3>, pos: IVec3) -> bool {
+    if wait.is_empty() {
+        return false;
+    }
+    let (lo, hi) = (crate::saves::region_at(pos - IVec3::ONE), crate::saves::region_at(pos + IVec3::ONE));
+    (lo.y..=hi.y).any(|y| (lo.z..=hi.z).any(|z| (lo.x..=hi.x).any(|x| wait.contains(&IVec3::new(x, y, z)))))
+}
+
+/// `core:headers_async`, read once (chiacraft, headers-async).
+fn headers_async() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::try_by_name("core:headers_async").is_none_or(|id| crate::config::get(id) != 0.0))
+}
+
+/// A region header to read off the lock (`read_header_later`).
+struct HeaderJob {
+    storage: std::sync::Weak<Mutex<Storage>>,
+    dim: u32,
+    r: IVec3,
+    path: std::path::PathBuf,
+}
+
+/// chiacraft (headers-async, 12-07): reads region `r`'s header on the header threads (four: a
+/// cold file opens in 35-70 ms on the 5090, I/O bound) and puts it in under the lock, in the
+/// order asked (nearest first). Logs each batch once the queue runs empty.
+fn read_header_later(storage: &Arc<Mutex<Storage>>, dim: u32, r: IVec3, path: std::path::PathBuf) {
+    static TX: std::sync::OnceLock<crossbeam_channel::Sender<HeaderJob>> = std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = crossbeam_channel::unbounded::<HeaderJob>();
+        for i in 0..4 {
+            let rx = rx.clone();
+            let _ = std::thread::Builder::new()
+                .name(format!("region headers {i}"))
+                .spawn(move || {
+                    while let Ok(job) = rx.recv() {
+                        let t = Instant::now();
+                        let mask = crate::saves::read_header(&job.path);
+                        let ms = t.elapsed().as_secs_f64() * 1e3;
+                        if let Some(s) = job.storage.upgrade() {
+                            super::storage_lock::lock(&s, super::storage_lock::Site::HeaderRead).header_read(job.dim, job.r, mask);
+                        }
+                        note_header(ms, rx.is_empty());
+                    }
+                });
+        }
+        tx
+    });
+    let _ = tx.send(HeaderJob { storage: Arc::downgrade(storage), dim, r, path });
+}
+
+/// The header threads' batch so far: (headers, since, slowest ms).
+static HEADER_BATCH: std::sync::Mutex<Option<(u32, Instant, f64)>> = std::sync::Mutex::new(None);
+
+fn note_header(ms: f64, last: bool) {
+    let mut b = HEADER_BATCH.lock().unwrap();
+    let e = b.get_or_insert((0, Instant::now() - Duration::from_secs_f64(ms / 1e3), 0.0));
+    e.0 += 1;
+    e.2 = e.2.max(ms);
+    if last {
+        let (n, since, max) = b.take().expect("just set");
+        log::info!(
+            target: "load",
+            "region headers: {n} read off the storage lock in {:.0} ms (slowest {max:.0} ms)",
+            since.elapsed().as_secs_f64() * 1e3
+        );
+    }
+}
+
+/// chiacraft (saved-guess, 12-07): `core:saved_ahead`, cubes past the view a player is told the
+/// saved ones of (`send_far`); at most 2, the margin both ends keep those they were told of in.
+fn saved_ahead() -> i32 {
+    crate::config::try_by_name("core:saved_ahead")
+        .map_or(2, |id| crate::config::get(id) as i32)
+        .clamp(0, 2)
 }
 
 /// `core:load_queue`, on unless set off (chiacraft, `load_queue`).
@@ -785,4 +1224,33 @@ fn still_wanted(shared: &Shared, dim: u32, pos: IVec3) -> bool {
         .read()
         .iter()
         .any(|&(d, lo, hi)| d == dim && pos.cmpge(lo).all() && pos.cmple(hi).all())
+}
+
+/// chiacraft (server-load, 12-07): the server's own cube-load pool (`core:load_pool` threads, 2;
+/// 0: none, every job on `background` as before). Sized beside the client's far mesh pool (3):
+/// both below normal. Read once.
+fn load_pool() -> Option<&'static rayon::ThreadPool> {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    static POOL: crate::Pool = crate::Pool::new();
+    let n =
+        *N.get_or_init(|| crate::config::try_by_name("core:load_pool").map_or(2, |id| crate::config::get(id).clamp(0.0, 16.0) as usize));
+    (n > 0).then(|| crate::pool(&POOL, "server load", n, true))
+}
+
+#[cfg(test)]
+mod headers_tests {
+    use super::*;
+
+    /// chiacraft (headers-async): a cube is held back while a region within a cube of it waits
+    /// for its header (light crosses at most one cube), and only then.
+    #[test]
+    fn cubes_beside_a_region_still_read_wait() {
+        let wait: FxHashSet<IVec3> = [IVec3::new(1, 0, 0)].into_iter().collect();
+        assert!(near_headers_wait(&wait, IVec3::new(8, 3, 3)), "in it");
+        assert!(near_headers_wait(&wait, IVec3::new(7, 3, 3)), "the cube beside it");
+        assert!(near_headers_wait(&wait, IVec3::new(7, -1, 8)), "a corner away");
+        assert!(!near_headers_wait(&wait, IVec3::new(6, 3, 3)), "two cubes away");
+        assert!(!near_headers_wait(&wait, IVec3::new(17, 3, 3)), "two cubes past it");
+        assert!(!near_headers_wait(&FxHashSet::default(), IVec3::new(8, 3, 3)));
+    }
 }

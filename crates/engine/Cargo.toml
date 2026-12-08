@@ -44,6 +44,9 @@ chiacraft-wallet = { path = "../wallet", features = ["chain"] }
 # Asking a DID sponsor over iroh (its client only).
 chiacraft-sponsor = { path = "../sponsor" }
 iroh-mainline-address-lookup = "0.6.1"
+# chiacraft (sky-on-change): what a shader reads, walked in its module (`client::frame_look::struct_reads`);
+# weft_render already builds it.
+naga.workspace = true
 
 [build-dependencies]
 syn = { version = "2", features = ["full"] }

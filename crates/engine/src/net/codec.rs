@@ -192,10 +192,15 @@ impl Wire for LodColumn {
         self.spans.put(w);
         self.removed_scatter.put(w);
         self.plant.put(w);
+        // chiacraft (farwater-beds, 12-06): an imported column's own water over its bed.
+        (self.water, self.water_y).put(w);
     }
     fn get(r: &mut R) -> Option<Self> {
         let (x, z, y, top, under, light) = Wire::get(r)?;
-        Some(LodColumn { x, z, y, top, under, light, spans: Wire::get(r)?, removed_scatter: Wire::get(r)?, plant: Wire::get(r)? })
+        let (spans, removed_scatter, plant) = (Wire::get(r)?, Wire::get(r)?, Wire::get(r)?);
+        // chiacraft (farwater-beds, 12-06): an imported column's own water over its bed.
+        let (water, water_y) = Wire::get(r)?;
+        Some(LodColumn { x, z, y, top, under, light, spans, removed_scatter, plant, water, water_y })
     }
 }
 

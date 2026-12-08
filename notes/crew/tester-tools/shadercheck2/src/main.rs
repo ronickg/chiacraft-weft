@@ -370,6 +370,27 @@ fn main() {
         // `--sizes`: each entry point's size with every call inlined (naga expressions, what the
         // backend's compile_gate guesses memory from, and what a driver that inlines everything
         // compiles) and its SPIR-V words.
+        // `SHADERCHECK_READS=<entry>,<entry>`: what those entries read of `scene` (members and byte
+        // ranges), which globals and which texture-reading functions they reach (sky-on-change: the
+        // frame look's key, `client::frame_look::struct_reads`).
+        if let Ok(list) = std::env::var("SHADERCHECK_READS") {
+            let entries: Vec<&str> = list.split(',').collect();
+            if shader.module.entry_points.iter().any(|e| entries.contains(&e.name.as_str())) {
+                let m = &shader.module;
+                match client::frame_look::struct_reads(m, &entries, "scene") {
+                    Some(r) => println!(
+                        "     {label} reads scene: {}",
+                        r.iter()
+                            .map(|(n, p, b)| format!("{n}{} {}..{}", p.map_or(String::new(), |p| format!(".{p}")), b.start, b.end))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    None => println!("     {label} reads scene: all of it"),
+                }
+                println!("     {label} globals: {}", client::frame_look::globals_used(m, &entries).join(", "));
+                println!("     {label} texture readers: {}", client::frame_look::texture_readers(m, &entries).join(", "));
+            }
+        }
         if sizes {
             for ep in shader.module.entry_points.iter() {
                 if entry.as_ref().is_some_and(|e| *e != ep.name) {

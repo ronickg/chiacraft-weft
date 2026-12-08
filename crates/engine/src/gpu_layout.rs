@@ -150,6 +150,14 @@ shared! {
         /// chiacraft (lod-ab step 2b): `FILLED_LEAVES` whose word-1 slot is its biome and tint
         /// kind (`lod_leaf_table`), tinted from the live biome table, not a baked colour.
         TABLE_LEAVES = 3,
+        /// chiacraft (forest-floor, 12-07, `core:far_forest_floor`): a far top face with floor
+        /// patches (leaf litter, moss, dirt) over part of its ground (`lod_set_floor`): the tint
+        /// field from `FLOOR` up is the floor's share in `FLOOR_LEVELS` steps (`FLOOR` + level - 1),
+        /// word 1's slot the floor's RGB565 gain, and the block light bits (lost, as on a grass
+        /// wall) the biome (8 bits) and whether the ground takes grass's tint (kind 1): the shader
+        /// tints the ground from the live table (the seasons) and mixes the floor in after.
+        FLOOR = 4,
+        FLOOR_LEVELS = 12,
         /// On a covered wall, the pattern texture uses the AO byte and block light bits.
         PATTERN_LOW_SHIFT = 24,
         PATTERN_MID_MASK = 63,
@@ -173,6 +181,15 @@ shared! {
         /// merged leaf cells as the leaf blocks' boxes they stand in for (`vs_lod` w 4).
         FINE_SHIFT = 22,
         FADE_MASK = 65535,
+        /// chiacraft (lod-morph, `core:lod_morph`): a fine tile fading in or out over its parent: its
+        /// height grid's slot + 1 (0 none) among those after the frame's draws in `origins`, from
+        /// `g.ids.x` (`LOD_MORPH`). A grid is a header (cell size and level 0's pad in record units)
+        /// and its cells -1..=32 a side, `MORPH_SIDE` of them: each its ground's top (low 16 bits)
+        /// and how far its parent's lies from it (high 16; -32768: past the parent, no morph).
+        MORPH_SHIFT = 23,
+        MORPH_MASK = 255,
+        MORPH_SIDE = 34,
+        MORPH_VEC4S = 290,
         /// Largest tile stored in block units before horizontal scaling is needed.
         PACKED_LEVEL = 5,
     }
@@ -458,6 +475,10 @@ pub mod terrain {
 ",
             "@group(1) @binding(2) var<storage, read_write> outp: array<u32>;
 ",
+            "// chiacraft (far-slab): per far tile made this frame its height range (`lod_far`).
+",
+            "@group(1) @binding(3) var<storage, read_write> far_range: array<i32>;
+",
             "struct Params {
     cubes: u32,
     custom: u32,
@@ -475,6 +496,8 @@ pub mod terrain {
         pub const DESC: u32 = 0;
         pub const JOBS: u32 = 1;
         pub const OUT: u32 = 2;
+        /// chiacraft (far-slab, 12-07): the far tiles' height ranges, read back (`far_lod`).
+        pub const RANGE: u32 = 3;
     }
 }
 
@@ -612,6 +635,19 @@ pub fn lod_set_gain(r: &mut [u32; 4], gain: u16) {
     r[0] &= !(tint::MASK << lod_face::TINT_SHIFT);
     r[1] = (r[1] & face::TEX_MASK) | (u32::from(gain) << face::BIOME_SHIFT);
     r[3] |= 1 << lod_face::COVER_SHIFT;
+}
+
+/// chiacraft (forest-floor, 12-07): `r`, a far top face, with floor patches (`lod_face::FLOOR`):
+/// `gain` the floor's colour over the ground texture's (RGB565, `lod_color_gain`), `level` its
+/// share in 1..=`FLOOR_LEVELS`, `biome` (under 256) and `grass` (the ground tinted as kind 1).
+pub fn lod_set_floor(r: &mut [u32; 4], gain: u16, level: u32, biome: u32, grass: bool) {
+    use lod_face as l;
+    debug_assert!(biome < 256 && (1..=l::FLOOR_LEVELS).contains(&level));
+    lod_set_gain(r, gain);
+    r[0] |= (l::FLOOR + level - 1) << l::TINT_SHIFT;
+    let bits = (biome & 255) | (grass as u32) << 8;
+    r[2] = (r[2] & !(63 << l::LIGHT_RG_SHIFT)) | (bits & 63) << l::LIGHT_RG_SHIFT;
+    r[3] = (r[3] & !(7 << l::LIGHT_B_SHIFT)) | (bits >> 6) << l::LIGHT_B_SHIFT;
 }
 
 fn face_dir_lod(word: u32) -> u32 {
@@ -1876,6 +1912,7 @@ pub fn prelude(shader: &str, common: &str) -> String {
     }
     if shader == "world.wgsl" {
         s.push_str(FAR_SLOPE);
+        s.push_str(LOD_MORPH);
         s.push_str(SOLID_AT);
         s.push_str(MAT_AT);
         s.push_str(if RT_PRELUDE.load(std::sync::atomic::Ordering::Relaxed) { RT_SUN } else { RT_SUN_OFF });
@@ -1985,30 +2022,80 @@ fn bake_consts(shader: &str) -> String {
 /// `vs_lod_far` reads from the tile's samples after its faces (`terrain.wgsl` `lod_far`). Flat at
 /// the corners' mean, 32-64 block cells stood in steps that made a checkerboard of strips on gentle
 /// far slopes (gland ft2 still_shore, lod-ab fsp-fsw).
+/// chiacraft (lod-morph, 12-07, LOD study #5b, CDLOD's geomorph by the fade): how far a far tile's
+/// ground vertex rises or sinks while the tile fades in over its parent (or out to it): its parent's
+/// ground there less its own, times what is left of the fade (`detail` 0 at the parent's, 1 its
+/// own), so a level change slides the steps instead of swapping them. A vertex takes the mean of the
+/// cells round its corner whose top lies at its height (the grid in `origins`, `lod_draw` MORPH):
+/// every vertex at one place and height moves alike, so tops, walls and their neighbours stay
+/// closed; at the parent's edge (beside tiles not fading) nothing moves. Whole faces only.
+const LOD_MORPH: &str = "
+fn lod_morph(data: u32, w0: u32, w2: u32, shape: vec3<f32>) -> f32 {
+    let slot = (data >> LOD_DRAW_MORPH_SHIFT) & LOD_DRAW_MORPH_MASK;
+    let detail = f32(data & LOD_DRAW_FADE_MASK) / f32(LOD_DRAW_FADE_MASK) * 3.0 - 1.0;
+    if slot == 0u || g.ids.x == 0u || detail <= 0.0 || detail >= 1.0 || (w0 >> LOD_FACE_PARTIAL_SHIFT) != 0u {
+        return 0.0;
+    }
+    let base = g.ids.x + (slot - 1u) * LOD_DRAW_MORPH_VEC4S;
+    let head = origins[base];
+    let p = vec3<i32>(round(lod_pos(w0, w2) + shape));
+    let at = p.xz - vec2(head.y);
+    if any(at % vec2(head.x) != vec2(0)) {
+        return 0.0;
+    }
+    let cell = at / vec2(head.x);
+    let side = i32(LOD_DRAW_MORPH_SIDE);
+    if any(cell < vec2(0)) || any(cell > vec2(side - 2)) {
+        return 0.0;
+    }
+    var sum = 0;
+    var n = 0;
+    for (var k = 0; k < 4; k++) {
+        let c = cell + vec2(k & 1, k >> 1);
+        let i = c.y * side + c.x;
+        let w = origins[base + 1u + u32(i / 4)][i % 4];
+        let lift = w >> 16u;
+        if lift == -32768 {
+            return 0.0;
+        }
+        if ((w << 16u) >> 16u) == p.y {
+            sum += lift;
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return 0.0;
+    }
+    return f32(sum) / f32(n) * (1.0 - detail);
+}
+";
+
 const FAR_SLOPE: &str = "
 fn far_sloped(index: u32, dir: u32) -> bool {
     return dir == 3u && index < FAR_TILE_CELLS * FAR_TILE_CELLS;
 }
 
 // The top of the sample at a far top's corner (`corner` 0 or 1 each way, as `CORNERS`).
-fn far_corner_top(face: u32, corner: vec3<f32>) -> f32 {
+// chiacraft (far-slab, 12-07): `base`, the tile's first word in `records` (its slot in the slab).
+fn far_corner_top(base: u32, face: u32, corner: vec3<f32>) -> f32 {
     let x = (face & 31u) + u32(corner.x);
     let z = ((face >> 5u) & 31u) + u32(corner.z);
     let i = (z + 1u) * FAR_TILE_SIDE + x + 1u;
-    return f32(bitcast<i32>(records[FAR_TILE_SCRATCH + i * 3u] << 16u) >> 16u) + 1.0;
+    return f32(bitcast<i32>(records[base + FAR_TILE_SCRATCH + i * 3u] << 16u) >> 16u) + 1.0;
 }
 
 // The ground's normal at a far top's corner (cells `step` wide), from the samples either side of it
 // each way (a tile keeps a sample past its edge all round), so the light runs smoothly over the
 // slopes: lit by each triangle's own normal, the far hills showed their facets (lod-ab fsb_slope).
-fn far_corner_normal(face: u32, corner: vec3<f32>, step: f32) -> vec3<f32> {
+fn far_corner_normal(base: u32, face: u32, corner: vec3<f32>, step: f32) -> vec3<f32> {
     let x = (face & 31u) + u32(corner.x);
     let z = ((face >> 5u) & 31u) + u32(corner.z);
     let i = (z + 1u) * FAR_TILE_SIDE + x + 1u;
-    let east = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i + 1u) * 3u] << 16u) >> 16u);
-    let west = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i - 1u) * 3u] << 16u) >> 16u);
-    let south = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i + FAR_TILE_SIDE) * 3u] << 16u) >> 16u);
-    let north = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i - FAR_TILE_SIDE) * 3u] << 16u) >> 16u);
+    let s = base + FAR_TILE_SCRATCH;
+    let east = f32(bitcast<i32>(records[s + (i + 1u) * 3u] << 16u) >> 16u);
+    let west = f32(bitcast<i32>(records[s + (i - 1u) * 3u] << 16u) >> 16u);
+    let south = f32(bitcast<i32>(records[s + (i + FAR_TILE_SIDE) * 3u] << 16u) >> 16u);
+    let north = f32(bitcast<i32>(records[s + (i - FAR_TILE_SIDE) * 3u] << 16u) >> 16u);
     return normalize(vec3(west - east, 2.0 * step, north - south));
 }
 ";

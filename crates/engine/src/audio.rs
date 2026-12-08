@@ -180,12 +180,15 @@ enum Job {
     Open(u64, PathBuf),
     /// Opens the game's music track (its name) for asking `n` (`Audio::music_open`).
     Music(u64, String, PathBuf),
+    /// Opens an ambience bed's track (its name) for bed `i` (`Audio::bed_open`).
+    Bed(usize, String, PathBuf),
 }
 
 enum Done {
     Decoded(String, Option<StaticSoundData>),
     Opened(u64, Option<StreamingSoundData<FromFileError>>),
     Music(u64, String, Option<StreamingSoundData<FromFileError>>),
+    Bed(usize, String, Option<StreamingSoundData<FromFileError>>),
 }
 
 /// chiacraft (sounds-freeze, 11-30): `core:sound_off_thread` (on): the game's music is opened on
@@ -321,6 +324,10 @@ pub struct Audio {
     music_asks: u64,
     next_music: Instant,
     beds: FxHashMap<usize, Bed>,
+    /// chiacraft (sound-beds, 12-07): beds whose track the reading thread is opening, and ones
+    /// it opened, to start at the next `beds` (under `core:sound_off_thread`, like music).
+    bed_open: FxHashSet<usize>,
+    bed_ready: FxHashMap<usize, (String, StreamingSoundData<FromFileError>)>,
     spots: FxHashMap<usize, Instant>,
     state: Acoustics,
     /// Per category, then the master volume.
@@ -577,6 +584,16 @@ fn reader(jobs: Receiver<Job>, done: Sender<Done>) {
                 log::debug!("music {track}: opened in {:.2} ms on the sound files' thread", t.elapsed().as_secs_f64() * 1000.0);
                 done.send(Done::Music(n, track, data))
             }
+            Job::Bed(i, track, path) => {
+                let t = Instant::now();
+                let mut data = None;
+                guard(&track, &mut || {
+                    data = Some(StreamingSoundData::from_file(&path).map_err(|e| e.to_string())?);
+                    Ok(())
+                });
+                log::debug!("ambient {track}: opened in {:.2} ms on the sound files' thread", t.elapsed().as_secs_f64() * 1000.0);
+                done.send(Done::Bed(i, track, data))
+            }
         };
         if sent.is_err() {
             return;
@@ -651,6 +668,8 @@ impl Audio {
                 music_asks: 0,
                 next_music: Instant::now() + Duration::from_secs(20),
                 beds: FxHashMap::default(),
+                bed_open: FxHashSet::default(),
+                bed_ready: FxHashMap::default(),
                 spots: FxHashMap::default(),
                 state: acoustics,
                 volumes: Vec::new(),
@@ -1063,6 +1082,7 @@ impl Audio {
             self.music(assets, l);
         }
         // Beds follow `active` like music: when it's off they fade out.
+        let _s = crate::diag::span("sounds/beds");
         self.beds(assets, Some(l).filter(|_| self.active));
     }
 
@@ -1111,15 +1131,40 @@ impl Audio {
                 continue;
             }
             if gain <= 0.0 || m.tracks.is_empty() {
+                // Opened for a bed that went quiet before it started: dropped.
+                self.bed_ready.remove(&i);
                 continue;
             }
-            let track = &m.tracks[(self.random() * m.tracks.len() as f32) as usize % m.tracks.len()];
-            let Some(data) = sound_path(assets, track).and_then(|p| {
-                StreamingSoundData::from_file(p)
+            // chiacraft (sound-beds): opening a track reads its header and scans the file, on
+            // a cold file 134 ms of the frame's thread (5090, a new biome at 20x flight). Under
+            // `core:sound_off_thread` the reading thread opens it and the bed starts a frame or
+            // two later.
+            let (track, data) = if let Some((track, data)) = self.bed_ready.remove(&i) {
+                (track, data)
+            } else {
+                if self.bed_open.contains(&i) {
+                    continue;
+                }
+                let track = m.tracks[(self.random() * m.tracks.len() as f32) as usize % m.tracks.len()].clone();
+                let Some(path) = sound_path(assets, &track) else {
+                    continue;
+                };
+                if off_thread()
+                    && let Some(jobs) = &self.jobs
+                    && jobs.send(Job::Bed(i, track.clone(), path.clone())).is_ok()
+                {
+                    self.bed_open.insert(i);
+                    continue;
+                }
+                let t = Instant::now();
+                let Some(data) = StreamingSoundData::from_file(path)
                     .inspect_err(|e| log::warn!("ambient {track}: {e}"))
                     .ok()
-            }) else {
-                continue;
+                else {
+                    continue;
+                };
+                log::debug!("ambient {track}: opened in {:.2} ms on the frame's thread", t.elapsed().as_secs_f64() * 1000.0);
+                (track, data)
             };
             let data = data
                 .loop_region(..)
@@ -1205,6 +1250,13 @@ impl Audio {
                     if self.music_open == Some(n) {
                         self.music_open = None;
                         self.music_ready = data.map(|d| (track, d));
+                    }
+                }
+                // A failed one stays asked: its bed keeps quiet instead of asking every frame.
+                Done::Bed(i, track, data) => {
+                    if let Some(d) = data {
+                        self.bed_open.remove(&i);
+                        self.bed_ready.insert(i, (track, d));
                     }
                 }
             }

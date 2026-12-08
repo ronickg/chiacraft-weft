@@ -19,12 +19,18 @@ pub(super) struct Cell {
     pub gain: u16,
     pub height: f32,
     pub pattern: u16,
+    /// chiacraft (forest-floor, 12-07): a floor cell's (`colors`' `floor`) share of the ground
+    /// under floor patches, `gain` then the floor's colour over the ground texture's; 0 otherwise.
+    pub share: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Appearance {
     pub gain: u16,
     pub pattern: Option<u16>,
+    /// chiacraft (forest-floor, 12-07): a top face's floor share in `lod_face::FLOOR_LEVELS`
+    /// steps (`gpu_layout::lod_set_floor`), `gain` the floor's; 0: `gain` replaces the tint.
+    pub floor: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -47,6 +53,12 @@ pub(super) struct Cover {
     hooks: Vec<(ModId, Callback)>,
     ground: FxHashMap<u32, Material>,
     plants: Vec<Option<Material>>,
+    /// chiacraft (forest-floor, 12-07): each solid state's top face, for a floor block a hook
+    /// lays over the ground (`SurfaceCoverSample::floor`).
+    floors: Vec<Option<Material>>,
+    /// chiacraft (forest-floor, 12-07): each biome's share of ground under crowns (the far
+    /// forest's tree cover, `set_crowns`), for the hooks' samples (`SurfaceCoverSample::crowns`).
+    crowns: Vec<f32>,
 }
 
 impl Cover {
@@ -106,6 +118,12 @@ impl Cover {
                 .entry(state)
                 .or_insert_with(|| material(faces[state as usize][3]));
         }
+        let floors = c
+            .states
+            .iter()
+            .enumerate()
+            .map(|(id, state)| (id != 0 && state.solid() && state.layer == RenderLayer::Opaque).then(|| material(faces[id][3])))
+            .collect();
         let looks = looks::current();
         let projection = c.components.id(weft_abi::comp::feature::SURFACE_PROJECTION);
         let plants = c
@@ -133,11 +151,73 @@ impl Cover {
                 Some(Material { height: height.clamp(0.0, 3.0), ..material((first.tex, first.tint as u32)) })
             })
             .collect();
-        Some(Self { hooks, ground, plants })
+        Some(Self { hooks, ground, plants, floors, crowns: Vec::new() })
+    }
+
+    /// chiacraft (forest-floor, 12-07): each biome's tree cover (`forest::Forest::cover`'s share).
+    pub(super) fn set_crowns(&mut self, crowns: Vec<f32>) {
+        self.crowns = crowns;
     }
 
     /// chiacraft (far-cover, 12-04): with `states` (a level-0 tile, one sample a cell) also each
     /// cell's plant state, so the tile's far plants are read without generating its cubes.
+    /// chiacraft (forest-floor, 12-07): each biome's floor for the GPU-made tiles (`far_description`):
+    /// the hooks asked over a grid of columns on the biome's top ground, the mean colour of the
+    /// floor they lay (its tint in the biome) and the share of the ground it covers. None where
+    /// none is laid.
+    pub(super) fn biome_floors(&self, c: &Content, dim: u32) -> Vec<Option<(Vec3, f32)>> {
+        const SIDE: i32 = 64;
+        const STEP: i32 = 13;
+        let Some(terrain) = c.dims[dim as usize].terrain.as_ref() else { return Vec::new() };
+        (0..c.biomes.len() as u32)
+            .map(|b| {
+                let top = terrain
+                    .rules
+                    .iter()
+                    .filter(|r| r.biome == b)
+                    .find_map(|r| r.top)?;
+                let mut samples: Vec<SurfaceCoverSample> = (0..SIDE * SIDE)
+                    .map(|k| SurfaceCoverSample {
+                        surface: [(k % SIDE) * STEP, 4096, (k / SIDE) * STEP].into(),
+                        biome: b,
+                        ground: top,
+                        plant: 0,
+                        span: 1,
+                        floor: 0,
+                        floor_share: 0.0,
+                        crowns: self.crowns.get(b as usize).copied().unwrap_or(0.0),
+                    })
+                    .collect();
+                let mut args = SurfaceCoverArgs { seed: 0x5EED, samples: samples.as_mut_ptr(), len: samples.len() };
+                for &(owner, cb) in &self.hooks {
+                    crate::host::invoke(owner, cb, &mut args);
+                }
+                let (mut rgb, mut share) = (Vec3::ZERO, 0.0);
+                for sample in &samples {
+                    if let Some(f) = self.floors.get(sample.floor as usize).copied().flatten() {
+                        let w = sample.floor_share.clamp(0.0, 1.0);
+                        rgb += f.color(c, b as u16) * w;
+                        share += w;
+                    }
+                }
+                let mean = share / samples.len() as f32;
+                if share > 0.0 {
+                    log::info!(
+                        "far forest floor: {}: share {mean:.3} of its ground (crowns {:.2})",
+                        c.biomes[b as usize].name,
+                        self.crowns.get(b as usize).copied().unwrap_or(0.0)
+                    );
+                }
+                (share > 0.0).then(|| (rgb / share, mean))
+            })
+            .collect()
+    }
+
+    /// chiacraft (forest-floor, 12-07): `floor`: the cells are their floor's instead (the patches a
+    /// decoration lays over the ground, `SurfaceCoverSample::floor`): its colour's gain over the
+    /// ground texture and the share of the cell it covers (`Cell::share`), only cells with floor
+    /// having one, for the tile's top faces (`lod_face::FLOOR`).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn colors(
         &self,
         c: &Content,
@@ -146,6 +226,7 @@ impl Cover {
         words: &[u32],
         columns: &Columns,
         mut states: Option<&mut [[u32; GRID]; GRID]>,
+        floor: bool,
     ) -> Colors {
         let mut colors = [[None; GRID]; GRID];
         let s = 1 << key.level;
@@ -153,6 +234,7 @@ impl Cover {
         let n = (side * side) as usize;
         let origin = key.origin();
         let mut samples = Vec::new();
+        let mut own = Vec::new();
         let mut cells = Vec::new();
         for j in -1..=CELLS {
             for i in -1..=CELLS {
@@ -175,6 +257,8 @@ impl Cover {
                         let bx = x + (h as i32 & (stride - 1));
                         let bz = z + ((h >> 32) as i32 & (stride - 1));
                         let saved = columns.get(&IVec2::new(bx, bz));
+                        // An imported world's saved ground has its own floor (forest-floor).
+                        own.push(saved.is_none_or(|col| col.top == 0));
                         let (y, ground) = saved
                             .filter(|col| col.top != 0)
                             .map_or((y, state), |col| (col.y, col.top));
@@ -184,8 +268,19 @@ impl Cover {
                                 .iter()
                                 .any(|span| span.bottom <= plant_y && plant_y <= span.top)
                         });
-                        let ground = if occupied { 0 } else { ground };
-                        samples.push(SurfaceCoverSample { surface: [bx, y, bz].into(), biome: biome as u32, ground, plant: 0 });
+                        // chiacraft (farwater-beds, 12-06): no cover on a bed under water of its own.
+                        let wet = saved.is_some_and(|col| col.has_water());
+                        let ground = if occupied || wet { 0 } else { ground };
+                        samples.push(SurfaceCoverSample {
+                            surface: [bx, y, bz].into(),
+                            biome: biome as u32,
+                            ground,
+                            plant: 0,
+                            span: stride as u32,
+                            floor: 0,
+                            floor_share: 0.0,
+                            crowns: self.crowns.get(biome as usize).copied().unwrap_or(0.0),
+                        });
                     }
                 }
             }
@@ -197,9 +292,44 @@ impl Cover {
         for &(owner, cb) in &self.hooks {
             crate::host::invoke(owner, cb, &mut args);
         }
-        for ((i, j, material, ground), samples) in cells.into_iter().zip(samples.chunks_exact(n)) {
+        for (((i, j, material, ground), samples), own) in cells
+            .into_iter()
+            .zip(samples.chunks_exact(n))
+            .zip(own.chunks_exact(n))
+        {
             if let Some(states) = states.as_deref_mut() {
                 states[(i + 1) as usize][(j + 1) as usize] = samples[0].plant;
+            }
+            if floor {
+                // The floor's own colour (untinted by the ground's biome: the shader tints the
+                // ground from the live table and mixes this in by the share after, the seasons
+                // kept) and the share of the cell it covers.
+                let (mut rgb, mut share) = (Vec3::ZERO, 0.0);
+                for (sample, &own) in samples.iter().zip(own) {
+                    let Some(f) = self
+                        .floors
+                        .get(sample.floor as usize)
+                        .copied()
+                        .flatten()
+                        .filter(|_| own)
+                    else {
+                        continue;
+                    };
+                    let w = sample.floor_share.clamp(0.0, 1.0);
+                    rgb += f.color(c, sample.biome as u16) * w;
+                    share += w;
+                }
+                if share > 0.0 {
+                    let gain = rgb / share / material.rgb.max(Vec3::splat(1.0 / 255.0));
+                    colors[(i + 1) as usize][(j + 1) as usize] = Some(Cell {
+                        texture: material.texture,
+                        gain: lod_color_gain(gain.to_array()),
+                        height: 0.0,
+                        pattern: 0,
+                        share: share / n as f32,
+                    });
+                }
+                continue;
             }
             let mut delta = Vec3::ZERO;
             let mut height = 0.0;
@@ -227,6 +357,7 @@ impl Cover {
                     gain: lod_color_gain(gain.to_array()),
                     height: height * 2.0 / n as f32,
                     pattern,
+                    share: 0.0,
                 });
             }
         }

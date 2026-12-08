@@ -25,6 +25,18 @@ pub fn world_open() -> bool {
     WORLD_OPEN.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// chiacraft (gate-cache-probe, 12-07): a warm asks the driver's cache for each pipeline first and
+/// lets one it finds through without a memory ticket (`core:compile_cache_probe`, live).
+static CACHE_PROBE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_cache_probe(on: bool) {
+    CACHE_PROBE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn cache_probe() -> bool {
+    CACHE_PROBE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The plain world set (no tracing): the pack's look, or the engine's own.
 pub const SET_PLAIN: &str = "plain";
 /// The traced world set (`core:rt_shadows`, `core:rt_reflections`): the world shader with the

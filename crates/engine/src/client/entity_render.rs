@@ -292,7 +292,20 @@ pub struct EntityRenderer {
     /// takes them the next frame.
     pub rt_mobs: super::models::RtBoxes,
     pub rt_mob_reach: f32,
+    /// chiacraft (entity-cull, 12-06): when each entity tested against the depth pyramid's
+    /// read-back was last seen (`core:entity_occlusion`); hidden longer than `HIDDEN_AFTER`, it is
+    /// left out. This frame's tested and left-out counts, for the log.
+    seen: FxHashMap<u64, std::time::Instant>,
+    occluded: (u32, u32),
 }
+
+/// chiacraft (entity-cull): how long an entity stays drawn after the depth read-back last showed it
+/// (Entity Culling's grace), so a late read-back never hides what just came into view.
+const HIDDEN_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+/// Blocks added around an entity's reach for what it and the camera move in the frames the read-back is late.
+const OCCLUSION_PAD: f64 = 1.0;
+/// Past this many blocks between the read-back's camera and this frame's, nothing is left out.
+const OCCLUSION_MOVED: f64 = 2.0;
 
 struct AnimatedBlockModel {
     kind: u32,
@@ -378,6 +391,8 @@ impl EntityRenderer {
             instances: Vec::new(),
             rt_mobs: Default::default(),
             rt_mob_reach: 0.0,
+            seen: FxHashMap::default(),
+            occluded: (0, 0),
             pipeline,
             overlay,
             camera_kick: (Vec3::ZERO, 0.0, 0.0),
@@ -1791,6 +1806,18 @@ impl EntityRenderer {
         }
         let mut carried: Vec<Carry> = Vec::new();
         let planes = super::world_render::frustum_planes(cam.proj(aspect) * cam.view());
+        // chiacraft (entity-cull, 12-06): what the depth pyramid's read-back hides (a few frames
+        // late, from its own camera) is neither posed nor drawn once hidden `HIDDEN_AFTER`; with
+        // sun shadows a mob is still posed for the shadow map, and items stay. Not with the path
+        // tracer, whose rays see behind walls, nor after a jump of the camera.
+        let hiz = (crate::settings::entity_occlusion() && self.rt_mob_reach <= 0.0)
+            .then(super::world_render::hiz_cpu::get)
+            .flatten()
+            .filter(|h| (h.pos - cam.pos).length() < OCCLUSION_MOVED);
+        let pad = OCCLUSION_PAD + hiz.as_ref().map_or(0.0, |h| (h.pos - cam.pos).length());
+        let clock = std::time::Instant::now();
+        let sun_shadows = self.shadow_pipe.is_some();
+        self.occluded = (0, 0);
         let frame_count = self.frame_count;
         // The first person: its place in `posed`, its layers before the arms were left out of
         // them and which arms the clips bring up.
@@ -1846,6 +1873,32 @@ impl EntityRenderer {
                     continue;
                 }
             }
+            let mut shadow_only = false;
+            if id != self.local
+                && let Some(h) = &hiz
+            {
+                let item = !e.item.is_empty();
+                let r = if item {
+                    0.5
+                } else {
+                    self.models
+                        .kinds
+                        .get(self.model_kind(id, e) as usize)
+                        .map_or(2.0, |m| m.reach * e.scale.max(1.0))
+                } as f64
+                    + pad;
+                self.occluded.0 += 1;
+                let last = *self.seen.entry(id).or_insert(clock);
+                if !h.hides(e.pos - DVec3::new(r, pad, r), e.pos + DVec3::splat(r)) {
+                    self.seen.insert(id, clock);
+                } else if clock.duration_since(last) >= HIDDEN_AFTER && !(item && sun_shadows) {
+                    self.occluded.1 += 1;
+                    if !sun_shadows {
+                        continue;
+                    }
+                    shadow_only = true;
+                }
+            }
             let lit = shade(e.pos + DVec3::Y * 0.5);
             let here = biome(e.pos.floor().as_ivec3());
             // The effect a mod put on it, else the red of a recent hit; boxes only show the red.
@@ -1880,7 +1933,7 @@ impl EntityRenderer {
             if layer_count == 0 {
                 continue;
             }
-            if e.burning && !own_view {
+            if e.burning && !own_view && !shadow_only {
                 let crate::physics::Dims { half_width: hw, height: h, .. } = e.dims();
                 let from = boxes.len();
                 fire_boxes(&mut boxes, textures, base, hw as f32 * 2.0, h as f32, cam.yaw, e.age);
@@ -1990,6 +2043,7 @@ impl EntityRenderer {
                 build,
                 layers,
                 layer_count,
+                shadow_only,
             });
             let carry = |what| Carry { holder: posed.len() - 1, what, lit, biome: here, age: e.age, id };
             if !sleeping {
@@ -2031,6 +2085,10 @@ impl EntityRenderer {
             let local = self.local;
             self.models
                 .retain_kept(|id| id == local || entities.contains_key(&id));
+            self.seen.retain(|id, _| entities.contains_key(id));
+            if self.occluded.0 > 0 && self.models.frame_number().is_multiple_of(2048) {
+                log::info!("entity occlusion: {} of {} tested left out", self.occluded.1, self.occluded.0);
+            }
         }
         self.posed = posed;
         self.models
@@ -2206,6 +2264,7 @@ impl EntityRenderer {
                 build: (0, 0),
                 layers,
                 layer_count: 1,
+                shadow_only: false,
             });
         } else if let Some(ItemModel { boxes: m, solid }) = self.item_model(textures, &e.item, biome) {
             instances.push((run_key(m), item_instance(ground_transform(base, e.age, solid), m.0, hurt, lit)));

@@ -797,6 +797,8 @@ fn send_cubes(p: &mut Player, dim: &DimSet, def: &crate::content::DimensionDef, 
         .unsent
         .iter()
         .copied()
+        // chiacraft (headers-async): none within a cube of a region whose header is still read.
+        .filter(|&pos| !super::load::near_headers_wait(&p.headers_wait, pos))
         .filter(|&pos| {
             crate::world::DIRS.iter().all(|d| {
                 let n = pos + *d;
