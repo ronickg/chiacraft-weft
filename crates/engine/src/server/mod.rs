@@ -1400,6 +1400,8 @@ impl Server {
             .map(|(dim, tops)| {
                 let dim = dim as u32;
                 tops.finish_checks(c, dim, seed);
+                // chiacraft (lodspikes): the cubes saved during a rebuild, once their regions are in.
+                tops.refresh_later_some(c, dim, seed);
                 let all = tops.finish_rebuild(c, dim, seed);
                 // chiacraft (lodstale, 12-06): the regions a rebuild wrote, before the changes.
                 let swaps = tops.take_swaps();
@@ -1559,7 +1561,8 @@ impl Server {
     /// tried, as the sweep's.
     fn apply_lod_reads(&mut self) {
         let Some(storage) = self.storage.clone() else { return };
-        let Some(mut s) = storage.try_lock() else { return };
+        // chiacraft (lodspikes): timed as its own site (`near put`), so the lock log shows its holds.
+        let Some(mut s) = storage_lock::try_lock(&storage, storage_lock::Site::NearPut) else { return };
         for tops in s.lod.iter_mut() {
             tops.apply_near_reads(LOD_SWEEP_BUDGET / 2);
         }
