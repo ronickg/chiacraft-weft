@@ -631,6 +631,15 @@ pub fn lod_leaf_table(biome: u16, kind: u8) -> u16 {
     biome.min(1023) | u16::from(kind.min(63)) << 10
 }
 
+/// chiacraft (far-water-match, 12-08, `core:far_water_blend`): a far sea top's other biome (9 bits) in
+/// its block light bits, as a floor face keeps its biome there (`lod_set_floor`); its share is in
+/// the AO byte (0x80 | eighths << 4 | depth), and `vs_lod` mixes the two biomes' water tints.
+pub fn lod_set_water_blend(r: &mut [u32; 4], other: u32) {
+    use lod_face as l;
+    r[2] = (r[2] & !(63 << l::LIGHT_RG_SHIFT)) | ((other & 63) << l::LIGHT_RG_SHIFT);
+    r[3] = (r[3] & !(7 << l::LIGHT_B_SHIFT)) | (((other >> 6) & 7) << l::LIGHT_B_SHIFT);
+}
+
 pub fn lod_set_gain(r: &mut [u32; 4], gain: u16) {
     r[0] &= !(tint::MASK << lod_face::TINT_SHIFT);
     r[1] = (r[1] & face::TEX_MASK) | (u32::from(gain) << face::BIOME_SHIFT);

@@ -4733,7 +4733,9 @@ impl Client {
                     + 32 * (far_water_behind() == 2) as u32
                     + 64 * (far_water_debug() == 1) as u32
                     + 128 * (far_water_debug() == 2) as u32
-                    + 256 * (far_water_debug() == 3) as u32) as f32,
+                    + 256 * (far_water_debug() == 3) as u32
+                    // bit 512, `core:far_water_blend` (`world.wgsl` `lod_vertex`'s `water_mix`).
+                    + 512 * lod::water_blend() as u32) as f32,
             ],
             clouds: self.sky.cloud_shade[0],
             cloud_cells: self.sky.cloud_shade[1],

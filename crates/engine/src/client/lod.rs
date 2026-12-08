@@ -111,6 +111,38 @@ fn water_beds() -> bool {
     config::try_by_name("core:far_water_beds").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (far-water-match, 12-08): `core:far_water_blend`, far sea tops by a biome border mixing
+/// the two waters' tints (on by default; far tiles made after a change).
+pub(crate) fn water_blend() -> bool {
+    config::try_by_name("core:far_water_blend").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (far-water-match, 12-08): over a cell and the 8 around it (`biome_at`, cell offsets),
+/// the biome other than `own` found most and its share in eighths (1..6; the cubes blend over 9x9
+/// blocks, a far cell is 1 to 2^level blocks). None inside one biome, or for a biome past the 9
+/// bits the record has for it (`lod_set_water_blend`).
+fn water_blend_of(own: u32, biome_at: impl Fn(i32, i32) -> u32) -> Option<(u32, u32)> {
+    let mut seen = [(0u32, 0u32); 9];
+    let mut kinds = 0;
+    for dj in -1..=1 {
+        for di in -1..=1 {
+            let b = biome_at(di, dj);
+            if b == own {
+                continue;
+            }
+            match seen[..kinds].iter_mut().find(|(id, _)| *id == b) {
+                Some((_, n)) => *n += 1,
+                None => {
+                    seen[kinds] = (b, 1);
+                    kinds += 1;
+                }
+            }
+        }
+    }
+    let &(other, n) = seen[..kinds].iter().max_by_key(|(id, n)| (*n, u32::MAX - *id))?;
+    (other < 512).then(|| (other, ((n * 8 + 4) / 9).clamp(1, 6)))
+}
+
 /// `core:lod_split_keep`: how far over the split budget a tile split now may stay split (`select`).
 /// chiacraft (lod-block-ring, 12-03): `core:lod_block_ring`, blocks past where the cubes end
 /// (`view * 16 - 8`, as `lod_fade`) within which tiles are level 0; 0 off. The reach in blocks.
@@ -1789,7 +1821,7 @@ fn mesh(
             });
             let (tex, tint) = face_of(top, 3);
             if cave_mouth(i, j).is_none() || cave_has_floor(words, i, j) {
-                faces.push(Face {
+                faces.push(Face { blend: 0,
                     dir: 3,
                     at: [i * s, y, j * s],
                     size: [s, 1, s],
@@ -1811,7 +1843,7 @@ fn mesh(
                         continue;
                     }
                     let (tex, tint) = face_of(terrain.stone, dir as usize);
-                    faces.push(Face {
+                    faces.push(Face { blend: 0,
                         dir,
                         at: [i * s, by, j * s],
                         size: [s, 1, s],
@@ -1837,8 +1869,18 @@ fn mesh(
                 // Water's only (tint 3, the shader's `WATER_TINT`, which alone reads it back): ice is
                 // see-through too, and its depth read as corner shade drew dark triangles over a
                 // frozen lake (ps_gen fwd, every preset).
-                let ao = if part == SURFACE && tint == 3 && water_depth() { (top_y - y).clamp(1, 15) as u32 } else { 0xFF };
-                faces.push(Face { dir: 3, at: [i * s, top_y, j * s], size: [s, 1, s], tex, tint, biome, ao, light, part, cover: None });
+                let mut ao = if part == SURFACE && tint == 3 && water_depth() { (top_y - y).clamp(1, 15) as u32 } else { 0xFF };
+                // chiacraft (far-water-match, 12-08, `core:far_water_blend`): by a biome border, the
+                // other biome around it and its share, for `vs_lod` to mix the two waters' tints
+                // as the cubes blend theirs (one biome a cell: a hard step between two seas' colours).
+                let mut blend = 0;
+                if part == SURFACE && tint == 3 && water_blend()
+                    && let Some((other, share)) = water_blend_of(biome, |di, dj| at(i + di, j + dj).1)
+                {
+                    ao = 0x80 | share << 4 | if ao == 0xFF { 0 } else { ao };
+                    blend = other + 1;
+                }
+                faces.push(Face { blend, dir: 3, at: [i * s, top_y, j * s], size: [s, 1, s], tex, tint, biome, ao, light, part, cover: None });
                 hi = hi.max(top_y + 1);
             }
         }
@@ -1899,7 +1941,7 @@ fn mesh(
                             let ao = ao_span_with(&h, i, j, dir, end - 1, start, |x, y, z| {
                                 cave_gap(words, x, z).is_some_and(|(floor, roof)| (floor..roof).contains(&y))
                             });
-                            faces.push(Face {
+                            faces.push(Face { blend: 0,
                                 dir: dir as u32,
                                 at: [i * s, start, j * s],
                                 size: [s, end - start, s],
@@ -1961,7 +2003,7 @@ fn mesh(
                     let end = (start + (cell.height * s as f32).round() as i32).min(y + 1);
                     if end > start {
                         if start > bottom {
-                            faces.push(Face {
+                            faces.push(Face { blend: 0,
                                 dir: dir as u32,
                                 at: [i * s, bottom, j * s],
                                 size: [s, start - bottom, s],
@@ -1974,7 +2016,7 @@ fn mesh(
                                 cover: None,
                             });
                         }
-                        faces.push(Face {
+                        faces.push(Face { blend: 0,
                             dir: dir as u32,
                             at: [i * s, start, j * s],
                             size: [s, end - start, s],
@@ -1991,7 +2033,7 @@ fn mesh(
                 }
                 if has_top && bottom <= y {
                     let (tex, tint) = face_of(top, dir);
-                    faces.push(Face {
+                    faces.push(Face { blend: 0,
                         dir: dir as u32,
                         at: [i * s, y, j * s],
                         size: [s, 1, s],
@@ -2005,7 +2047,7 @@ fn mesh(
                     });
                 }
                 if bottom < y {
-                    faces.push(Face {
+                    faces.push(Face { blend: 0,
                         dir: dir as u32,
                         at: [i * s, bottom, j * s],
                         size: [s, y - bottom, s],
@@ -2030,6 +2072,9 @@ fn mesh(
             if let Some(tex) = cover.pattern {
                 crate::gpu_layout::lod_set_cover_pattern(&mut q, tex);
             }
+        }
+        if f.blend != 0 {
+            crate::gpu_layout::lod_set_water_blend(&mut q, f.blend - 1);
         }
         q
     };
@@ -2240,6 +2285,9 @@ struct Face {
     cover: Option<cover::Appearance>,
     /// Which of `Counts`' parts.
     part: usize,
+    /// chiacraft (far-water-match, 12-08, `core:far_water_blend`): a sea top's neighbouring biome
+    /// plus one (0: none), its share in the AO byte (`water_blend_of`).
+    blend: u32,
 }
 
 /// `faces` with neighbors alike made one face: a flat stretch of ground is a few quads, a straight
@@ -2262,7 +2310,7 @@ fn merged_along(mut faces: Vec<Face>, along: impl Fn(&Face) -> Option<usize>) ->
         if let Some(a) = a {
             pos[a] = 0;
         }
-        (f.dir, f.part, pos, f.size, f.tex, f.tint, f.biome, f.ao, f.light, f.cover, a.map_or(0, |a| f.at[a]))
+        (f.dir, f.part, pos, f.size, f.tex, f.tint, f.biome, f.ao, f.light, f.cover, f.blend, a.map_or(0, |a| f.at[a]))
     };
     faces.sort_unstable_by_key(key);
     let mut out: Vec<Face> = Vec::with_capacity(faces.len());

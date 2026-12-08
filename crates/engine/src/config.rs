@@ -728,6 +728,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // 2 water as grey by its depth to what lies under it, 3 no water, the ground under it in its
         // path's hue (`world.wgsl` `water_debug`, `ground_debug`). Live.
         number("core:far_water_debug", ck::INT, 0.0, 0.0, 3.0, 1.0),
+        // chiacraft (far-water-match, 12-08): far sea tops by a biome border mix the two waters' tints
+        // (`client::lod::water_blend_of`), as the cubes blend theirs; off: one biome's a cell, a hard
+        // step between two seas' colours. Far tiles made after a change (far cache cleared, for an A/B).
+        number("core:far_water_blend", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (ringbudget, 12-03): the share of the far-tile memory the selection fills, in quads,
         // before the block ring (`core:lod_block_ring`) splits no further (`client::lod::ring_share`).
         number("core:lod_ring_share", ck::FLOAT, 0.75, 0.3, 1.0, 0.05),

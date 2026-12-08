@@ -960,8 +960,18 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     let grass_wall = covered && !partial && dir != 3u && !cell_leaves;
     // chiacraft (farwater-depth, 12-06): a see-through sea's top carries its depth over the ground
     // (1..15) in the AO byte (`lod.rs`), not shade: to `fs_lod_surface` in the flags' top byte.
-    let sea_depth = select(0u, w3 >> 24u, dir == 3u && !covered && !partial && kind_raw == WATER_TINT && (w3 >> 24u) <= 15u);
-    let a = select(lod_ao(w3), vec4(3u), grass_wall || sea_depth != 0u);
+    // chiacraft (far-water-match, 12-08, `core:far_water_blend`, `scene.behind.w` bit 512): a sea top by
+    // a biome border (AO byte 0x80 | eighths << 4 | depth, `lod.rs` `water_blend_of`) carries the
+    // other biome in its block light bits: its tint is the two waters' mixed below, as the cubes blend.
+    let ao_byte = w3 >> 24u;
+    let water_mix = dir == 3u && !covered && kind_raw == WATER_TINT && (u32(scene.behind.w) & 512u) != 0u
+        && (ao_byte & 0x80u) != 0u && ao_byte != 0xFFu;
+    let sea_depth = select(
+        select(0u, ao_byte, dir == 3u && !covered && !partial && kind_raw == WATER_TINT && ao_byte <= 15u),
+        select(0u, ao_byte & 15u, !partial),
+        water_mix
+    );
+    let a = select(lod_ao(w3), vec4(3u), grass_wall || sea_depth != 0u || water_mix);
     var c = vi % 4u;
     if a.x + a.z < a.y + a.w {
         c = (c + 1u) % 4u;
@@ -1030,6 +1040,13 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
             pattern_layer = pattern.a;
             light &= 7u;
         }
+    } else if water_mix {
+        let other = ((w2 >> LOD_FACE_LIGHT_RG_SHIFT) & 63u) | (((w3 >> LOD_FACE_LIGHT_B_SHIFT) & 7u) << 6u);
+        let own = unpack_rgb(biomes[(w1 >> FACE_BIOME_SHIFT) * g.extra.z + kind - 1u]);
+        let near = unpack_rgb(biomes[other * g.extra.z + kind - 1u]);
+        let q = vec3<u32>(round(mix(own, near, f32((ao_byte >> 4u) & 7u) / 8.0) * 255.0));
+        tint_bits = LOD_TINT_RGB | (q.x << 16u) | (q.y << 8u) | q.z;
+        light &= 7u;
     } else if kind != 0u {
         tint_bits = LOD_TINT_RGB | (biomes[(w1 >> FACE_BIOME_SHIFT) * g.extra.z + kind - 1u] & 0xffffffu);
     }
