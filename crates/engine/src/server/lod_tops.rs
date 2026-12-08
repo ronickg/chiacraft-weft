@@ -314,10 +314,22 @@ pub struct DimTops {
     /// chiacraft (lodspikes 12-08, `core:near_put_split`): an index region read near the players,
     /// put in memory a part a tick (`put_index_some`); in memory (`index_resident`) once all of it is.
     putting: Option<Putting>,
+    /// chiacraft (lodspikes): since when the near reads have had more than a tick's budget puts
+    /// in (`put_probe`).
+    put_busy: Option<PutBusy>,
     /// chiacraft (lodspikes, `core:rebuild_handover`): the cubes saved while a rebuild ran, their
     /// far columns worked out again once the index regions around them are in memory (read near
     /// the players with them, `keep_near`), a few a tick (`refresh_later_some`).
     refresh_later: Vec<IVec3>,
+}
+
+/// chiacraft (lodspikes): the near puts saturated (`put_probe`): since, last logged, `index_reads`
+/// then, ms held since.
+struct PutBusy {
+    since: std::time::Instant,
+    logged: std::time::Instant,
+    reads: u64,
+    held: std::time::Duration,
 }
 
 /// chiacraft (lodspikes): an index region being put in memory, what is left of it.
@@ -2190,6 +2202,46 @@ impl DimTops {
     /// (a region at least), each as `load` and `load_index` would have. A region read in by
     /// other means since is left as it is.
     pub fn apply_near_reads(&mut self, budget: std::time::Duration) {
+        let t = std::time::Instant::now();
+        let left = self.near_reads_some(budget);
+        self.put_probe(t.elapsed(), left);
+    }
+
+    /// chiacraft (lodspikes): while the near reads have more waiting than a tick's budget puts in
+    /// for over a second, once a second at debug (`load`): how long, the index regions put in
+    /// since, the ms held, what waits; and a last line when they have caught up.
+    fn put_probe(&mut self, took: std::time::Duration, left: bool) {
+        let now = std::time::Instant::now();
+        let waiting = self.near_reads.as_ref().map_or(0, |rx| rx.len()) + usize::from(self.putting.is_some());
+        if left {
+            let reads = self.index_reads;
+            let b = self.put_busy.get_or_insert(PutBusy { since: now, logged: now, reads, held: std::time::Duration::ZERO });
+            b.held += took;
+            if now - b.since >= std::time::Duration::from_secs(1) && now - b.logged >= std::time::Duration::from_secs(1) {
+                b.logged = now;
+                log::debug!(
+                    target: "load",
+                    "near put saturated for {:.1} s: {} index regions put, {:.0} ms held, {waiting} regions waiting",
+                    (now - b.since).as_secs_f64(),
+                    self.index_reads - b.reads,
+                    b.held.as_secs_f64() * 1000.0
+                );
+            }
+        } else if let Some(b) = self.put_busy.take()
+            && now - b.since >= std::time::Duration::from_secs(1)
+        {
+            log::debug!(
+                target: "load",
+                "near put caught up after {:.1} s saturated: {} index regions put, {:.0} ms held",
+                (now - b.since).as_secs_f64(),
+                self.index_reads - b.reads,
+                (b.held + took).as_secs_f64() * 1000.0
+            );
+        }
+    }
+
+    /// `apply_near_reads`' work; true when the budget ran out with more waiting.
+    fn near_reads_some(&mut self, budget: std::time::Duration) -> bool {
         self.let_go_some(budget / 2);
         let t = std::time::Instant::now();
         // chiacraft (lodspikes, `core:near_put_split`): a region part put in goes on first; the
@@ -2199,10 +2251,11 @@ impl DimTops {
             && !self.put_index_some(&mut p, Some(t + budget))
         {
             self.putting = Some(p);
-            return;
+            return true;
         }
-        let Some(rx) = self.near_reads.take() else { return };
+        let Some(rx) = self.near_reads.take() else { return false };
         let mut gone = false;
+        let mut out_of_time = false;
         loop {
             match rx.try_recv() {
                 Ok(NearRead::Runs(r, read)) => {
@@ -2219,7 +2272,7 @@ impl DimTops {
                         {
                             self.putting = Some(p);
                             self.near_reads = Some(rx);
-                            return;
+                            return true;
                         }
                     }
                 }
@@ -2238,9 +2291,11 @@ impl DimTops {
                 }
             }
             if t.elapsed() >= budget {
+                out_of_time = true;
                 break;
             }
         }
+        let left = out_of_time && !rx.is_empty();
         if gone {
             self.reading_runs.clear();
             self.reading_index.clear();
@@ -2253,6 +2308,7 @@ impl DimTops {
         } else {
             self.near_reads = Some(rx);
         }
+        left
     }
 
     /// chiacraft: the save's id table, world ids to this run's (`runtime`).
