@@ -310,3 +310,10 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - Reviewed: open/close generation protocol, park/unpark, panic path. Clippy clean on its lines.
 - Proof pending: next round, cold 20x A X X A (X = core:far_frame_helpers=0): far-led slow records, "far records slow" lines, far span means, frame p99.
 - Later (not this branch): culling / taking terrain / pre_world use the same install-and-sleep (26 pre_world slow records).
+
+## 12-08 prehelp merged (14ff8714a, fast-forward)
+- Far draw records' follow-up (Manager-assigned). `core:near_frame_helpers` (on): near cull, run counts, world/write on frame_par past SERIAL_CULL. `core:frame_thread_highest` (on): record_passes sets the frame thread to HIGHEST (live toggle).
+- Why: pre_world slow records (moPA1) were the serial shadow lists starved (19 ms), meshing shares the frame's above-normal priority.
+- Reviewed: parts resized to >= seen.len(), starts = counts.len() = seen_parts.len(), so indexing matches the old zips. Clippy clean on its lines.
+- Watch: near cull now on 3-5 threads instead of the whole pool: compare warm world/cull ms. HIGHEST frame thread vs driver/audio: slow-frame acquire/submit, audio dropouts.
+- Proof next round: alone A X Y A cold 20x (X near_frame_helpers=0, Y frame_thread_highest=0): pre_world-led and world/cull|write-led slow records, span means, p99; plus one cold-load arm.
