@@ -1288,3 +1288,6 @@ What this sync left of ours on upstream's code, and why. The commit-by-commit li
   - `core:alloc_purge` (Windows only, read at start): mimalloc's purge delay 0 for the run.
   - *Why:* memhunt mh2 found ~2 GB of committed 1-64 MiB blocks (88% not resident), growing in steps in fast flight, untouched by mimalloc's options and far more than the upload memory. The driver was the likeliest owner. MIMALLOC_PURGE_DELAY=0 cut the commit peak 9.1 to 8.3 GB; its frame cost is judged in an alone lodall round.
   - *Upstream?* No (diagnostics and an allocator choice).
+- **(chiacraft) Far fades keep their morph grids** (lodall, 12-07; `crates/engine/src/client/lod.rs` `change_frontier`). A fade that goes on over the same tiles reuses its height grids from the frame before; only tiles without one yet are tried again.
+  - *Why:* each frontier change rebuilt `morph_grid` (1156 cells, a hash lookup each) for every running fade. While an imported world's far index came in, that was 93-137 ms a frame in `update lod frontier` (Near/far handover's fz1, 42-47 s).
+  - *Upstream?* No (lod-morph is ours).

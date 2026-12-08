@@ -4706,9 +4706,19 @@ impl Lod {
             } else {
                 solid.remove(&parent);
             }
+            // chiacraft (lodall, 12-07, fz1): a fade going on over the same tiles keeps its grids; only
+            // tiles without one yet (no ground then) are tried again. Rebuilt for every running fade at
+            // each frontier change, they took 93-137 ms a frame while an imported world's far index
+            // came in (`update lod frontier`, Near/far handover's fz1).
+            let kept = old
+                .get(&parent)
+                .filter(|f| f.refining == refining && f.fine.len() == fine.len() && f.fine.iter().all(|k| fine.contains(k)));
             let morph = if morph_on() {
                 fine.iter()
-                    .filter_map(|&k| Some((k, self.morph_grid(parent, k, &fine)?)))
+                    .filter_map(|&k| {
+                        let had = kept.and_then(|f| f.morph.iter().find(|(m, _)| *m == k)).map(|(_, g)| g.clone());
+                        Some((k, had.or_else(|| self.morph_grid(parent, k, &fine))?))
+                    })
                     .collect()
             } else {
                 Vec::new()
