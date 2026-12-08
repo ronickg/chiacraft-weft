@@ -994,9 +994,38 @@ struct HorizonCache {
 /// lands on the frame (20x flight's tail). `epoch`: `WorldRenderer::lod_occ_epoch` when it started
 /// (ground changed since: thrown away); `touched`: tiles uploaded since, left out of what it hid.
 struct HorizonJob {
-    run: std::thread::JoinHandle<(HorizonCache, f64)>,
+    run: HorizonRun,
     epoch: u64,
     touched: Vec<super::lod::TileKey>,
+}
+
+/// chiacraft (horizon-nojoin, 12-08): how a horizon run's result comes back. `Join`: the thread joined once
+/// it says it is finished, as before; on Windows the join waits for the OS thread to exit, and that thread,
+/// at normal priority under the global pool's above-normal meshing on every core, held the frame 11-49 ms
+/// (cT2 "world/lod horizon 49.38"). `Chan` (`core:horizon_no_join`): the result sent over a channel, the
+/// thread left to end on its own; the frame only polls.
+enum HorizonRun {
+    Join(std::thread::JoinHandle<Option<(HorizonCache, f64)>>),
+    Chan(std::sync::mpsc::Receiver<(HorizonCache, f64)>),
+}
+
+impl HorizonRun {
+    /// The result when the run is done; `Some(None)` for a run that ended without one (a panic).
+    fn take_done(&mut self) -> Option<Option<(HorizonCache, f64)>> {
+        match self {
+            HorizonRun::Join(h) => h.is_finished().then(|| None),
+            HorizonRun::Chan(rx) => match rx.try_recv() {
+                Ok(v) => Some(Some(v)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
+            },
+        }
+    }
+}
+
+/// chiacraft (horizon-nojoin, 12-08): `core:horizon_no_join` (on), see `HorizonRun`.
+fn horizon_no_join() -> bool {
+    crate::config::try_by_name("core:horizon_no_join").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 /// chiacraft (prepass-warm, 12-07): the rastered cube prepass is on (`core:prepass_cubes`) and is
@@ -4408,9 +4437,15 @@ impl WorldRenderer {
             let at = std::time::Instant::now();
             let (mut ms, mut worker_ms, mut runs, frames, mut uncut) = self.lod_horizon_time.get();
             // A finished run: its tiles, less those uploaded since, unless ground changed under it.
-            if self.lod_job.as_ref().is_some_and(|j| j.run.is_finished()) {
+            let done = self.lod_job.as_mut().and_then(|j| j.run.take_done());
+            if let Some(sent) = done {
                 let j = self.lod_job.take().expect("checked");
-                if let Ok((mut c, took)) = j.run.join() {
+                let result = match (sent, j.run) {
+                    (Some(v), _) => Some(v),
+                    (None, HorizonRun::Join(h)) => h.join().ok().flatten(),
+                    (None, HorizonRun::Chan(_)) => None,
+                };
+                if let Some((mut c, took)) = result {
                     worker_ms += took;
                     runs += 1;
                     if j.epoch == self.lod_occ_epoch {
@@ -4422,6 +4457,7 @@ impl WorldRenderer {
                     }
                 }
             }
+            let t_result = at.elapsed();
             // The drawn tiles changed: still good while every tile whose ground it used is drawn.
             let sum = self
                 .lod_draw
@@ -4456,7 +4492,9 @@ impl WorldRenderer {
                 .lod_hidden
                 .as_ref()
                 .is_some_and(|c| c.eye.distance(cam.pos) <= horizon::EYE / 2.0);
-            if !near && self.lod_job.is_none() {
+            let t_check = at.elapsed();
+            let spawned = !near && self.lod_job.is_none();
+            if spawned {
                 let boxes: Vec<_> = self
                     .lod_draw
                     .iter()
@@ -4469,6 +4507,8 @@ impl WorldRenderer {
                     })
                     .collect();
                 let eye = cam.pos;
+                let chan = horizon_no_join().then(std::sync::mpsc::channel);
+                let (tx, rx) = chan.map_or((None, None), |(tx, rx)| (Some(tx), Some(rx)));
                 let run = std::thread::Builder::new()
                     .name("horizon".into())
                     .spawn(move || {
@@ -4490,13 +4530,40 @@ impl WorldRenderer {
                             .filter(|(_, h)| *h)
                             .map(|(b, _)| b.0)
                             .collect();
-                        (HorizonCache { eye, drawn: sum, used, hidden }, at.elapsed().as_secs_f64() * 1000.0)
+                        let out = (HorizonCache { eye, drawn: sum, used, hidden }, at.elapsed().as_secs_f64() * 1000.0);
+                        match tx {
+                            // A job dropped meanwhile (`core:lod_horizon` 0) has no receiver: the result goes.
+                            Some(tx) => {
+                                let _ = tx.send(out);
+                                None
+                            }
+                            None => Some(out),
+                        }
                     });
                 if let Ok(run) = run {
+                    let run = match rx {
+                        Some(rx) => HorizonRun::Chan(rx),
+                        None => HorizonRun::Join(run),
+                    };
                     self.lod_job = Some(HorizonJob { run, epoch: self.lod_occ_epoch, touched: Vec::new() });
                 }
             }
-            ms += at.elapsed().as_secs_f64() * 1000.0;
+            let took = at.elapsed();
+            // chiacraft (horizon-nojoin, 12-08): which part of a slow pass held the frame.
+            if took.as_secs_f64() > 0.005 {
+                let ms_of = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+                log::debug!(
+                    target: "frame",
+                    "horizon slow: {:.1} ms: result {:.1}, checks {:.1}, gather+spawn {:.1} (spawned {spawned}, no_join {}, tiles {})",
+                    ms_of(took),
+                    ms_of(t_result),
+                    ms_of(t_check - t_result),
+                    ms_of(took - t_check),
+                    horizon_no_join(),
+                    self.lod_draw.len()
+                );
+            }
+            ms += took.as_secs_f64() * 1000.0;
             self.lod_horizon_time
                 .set((ms, worker_ms, runs, frames + 1, uncut));
         }

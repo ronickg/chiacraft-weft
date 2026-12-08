@@ -317,3 +317,10 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - Reviewed: parts resized to >= seen.len(), starts = counts.len() = seen_parts.len(), so indexing matches the old zips. Clippy clean on its lines.
 - Watch: near cull now on 3-5 threads instead of the whole pool: compare warm world/cull ms. HIGHEST frame thread vs driver/audio: slow-frame acquire/submit, audio dropouts.
 - Proof next round: alone A X Y A cold 20x (X near_frame_helpers=0, Y frame_thread_highest=0): pre_world-led and world/cull|write-led slow records, span means, p99; plus one cold-load arm.
+
+## 12-08 horizon-nojoin (mine, Manager's horizon-build stall)
+- Frames 11-49 ms in `world/lod horizon` (cT2 49.4, fgt2_capC 46.8/32.4/26.4, ahd_aO2 23.3, la4_A2 11-15), everything else in the frame ~2 ms: the frame thread blocked, not working.
+- The pass's only blocking call: `j.run.join()` on the horizon thread once `is_finished()`. On Windows a join waits for the OS thread to exit (TLS/DLL detach), that thread at normal priority under the pool's above-normal meshing on every core.
+- Fix: `core:horizon_no_join` (on): result over an mpsc channel, the frame polls `try_recv`, never joins. Off = as before. Same result.
+- Probe: `horizon slow: X ms: result / checks / gather+spawn` (frame=debug) for any pass > 5 ms, to confirm the part in the next round.
+- Proof next round: count world/lod horizon-led slow records and `horizon slow:` lines, on vs core:horizon_no_join=0.

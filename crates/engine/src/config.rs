@@ -695,6 +695,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // and never asleep; off: on the `far_records` pool, the frame asleep until it is done (woke 10-40 ms late
         // with meshing on every core, cold 20x). The same records either way.
         number("core:far_frame_helpers", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (horizon-nojoin, 12-08): the horizon run's result over a channel, the frame never joining its
+        // thread (off: joined, as before; the join waited for the thread to exit, 11-49 ms, cT2). Same result.
+        number("core:horizon_no_join", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (prehelp, 12-08): the world draw's near cull, run counts and writes on `frame_par` as the far
         // work is (off: on the global pool, the frame asleep until done). The same draws either way.
         number("core:near_frame_helpers", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
