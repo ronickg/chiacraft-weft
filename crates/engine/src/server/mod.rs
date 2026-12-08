@@ -1400,6 +1400,8 @@ impl Server {
             .map(|(dim, tops)| {
                 let dim = dim as u32;
                 tops.finish_checks(c, dim, seed);
+                // chiacraft (lodspikes): the cubes saved during a rebuild, once their regions are in.
+                tops.refresh_later_some(c, dim, seed);
                 let all = tops.finish_rebuild(c, dim, seed);
                 // chiacraft (lodstale, 12-06): the regions a rebuild wrote, before the changes.
                 let swaps = tops.take_swaps();

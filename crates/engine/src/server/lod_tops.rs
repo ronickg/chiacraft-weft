@@ -314,6 +314,10 @@ pub struct DimTops {
     /// chiacraft (lodspikes 12-08, `core:near_put_split`): an index region read near the players,
     /// put in memory a part a tick (`put_index_some`); in memory (`index_resident`) once all of it is.
     putting: Option<Putting>,
+    /// chiacraft (lodspikes, `core:rebuild_handover`): the cubes saved while a rebuild ran, their
+    /// far columns worked out again once the index regions around them are in memory (read near
+    /// the players with them, `keep_near`), a few a tick (`refresh_later_some`).
+    refresh_later: Vec<IVec3>,
 }
 
 /// chiacraft (lodspikes): an index region being put in memory, what is left of it.
@@ -660,6 +664,52 @@ impl DimTops {
             Rebuild::Deferred => {}
             Rebuild::Running { saved, .. } => saved.extend(done),
             Rebuild::Ready => self.refresh_saved(c, dim, seed, done),
+        }
+    }
+
+    /// chiacraft (lodspikes, `core:rebuild_handover`): the index regions `refresh_later` needs
+    /// (those around each cube's column), read near the players with theirs (`keep_near`).
+    fn refresh_regions(&self) -> impl Iterator<Item = IVec2> + '_ {
+        self.refresh_later.iter().flat_map(|p| {
+            let r = region(IVec2::new(p.x, p.z));
+            (-1..=1).flat_map(move |z| (-1..=1).map(move |x| r + IVec2::new(x, z)))
+        })
+    }
+
+    /// chiacraft (lodspikes): refreshes the cubes of `refresh_later` whose index regions are all in
+    /// memory (or have no file), 8 at most a tick; the others wait for theirs.
+    pub fn refresh_later_some(&mut self, c: &Content, dim: u32, seed: u64) {
+        if self.refresh_later.is_empty() || !matches!(self.rebuild, Rebuild::Ready) {
+            return;
+        }
+        let ready = |t: &Self, p: &IVec3| {
+            let r = region(IVec2::new(p.x, p.z));
+            (-1..=1).all(|z| {
+                (-1..=1).all(|x| {
+                    let q = r + IVec2::new(x, z);
+                    t.index_resident.contains(&q) || !t.index_files.contains(&q)
+                })
+            })
+        };
+        let mut now = Vec::new();
+        let mut i = 0;
+        while i < self.refresh_later.len() && now.len() < 8 {
+            if ready(self, &self.refresh_later[i]) {
+                now.push(self.refresh_later.swap_remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        if !now.is_empty() {
+            let t = std::time::Instant::now();
+            let n = now.len();
+            self.refresh_saved(c, dim, seed, now);
+            log::debug!(
+                target: "load",
+                "saved LOD: {n} cubes saved during the rebuild refreshed in {:.1} ms, {} left",
+                t.elapsed().as_secs_f64() * 1000.0,
+                self.refresh_later.len()
+            );
         }
     }
 
@@ -1092,14 +1142,21 @@ impl DimTops {
         }
         let t_resident = t0.elapsed();
         let n_saved = saved.len();
-        self.refresh_saved(c, dim, seed, saved);
+        // chiacraft (lodspikes): each refreshed column read the index regions around it from
+        // their files on the server thread (50 cubes: 356 ms, ls1); later, once they are read in.
+        if rebuild_handover() {
+            self.refresh_later.extend(saved);
+        } else {
+            self.refresh_saved(c, dim, seed, saved);
+        }
         self.stale_files.clear();
         log::info!(
-            "rebuilt saved LOD put in: {:.1} ms on the server thread (maps swapped {:.1}, regions in memory {:.1}, {n_saved} cubes saved meanwhile refreshed {:.1})",
+            "rebuilt saved LOD put in: {:.1} ms on the server thread (maps swapped {:.1}, regions in memory {:.1}, {n_saved} cubes saved meanwhile refreshed {:.1}, {} left for later)",
             t0.elapsed().as_secs_f64() * 1000.0,
             t_swap.as_secs_f64() * 1000.0,
             (t_resident - t_swap).as_secs_f64() * 1000.0,
-            (t0.elapsed() - t_resident).as_secs_f64() * 1000.0
+            (t0.elapsed() - t_resident).as_secs_f64() * 1000.0,
+            self.refresh_later.len()
         );
         if snapshot.swapped {
             // chiacraft (lodstale): the players have every rebuilt region (the swaps, taken after
@@ -1800,7 +1857,10 @@ impl DimTops {
             return;
         }
         let t0 = std::time::Instant::now();
-        let wanted = near_regions(centers);
+        let mut wanted = near_regions(centers);
+        // chiacraft (lodspikes): and those the cubes saved during a rebuild wait for.
+        let later: Vec<IVec2> = self.refresh_regions().collect();
+        wanted.extend(later);
         // chiacraft (lodstall, 12-05): the regions to read are read on a thread and put in a few a
         // tick (`apply_near_reads`). Read here, 7 regions for a /tp held the server 0.9-5.1 s on
         // the laptop (lfs_a3).
@@ -1887,11 +1947,23 @@ impl DimTops {
         let shared = Arc::strong_count(&self.cubes) > 1;
         let cubes = Arc::make_mut(&mut self.cubes);
         let t_unshare = t0.elapsed();
+        // chiacraft (lodspikes, `core:near_put_split`): what is let go freed on a thread of its own
+        // (freeing 4 regions' cubes took the tick up to 102 ms on the x20 leg, ls1).
+        let mut freed = Vec::new();
         for r in &going {
             for i in 0..REGION * REGION {
-                cubes.remove(&(*r * REGION + IVec2::new(i % REGION, i / REGION)));
+                if let Some(list) = cubes.remove(&(*r * REGION + IVec2::new(i % REGION, i / REGION))) {
+                    freed.push(list);
+                }
             }
             self.resident.remove(r);
+        }
+        if !freed.is_empty() && near_put_split() {
+            let _ = std::thread::Builder::new()
+                .name("lod let go".into())
+                .spawn(move || drop(freed));
+        } else {
+            drop(freed);
         }
         let n: usize = self.cubes.values().map(|l| l.len()).sum();
         let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
