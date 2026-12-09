@@ -1507,6 +1507,7 @@ fn far_send_probe(p: &Player, view: View, read: u64, sent: u64, took: std::time:
         let q: Vec<u64> = FAR_QUEUE.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
         let opens: Vec<u64> = REGION_OPENS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
         let waits: Vec<u64> = REGION_OPEN_WAITS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+        let kinds: Vec<u64> = crate::saves::REGION_OPEN_KINDS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
         let jobs = q[2].max(1) as f64;
         let parts: Vec<String> = (1..FAR_N)
             .map(|i| format!("{} {:.0}/{:.1}", FAR_PARTS[i], us[i] as f64 / jobs, max[i] as f64 / 1000.0))
@@ -1528,7 +1529,7 @@ fn far_send_probe(p: &Player, view: View, read: u64, sent: u64, took: std::time:
             .unwrap_or_default();
         log::debug!(
             target: "load",
-            "far readers: {} asked, {} read ({:.0} us each), {} dropped out of view; {} in flight, {} queued; {} jobs, queue wait {:.1}/{:.1} ms each/max; parts us a job/max ms: {}; in one state over 0.5 s: {}; region opens {}, put in {} ({:.2} opens a region), {} waits on one opening ({:.1}/{:.1} ms each/max)",
+            "far readers: {} asked, {} read ({:.0} us each), {} dropped out of view; {} in flight, {} queued; {} jobs, queue wait {:.1}/{:.1} ms each/max; parts us a job/max ms: {}; in one state over 0.5 s: {}; region opens {}, put in {} ({:.2} opens a region), {} waits on one opening ({:.1}/{:.1} ms each/max); region files opened: header {}, read {}, write {}, again after let go {}",
             r[0],
             r[1],
             r[2] as f64 / r[1].max(1) as f64,
@@ -1545,7 +1546,11 @@ fn far_send_probe(p: &Player, view: View, read: u64, sent: u64, took: std::time:
             opens[0] as f64 / opens[1].max(1) as f64,
             waits[0],
             waits[1] as f64 / waits[0].max(1) as f64 / 1000.0,
-            waits[2] as f64 / 1000.0
+            waits[2] as f64 / 1000.0,
+            kinds[crate::saves::REGION_OPEN_HEADER],
+            kinds[crate::saves::REGION_OPEN_READ],
+            kinds[crate::saves::REGION_OPEN_WRITE],
+            kinds[crate::saves::REGION_OPEN_REOPEN]
         );
     }
 }
@@ -1633,12 +1638,18 @@ fn read_header_later(storage: &Arc<Mutex<Storage>>, dim: u32, r: IVec3, path: st
                         },
                     };
                     let t = Instant::now();
-                    let mask = crate::saves::read_header(&job.path);
+                    let storage = job.storage.upgrade();
+                    // chiacraft (region-lru, 12-09, `core:region_header_handover`): the header read
+                    // through the region's own open, handed over to the readers.
+                    let (mask, opened) = match &storage {
+                        Some(s) if crate::saves::region_header_handover() => header_open(s, job.dim, job.r, &job.path),
+                        _ => (crate::saves::read_header(&job.path), false),
+                    };
                     let ms = t.elapsed().as_secs_f64() * 1e3;
                     let any = mask.iter().any(|&w| w != 0);
-                    if let Some(s) = job.storage.upgrade() {
+                    if let Some(s) = storage {
                         super::storage_lock::lock(&s, super::storage_lock::Site::HeaderRead).header_read(job.dim, job.r, mask);
-                        if job.ahead == Ahead::Open && any && open_region_ahead(&s, job.dim, job.r) {
+                        if job.ahead == Ahead::Open && any && (opened || open_region_ahead(&s, job.dim, job.r)) {
                             AHEAD_OPENED.fetch_add(1, Ordering::Relaxed);
                         }
                     }
@@ -1655,6 +1666,42 @@ fn read_header_later(storage: &Arc<Mutex<Storage>>, dim: u32, r: IVec3, path: st
         AHEAD_IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
     }
     let _ = (if ahead != Ahead::No { later } else { now }).send(HeaderJob { storage: Arc::downgrade(storage), dim, r, path, ahead });
+}
+
+/// chiacraft (region-lru, 12-09, `core:region_header_handover`): region `r`'s header for a header
+/// thread, read by opening the region as a reader would (single flight) and putting it in when it
+/// has saved cubes, so the readers find it open. Its saved bits, and whether it was put in. Open
+/// already: its bits; being opened by another: the header read alone, as before.
+fn header_open(storage: &Arc<Mutex<Storage>>, dim: u32, r: IVec3, path: &std::path::Path) -> (crate::saves::SavedMask, bool) {
+    use super::storage_lock::{Site, lock};
+    use crate::saves::{HeaderPlan, OpenedRegion};
+    let plan = lock(storage, Site::HeaderRead).plan_open_header(dim, r);
+    match plan {
+        HeaderPlan::Known(mask) => (mask, false),
+        HeaderPlan::Alone => (crate::saves::read_header(path), false),
+        HeaderPlan::Open(path, writes) => match OpenedRegion::open_for_header(path) {
+            Ok(opened) => {
+                let mask = opened.mask();
+                let mut s = lock(storage, Site::HeaderRead);
+                s.header_read(dim, r, mask);
+                if mask.iter().any(|&w| w != 0) {
+                    let put = s.install_region(dim, r, opened, writes);
+                    if put {
+                        REGION_OPENS[1].fetch_add(1, Ordering::Relaxed);
+                    }
+                    (mask, put)
+                } else {
+                    // Nothing saved in it: nothing to read, let go.
+                    s.open_failed(dim, r);
+                    (mask, false)
+                }
+            }
+            Err(_) => {
+                lock(storage, Site::HeaderRead).open_failed(dim, r);
+                (crate::saves::SavedMask::default(), false)
+            }
+        },
+    }
 }
 
 /// The header threads' batch so far: (headers, since, slowest ms).

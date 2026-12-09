@@ -26,8 +26,74 @@ const REGION: i32 = 8;
 /// chiacraft (headers-ahead): a region's side in cubes, for the server's read-ahead order.
 pub const REGION_CUBES: i32 = REGION;
 const ENTRIES: usize = (REGION * REGION * REGION) as usize;
-/// chiacraft (joinwelcome): region files kept open (`Storage::keep_region`).
+/// chiacraft (joinwelcome): region files kept open (`Storage::keep_region`). chiacraft
+/// (region-lru, 12-09): with `core:region_lru` it is `regions_open()` instead.
 const REGIONS_OPEN: usize = 128;
+
+/// chiacraft (region-lru, 12-09, `core:region_lru`, on): the open regions are let go least
+/// recently used first, up to `regions_open()`; 0: the oldest opened first, at most 128, as
+/// before (R1 opened about 400 regions in a 20 s leg, regions still in view opened again).
+fn region_lru() -> bool {
+    crate::config::try_by_name("core:region_lru").is_none_or(|id| crate::config::get(id) > 0.5)
+}
+
+/// chiacraft (region-lru): how many region files stay open with `core:region_lru`: 1024 (256 on
+/// Android, where a process often has 1024 files in all), fewer if the file limit is low. A
+/// region open to read holds one handle, one opened for saves three. On Unix the soft limit of
+/// open files is raised to the hard one first (macOS: at most 10240; its default soft limit is
+/// 256, too few for 128 writable regions already).
+fn regions_open() -> usize {
+    static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        let want = if cfg!(target_os = "android") { 256 } else { 1024 };
+        #[cfg(unix)]
+        let want = {
+            // SAFETY: plain calls on a struct we own.
+            let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } == 0 {
+                let mut to = lim.rlim_max;
+                if cfg!(target_os = "macos") {
+                    to = to.min(10240);
+                }
+                if to > lim.rlim_cur {
+                    let raised = libc::rlimit { rlim_cur: to, rlim_max: lim.rlim_max };
+                    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0 {
+                        lim.rlim_cur = to;
+                    }
+                }
+                // Room for everything else (512), and two handles a region on average.
+                #[allow(clippy::unnecessary_cast)] // rlim_t is not u64 on every target
+                let fit = (lim.rlim_cur as u64).saturating_sub(512) / 2;
+                (fit as usize).clamp(REGIONS_OPEN, want)
+            } else {
+                REGIONS_OPEN
+            }
+        };
+        log::info!("region files kept open: at most {want}");
+        want
+    })
+}
+
+/// chiacraft (region-lru, 12-09): region files opened since the last `far readers` line, by kind:
+/// for a header alone (`REGION_OPEN_HEADER`), to read, to write; and of all, those opened again
+/// after being let go (`REGION_OPEN_REOPEN`).
+pub static REGION_OPEN_KINDS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+pub const REGION_OPEN_HEADER: usize = 0;
+pub const REGION_OPEN_READ: usize = 1;
+pub const REGION_OPEN_WRITE: usize = 2;
+pub const REGION_OPEN_REOPEN: usize = 3;
+
+fn count_open(kind: usize) {
+    REGION_OPEN_KINDS[kind].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// chiacraft (region-lru, 12-09, `core:region_header_handover`, on): the header threads open a
+/// region to read its header as a reader would (`OpenedRegion::open_for_header`) and, if it has
+/// saved cubes, put it in, so the far readers don't open it again; 0: the header read through a
+/// handle of its own, closed after, as before.
+pub fn region_header_handover() -> bool {
+    crate::config::try_by_name("core:region_header_handover").is_none_or(|id| crate::config::get(id) > 0.5)
+}
 
 /// Save layout version: worlds of another one are not opened (no conversions before release).
 pub const SAVE_FORMAT: u32 = 3;
@@ -526,6 +592,8 @@ struct Region {
     /// chiacraft (cubesave): where the next cube goes: the file's end, and past it the places
     /// given to writes still being made.
     end: u64,
+    /// chiacraft (region-lru): when it was last used (`Storage::region_tick`).
+    used: u64,
 }
 
 /// chiacraft (joinwelcome, 12-05): a region file opened without the storage lock
@@ -562,6 +630,7 @@ fn region_read_only() -> bool {
 impl OpenedRegion {
     /// Open to read and write, for a save.
     pub fn open(path: PathBuf) -> std::io::Result<OpenedRegion> {
+        count_open(REGION_OPEN_WRITE);
         let (region, len) = Region::open_plain(&path, &mut |_| {})?;
         Ok(OpenedRegion { region, len, path })
     }
@@ -569,8 +638,25 @@ impl OpenedRegion {
     /// Open to read a cube: read only with `core:region_read_only`, else as `open`. `step`: each
     /// step as it begins (`OpenStep`).
     pub fn open_to_read(path: PathBuf, step: &mut dyn FnMut(OpenStep)) -> std::io::Result<OpenedRegion> {
+        count_open(REGION_OPEN_READ);
+        Self::open_reading(path, step)
+    }
+
+    /// chiacraft (region-lru, `core:region_header_handover`): `open_to_read` for a header thread,
+    /// which hands the region over (`Storage::install_region`) when it has saved cubes.
+    pub fn open_for_header(path: PathBuf) -> std::io::Result<OpenedRegion> {
+        count_open(REGION_OPEN_HEADER);
+        Self::open_reading(path, &mut |_| {})
+    }
+
+    fn open_reading(path: PathBuf, step: &mut dyn FnMut(OpenStep)) -> std::io::Result<OpenedRegion> {
         let (region, len) = if region_read_only() { Region::open_read(&path, step)? } else { Region::open_plain(&path, step)? };
         Ok(OpenedRegion { region, len, path })
+    }
+
+    /// chiacraft (region-lru): its saved cubes, one bit each, from its header.
+    pub fn mask(&self) -> SavedMask {
+        mask_of(self.region.header.iter().map(|h| h.1))
     }
 }
 
@@ -607,7 +693,7 @@ impl Region {
         step(OpenStep::Writer);
         let writer = Some(std::sync::Arc::new(OpenOptions::new().write(true).open(path)?));
         let end = file.metadata()?.len();
-        Ok((Region { file: Some(file), reader, header, writer, end }, len))
+        Ok((Region { file: Some(file), reader, header, writer, end, used: 0 }, len))
     }
 
     /// chiacraft (region-ro, 12-08): open only to read (`region_read_only`): one handle, read only,
@@ -620,7 +706,7 @@ impl Region {
         step(OpenStep::Header);
         let header = if len >= (ENTRIES * 8) as u64 { read_entries(&mut file)? } else { vec![(0u32, 0u32); ENTRIES] };
         let reader = std::sync::Arc::new(file);
-        Ok((Region { file: None, reader, header, writer: None, end: len }, len))
+        Ok((Region { file: None, reader, header, writer: None, end: len, used: 0 }, len))
     }
 
     /// chiacraft (region-ro): open only to read?
@@ -636,6 +722,7 @@ impl Region {
         if !self.read_only() {
             return Ok(());
         }
+        count_open(REGION_OPEN_WRITE);
         let mut file = OpenOptions::new().read(true).write(true).truncate(false).open(path)?;
         if file.metadata()?.len() < (ENTRIES * 8) as u64 {
             file.write_all(&vec![0u8; ENTRIES * 8])?;
@@ -787,6 +874,10 @@ pub struct Storage {
     /// chiacraft (region-flight, 12-09): regions being opened without the lock by one reader
     /// (`plan_open`), the others waiting on them.
     opening: FxHashMap<(u32, IVec3), std::sync::Arc<OpeningRegion>>,
+    /// chiacraft (region-lru, 12-09): the clock of regions' last use (`Region::used`), and the
+    /// regions let go, to count those opened again (`REGION_OPEN_REOPEN`).
+    region_tick: u64,
+    evicted: FxHashSet<(u32, IVec3)>,
 }
 
 /// chiacraft (light-load): a dimension's `light_stale.bin`: a count, then x, y, z of each cube.
@@ -884,6 +975,17 @@ pub enum ReadPlan {
     /// chiacraft (region-flight, 12-09, `core:region_single_flight`): its region is being opened
     /// by another reader: wait for it (`OpeningRegion::wait`), then plan again.
     Wait(std::sync::Arc<OpeningRegion>),
+}
+
+/// chiacraft (region-lru, 12-09): what a header thread does (`Storage::plan_open_header`).
+pub enum HeaderPlan {
+    /// Open already (or no file): its saved cubes.
+    Known(SavedMask),
+    /// To open as a reader would (`OpenedRegion::open_for_header`), marked opening: its path and
+    /// writes (`Storage::install_region`).
+    Open(PathBuf, u64),
+    /// Being opened by another: the header read alone (`read_header`).
+    Alone,
 }
 
 /// chiacraft (region-flight, 12-09): a region being opened without the lock by one reader
@@ -1593,6 +1695,7 @@ fn read_entries(file: &mut File) -> std::io::Result<Vec<(u32, u32)>> {
 }
 
 fn read_region_mask(path: &Path) -> [u64; ENTRIES / 64] {
+    count_open(REGION_OPEN_HEADER);
     let mut raw = vec![0u8; ENTRIES * 8];
     if File::open(path)
         .and_then(|mut f| f.read_exact(&mut raw))
@@ -1736,6 +1839,8 @@ impl Storage {
             in_flight_regions: FxHashMap::default(),
             drop_later: FxHashSet::default(),
             opening: FxHashMap::default(),
+            region_tick: 0,
+            evicted: FxHashSet::default(),
         }
     }
 
@@ -1765,7 +1870,13 @@ impl Storage {
     fn region(&mut self, dim: u32, r: IVec3, write: bool) -> Option<&mut Region> {
         if !self.regions.contains_key(&(dim, r)) {
             let path = self.region_path(dim, r);
-            let opened = if write || !region_read_only() { Region::open(&path) } else { Region::open_read(&path, &mut |_| {}).map(|o| o.0) };
+            let opened = if write || !region_read_only() {
+                count_open(if write { REGION_OPEN_WRITE } else { REGION_OPEN_READ });
+                Region::open(&path)
+            } else {
+                count_open(REGION_OPEN_READ);
+                Region::open_read(&path, &mut |_| {}).map(|o| o.0)
+            };
             match opened {
                 Ok(reg) => self.keep_region((dim, r), reg),
                 Err(e) => {
@@ -1782,11 +1893,44 @@ impl Storage {
                 return None;
             }
         }
-        self.regions.get_mut(&(dim, r))
+        let tick = self.next_tick();
+        let reg = self.regions.get_mut(&(dim, r))?;
+        reg.used = tick;
+        Some(reg)
+    }
+
+    /// chiacraft (region-lru): the clock regions' last use is told by.
+    fn next_tick(&mut self) -> u64 {
+        self.region_tick += 1;
+        self.region_tick
     }
 
     /// chiacraft (joinwelcome): an open region kept, the oldest let go past `REGIONS_OPEN`.
-    fn keep_region(&mut self, key: (u32, IVec3), reg: Region) {
+    /// chiacraft (region-lru): with `core:region_lru`, the least recently used past
+    /// `regions_open()`; one let go is noted, to count it when opened again.
+    fn keep_region(&mut self, key: (u32, IVec3), mut reg: Region) {
+        if self.evicted.remove(&key) {
+            count_open(REGION_OPEN_REOPEN);
+        }
+        if region_lru() {
+            let cap = regions_open();
+            while self.regions.len() >= cap {
+                // chiacraft (cubesave): a region with writes in flight stays.
+                let oldest = self
+                    .regions
+                    .iter()
+                    .filter(|(k, _)| !self.in_flight_regions.contains_key(*k))
+                    .min_by_key(|(_, r)| r.used)
+                    .map(|(k, _)| *k);
+                let Some(old) = oldest else { break };
+                self.regions.remove(&old);
+                self.evicted.insert(old);
+            }
+            reg.used = self.next_tick();
+            self.regions.insert(key, reg);
+            self.on_disk.insert(key);
+            return;
+        }
         // chiacraft (cubesave): a region with writes in flight stays (its handles and `end`).
         let mut kept = 0;
         while self.regions.len() >= REGIONS_OPEN && kept < self.region_order.len() {
@@ -1796,7 +1940,9 @@ impl Storage {
                 kept += 1;
                 continue;
             }
-            self.regions.remove(&old);
+            if self.regions.remove(&old).is_some() {
+                self.evicted.insert(old);
+            }
         }
         self.regions.insert(key, reg);
         self.region_order.push_back(key);
@@ -1821,9 +1967,11 @@ impl Storage {
         if self.saved_mask(dim, r)[i / 64] & (1 << (i % 64)) == 0 {
             return ReadPlan::None;
         }
-        let Some(reg) = self.regions.get(&(dim, r)) else {
+        let tick = self.next_tick();
+        let Some(reg) = self.regions.get_mut(&(dim, r)) else {
             return self.plan_open(dim, r);
         };
+        reg.used = tick;
         let (at, len) = reg.header[i];
         if len == 0 {
             return ReadPlan::None;
@@ -1865,6 +2013,25 @@ impl Storage {
         }
     }
 
+    /// chiacraft (region-lru, `core:region_header_handover`): what a header thread does for region
+    /// `r`: its mask when it is open (or has no file); to open it, marked opening, as a reader
+    /// would; or, with another opening it, to read the header alone as before.
+    pub fn plan_open_header(&mut self, dim: u32, r: IVec3) -> HeaderPlan {
+        if let Some(reg) = self.regions.get(&(dim, r)) {
+            return HeaderPlan::Known(mask_of(reg.header.iter().map(|h| h.1)));
+        }
+        if !self.region_exists(dim, r) {
+            return HeaderPlan::Known([0; ENTRIES / 64]);
+        }
+        if self.opening.get(&(dim, r)).is_some_and(|o| o.since.elapsed() < OPENING_STALE) {
+            return HeaderPlan::Alone;
+        }
+        match self.plan_open(dim, r) {
+            ReadPlan::Open { path, writes, .. } => HeaderPlan::Open(path, writes),
+            _ => HeaderPlan::Alone,
+        }
+    }
+
     /// chiacraft (region-flight): region `r`'s open done or given up: its waiters plan again.
     fn open_finished(&mut self, dim: u32, r: IVec3) {
         if let Some(o) = self.opening.remove(&(dim, r)) {
@@ -1901,6 +2068,7 @@ impl Storage {
             log::warn!("compacting {}: {e} (later)", path.display());
         }
         if upgrade {
+            region.used = self.next_tick();
             self.regions.insert((dim, r), region);
         } else {
             self.keep_region((dim, r), region);

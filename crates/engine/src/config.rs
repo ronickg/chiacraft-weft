@@ -1278,6 +1278,15 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // but none written to it (`client::lod::cache::Entry::store`), to see whether its thousands of
         // new files a flight stall other file reads. 0 = written, as before.
         number("core:lod_cache_no_write", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-cache-rate, 12-09): far tile meshes written to the run's tile cache by one
+        // background writer at most this many a second, the newest kept when it falls behind, the rest
+        // dropped (made again on a later visit): M1b found the thousands of new tile files a flight
+        // writes starve the server's region opens. 64 since pair K (K0: 0 stall s, 4956 reads/s with
+        // the pack off); with the pack on (the default) it is unused. 0 = each written at once, as before.
+        number("core:lod_cache_write_rate", ck::INT, 64.0, 0.0, 4096.0, 16.0),
+        // chiacraft (tile-pack, 12-09): the far tile cache in one pack file written behind in batches,
+        // held while the camera moves fast (`client::lod::cache_pack`). 0: a new file a tile, as before.
+        number("core:lod_cache_pack", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-readers, 12-08): far reader threads above normal priority, as the pools beside
         // them (`server::load::far_readers_above`); at normal, Windows runs a thread under busy
         // above-normal ones only on its starvation boost (about every 4 s). 0 = normal, as before.
@@ -1293,6 +1302,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (region-flight, 12-09): a region not open is opened by one reader, the others
         // needing it waiting on that open (`saves::region_single_flight`). 0: each opens it, as before.
         number("core:region_single_flight", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (region-lru, 12-09): open region files let go least recently used first, up to
+        // 1024 (256 on Android; `saves::regions_open`). 0: the oldest opened first, at most 128, as before.
+        number("core:region_lru", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (region-lru, 12-09): the header threads open a region as a reader would and hand
+        // it over when it has saved cubes (`saves::region_header_handover`). 0: a header-only open, as before.
+        number("core:region_header_handover", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // How long a far tile fades into its finer or coarser level, and far tiles thin out over
         // a column the cubes just took (`client::lod` `fade_len`; 0: switched at once), live.
         number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),
@@ -1301,6 +1316,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // the reach's edge, after holes): there the finer tiles and their trees went in one frame
         // (ftc10, a row of horizon trees cut to bare hills). 0 = only whole groups fade, as before.
         number("core:lod_coarsen_fade", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (partfade, 12-09): a far tile split into children covering only part of it (at the
+        // reach's edge or the hide disc) fades over them; 0 = it goes in one frame and they come in from
+        // the fog, as before (tfallO1's 0.4 s horizon gap).
+        number("core:lod_partial_refine_fade", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-coarsen, 12-07): a fade between far tiles lasts at least this many frames
         // as well as `core:lod_fade_ms` (at 30 fps 250 ms is 7 frames). 0 = by time only.
         number("core:lod_fade_min_frames", ck::INT, 15.0, 0.0, 60.0, 1.0),
@@ -1537,8 +1556,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // here, instead of its underground stone showing. 0 = as before.
         number("core:lod_saved_not_sky", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (import-hold, 12-09): the hold above also where nothing is drawn yet (a hole
-        // for a moment rather than the formula's land: tfallL0's shore posts). 0 = made at once, as before.
-        number("core:far_import_hold_holes", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // for a moment rather than the formula's land). Off (pair O): it held ~1100 tiles after the
+        // corner /tp (5 without), 12 past the limit, longest 12 s, and the shore posts it aimed at
+        // came from elsewhere. 1 = held too.
+        number("core:far_import_hold_holes", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-handover, 12-07): a far tile shown for the first time, with no coarser or
         // finer tile of its own to fade from (the reach's edge, after a /tp), comes out of the fog
         // colour over this many ms (`Lod::draw_frontier`). 0 = at once, as before.
