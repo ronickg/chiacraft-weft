@@ -562,16 +562,71 @@ pub(crate) fn trunk(c: &Content, s: u32) -> bool {
             .any(|end| name.ends_with(end))
 }
 
+/// chiacraft (far-float, 12-09): `core:lod_import_float`, on unless set off.
+fn import_float() -> bool {
+    crate::config::try_by_name("core:lod_import_float").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (far-float, 12-09): the most blocks a stack over air can be thick and still be taken
+/// for something standing on the ground (a flower head, a cap, a lantern, a roof) rather than the
+/// ground itself. A cave's roof is thicker, so the land over a cave stays the ground.
+const FLOAT_MAX: i32 = 8;
+
 /// chiacraft (lod-leaves): an imported column's own ground (column `i` of `list`'s cubes): the top
 /// of its highest run that shows from afar and isn't a trunk; none if no saved cube has one.
+/// chiacraft (far-float, 12-09, `core:lod_import_float`): unless that run's stack (the ground runs
+/// right under it) is at most `FLOAT_MAX` thick, stands over air, a trunk or something that doesn't
+/// show, and has ground runs lower down: then it floats, and the ground is looked for under it.
+/// It stays a span over the ground (`column_states` keeps what stands above the ground), with
+/// its own bottom face. d1c2 (12-09): the garden's giant flower heads and mushroom caps stood in
+/// the far tile as solid columns to the ground, the walls in their colours.
 fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize) -> Option<i32> {
-    list.iter().rev().find_map(|(&cy, tops)| {
-        tops.column(i)
-            .iter()
-            .rev()
-            .find(|r| shows(c, r.block) && !trunk(c, r.block))
-            .map(|r| cy * 16 + r.top)
-    })
+    let ground: Vec<(i32, i32)> = list
+        .iter()
+        .rev()
+        .flat_map(|(&cy, tops)| {
+            tops.column(i)
+                .iter()
+                .rev()
+                .filter(|r| shows(c, r.block) && !trunk(c, r.block))
+                .map(move |r| (cy * 16 + r.bottom, cy * 16 + r.top))
+        })
+        .collect();
+    if !import_float() {
+        return ground.first().map(|r| r.1);
+    }
+    // Whether the saved cubes say what is at `y`: its cube saved, and `y` not under the lowest run
+    // of a column that kept only its highest `MAX_RUNS`.
+    let known = |y: i32| {
+        let cy = y.div_euclid(16);
+        list.get(&cy).is_some_and(|tops| {
+            let col = tops.column(i);
+            col.len() < MAX_RUNS || col.first().is_some_and(|r| y - cy * 16 >= r.bottom)
+        })
+    };
+    float_ground(&ground, known)
+}
+
+/// chiacraft (far-float): `imported_ground`'s choice over `ground` (the column's ground runs,
+/// highest first, as world heights `(bottom, top)`); `known(y)`: whether what is at `y` is saved
+/// (where it isn't, a stack is taken as standing on something).
+fn float_ground(ground: &[(i32, i32)], known: impl Fn(i32) -> bool) -> Option<i32> {
+    let mut k = 0;
+    while k < ground.len() {
+        let top = ground[k].1;
+        let mut bottom = ground[k].0;
+        let mut j = k + 1;
+        while j < ground.len() && ground[j].1 + 1 == bottom {
+            bottom = ground[j].0;
+            j += 1;
+        }
+        let floats = top - bottom < FLOAT_MAX && j < ground.len() && known(bottom - 1);
+        if !floats {
+            return Some(top);
+        }
+        k = j;
+    }
+    None
 }
 
 pub(crate) fn impostor_block(c: &Content, s: u32) -> bool {
@@ -3512,7 +3567,7 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
     // columns out (`WEFT_LOD_INDEX`, hashed at build time), the settings it reads, and the
     // terrain's formula at sample columns: a column is kept only where the saved cubes differ from
     // the formula's, and an imported one stands on the lower of the two grounds.
-    let source = part(&mut |h| (env!("WEFT_LOD_INDEX"), import_ground()).hash(h));
+    let source = part(&mut |h| (env!("WEFT_LOD_INDEX"), import_ground(), import_float()).hash(h));
     // chiacraft (lodjoin, 12-05): the 64 samples side by side. One by one they took 2.5 s of the
     // join on the laptop (lj_a: about 40 ms a column, far out and past the caches); hashed in
     // order, so the key is the same.
@@ -3564,8 +3619,9 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
         }
     });
     log::info!(
-        "saved LOD index key of dimension {dim}: base {base:016x}, source {source:016x} (import ground {}), terrain {terrain:016x} (first {first:?}), mods {mods:016x} ({:?}), blocks {blocks:016x} ({}), features {features:016x}",
+        "saved LOD index key of dimension {dim}: base {base:016x}, source {source:016x} (import ground {}, float {}), terrain {terrain:016x} (first {first:?}), mods {mods:016x} ({:?}), blocks {blocks:016x} ({}), features {features:016x}",
         import_ground(),
+        import_float(),
         c.mods
             .iter()
             .map(|m| (&m.id, &m.version, &m.package))
@@ -3578,6 +3634,26 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// far-float (12-09): a thin stack over air with ground lower down isn't the ground; a thick
+    /// one (land over a cave), one on unsaved blocks, or the lowest stack is.
+    #[test]
+    fn a_floating_stack_is_not_the_ground() {
+        let all = |_: i32| true;
+        // A flower head (two runs, 3 blocks) over air, the grass at 70.
+        assert_eq!(float_ground(&[(80, 81), (79, 79), (68, 70)], all), Some(70));
+        // A cap on a stem (the stem a trunk, not in `ground`): the cap floats.
+        assert_eq!(float_ground(&[(75, 76), (60, 70)], all), Some(70));
+        // Two floating stacks over the ground.
+        assert_eq!(float_ground(&[(90, 90), (80, 82), (60, 70)], all), Some(70));
+        // Land over a cave, thicker than FLOAT_MAX: the ground.
+        assert_eq!(float_ground(&[(60, 70), (40, 50)], all), Some(70));
+        // Under the stack isn't saved: taken as standing on it.
+        assert_eq!(float_ground(&[(80, 81), (68, 70)], |y| y != 79), Some(81));
+        // Nothing lower: the stack is the ground.
+        assert_eq!(float_ground(&[(80, 81)], all), Some(81));
+        assert_eq!(float_ground(&[], all), None);
+    }
 
     /// The biome in a saved light word goes through the save's biome table both ways (lod-ab,
     /// 11-28: a world's saved oceans read as mangrove swamp once biomes were added before them).

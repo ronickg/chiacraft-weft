@@ -1241,6 +1241,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-leaves): an imported world's distant columns stand on their own ground (the
         // highest block that shows and isn't a trunk) where the formula's is higher (`server::lod_tops`); off as before.
         number("core:lod_import_ground", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-float, 12-09): and a thin stack over air there (a flower head, a cap, a
+        // lantern) isn't that ground but stands on it (`server::lod_tops` `imported_ground`); off as before.
+        number("core:lod_import_float", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // Near cubes made nearest the view's centre now first, and jobs for places left behind
         // dropped on the way (`client::terrain` `left_behind`), live.
         number("core:cube_queue_near", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
