@@ -579,6 +579,36 @@ pub(crate) fn ho_look() -> bool {
 /// ground itself. A cave's roof is thicker, so the land over a cave stays the ground.
 const FLOAT_MAX: i32 = 8;
 
+/// chiacraft (far-float, 12-09): natural ground (soil, sand, rock, ore, ice, a liquid): a stack
+/// with any of it is real land, never a floating thing, however thin the air under it (ffl's log:
+/// 1954 of the first 2000 columns the rule moved were grass, dirt, stone and sand over shallow
+/// caves and overhangs). Tagged `plant_soil`, `sand` or `stone_ore_replaceables`, or named as
+/// Minecraft's are (the `mc` test package's blocks have no tags).
+fn natural(c: &Content, s: u32) -> bool {
+    if c.states.get(s as usize).is_some_and(|st| st.liquid.is_some()) {
+        return true;
+    }
+    let tagged = ["plant_soil", "sand", "stone_ore_replaceables"].iter().any(|t| {
+        c.components
+            .id(t)
+            .is_some_and(|tag| c.components.has(crate::components::BLOCK, s, tag))
+    });
+    let name = c.block_of(s).name.as_str();
+    let path = name.rsplit(':').next().unwrap_or(name);
+    tagged
+        || NATURAL.contains(&path)
+        || ["_ore", "terracotta", "sandstone"].iter().any(|end| path.ends_with(end))
+}
+
+/// chiacraft (far-float): Minecraft's natural ground blocks by name (`natural`).
+const NATURAL: &[&str] = &[
+    "stone", "dirt", "grass", "grass_block", "coarse_dirt", "podzol", "mycelium", "rooted_dirt",
+    "mud", "clay", "sand", "red_sand", "gravel", "granite", "andesite", "diorite", "deepslate",
+    "tuff", "calcite", "dripstone_block", "moss_block", "snow_block", "ice", "packed_ice",
+    "blue_ice", "netherrack", "basalt", "blackstone", "end_stone", "soul_sand", "soul_soil",
+    "bedrock", "magma_block",
+];
+
 /// chiacraft (lod-leaves): an imported column's own ground (column `i` of `list`'s cubes): the top
 /// of its highest run that shows from afar and isn't a trunk; none if no saved cube has one.
 /// chiacraft (far-float, 12-09, `core:lod_import_float`): unless that run's stack (the ground runs
@@ -588,7 +618,7 @@ const FLOAT_MAX: i32 = 8;
 /// its own bottom face. d1c2 (12-09): the garden's giant flower heads and mushroom caps stood in
 /// the far tile as solid columns to the ground, the walls in their colours.
 fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize, at: IVec2, formula: i32) -> Option<i32> {
-    let ground: Vec<(i32, i32)> = list
+    let ground: Vec<(i32, i32, bool)> = list
         .iter()
         .rev()
         .flat_map(|(&cy, tops)| {
@@ -596,7 +626,7 @@ fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize, a
                 .iter()
                 .rev()
                 .filter(|r| shows(c, r.block) && !trunk(c, r.block))
-                .map(move |r| (cy * 16 + r.bottom, cy * 16 + r.top))
+                .map(move |r| (cy * 16 + r.bottom, cy * 16 + r.top, natural(c, r.block)))
         })
         .collect();
     if !import_float() {
@@ -614,7 +644,7 @@ fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize, a
     let y = float_ground(&ground, known);
     // chiacraft (far-float): the first `FLOAT_LOG` columns it moves logged, with what floats, so a
     // run says where the rule acted (a garden's flowers, or a natural overhang it must leave be).
-    if let (Some(&(_, old)), Some(new)) = (ground.first(), y)
+    if let (Some(&(_, old, _)), Some(new)) = (ground.first(), y)
         && new != old
         && new < formula
         && FLOATS_LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < FLOAT_LOG
@@ -636,19 +666,22 @@ const FLOAT_LOG: u32 = 2000;
 static FLOATS_LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// chiacraft (far-float): `imported_ground`'s choice over `ground` (the column's ground runs,
-/// highest first, as world heights `(bottom, top)`); `known(y)`: whether what is at `y` is saved
-/// (where it isn't, a stack is taken as standing on something).
-fn float_ground(ground: &[(i32, i32)], known: impl Fn(i32) -> bool) -> Option<i32> {
+/// highest first, as world heights `(bottom, top, natural)`); `known(y)`: whether what is at `y`
+/// is saved (where it isn't, a stack is taken as standing on something). A stack with a natural
+/// run is the ground.
+fn float_ground(ground: &[(i32, i32, bool)], known: impl Fn(i32) -> bool) -> Option<i32> {
     let mut k = 0;
     while k < ground.len() {
         let top = ground[k].1;
         let mut bottom = ground[k].0;
+        let mut land = ground[k].2;
         let mut j = k + 1;
         while j < ground.len() && ground[j].1 + 1 == bottom {
             bottom = ground[j].0;
+            land |= ground[j].2;
             j += 1;
         }
-        let floats = top - bottom < FLOAT_MAX && j < ground.len() && known(bottom - 1);
+        let floats = !land && top - bottom < FLOAT_MAX && j < ground.len() && known(bottom - 1);
         if !floats {
             return Some(top);
         }
@@ -3664,22 +3697,27 @@ mod tests {
     use super::*;
 
     /// far-float (12-09): a thin stack over air with ground lower down isn't the ground; a thick
-    /// one (land over a cave), one on unsaved blocks, or the lowest stack is.
+    /// one (land over a cave), one with natural ground in it (an overhang), one on unsaved blocks,
+    /// or the lowest stack is.
     #[test]
     fn a_floating_stack_is_not_the_ground() {
         let all = |_: i32| true;
         // A flower head (two runs, 3 blocks) over air, the grass at 70.
-        assert_eq!(float_ground(&[(80, 81), (79, 79), (68, 70)], all), Some(70));
+        assert_eq!(float_ground(&[(80, 81, false), (79, 79, false), (68, 70, true)], all), Some(70));
         // A cap on a stem (the stem a trunk, not in `ground`): the cap floats.
-        assert_eq!(float_ground(&[(75, 76), (60, 70)], all), Some(70));
+        assert_eq!(float_ground(&[(75, 76, false), (60, 70, true)], all), Some(70));
         // Two floating stacks over the ground.
-        assert_eq!(float_ground(&[(90, 90), (80, 82), (60, 70)], all), Some(70));
+        assert_eq!(float_ground(&[(90, 90, false), (80, 82, false), (60, 70, true)], all), Some(70));
         // Land over a cave, thicker than FLOAT_MAX: the ground.
-        assert_eq!(float_ground(&[(60, 70), (40, 50)], all), Some(70));
+        assert_eq!(float_ground(&[(60, 70, true), (40, 50, true)], all), Some(70));
+        // ffl (12-09): an overhang, grass on 3 dirt over a 2-block gap: natural, so the ground.
+        assert_eq!(float_ground(&[(80, 80, true), (77, 79, true), (60, 74, true)], all), Some(80));
+        // A thin built roof on a natural ledge is one stack with land in it: the ground.
+        assert_eq!(float_ground(&[(82, 82, false), (80, 81, true), (60, 70, true)], all), Some(82));
         // Under the stack isn't saved: taken as standing on it.
-        assert_eq!(float_ground(&[(80, 81), (68, 70)], |y| y != 79), Some(81));
+        assert_eq!(float_ground(&[(80, 81, false), (68, 70, true)], |y| y != 79), Some(81));
         // Nothing lower: the stack is the ground.
-        assert_eq!(float_ground(&[(80, 81)], all), Some(81));
+        assert_eq!(float_ground(&[(80, 81, false)], all), Some(81));
         assert_eq!(float_ground(&[], all), None);
     }
 
