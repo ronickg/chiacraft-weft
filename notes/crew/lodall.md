@@ -446,3 +446,8 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - #2 single-flight open: handed to Far bookkeeping, with an open_ahead hook asked for.
   - #3 L8: already in (6b513d429, core:quad_src_set on).
   - Deploy: alleeb rebuilt at lodall-hdr 690232d47 for M2 (alone cold A X A, X = headers_ahead=0). Tree all's pair O build is pinned to lodall-ro a3a354f3d.
+
+## 12-09: headers ahead open the lead (#1 + #2), lod-detail-band merged
+
+- 153aff16c: #1's read-ahead also opens the regions within one region of the stretch (`Ahead::Open`, `open_region_ahead`, single-flight) once their header shows saved cubes. The batch line ends "N of them ahead, M regions opened ahead". lodall-hdr = 153aff16c5f, being deployed to alleeb for M2 (hv8m2: tfallM2a1 defaults, tfallM2x headers_ahead=0, tfallM2a2 defaults).
+- 663df17bd merges Far tree cover's 4ee778c63 (lod-detail-band): a change of core:lod_detail re-picks the far tiles. det2 (ftcdet2, lddet.txt): distant quads d4 2441k / d3 1832k / d2 1249k / d1 722k, frame 0.97/0.92/0.84/0.76 ms, the same in both orders; det1 had d2 = d3. Clippy clean.
