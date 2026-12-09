@@ -496,3 +496,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - Still open: the slowest single header read is ~5 s in every arm (long region opens), and no arm logged "all of dimension N known".
 - groundvote deploy to alleeb fired at 03:23 (hv8m2 done).
 - Manager on M2: the ~5 s slowest header read waits on Ka (alone, pack on vs off). M2's build had no pack, so cache writes and Defender may explain it. If it stays ~5 s with the pack on, it goes to Far bookkeeping (what the open waits on: create_dir, AV, first-read size). If it drops, it's done.
+- BUILD OK alleeb f6bca546bac (groundvote) at 03:37:26; sent to DH and Horizon gap.
