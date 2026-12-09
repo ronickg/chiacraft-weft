@@ -545,6 +545,13 @@ fn import_hold(dim: u32, since: std::time::Instant) -> bool {
     (since.elapsed().as_secs_f64() * 1000.0) < ms
 }
 
+/// chiacraft (import-guards, 12-09): `core:lod_saved_not_sky` (on): in an imported world a cube the
+/// server has (`In::Saved`) and that is not here yet is never taken as sky over the cube under it
+/// (`Terrain::around_of`); 0 = as before.
+fn saved_not_sky() -> bool {
+    crate::config::try_by_name("core:lod_saved_not_sky").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
 fn import_guesses(dim: u32) -> bool {
     !super::lod::imported(dim) || crate::config::try_by_name("core:import_guesses").is_some_and(|id| crate::config::get(id) != 0.0)
 }
@@ -1930,16 +1937,24 @@ impl Terrain {
         let def = &content().dims[self.dim as usize];
         let mut around = Around::default();
         let mut waits = false;
+        // chiacraft (import-guards, 12-09, `core:lod_saved_not_sky`): in an imported world a cube the
+        // server said it has (`In::Saved`) is coming, never sky for now: taken as sky, the cube under
+        // it was drawn and its column counted as ground (`world::shows_ground` forgives a gap under
+        // sky), so the far land there was cut away and its underground stone showed (tfallM1c's grey
+        // patches and posts on the shore while far send stalled). Now the cube waits for it, and the
+        // far tile stands in till the column's surface is here.
+        let coming_guard = saved_not_sky() && super::lod::imported(self.dim);
         for i in 0..27u32 {
             let n = pos + crate::world::cube::around(i as i32);
             if i == 13 || n.y < def.min_cube_y || n.y > def.max_cube_y || self.cubes.contains_key(&n) {
                 continue;
             }
+            let coming = coming_guard && self.saved.contains(&n);
             // Outside the ground of a column not asked for whole yet: above it is sky for now,
             // and under it nothing to see.
             let col = IVec2::new(n.x, n.z);
             if let Some(&(lo, hi)) = self.bands.get(&col).filter(|_| !self.done.contains(&col)) {
-                if n.y > hi {
+                if n.y > hi && !coming {
                     around.sky |= 1 << i;
                     continue;
                 }
@@ -1949,8 +1964,10 @@ impl Terrain {
                 }
             }
             if self.in_view(n) && (!self.vis_on || self.vis.seen.contains(&n)) {
-                if early {
+                if early && !coming {
                     around.sky |= 1 << i;
+                } else if early {
+                    // Coming: in neither mask, so the client waits for it (`neighbors_known`).
                 } else if self.held.contains(&pos) {
                     waits = true;
                 }

@@ -1531,6 +1531,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // from our formula; past the import's edge the formula still makes the land. 0 = from the
         // formula, as before.
         number("core:import_air", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (import-guards, 12-09): in an imported world, a cube the server said it has and
+        // that has not come yet is never taken as sky over the cube under it (`client::terrain`
+        // `around_of`): that cube waits, and the far tile stands in till the column's surface is
+        // here, instead of its underground stone showing. 0 = as before.
+        number("core:lod_saved_not_sky", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (import-hold, 12-09): the hold above also where nothing is drawn yet (a hole
         // for a moment rather than the formula's land: tfallL0's shore posts). 0 = made at once, as before.
         number("core:far_import_hold_holes", ck::BOOL, 1.0, 0.0, 1.0, 0.0),

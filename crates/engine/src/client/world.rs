@@ -2200,6 +2200,27 @@ fn pit_floor() -> bool {
 }
 
 fn shows_ground(range: (i32, i32), eye: i32, land_below: impl FnOnce() -> bool, cube: impl Fn(i32) -> Option<Seen>) -> bool {
+    let mut forgave = false;
+    let shown = shows_ground_scan(range, eye, land_below, cube, &mut forgave);
+    if shown && forgave {
+        SKY_FORGIVEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    shown
+}
+
+/// chiacraft (import-guards, 12-09, probe): columns found shown (`shows_ground`) over a cube missing
+/// under the camera that the cube below said was sky: the handover's columns whose surface cube may
+/// not be drawn. Taken and logged each second by the mask (`lod::update_mask`).
+pub static SKY_FORGIVEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `shows_ground`'s scan; `forgave`: a gap was let go because the cube under it had sky over it.
+fn shows_ground_scan(
+    range: (i32, i32),
+    eye: i32,
+    land_below: impl FnOnce() -> bool,
+    cube: impl Fn(i32) -> Option<Seen>,
+    forgave: &mut bool,
+) -> bool {
     let (lo, hi) = range;
     let mut gap = false;
     // A wet ground cube was met: the cubes under it are needed drawn, down to one that is dry
@@ -2223,6 +2244,7 @@ fn shows_ground(range: (i32, i32), eye: i32, land_below: impl FnOnce() -> bool, 
         }
         match seen {
             Some(Seen { shown: true, air, sky, wet: w, open: o }) => {
+                *forgave |= gap && sky;
                 gap &= !sky;
                 if !air && !w {
                     if o && !opened {
