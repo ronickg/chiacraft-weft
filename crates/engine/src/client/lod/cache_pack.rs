@@ -63,6 +63,11 @@ struct State {
     /// `flush` asked: write now, moving or not.
     flush: bool,
     broken: bool,
+    /// The held `tiles.lock` (none when shared), kept open while the game runs.
+    _lock: Option<File>,
+    /// chiacraft (pack-share, 12-09): another game holds the pack: read through a handle of our own
+    /// with the index as it was at open, nothing stored (`Pack::open_shared`).
+    shared: bool,
 }
 
 pub(super) struct Pack {
@@ -73,7 +78,8 @@ pub(super) struct Pack {
 }
 
 /// The pack of cache folder `dir`, opened (and its writer started) the first time; None when
-/// `core:lod_cache_pack` is off or another game holds it (that one then uses slot files).
+/// `core:lod_cache_pack` is off or it could not be opened (slot files then). chiacraft
+/// (pack-share, 12-09): one another game holds is read, not written (`Pack::open_shared`).
 pub(super) fn get(dir: &Path) -> Option<Arc<Pack>> {
     if !on() {
         return None;
@@ -110,9 +116,16 @@ impl Pack {
         fs::create_dir_all(dir)?;
         let (generation, end, index) = read_index(dir).unwrap_or((0, 0, FxHashMap::default()));
         let path = pack_path(dir, generation);
+        // One game writes a cache: it holds `tiles.lock` (a file of its own: on Windows a lock on
+        // the pack itself would stop the others' reads of it). chiacraft (pack-share, 12-09): a
+        // second one in the same folder (two copies of the game, or a server and a client on one
+        // PC) reads the pack and stores nothing, never a file a tile: that write storm is what
+        // starved every game on the machine (M1b).
+        let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("tiles.lock"))?;
+        if lock.try_lock().is_err() {
+            return Self::open_shared(dir, generation, end, index);
+        }
         let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
-        // One game a cache: a second one in the same folder uses slot files.
-        file.try_lock().map_err(|e| std::io::Error::other(format!("held by another game ({e:?})")))?;
         let len = file.metadata()?.len();
         // An index ahead of its pack (a pack cut short) is no index; tiles past its end (written
         // after the index was) are not indexed: room taken until the next compaction.
@@ -153,6 +166,8 @@ impl Pack {
                 index_saved: Instant::now(),
                 flush: false,
                 broken: false,
+                _lock: Some(lock),
+                shared: false,
             }),
             wake: Condvar::new(),
             stats: [const { AtomicU64::new(0) }; 6],
@@ -165,6 +180,47 @@ impl Pack {
                 writer.write_loop();
             })?;
         Ok(pack)
+    }
+
+    /// chiacraft (pack-share, 12-09): the pack another game holds, read only: the index as saved
+    /// (`generation`, `end`, `index`), its file opened to read (an index naming a file that's gone,
+    /// as after the holder compacted, is an empty cache). Tiles it adds later are not seen; ones it
+    /// moves on compacting still read through this handle (removing an open file on Windows waits
+    /// for its handles). Every tile read is checked against its signature and checksum as ever.
+    /// No writer, nothing stored.
+    fn open_shared(dir: &Path, generation: u32, end: u64, index: FxHashMap<u64, Spot>) -> std::io::Result<Arc<Pack>> {
+        let path = pack_path(dir, generation);
+        let file = File::open(&path)?;
+        let len = file.metadata()?.len();
+        let index = if len >= end { index } else { FxHashMap::default() };
+        let live = index.values().map(|s| s.len as u64).sum();
+        log::info!(
+            "far tile cache pack {}: held by another game; read only, nothing stored: {} tiles ({} MB in use)",
+            path.display(),
+            index.len(),
+            live >> 20
+        );
+        Ok(Arc::new(Pack {
+            state: Mutex::new(State {
+                dir: dir.to_path_buf(),
+                generation,
+                file: Arc::new(file),
+                end,
+                index,
+                live,
+                pending: FxHashMap::default(),
+                pending_bytes: 0,
+                tick: 0,
+                index_dirty: false,
+                index_saved: Instant::now(),
+                flush: false,
+                broken: false,
+                _lock: None,
+                shared: true,
+            }),
+            wake: Condvar::new(),
+            stats: [const { AtomicU64::new(0) }; 6],
+        }))
     }
 
     /// The stored bytes of tile `address` (`Entry`'s format), if any.
@@ -204,7 +260,7 @@ impl Pack {
     /// Tile `address`'s bytes to write behind; loads see them at once.
     pub(super) fn store(&self, address: u64, bytes: Vec<u8>) {
         let mut s = self.state.lock();
-        if s.broken {
+        if s.broken || s.shared {
             return;
         }
         s.pending_bytes += bytes.len();
@@ -218,6 +274,9 @@ impl Pack {
     fn flush(&self, limit: Duration) {
         let until = Instant::now() + limit;
         let mut s = self.state.lock();
+        if s.shared {
+            return;
+        }
         s.flush = true;
         self.wake.notify_all();
         while (s.flush || !s.pending.is_empty()) && !s.broken && Instant::now() < until {
@@ -354,7 +413,6 @@ impl Pack {
         let path = pack_path(&dir, generation);
         let copied = (|| -> std::io::Result<(File, FxHashMap<u64, Spot>, u64)> {
             let mut out = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path)?;
-            out.try_lock().map_err(|e| std::io::Error::other(format!("{e:?}")))?;
             let mut index = FxHashMap::default();
             let mut at = 0u64;
             let mut buf = Vec::new();
