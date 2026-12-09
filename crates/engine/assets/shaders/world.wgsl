@@ -1388,6 +1388,15 @@ fn lod_face_color(v: LodOut, in: VOut, du: vec2<f32>, dv: vec2<f32>, filled: boo
                 return vec4(0.0);
             }
             albedo = vec4(textureSampleLevel(textures[in.layer], linear_mipped, vec2(0.5), 16.0).rgb, 1.0);
+        } else if albedo.a < 0.99 {
+            // chiacraft (far-glass-cut, 12-09): a cut-out box's see-through texels (a glass pane's,
+            // a window in a partial cell) took this way and skipped `core:far_glass_dark` below, so
+            // they drew at their own full light: the cathedral's rose a pale blob in the cold Run 4
+            // arm (R4C f126-131, rose box luma 80-83 against 64-69 in the other arms). The same mix.
+            let cdir = (v.flags >> LOD_DIR_SHIFT) & FACE_DIR_MASK;
+            if (u32(scene.behind.w) & 1024u) != 0u && (v.flags & LOD_TINTED) == 0u && cdir != 2u && cdir != 3u {
+                albedo = vec4(albedo.rgb * mix(FAR_GLASS_ROOM, 1.0, albedo.a), 1.0);
+            }
         }
         return vec4(shade(in, albedo).rgb, 1.0);
     }
