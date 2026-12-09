@@ -1595,6 +1595,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (holeprobe, 12-09): with the `load` debug log, once a second the far tiles in view with
         // nothing shown where they go, and why (`client::lod` `log_holes`). Log only.
         number("core:lod_hole_probe", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (reachflap, 12-09): a far group drawn by its children keeps them while a child new to
+        // the picture is made, instead of falling back to the parent (which drew land past the reach for a
+        // few frames: towns popping in and out at 20x; `client::lod` `cover`). Off: as before.
+        number("core:lod_keep_partial", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:hide_reach", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (turnback-eye, lod code review 12-07 #6): the far pick's `hide` held (shrinks at once,
         // grows by 64 blocks or after 0.5 s) and kept out of the turn-back tiles' clearing

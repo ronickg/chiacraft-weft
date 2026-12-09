@@ -602,6 +602,12 @@ fn hole_probe() -> bool {
     crate::config::try_by_name("core:lod_hole_probe").is_some_and(|id| crate::config::get(id) != 0.0)
 }
 
+/// chiacraft (reachflap, 12-09): `core:lod_keep_partial`, `Lod::cover` keeps a drawn group's children
+/// while a new child is made (on).
+fn keep_partial() -> bool {
+    crate::config::try_by_name("core:lod_keep_partial").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
 fn hide_keep() -> bool {
     crate::config::try_by_name("core:hide_keep").is_none_or(|id| crate::config::get(id) != 0.0)
 }
@@ -7436,11 +7442,37 @@ impl Lod {
             let children = key.children();
             let mut required = false;
             let mut complete = true;
+            // chiacraft (reachflap, 12-09): the needed children that could not be covered.
+            let mut missing = 0;
+            let mut missing_new = 0;
             for child in children.into_iter().filter(|k| needed.contains(k)) {
                 required = true;
-                complete &= self.cover(child, needed, shown);
+                let covered = self.cover(child, needed, shown);
+                complete &= covered;
+                if !covered {
+                    missing += 1;
+                    if !self.frontier.contains(&child) && !child.children().iter().any(|k| self.frontier.contains(k)) {
+                        missing_new += 1;
+                    }
+                }
             }
             if required && complete {
+                return true;
+            }
+            // chiacraft (reachflap, 12-09, `core:lod_keep_partial`): a group already drawn by its children
+            // last frame (one of them shown then, the parent not) keeps them while a child new to the picture is made, instead of
+            // falling back to the parent for those frames. At the reach's edge a child comes into range
+            // every few picks; the parent drawn meanwhile showed land past the reach its children never
+            // draw: distant towns over the horizon for 2-14 frames, ~9 groups a second on the 20x out
+            // leg (FF1a/FF1b, `lod flap` L3 back after 16-40 ms at 3500-4350 blocks). Kept, the picture
+            // is the last frame's until the child is made.
+            if required
+                && missing > 0
+                && missing == missing_new
+                && shown[start..].iter().any(|k| self.frontier.contains(k))
+                && !self.frontier.contains(&key)
+                && keep_partial()
+            {
                 return true;
             }
             if !required && !self.showable(key) && children.iter().all(|&k| self.showable(k)) {
