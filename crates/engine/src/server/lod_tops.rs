@@ -587,7 +587,7 @@ const FLOAT_MAX: i32 = 8;
 /// It stays a span over the ground (`column_states` keeps what stands above the ground), with
 /// its own bottom face. d1c2 (12-09): the garden's giant flower heads and mushroom caps stood in
 /// the far tile as solid columns to the ground, the walls in their colours.
-fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize) -> Option<i32> {
+fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize, at: IVec2, formula: i32) -> Option<i32> {
     let ground: Vec<(i32, i32)> = list
         .iter()
         .rev()
@@ -611,8 +611,29 @@ fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize) -
             col.len() < MAX_RUNS || col.first().is_some_and(|r| y - cy * 16 >= r.bottom)
         })
     };
-    float_ground(&ground, known)
+    let y = float_ground(&ground, known);
+    // chiacraft (far-float): the first `FLOAT_LOG` columns it moves logged, with what floats, so a
+    // run says where the rule acted (a garden's flowers, or a natural overhang it must leave be).
+    if let (Some(&(_, old)), Some(new)) = (ground.first(), y)
+        && new != old
+        && new < formula
+        && FLOATS_LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < FLOAT_LOG
+    {
+        let what: Vec<String> = list
+            .iter()
+            .rev()
+            .flat_map(|(&cy, tops)| tops.column(i).iter().rev().map(move |r| (cy * 16 + r.bottom, cy * 16 + r.top, r.block)))
+            .filter(|&(b, _, _)| b > new)
+            .map(|(b, t, block)| format!("{b}-{t} {}", c.block_of(block).name))
+            .collect();
+        log::info!("far float: column {} {}: ground {old} -> {new} (formula {formula}), over it {}", at.x, at.y, what.join(", "));
+    }
+    y
 }
+
+/// chiacraft (far-float): how many moved columns `imported_ground` logs a run.
+const FLOAT_LOG: u32 = 2000;
+static FLOATS_LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// chiacraft (far-float): `imported_ground`'s choice over `ground` (the column's ground runs,
 /// highest first, as world heights `(bottom, top)`); `known(y)`: whether what is at `y` is saved
@@ -1664,7 +1685,7 @@ impl DimTops {
             // Elsewhere nothing changes (a castle's roof never becomes its ground).
             if self.imported
                 && import_ground()
-                && let Some(y) = imported_ground(c, list, i)
+                && let Some(y) = imported_ground(c, list, i, p, fy)
                 && y < fy
             {
                 // `ftop` 0: never the formula's own ground, so the column is always kept.
