@@ -1113,9 +1113,14 @@ impl TileTerrain {
         let ctm = super::ctm::current();
         let mut hash = DefaultHasher::new();
         (shader, &description).hash(&mut hash);
+        // chiacraft (pack-parts, 12-09): the signature's running value after each part, logged below,
+        // so two runs' lines show which part changed between them (Q: the warm run took 101 of 14416
+        // tiles from the cache, and its cached heights none).
+        let mut steps = [hash.finish(); 5];
         for m in &c.mods {
             (&m.id, &m.version, m.revision).hash(&mut hash);
         }
+        steps[1] = hash.finish();
         let mut faces = Vec::with_capacity(c.states.len());
         for (id, state) in c.states.iter().enumerate() {
             let id = id as u32;
@@ -1141,9 +1146,22 @@ impl TileTerrain {
             }
         }
         let t_faces = t0.elapsed();
+        steps[2] = hash.finish();
         let (forest, atlases) = forest::Forest::new(c, dim, seed, &faces, textures, tints, shapes, &mut hash);
         let t_forest = t0.elapsed();
+        steps[3] = hash.finish();
         let mut cover = cover::Cover::new(c, dim, &faces, textures, &mut hash);
+        steps[4] = hash.finish();
+        log::info!(
+            target: "load",
+            "distant terrain signature of dimension {dim}: {:016x} (shader {shader:016x}; after the description {:016x}, mods {:016x}, states {:016x}, forest {:016x}, cover {:016x})",
+            steps[4],
+            steps[0],
+            steps[1],
+            steps[2],
+            steps[3],
+            steps[4]
+        );
         // chiacraft (forest-floor, 12-07): the floor hooks weight what lies thicker under crowns
         // by each biome's tree cover, the same the coarse tiles' canopy draws.
         if let Some(cover) = cover.as_mut() {
@@ -3144,6 +3162,12 @@ fn far_import_scatter() -> bool {
 /// imported index region (`Lod::request`); 0 = none, as before.
 fn import_hold_ms() -> u64 {
     config::try_by_name("core:far_import_hold_ms").map_or(8000.0, config::get).max(0.0) as u64
+}
+
+/// chiacraft (pack-early, 12-09): `core:lod_cache_early`, on; 0: a tile made before its imported
+/// columns came is stored and looked up like any other, as before.
+fn cache_early() -> bool {
+    config::try_by_name("core:lod_cache_early").is_none_or(|id| config::get(id) > 0.5)
 }
 
 /// chiacraft (import-hold, 12-09): `core:far_import_hold_holes` (off since pair O): a far tile with
@@ -7362,6 +7386,15 @@ impl Lod {
             let dir = self.cache_dir.clone();
             let jobs = self.jobs.clone();
             let probe = !again && key.level < self.max_level && self.cached_heights.contains_key(&key) && !self.cache_misses.contains(&key);
+            // chiacraft (pack-early, 12-09, `core:lod_cache_early`): in an imported world, a tile asked
+            // while its columns are on their way (none yet, or a region it reaches still pending) is made
+            // from what has come; it is made again when they come (`set_columns`). PP: such tiles
+            // (columns hash d1fba762150c532c, none) were stored, and in the warm run overwrote the
+            // whole ones; now one is never stored, and may show the last run's tile for its place.
+            let early = cache_early()
+                && imported(self.dim)
+                && (!(self.columns_dim == self.dim && self.columns_seen)
+                    || self.import_pending_dim == self.dim && !self.import_pending.is_empty() && self.import_region_pending(key));
             let alive = self.alive.clone();
             start_pool().spawn(move || {
                 let busy = timing::start();
@@ -7433,6 +7466,7 @@ impl Lod {
                     cells,
                     (crowns, leaf_table(), cull_filled(), pre, far_forest_floor_on()),
                 );
+                cache.set_early(early);
                 let loaded = cache.load(key);
                 timing::stamp(key, timing::Stage::Cached);
                 if let Some(mesh) = loaded {

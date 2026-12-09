@@ -1291,6 +1291,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // most recently used half (`client::lod::cache_pack::pack_max`). K1w: at 512 a warm rerun of
         // one cold tfall run (about 500 MB of tiles) found half of them dropped. 512 = as before.
         number("core:lod_cache_pack_mb", ck::INT, if cfg!(target_os = "android") { 512.0 } else { 2048.0 }, 128.0, 16384.0, 128.0),
+        // chiacraft (pack-early, 12-09): in an imported world a far tile made before its saved columns
+        // came is not stored and may show its place's last tile meanwhile (`client::lod` `cache_early`);
+        // PP: such tiles overwrote the whole ones. 0: stored and looked up as any other, as before.
+        number("core:lod_cache_early", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-readers, 12-08): far reader threads above normal priority, as the pools beside
         // them (`server::load::far_readers_above`); at normal, Windows runs a thread under busy
         // above-normal ones only on its starvation boost (about every 4 s). 0 = normal, as before.
