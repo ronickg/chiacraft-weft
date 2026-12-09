@@ -162,6 +162,13 @@ Rule for the table (Manager 12-09): ho1's A, R0 and F0 arms carry far-float 51f9
 only in those arms, not in L0 or B, is counted as that rule's overhang bug (fixed by e3e4e916a), not as part L.
 (Since the rebuild at da57ea52b, e3e4e916a is in every hored arm; the rule only matters for the void first try.)
 
+Extra row (Manager 12-09): DH scorecard's "waiting spot in the view cone within 128 b" (ahead.py). It tests cube
+*arrival* against the fixed reach (view*16-8), not where cubes are drawn, so for A it also counts late cubes the
+ring hides by design. `tester-tools/ho/cone_ring.py` splits each failing second by R(t) from the `ho ring:` lines:
+visible (nearer than R - band) or hidden (behind the band). All four LV arms (lodall) fail on the same 1-2 s: the
+first second of each 20x leg (t 530-532 and 546-548), a `far` spot at 92-124 b; R4C passed it. A watch point for A:
+the ring follows the smoothed speed and shrinks at 160 b/s, so in a leg's first second R may still be near 248.
+
 How the batch runs (12-09 evening, Manager): two complete sets, never compared across machines.
 - **5090** (ho1_chain.sh, DH scorecard's queue, after LVa2 ~20:20): hored da57ea52b (exe 19:48:57, far-float e3e4e916a
   in), A:a B:a B:b A:b then R0 F0 L0 once, each cold then warm (14 runs, ~23:15). The first try's HOAac/HOAaw are void
