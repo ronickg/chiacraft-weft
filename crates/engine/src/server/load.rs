@@ -656,10 +656,22 @@ fn load_unlocked(storage: &Arc<Mutex<Storage>>, dim: u32, pos: IVec3, timer: Opt
     // chiacraft (joinwelcome, 12-05): the lock only to find the cube; its region opened and its
     // bytes read without it (the spawn's loads queued on it for 6.2 s on the 5090, jc_h5).
     let mut raw = None;
-    for _ in 0..4 {
+    // chiacraft (region-flight, 12-09): a wait on a region another reader opens is not a try.
+    let (mut tries, mut waits) = (0, 0);
+    while tries < 4 {
+        tries += 1;
         step(FarPart::Plan);
         let plan = lock(storage, Site::CubeLoad).plan_read(dim, pos);
         match plan {
+            ReadPlan::Wait(opening) if waits < 8 => {
+                waits += 1;
+                tries -= 1;
+                step(FarPart::OpenWait);
+                let t = std::time::Instant::now();
+                opening.wait();
+                region_open_waited(t.elapsed());
+            }
+            ReadPlan::Wait(_) => break,
             ReadPlan::None => return None,
             ReadPlan::Read(p) => {
                 step(FarPart::Read);
@@ -674,6 +686,7 @@ fn load_unlocked(storage: &Arc<Mutex<Storage>>, dim: u32, pos: IVec3, timer: Opt
             ReadPlan::Open { dim, r, path, writes } => {
                 // chiacraft (region-ro, 12-08): each step of the open timed (pair R: every slow far
                 // read was all open, the disk at 15%).
+                REGION_OPENS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let opened = OpenedRegion::open_to_read(path, &mut |s| {
                     step(match s {
                         OpenStep::Dir => FarPart::Dir,
@@ -687,9 +700,12 @@ fn load_unlocked(storage: &Arc<Mutex<Storage>>, dim: u32, pos: IVec3, timer: Opt
                 match opened {
                     Ok(opened) => {
                         step(FarPart::Install);
-                        lock(storage, Site::RegionOpen).install_region(dim, r, opened, writes)
+                        if lock(storage, Site::RegionOpen).install_region(dim, r, opened, writes) {
+                            REGION_OPENS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
                     }
                     Err(e) => {
+                        lock(storage, Site::RegionOpen).open_failed(dim, r);
                         log::error!("opening the region of cube {pos}: {e}");
                         return None;
                     }
@@ -1138,6 +1154,8 @@ enum FarPart {
     ReaderOpen,
     WriterOpen,
     OpenRo,
+    /// chiacraft (region-flight, 12-09): waiting on a region another reader is opening.
+    OpenWait,
     Install,
     Read,
     Decode,
@@ -1147,11 +1165,51 @@ enum FarPart {
     Woken,
 }
 
-const FAR_N: usize = 15;
+const FAR_N: usize = 16;
 const FAR_PARTS: [&str; FAR_N] = [
-    "recv", "plan", "dir", "open rw", "header", "reader open", "writer open", "open ro", "install", "read", "decode", "unknown",
-    "restore", "send", "woken",
+    "recv", "plan", "dir", "open rw", "header", "reader open", "writer open", "open ro", "open wait", "install", "read", "decode",
+    "unknown", "restore", "send", "woken",
 ];
+/// chiacraft (region-flight, 12-09): region files opened to read since the last `far readers`
+/// line, and of them put in (the rest lost to another's open or a save): with single flight
+/// about one open a region.
+static REGION_OPENS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+/// Waits on a region another reader was opening: count, µs in all, slowest µs.
+static REGION_OPEN_WAITS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+fn region_open_waited(took: std::time::Duration) {
+    use std::sync::atomic::Ordering;
+    let us = took.as_micros() as u64;
+    REGION_OPEN_WAITS[0].fetch_add(1, Ordering::Relaxed);
+    REGION_OPEN_WAITS[1].fetch_add(us, Ordering::Relaxed);
+    REGION_OPEN_WAITS[2].fetch_max(us, Ordering::Relaxed);
+}
+
+/// chiacraft (region-flight, 12-09): region `r` of dimension `dim` opened ahead of the reads that
+/// will need it (read only with `core:region_read_only`), off the storage lock, as the one open
+/// of it (readers needing it meanwhile wait on it). False when it is open, being opened, has no
+/// file, or failed. For the header read-ahead queue.
+#[allow(dead_code)] // called by the header read-ahead (lod-bottleneck #1), built apart
+pub(crate) fn open_region_ahead(storage: &Arc<Mutex<Storage>>, dim: u32, r: IVec3) -> bool {
+    use super::storage_lock::{Site, lock};
+    use crate::saves::OpenedRegion;
+    let Some((path, writes)) = lock(storage, Site::RegionOpen).plan_open_ahead(dim, r) else { return false };
+    REGION_OPENS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    match OpenedRegion::open_to_read(path, &mut |_| {}) {
+        Ok(opened) => {
+            let installed = lock(storage, Site::RegionOpen).install_region(dim, r, opened, writes);
+            if installed {
+                REGION_OPENS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            installed
+        }
+        Err(e) => {
+            lock(storage, Site::RegionOpen).open_failed(dim, r);
+            log::error!("opening region {r} ahead: {e}");
+            false
+        }
+    }
+}
 /// Per part since the last `far readers` line: µs in all, and the slowest µs.
 static FAR_PART_US: [std::sync::atomic::AtomicU64; FAR_N] = [const { std::sync::atomic::AtomicU64::new(0) }; FAR_N];
 static FAR_PART_MAX: [std::sync::atomic::AtomicU64; FAR_N] = [const { std::sync::atomic::AtomicU64::new(0) }; FAR_N];
@@ -1339,6 +1397,8 @@ fn far_send_probe(p: &Player, view: View, read: u64, sent: u64, took: std::time:
         let us: Vec<u64> = FAR_PART_US.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
         let max: Vec<u64> = FAR_PART_MAX.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
         let q: Vec<u64> = FAR_QUEUE.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+        let opens: Vec<u64> = REGION_OPENS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+        let waits: Vec<u64> = REGION_OPEN_WAITS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
         let jobs = q[2].max(1) as f64;
         let parts: Vec<String> = (1..FAR_N)
             .map(|i| format!("{} {:.0}/{:.1}", FAR_PARTS[i], us[i] as f64 / jobs, max[i] as f64 / 1000.0))
@@ -1360,7 +1420,7 @@ fn far_send_probe(p: &Player, view: View, read: u64, sent: u64, took: std::time:
             .unwrap_or_default();
         log::debug!(
             target: "load",
-            "far readers: {} asked, {} read ({:.0} us each), {} dropped out of view; {} in flight, {} queued; {} jobs, queue wait {:.1}/{:.1} ms each/max; parts us a job/max ms: {}; in one state over 0.5 s: {}",
+            "far readers: {} asked, {} read ({:.0} us each), {} dropped out of view; {} in flight, {} queued; {} jobs, queue wait {:.1}/{:.1} ms each/max; parts us a job/max ms: {}; in one state over 0.5 s: {}; region opens {}, put in {} ({:.2} opens a region), {} waits on one opening ({:.1}/{:.1} ms each/max)",
             r[0],
             r[1],
             r[2] as f64 / r[1].max(1) as f64,
@@ -1371,7 +1431,13 @@ fn far_send_probe(p: &Player, view: View, read: u64, sent: u64, took: std::time:
             q[0] as f64 / jobs / 1000.0,
             q[1] as f64 / 1000.0,
             parts.join(", "),
-            if stuck.is_empty() { "none".to_string() } else { stuck.join(", ") }
+            if stuck.is_empty() { "none".to_string() } else { stuck.join(", ") },
+            opens[0],
+            opens[1],
+            opens[0] as f64 / opens[1].max(1) as f64,
+            waits[0],
+            waits[1] as f64 / waits[0].max(1) as f64 / 1000.0,
+            waits[2] as f64 / 1000.0
         );
     }
 }
