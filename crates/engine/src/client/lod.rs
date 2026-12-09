@@ -2227,6 +2227,7 @@ fn mesh(
                 if ny < y
                     && over(i, j).1 == 0
                     && light & 0xFF_FFFF == 0
+                    && (key.level >= canopy_level() || face_of(top, 3).1 != 1)
                     && let Some(cell) = plants(ni, nj)
                 {
                     // A taller grass canopy hides the foot of the next riser. A coarse
@@ -3302,6 +3303,17 @@ fn far_tree_cover_on() -> bool {
 /// chiacraft (forest-floor, 12-07): `core:far_forest_floor`, on unless set off: the floor patches
 /// decorations lay over the ground (a forest's leaf litter, moss, dirt) colour far tiles' tops up
 /// to `FAR_FLOOR_LEVELS` (`Cover::colors`) and the GPU-made tiles' (`far_description`).
+/// chiacraft (farwalls, 12-09): `core:lod_canopy_level` (2): the finest level whose risers take the grass
+/// canopy band over their foot. Below it a riser is drawn as the cubes draw it (the top block's side over
+/// dirt, its AO): the band, bright and green (`vs_lod`'s `grass_wall`), stood where the cubes past their
+/// tufts show dirt, and the hill beside the cubes' square read lighter than it (Ronald 12-09, f250-272).
+/// Only a riser under a grass top (top face tinted as grass): others keep the band at every level, as
+/// before (Near LOD smooth FW 12-09: badland terraces at level 0-1 read 4-5 luma lighter without it and
+/// met the cubes with a jump, f337-338).
+fn canopy_level() -> u32 {
+    config::try_by_name("core:lod_canopy_level").map_or(2, |id| config::get(id).max(0.0) as u32)
+}
+
 fn far_forest_floor_on() -> bool {
     config::try_by_name("core:far_forest_floor").is_none_or(|id| config::get(id) != 0.0)
 }
@@ -3883,7 +3895,7 @@ pub struct Lod {
     /// they changed, so a tile made from older ones keeps nothing stale.
     merged: Arc<merge::Merged>,
     /// chiacraft (lod-ab step 2): `core:lod_merge` and `core:lod_crowns` as tiles were last made.
-    mesh_form: Option<(bool, bool, bool, bool, bool, bool, bool, bool)>,
+    mesh_form: Option<(bool, bool, bool, bool, bool, bool, bool, bool, u32)>,
     columns_version: u64,
     /// chiacraft: the cubes' reach (camera column, half width in blocks): merged cells are drawn
     /// only in tiles wholly past it (`wants_cells`), and the tiles made with or without them.
@@ -4665,12 +4677,13 @@ impl Lod {
             cells_l1(),
             far_tree_cover_on(),
             far_forest_floor_on(),
+            canopy_level(),
         );
         if self.mesh_form.is_some_and(|f| f != form) {
             // chiacraft (far-tree-cover): the GPU-made tiles' cover table is in their description.
             render.far_lod.invalidate_description(gpu);
             log::info!(
-                "lod: far tiles' settings changed (merge, crowns, leaf table, box runs, cull filled, cells at level 1, far tree cover, forest floor) {form:?}: every tile made again"
+                "lod: far tiles' settings changed (merge, crowns, leaf table, box runs, cull filled, cells at level 1, far tree cover, forest floor, canopy level) {form:?}: every tile made again"
             );
             self.merged.clear();
             self.stale.extend(self.ready.keys().copied());
@@ -7743,7 +7756,7 @@ impl Lod {
                     terrain.signature,
                     edits_hash,
                     cells,
-                    (crowns, leaf_table(), cull_filled(), pre, far_forest_floor_on()),
+                    (crowns, leaf_table(), cull_filled(), pre, far_forest_floor_on(), key.level >= canopy_level()),
                 );
                 cache.set_early(early);
                 let loaded = cache.load(key);

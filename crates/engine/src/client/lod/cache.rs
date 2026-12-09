@@ -47,7 +47,7 @@ impl Entry {
         terrain: u64,
         columns: u64,
         cells: bool,
-        form: (bool, bool, bool, bool, bool),
+        form: (bool, bool, bool, bool, bool, bool),
     ) -> Self {
         let mut hash = DefaultHasher::new();
         (dim, seed, key).hash(&mut hash);
@@ -61,7 +61,8 @@ impl Entry {
         // `form`: `core:lod_crowns`, which changes merged cells' trees, and `core:lod_leaf_table`,
         // how far leaves carry their tint; and (worldpass) `core:lod_cull_filled`; and (lod-morph)
         // `core:lod_prefilter` at the tile's level (`super::prefilter`); and (forest-floor)
-        // `core:far_forest_floor`, the floor patches' colour on the tops.
+        // `core:far_forest_floor`, the floor patches' colour on the tops; and (farwalls) whether the tile is at
+        // `core:lod_canopy_level` or above (risers' grass canopy).
         let imported = super::imported(dim);
         (VERSION, MESHER, terrain, columns, cells, imported, form).hash(&mut hash);
         // chiacraft (pack-form, 12-09, `core:lod_cache_form_place`): in the pack a tile made in
@@ -81,7 +82,7 @@ impl Entry {
             (VERSION, MESHER).hash(&mut h);
             h.finish()
         };
-        let flags = [cells, imported, form.0, form.1, form.2, form.3, form.4]
+        let flags = [cells, imported, form.0, form.1, form.2, form.3, form.4, form.5]
             .iter()
             .enumerate()
             .fold(0u64, |bits, (i, &on)| bits | (on as u64) << i);
@@ -443,7 +444,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("weft-lod-cache-{}-{:?}", std::process::id(), std::thread::current().id()));
         fs::create_dir_all(&dir).unwrap();
         let key = TileKey { level: 4, x: -3, z: 8 };
-        let mut entry = Entry::new(&dir, 3, 42, key, 17, 21, false, (false, false, false, false, false));
+        let mut entry = Entry::new(&dir, 3, 42, key, 17, 21, false, (false, false, false, false, false, false));
         let mut counts = Counts::default();
         counts[0][3] = 1;
         counts[2][1] = 1;
@@ -454,7 +455,7 @@ mod tests {
         let bytes = fs::read(&entry.path).unwrap();
         for (terrain, edits) in [(18, 21), (17, 22)] {
             assert!(
-                Entry::new(&dir, 3, 42, key, terrain, edits, false, (false, false, false, false, false))
+                Entry::new(&dir, 3, 42, key, terrain, edits, false, (false, false, false, false, false, false))
                     .decode(key, &bytes)
                     .is_none()
             );
