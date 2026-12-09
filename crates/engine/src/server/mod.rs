@@ -1458,6 +1458,15 @@ impl Server {
                 let since = tops.index_reads();
                 let files = (!from_files.is_empty()).then(|| tops.index_reader(from_files));
                 regions.reverse();
+                // chiacraft (import-hold, 12-08): the regions on their way, for the clients' hold.
+                let m = ToClient::LodRegions { dim, pending: regions.iter().map(|r| (r.x, r.y)).collect(), done: Vec::new() };
+                for p in self
+                    .players
+                    .iter_mut()
+                    .filter(|p| p.streams_world() && p.dim == dim)
+                {
+                    p.conn.send(m.clone());
+                }
                 self.lod_sweeps.retain(|w| w.dim != dim);
                 self.lod_sweeps
                     .push(LodSweep { dim, regions, first: true, files, ready: FxHashMap::default(), since });
@@ -1496,6 +1505,8 @@ impl Server {
         let Some(s) = storage.try_lock() else { return };
         let t = Instant::now();
         let mut sweeps = std::mem::take(&mut self.lod_sweeps);
+        // chiacraft (import-hold): regions sent with no columns, said once a tick.
+        let mut empty: Vec<(u32, (i32, i32))> = Vec::new();
         for w in &mut sweeps {
             let Some(tops) = s.lod.get(w.dim as usize) else {
                 w.regions.clear();
@@ -1537,6 +1548,9 @@ impl Server {
                     tops.region_part(r)
                 };
                 w.regions.pop();
+                if part.is_empty() {
+                    empty.push((w.dim, (r.x, r.y)));
+                }
                 if !part.is_empty() || w.first {
                     self.send_lod_part(w.dim, w.first, part);
                     w.first = false;
@@ -1554,6 +1568,18 @@ impl Server {
         }
         sweeps.retain(|w| !w.regions.is_empty() || w.first);
         self.lod_sweeps = sweeps;
+        empty.sort_unstable();
+        for chunk in empty.chunk_by(|a, b| a.0 == b.0) {
+            let dim = chunk[0].0;
+            let m = ToClient::LodRegions { dim, pending: Vec::new(), done: chunk.iter().map(|e| e.1).collect() };
+            for p in self
+                .players
+                .iter_mut()
+                .filter(|p| p.streams_world() && p.dim == dim)
+            {
+                p.conn.send(m.clone());
+            }
+        }
     }
 
     /// chiacraft (lodstall, 12-05): the saved far regions near the players that `keep_near`'s
@@ -2282,14 +2308,27 @@ fn near_chunk(pos: DVec3) -> glam::IVec2 {
 
 /// chiacraft: a join's saved far columns, one message per region nearest first (the first
 /// replaces what the client had); upstream built one message of every column.
+/// chiacraft (import-hold, 12-08): first the regions on their way (`ToClient::LodRegions`), each
+/// by its first column: the client takes the columns a few at a time and holds a far tile over a
+/// region of an imported world till its columns are taken.
 fn lod_region_messages(dim: u32, regions: Vec<Vec<lod_tops::LodColumn>>) -> Vec<ToClient> {
     if regions.is_empty() {
         return vec![ToClient::LodColumns { dim, all: true, part: false, cols: Vec::new() }];
     }
-    regions
-        .into_iter()
-        .enumerate()
-        .map(|(i, cols)| ToClient::LodColumns { dim, all: i == 0, part: i > 0, cols })
+    let side = glam::IVec2::splat(lod_tops::REGION_BLOCKS);
+    let pending = regions
+        .iter()
+        .filter_map(|cols| cols.first())
+        .map(|col| glam::IVec2::new(col.x, col.z).div_euclid(side))
+        .map(|r| (r.x, r.y))
+        .collect();
+    std::iter::once(ToClient::LodRegions { dim, pending, done: Vec::new() })
+        .chain(
+            regions
+                .into_iter()
+                .enumerate()
+                .map(|(i, cols)| ToClient::LodColumns { dim, all: i == 0, part: i > 0, cols }),
+        )
         .collect()
 }
 

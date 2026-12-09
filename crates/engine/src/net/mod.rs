@@ -476,6 +476,11 @@ messages! {
         /// `chiacraft_mcimport::far`), which distant tiles show instead of the terrain formula;
         /// empty: none.
         LodFar { dim: u32, grid: Vec<u8> },
+        /// chiacraft (import-hold, 12-08): dimension `dim`'s saved index regions (region
+        /// coordinates, `lod_tops::REGION_BLOCKS` blocks): `pending`, those a whole list of saved
+        /// columns now sends; `done`, those it sent with no columns. The client holds a far tile
+        /// over a pending region of an imported world (`client::lod` `set_regions`).
+        LodRegions { dim: u32, pending: Vec<(i32, i32)>, done: Vec<(i32, i32)> },
         /// Of the world, or of body `frame`.
         /// `extras`: what else is in cells, after `changes` (which take it away).
         /// chiacraft (light-load): `light`, when the server relit `changes` itself: the cells

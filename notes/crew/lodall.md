@@ -330,3 +330,124 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - Capture window clean of hitches. Outside it far sort 20-95 ms (farhelp), horizon 17 ms (horizon-nojoin).
 - ahead FAIL: median 4096, min 0, 6 s below ring+margin.
 - Deploy of c89840e1a to E:\lod\all started.
+
+## 12-08 aba2 near-parallax mask (Manager asked)
+- `tester-tools/lodall/aba2.py`: every event now carries `par` (75th pct of flow beyond the frame's shift around the patch, 640-wide px/frame), written in aba2.txt. `--nearflow N` (default 0 = off) renames events over N to NEAR-* and leaves them out of the counts.
+- Calibrated on warm9/cold9: the castle walls under the camera (1080-1084) are par 12-18; sand 200 is 6.3, tower 1094 is 7.5. Use `--nearflow 12` (~36 px full size a frame, roughly <= 30 b at 20x).
+- With 12: warm9 82 swaps in 53 frames (6 flicks; 65 near left out), cold9 59 in 45 (6 flicks; 51 near). Warm still > cold: crowns over sand, structure -> forest.
+
+## 12-08 deploy c89840e1a27 to E:\lod\all (weft.exe 18:29:05)
+- Carries farhelp, prehelp, horizon-nojoin, sound-index, lodspikes, far_water_blend, cube-fade-in (off).
+- Asked DH: warm rerun (defaults); cold cube_fade_in 0/1; alone cold A X X A (X = far/near_frame_helpers, frame_thread_highest, horizon_no_join all 0); presets L/M/H/Max if room. I scan with aba2 --nearflow 12.
+
+## 12-08 tfallwarm10 (c89840e1a27, shared slot)
+- aba2 --nearflow 12: 69 swaps / 42 frames (4 flicks; 59 near out) vs warm9 82 (6). Left: crowns over sand 197/200, tower -> forest 1096, stone -> green 1082/1083, cherry crown 1127.
+- Timing (shared, not clean): ~45 far-led slow records 20-105 ms vs warm9 5 (alone, old build); 30 repeated capture frames. Probe: frame starts far records 22 ms late (212.4); helper holding a chunk 20 ms with no slow tile (436.4). Sent to Far draw records. Alone A X X A decides; if A worse, flip the four speed keys off in lodall and bisect.
+
+## 12-08 noboost merged (62f6c9f21, fast-forward); aba2 near tests
+- Far draw records: `core:priority_boost_off` (on, Windows): SetProcessPriorityBoost(process, TRUE) in record_passes, logged in load. Reason: warm10's "far records slow" shapes = our HIGHEST threads off-core 8-28 ms; wake boosts lift the pool's meshing (9) to tie them (10). First compiled on Windows at the next deploy.
+- Not deployed yet: DH's alone A X X A is on tree all (c89840e1a27). Added arm tfallB1 (core:far_records_parallel=0) after A2. Next deploy: arms A / X / B / C (C = priority_boost_off=0); read "far records slow" by shape, far-led slow records, p99.
+- aba2: Far tree cover showed warm10 1082/1083/1096 are near spires/roofs sliding off the background (box par = background's). Tried `--moved R` (box t-1 content found shifted in t): misses them (box mixes moving and still content) and drops small sand boxes: don't use. Trying `--nearring N` (grown N cells, 95th pct).
+- B-arm rule (Far draw records): far_records_parallel off by default if B p99 <= A and far spans (records+sort+write) mean <= 1.5 ms/frame on cold 20x; frame_par and keys stay. Else keep parallel, judge noboost by A vs C. They make the default change once I send B's numbers.
+- 12-08 tfallfade0 (fade-in off, c89840e1a27, shared): aba2 --nearflow 12: 73 swaps / 53 frames (7 flicks; 64 near). vs cold9 59: extra in outbound bins 150-250 (+10: castle, crowns over sand). Nothing new to the build: shore structure 195 = cold9/warm9 186 (later arrival); 1017 = warm9 1016; horizon greys 709 = cold9 702/755 (cold only). Read as cold arrival noise.
+- 12-08 fade pair (tfallfade0/1, shared): aba2 nearflow 12: 73 vs 67, same bins; top events all near-camera. By eye (fadepair_sbs/sheet_1040_1076.png): same frame for frame, castle full cubes by 1040, no stipple. core:lod_cube_fade_in stays OFF (no benefit, no harm on this route).
+- aba2 floor: DH's FINAL maxed reference tfmcmax1 (both 20x legs, swap-free by eye) scores 116 swaps / 1083 frames (17 flicks) = 0.107/frame; ours 0.042-0.052/frame. DH's top = near parallax + animated water. aba2 counts are at/below the false-positive floor: swap verdicts need eye tracking or side-by-side with DH. Crowns over sand 197-203 also parallax (Far tree cover ftc33/34).
+- Correction (Manager, 12-08): one confirmed pop remains: the far-shore wooden structure (fade0 195, cold9 186) is missing from the settled view-16 far tile from the same camera. Far tree cover's ftc35 is finding the cause. DH scorecard has the side-by-side pop row vs tfmcmax1.
+
+## 12-08 REGRESSION on c89840e1a27, cold: far ring missing (DH side-by-side)
+- fade0 + fade1 frames 854-878: far sea missing in the left/right horizon thirds after the turn (sky, floating islands); fills by ~900. Not in cold9 (eeb2508da) or warm9/warm10. Sheet: images/act-cost/2026-12-08/fade0_findings_check/check_726_862.png
+- Tiles shown 3000-3500 / ~5600 (cold9 4300+ / 5800); warm10 5250.
+- ahead: far readers 6 -> 30-90 us each, 0 -> 2000+ dropped; median ahead 2032 -> 116-164; ticks stopped with cubes left 22 -> 137-172 /360; max tick 34 -> 270-301 ms.
+- Storage lock: near put (lodspikes, new site) max 47 ms -> 300.8 ms as the 20x flight starts (533-536 s); cube loads waited 21.7 s (cold9 0.9 s). The 29.7 s cube save in fade1 was at 75 s (setup), not the flight.
+- Suspect order: lodspikes near_put_split / rebuild_handover, then far_water_blend (client tint only, less likely). Arms with DH: tfalllsp0 (near_put_split=0,rebuild_handover=0), tfallfwb0 (far_water_blend=0); alone arms report frames 850-900 too. Sent to Far bookkeeping. Next deploy held until placed.
+- One-off: fade0 702-742 dark straight band on open water; not in fade1/warm10/cold9/warm9.
+- Horizon strips (DH item 3) are NEW: left horizon 710/760/820 is coarse stretched boxes in fade0/fade1 only; cold9/warm9/warm10 detailed (sheet fade0_findings_check/left_horizon_710_820.png). Same regression (far data late cold). far_water_blend owner: Near/far handover (local_7fdd66f8, claude/gpu-land-b31c1a), sent both sheets. DH order: A1 X1 X2 A2 B1 fwb0 (+ lsp0 asked) det1; ring850.jpg per arm.
+- tfallA1 (alone, cold, defaults, c89840e1a27): far ring FULL at 850-905, ahead median 2188. The gap tracks the SHARED arms (fade0/1 beside other games): contention/load sensitivity, likely the near put holds. Asked DH: fwb0 + lsp0 in a genuinely shared slot (vs fade0); was cold9 alone or shared? (if shared, a regression). Audio: no "sounds queued:"/"sounds slow:" lines = good; no dropout detector (listen unchecked).
+- Bisect under controlled load (asked DH): after det1, concurrent pairs on c89840e1a27: (Sd1 defaults + lsp0) and (Sd2 defaults + fwb0), cold tfall, ring850 + ahead per arm; fwb0/lsp0 out of B1's held slots. Redeploy held until both pairs land.
+- cold9 ran ALONE (held slots): says nothing about contention. Deploying the old build eeb2508da (local branch lodall-eeb) to my own tree E:\lod\alleeb for one shared cold defaults arm (tfallold1), paired with lsp0 if DH can. DH runs fwb0/lsp0 in shared slots after det1 with an others.log sampler; a run with no game beside it says nothing. Tree all redeploy held until lsp0 lands.
+- Far bookkeeping's read: fade0/1 hosts were disk-bound from the start (storage per cube at 45 s: 594/1070 us vs cold9 246; fade1 30 s cube-save hold at ~85 s; fade0 region headers 17.7 s at 558 s; fade0's 2.8 s cube save is save_write/reg.write, not lodspikes). Real lodspikes limit: near put capped by its 4 ms/tick budget, saturated in flight (16 index regions 6.35 s vs 2.21 s cold9); the 47-300 ms doubling holds are hashbrown `columns` growth (old code hid it under an uncounted try_lock). Fix started on claude/lodspikes: per-region column maps (region -> own map, built on the reader, O(1) move in/out). Asked DH: disk activity in others.log, compare storage-per-cube at 45 s across shared arms.
+
+## 12-08 lodspikes Columns merged (3bd1579b5 -> e5e16ec68)
+- Far bookkeeping: `columns` -> `Columns` (a map per index region). With core:near_put_split a region read near players is built as its own map on the reader thread, put in / let go with one move (freed on a "lod let go" thread): no per-column loop on the tick, no single map growing under the lock (the 47-301 ms near put holds). Flag 0: column by column as before. Clippy clean.
+- Reviewed: put_region keeps in-memory columns over read ones (extend overwrites). 
+- Not deployed: tree all held until DH's pairs land (P1 Sd1+lsp0, P2 fwb0+Sd2, P3 old1+Sd3). Next deploy (lodall head: noboost + Columns): proof = concurrent pair cold tfall defaults vs core:near_put_split=0, expect near put max <= ~5 ms, 16 regions read ~2 s, side horizon full.
+- 12-08 far_water_blend pack fix merged (3704ae76f -> 381150059): the shader pack's lod_vertex reads a blended sea top (it took the AO corner shares as corner shade, dark corners along borders, one water flat); both shaders decode the blend from the record, not scene bit 512 (live toggle safe). Pack-on only; the tfallfade films were pack-off, so not their cause. Shadercheck 32 ok, 0 fail. Rides the next deploy.
+- 12-08 near put probe merged (bd04c6b9b -> d2ecdabcf): "near put saturated for N s ..." / "caught up after N s". Asked Far bookkeeping next: cube-save holds off the storage lock (save_write region write + ensure's run read: fade1 29.7 s, fade0 2.8 s), own setting; flush_rest 118 ms hold too if same pattern.
+
+### 12-08 evening: far_water_blend imported-world neighbour fix merged (fb76daa0b)
+- Near/far handover's 7fccb825d (claude/far-water-match) merged into lodall. In an imported world only samples whose saved column is loaded count as a neighbour's biome; a missing one counts as the cell's own. Generated worlds (no columns) unchanged. Likely cause of tfallfade0's one-off dark band along a tile edge (f702-742).
+- Rides the next tree-all deploy (after DH's P3). If fwb0 (far_water_blend=0) clears the missing horizon, a run with this fix and the setting on comes first, before any default change.
+- tfallX1 (alone, cold, the four X keys at 0) vs A1 (defaults): ring 850-905 full in both. Record per frame p50/p95 0.631/2.164 ms vs A1 0.552/1.981; far records p50 0.145 vs 0.102. Slow-main 3 in both. One "horizon slow" line, 5.2 ms, in X1; none in A1. Storage at 45 s 334 vs 234 us; ahead median 2256 vs 2188. Read: the helpers save about 0.08 ms a frame with no cost to the ring, so they stay on. X2 next.
+- tfallX2 matches X1: record per frame p50/p95 0.630/2.233 ms, far records 0.145 ms, ring full, one horizon slow line at 6.8 ms. The helpers-on verdict holds; A2 is next to confirm A1.
+
+### 12-08 evening: cube save off the storage lock merged (1205ff149, fast-forward)
+- Far bookkeeping's claude/cubesave 4796a1bc2. New setting core:save_io_off_lock, on (0 = as before). A cube save's region write, run-region read and region-file open move off the storage lock; under the lock it only reserves the cube's place at Region::end and keeps its bytes in in_flight, which loads read meanwhile. flush_rest's small files are written off the lock too. A probe line for every save hold of 20 ms or more, by part. Clippy is clean on the changed lines.
+- Review nit, sent back: on an error, save_begin/save_end and save_write still drop a region (regions.remove) even when other writes to it are in flight. A reopen that compacts would then lose those writes, since they land in the old file while last_written already holds their hash. Error paths only.
+- Proof rides the next tree-all deploy, as a concurrent cold tfall pair: defaults against core:save_io_off_lock=0. Read the cube save max, the probe parts (copied, shared), the cube-load waits and storage per cube.
+- Nit fixed: e34d57efe merged. drop_region defers dropping a region until its in-flight writes finish (drop_later). When save_end drops it, the in-memory header update finds no region, but the on-disk header is already written and a reopen reads it.
+- AXXA done: A2 matches A1 (record per frame p50/p95 0.547/1.998 ms, far records 0.100 ms, no horizon slow). With helpers on: A 0.55/0.10, against X (off) 0.63/0.145. That's -0.08 ms a frame and -30% far records, steady across both orders, with the ring full in all four. Verdict: core:far_frame_helpers, near_frame_helpers, frame_thread_highest and priority_boost_off stay on. Storage at 45 s (234/334/300/441) and ahead (2188/2256/2280/2140) follow no pattern with the arm: host noise.
+- 20:00 queue change (Manager's speed call): P1/P2 dropped, since the starvation cause is known and its fixes (Columns, cubesave) are in lodall. Order now:
+  - P3 (alleeb + Sd3, the old-build shared baseline), then redeploy tree all with the head;
+  - Q1: head + alleeb, concurrent;
+  - Q2: save_io_off_lock=0 + head;
+  - Q3: far_water_blend=0 + near_put_split=0;
+  - then B1 and det1 alone on the head.
+- alleeb is built at eeb2508da (19:56) with its packs copied, and DH has been told.
+- 12-08 Ronald's rule (via Manager): no improvement waits for a laptop test; 5090 proof is enough. Checked lodall.md for changes held only for one:
+  - `core:far_gpu_table`: Far uploads turns it on once its la1 films are clean.
+  - `core:far_records_kept` (farkept, off "until measured"): its laptop la9 A X X A never reported. Now it gets a 5090 alone arm on the head instead, after B1/det1 and once far_gpu_table's default is in, since the table takes over most of the tiles kept records would save.
+  - Nothing else is held for the laptop: sort_far_step was settled on c53/c54, and alloc_purge/vk_host_alloc are diagnostics.
+- 12-08 P3 (shared, concurrent; tfallold1 = eeb2508da on alleeb, tfallSd3 = c89840e1a27 on all\runB): both have ahead median 0 and min 0 (far), 17/18 s below ring+margin, against about 2200 alone. Storage at 45 s: 1165 / 577 us. Disk was light (9% mean, two 90% spikes).
+  - Rings 850-905: no full gap in either, but the same coarse stepped slivers at left and centre in both.
+  - So the far starvation under load is NOT new to c89840e1a27: the older eeb build starves the same way. It's the host and the near-put cap, as Far bookkeeping found. Q1 (head against alleeb, concurrent) tests the fix.
+- 21:12 head deploy to tree all FAILED: lib.rs's Windows-only priority_boost called log::info!, and at the crate root that resolves to crate::log (E0433). The Mac check never compiles it. Fixed with ::log::info! and redeployed. The previous all build (c89840e1a27) predates noboost's log line.
+- 21:14 tree all BUILD OK at 34276557c8a (Columns, cubesave, pack and neighbour fixes, horizon_no_join, helpers). DH's chain goes on with Q1-Q3, then B1/det1.
+- 12-08 far-shore structure (Far tree cover's ask): P3 shows it on tfallSd3 (c89840e1a27 on tree all) at 228-240. tfallold1 (eeb2508da, same pair, same load) is clean. Sheet: act-cost/2026-12-08/shore_check/crop_fade0_Sd3_old1.png. Suspects: eeb..c89840e's far hand-overs (cdd965f76 near_put_split/rebuild_handover, dffd8c161, 25e20125d), i.e. a far tile made from the formula before its import columns are in. Checks: Q1 tfallH1 and Q3 tfallhnps0 at frames 180-240.
+- Shore structure cause (Far tree cover, read on head): in an imported world a tile whose index region hasn't come uses formula ground, and level 0 also runs Detail::structures (no imported() check), so our scatter (saguaros = posts) is drawn on the import. Asked for one branch with two settings: (1) no scatter in imports, (2) hold import tiles at every level until their region's columns come, falling back to the formula only if no coarser or old tile exists, with a probe. Proof: concurrent cold pair, defaults against both off.
+- 12-08 Q1 (shared, concurrent; tfallold2 = eeb on alleeb, tfallH1 = head 34276557c8a): ring850 is the same in both (full, coarse slivers far out).
+  - Locks fixed: cube save waits 3042 -> 71 ms and lod tick held 1262 -> 520 ms. No "saturated" or "cube save held" probe lines fired (all under threshold).
+  - Still ahead 0 in both arms. While fast, H1's 3 far reader threads sit at 2048 in flight for seconds with 0 finished, and single reads take 33 ms to 4.2 s. Alone (A1) they do about 10k reads/s at 6-150 us. Region header reads are similar alone and shared (p50 20-29 ms), so it isn't the disk.
+  - Suspect: CPU priority under two uncapped games. The head's frame thread and frame_par helpers run at HIGHEST with boosts off. H1's worker wait per cube load rose 29 -> 118 ms.
+  - Q4 asked: a pair with both arms at the head and the 4 X keys at 0.
+  - Shore posts: shown again on H1 at about 252, old2 clean (shore_check/crop_old2_H1.png). Far tree cover's fix branch is coming.
+- 12-08 Q2 (shared; tfallsio0 = head with save_io_off_lock=0, tfallH2 = head defaults): save_io_off_lock stays ON.
+  - With it on, there were no cube save holds over 20 ms (off: 7, max 121 ms, almost all runs read). At 44 s, cube save max 10.1 vs 97.8 ms, region open waited 208 vs 2073 ms, and cube load waited 139 vs 562 ms.
+  - Ring and ahead are the same as Q1 (ahead 0 both): the far readers' starvation is unchanged, and Q4 tests it.
+- 12-08 Q3 (shared; tfallhfwb0 = head with far_water_blend=0, tfallhnps0 = head with near_put_split=0): the ring is the same as in the defaults arms, with no side gap in any Q arm, and ahead is 0 in both.
+  - far_water_blend stays on: off doesn't change the ring, and the gap hasn't come back in any arm since fade0/fade1. near_put_split stays on: neutral here, and it cut hold times in lodspikes.
+  - Shore posts (shore_check/crop_H2_sio0_fwb0_nps0.png, frames 204-276 every 12): H2 clean, sio0 posts 228-252, fwb0 posts 240-252, nps0 clean; H1 earlier ~252. So it's timing, in half the head arms, and not tied to near_put_split. Far tree cover's fix (no scatter in imports, hold tiles for their region) is the answer.
+- import-hold ebc0465d8 (Far tree cover) reviewed: core:far_import_scatter 0 and core:far_import_hold_ms 8000 (hold only where something is drawn), plus a new ToClient::LodRegions. Merge waits for ih1 on tree ftc: tfih1 clean through 288, no blanks in ring850, ahead no worse, and an import-hold probe line.
+- far_gpu_table ON by default: 7da7391e0 merged (Far uploads). la1 films on the 5090 match the table off (holes, aba2); alone timing has median frame -0.22 to -0.35 ms and far records 0.23 -> ~0 ms. It rides the next tree-all deploy, after Q4/B1/det1 (those keep 34276557c8a), and is then the base for the far_records_kept arm.
+- 12-08 Q4 (shared; tfallprio1/2, both head with the 4 helper/priority keys at 0): ahead 0 in both, so CPU priority is ruled out. The helper keys stay on (AXXA).
+  - Far readers, seconds at 2048 in flight (with 0 reads) and the worst read: A1 alone 1 (0), 306 us; H1 15 (7), 4.2 s; H2 20 (11), 10.2 s; prio1 12 (6), 5.4 s; prio2 18 (13), 58 ms.
+  - prio2: 13 s with 0 reads and 0 drops while no read took over 58 ms, so the 3 reader threads sit outside the timed load_unlocked (or the asked set doesn't match the queue).
+  - Handed to Far bookkeeping: a per-thread state probe and channel len vs asked.len(), then the fix, a reader-count setting and a concurrent pair. B1/det1 next window, then the deploy with far_gpu_table on, then the far_records_kept arm.
+- farreaders 3cd67ee41 merged (Far bookkeeping), clippy clean on its lines. New settings: core:far_readers 8 (0 = 3), core:far_readers_above on (readers at ABOVE_NORMAL), and test key core:lod_cache_no_write 0. Each read is timed by state, and a job of 1 s or more logs at once.
+  - Cause found: the readers ran at NORMAL under the rayon/server/far-records pools at ABOVE_NORMAL, so with two games Windows ran them only on its starvation boost (about every 4 s). Also, E: stalls during x20 (183-292% busy at 12-24 MB/s), while the two arms made about 5000 tile-cache files in 50 s with Defender on.
+  - It rides the far_gpu_table deploy, after spotF1. Pair: head defaults against far_readers=0,far_readers_above=0, concurrent. If open/read still stall, a second pair with lod_cache_no_write=1 in both.
+- load_pool_priority 4b7dc3cca merged (Far bookkeeping): server load pool priority 0 below normal (default) / 1 normal / 2 above normal. Pair after R: defaults vs 2.
+- 12-08 B1 (alone, head, far_records_parallel=0): record per frame p50/p95 0.809/2.330 ms vs A1/A2 0.55/2.0-2.08, far records p50 0.373 vs 0.10 ms. B rule fails (B worse), so far_records_parallel stays ON. Alone on the head, ahead median 4096 and the readers never stall (8939 reads/s).
+- 12-08 det1 (la11's set on the 5090; head 34276557c8a, alone, seed 1 fresh, pack off). Frame ms, order 1/2: low 0.66/0.81, medium 0.71/0.82, high 0.83/0.90, max 0.96/0.96. All presets are under 1 ms.
+  - Far detail at Max (draws, k distant): d4 4681/2441, d3 3639/1836, d2 3639/1836, d1 2948/1383.
+  - Two faults:
+    - detail 2 and 3 give the same tiles.
+    - A detail change doesn't always re-pick. Going 4 -> 2 and 2 -> 3 kept max's 4681 in order 1, while 3 -> 1, 1 -> 3 and 2 -> 4 did re-pick.
+  - The "detail change re-picks" in 12-07's distance rule fails on some steps. Sent to Manager to route to the distance rule's owner.
+  - Menu far_detail costs from order 2 (no carry-over): d4 0.96, d3/d2 0.91, d1 0.84 ms frame.
+- import-hold ebc0465d8 merged (f79e84e6e; ENGINE_CHANGES conflict resolved by keeping both rows), clippy clean on its lines. ih1: shore clean in both arms (didn't reproduce), no holes, ahead no worse, hold held 6 tiles at join (longest 7.3 s), none in flight. Revised cause (Far tree cover): the server sends only columns that differ from the formula, so a matching column reads as 'ours' and Detail draws our scatter. far_import_scatter=0 fixes that whatever the timing. Proof: no head arm shows the posts after this deploy.
+- 23:21 tree all BUILD OK at 8feb68a3258 (far_gpu_table on, farreaders, load_pool_priority, import-hold). DH's pair R next, then L, then the far_records_kept arm.
+- 12-08 pair R (8feb68a3258, concurrent): far readers stay on. Stall seconds (2048 in flight, 0 read) 4 vs 8, worst job 3.8 vs 7.3 s, queue wait max 3.8 vs 10.1 s. Ahead is still 0 in both.
+  - Every slow job is all "open" (OpenedRegion::open: create_dir, an rw+create open, header read, reader open and, since cubesave, a write handle), with the disk at about 15%.
+  - Suspect: Defender scanning writable opens. Asked Far bookkeeping for a split open probe, plus a setting for read-only region opens (write handles lazily at the first save), then a pair.
+  - Shore: no posts in R1 or R0, so the import-hold proof is 2/2. Next: L running, then lod_cache_no_write=1 if a slot comes first.
+- regionro 4544558d8 merged (Far bookkeeping), clippy clean on its lines. core:region_read_only (on): a region opened only to read gets one read-only handle, with the write handles opened at its first save (off the lock via save_open_plan/install_region, else writable() under it). Read-only regions aren't compacted. The probe splits open into dir/open rw/header/reader/writer/open ro. The deploy waits for pair N to land. Then pair O: defaults against region_read_only=0.
+- 12-09 Manager's three builds (reports/lod-bottleneck-1209.md):
+  - #1 region headers ahead: 690232d47, core:headers_ahead 1536 blocks (0 = off). A second header queue taken only when the view's is empty, 64 in flight, nearest the stretch ahead first, regions more than 4096 blocks off waiting. Clippy --all-targets clean.
+  - #2 single-flight open: handed to Far bookkeeping, with an open_ahead hook asked for.
+  - #3 L8: already in (6b513d429, core:quad_src_set on).
+  - Deploy: alleeb rebuilt at lodall-hdr 690232d47 for M2 (alone cold A X A, X = headers_ahead=0). Tree all's pair O build is pinned to lodall-ro a3a354f3d.
+
+## 12-09: headers ahead open the lead (#1 + #2), lod-detail-band merged
+
+- 153aff16c: #1's read-ahead also opens the regions within one region of the stretch (`Ahead::Open`, `open_region_ahead`, single-flight) once their header shows saved cubes. The batch line ends "N of them ahead, M regions opened ahead". lodall-hdr = 153aff16c5f, being deployed to alleeb for M2 (hv8m2: tfallM2a1 defaults, tfallM2x headers_ahead=0, tfallM2a2 defaults).
+- 663df17bd merges Far tree cover's 4ee778c63 (lod-detail-band): a change of core:lod_detail re-picks the far tiles. det2 (ftcdet2, lddet.txt): distant quads d4 2441k / d3 1832k / d2 1249k / d1 722k, frame 0.97/0.92/0.84/0.76 ms, the same in both orders; det1 had d2 = d3. Clippy clean.

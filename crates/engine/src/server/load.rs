@@ -436,7 +436,7 @@ impl Server {
                 }
                 let t = Instant::now();
                 let mut st = t;
-                let loaded = storage.and_then(|s| load_unlocked(&s, dim, pos));
+                let loaded = storage.and_then(|s| load_unlocked(&s, dim, pos, None));
                 let fresh = loaded.is_none();
                 dim::gen_stage(4, &mut st);
                 let (cube, entities, lit) = make_ready(content(), dim, seed, &edits, pos, loaded, &mut st);
@@ -604,7 +604,7 @@ impl Server {
         let mut made: Vec<(IVec3, Cube, Vec<u8>, u16, dim::Lit, bool)> = load
             .par_iter()
             .map(|&pos| {
-                let loaded = storage.as_ref().and_then(|s| load_unlocked(s, dim, pos));
+                let loaded = storage.as_ref().and_then(|s| load_unlocked(s, dim, pos, None));
                 let fresh = loaded.is_none();
                 let (cube, entities, lit) = make_ready(c, dim, seed, edits, pos, loaded, &mut Instant::now());
                 let conn = dim::see_through(c, &cube);
@@ -643,38 +643,90 @@ impl Server {
 /// longer wait on each other (the imported world's spawn: 742 us a cube, all in turn, lc9).
 /// The cube stored at `pos`, its entities' bytes, and whether its saved light may hold light gone
 /// since (`Storage::light_stale`).
-fn load_unlocked(storage: &Arc<Mutex<Storage>>, dim: u32, pos: IVec3) -> Option<(Cube, Vec<u8>, bool)> {
+/// `timer`: a far reader's, timing each part (`FarTimer`); None elsewhere.
+fn load_unlocked(storage: &Arc<Mutex<Storage>>, dim: u32, pos: IVec3, timer: Option<&mut FarTimer>) -> Option<(Cube, Vec<u8>, bool)> {
     use super::storage_lock::{Site, lock};
-    use crate::saves::{OpenedRegion, ReadPlan};
+    use crate::saves::{OpenStep, OpenedRegion, ReadPlan};
+    let mut timer = timer;
+    let mut step = |part: FarPart| {
+        if let Some(t) = timer.as_deref_mut() {
+            t.step(part);
+        }
+    };
     // chiacraft (joinwelcome, 12-05): the lock only to find the cube; its region opened and its
     // bytes read without it (the spawn's loads queued on it for 6.2 s on the 5090, jc_h5).
     let mut raw = None;
-    for _ in 0..4 {
+    // chiacraft (region-flight, 12-09): a wait on a region another reader opens is not a try.
+    let (mut tries, mut waits) = (0, 0);
+    while tries < 4 {
+        tries += 1;
+        step(FarPart::Plan);
         let plan = lock(storage, Site::CubeLoad).plan_read(dim, pos);
         match plan {
+            ReadPlan::Wait(opening) if waits < 8 => {
+                waits += 1;
+                tries -= 1;
+                step(FarPart::OpenWait);
+                let t = std::time::Instant::now();
+                opening.wait();
+                region_open_waited(t.elapsed());
+            }
+            ReadPlan::Wait(_) => break,
             ReadPlan::None => return None,
             ReadPlan::Read(p) => {
+                step(FarPart::Read);
                 raw = Some(p.read()?);
                 break;
             }
-            ReadPlan::Open { dim, r, path, writes } => match OpenedRegion::open(path) {
-                Ok(opened) => lock(storage, Site::RegionOpen).install_region(dim, r, opened, writes),
-                Err(e) => {
-                    log::error!("opening the region of cube {pos}: {e}");
-                    return None;
+            // chiacraft (cubesave): being written without the lock: its bytes from memory.
+            ReadPlan::Ready(r) => {
+                raw = Some(r);
+                break;
+            }
+            ReadPlan::Open { dim, r, path, writes } => {
+                // chiacraft (region-ro, 12-08): each step of the open timed (pair R: every slow far
+                // read was all open, the disk at 15%).
+                REGION_OPENS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let opened = OpenedRegion::open_to_read(path, &mut |s| {
+                    step(match s {
+                        OpenStep::Dir => FarPart::Dir,
+                        OpenStep::OpenRw => FarPart::OpenRw,
+                        OpenStep::Header => FarPart::Header,
+                        OpenStep::Reader => FarPart::ReaderOpen,
+                        OpenStep::Writer => FarPart::WriterOpen,
+                        OpenStep::OpenRo => FarPart::OpenRo,
+                    })
+                });
+                match opened {
+                    Ok(opened) => {
+                        step(FarPart::Install);
+                        if lock(storage, Site::RegionOpen).install_region(dim, r, opened, writes) {
+                            REGION_OPENS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    Err(e) => {
+                        lock(storage, Site::RegionOpen).open_failed(dim, r);
+                        log::error!("opening the region of cube {pos}: {e}");
+                        return None;
+                    }
                 }
-            },
+            }
         }
     }
     // Saves kept changing its region: read as before, under the lock.
     let raw = match raw {
         Some(raw) => raw,
-        None => lock(storage, Site::CubeLoad).load_raw(dim, pos)?,
+        None => {
+            step(FarPart::Plan);
+            lock(storage, Site::CubeLoad).load_raw(dim, pos)?
+        }
     };
+    step(FarPart::Decode);
     let missing = raw.missing_content();
     let stale = raw.light_stale;
     let (cube, entities, unknown, hash) = raw.decode_hashed();
     if missing || hash.is_some() || stale {
+        step(FarPart::Unknown);
         let mut s = lock(storage, Site::CubeUnknown);
         s.loaded(dim, pos, unknown, hash);
         if stale {
@@ -786,11 +838,31 @@ pub(super) fn send_far(
                 // dropped (`In::Saved`) before any of the server's cubes beside it come.
                 let (cubes, waiting, to_read) =
                     st.saved_in_known(p.dim, lo, hi, center, |q| in_told(q) && !announced.contains(&q));
+                // chiacraft (headers-ahead, 12-09, `core:headers_ahead`): the dimension's other region
+                // headers too, nearest the stretch ahead of the flight first, a few at a time on the
+                // header threads' second queue (the view's own go first), so a region's header is in
+                // before the view reaches it (tfallA1: "158 read in 4415 ms" while ahead fell to 0).
+                let ahead = match headers_ahead_lead() {
+                    Some(lead) => {
+                        let want = HEADERS_AHEAD_CAP.saturating_sub(AHEAD_IN_FLIGHT.load(Ordering::Relaxed));
+                        let key = p.far_async.ahead_key(center, lead);
+                        st.headers_ahead(p.dim, want, key)
+                    }
+                    None => Vec::new(),
+                };
                 drop(st);
                 new.extend(cubes);
                 p.headers_wait = waiting.into_iter().collect();
                 for (r, path) in to_read {
-                    read_header_later(s, p.dim, r, path);
+                    read_header_later(s, p.dim, r, path, Ahead::No);
+                }
+                // chiacraft (headers-ahead): those within a region of the stretch also opened once
+                // their header is in (`open_region_ahead`, single-flight), so the far readers find
+                // them open; the rest only known (open regions are capped, `REGIONS_OPEN`).
+                let on_lead = p.far_async.on_lead(center, headers_ahead_lead().unwrap_or(0.0));
+                for (r, path) in ahead {
+                    let open = on_lead(r);
+                    read_header_later(s, p.dim, r, path, if open { Ahead::Open } else { Ahead::Header });
                 }
             } else {
                 new.extend(st.saved_in(p.dim, lo, hi, |q| in_told(q) && !announced.contains(&q)));
@@ -936,6 +1008,8 @@ struct FarJob {
     epoch: u64,
     view: Arc<[std::sync::atomic::AtomicI32; 3]>,
     done: crossbeam_channel::Sender<FarDone>,
+    /// When asked (`far_clock` µs): the queue wait.
+    asked: u64,
 }
 
 /// chiacraft (far-send async, 12-08): a player's storage reads off the tick (`send_far`): asked,
@@ -1000,6 +1074,7 @@ impl FarAsync {
             epoch: self.epoch,
             view: self.view.clone(),
             done: self.tx.clone(),
+            asked: far_clock(),
         })
         .ok();
     }
@@ -1014,6 +1089,38 @@ impl FarAsync {
             out.push(d);
         }
         out
+    }
+
+    /// chiacraft (headers-ahead, 12-09): a region's key for its header read ahead (smaller first): flat
+    /// distance in cubes from its centre to the stretch from `center` to `lead` cubes ahead along the
+    /// smoothed flight direction (`order` keeps it; none yet: nearest `center`), and height.
+    fn ahead_key(&self, center: IVec3, lead: f64) -> impl Fn(IVec3) -> Option<i64> {
+        let a = glam::DVec2::new(center.x as f64, center.z as f64);
+        let b = a + self.dir * lead;
+        let half = crate::saves::REGION_CUBES as f64 / 2.0;
+        let cy = center.y as f64;
+        move |r: IVec3| {
+            let c = r.as_dvec3() * crate::saves::REGION_CUBES as f64 + glam::DVec3::splat(half);
+            let p = glam::DVec2::new(c.x, c.z);
+            let ab = b - a;
+            let t = if ab.length_squared() > 0.0 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+            let flat = p.distance_squared(a + ab * t);
+            // Past the far view's reach (4096 blocks) beyond the stretch: not yet (a huge world's
+            // headers are not all read and kept at once).
+            if flat > HEADERS_AHEAD_BEYOND * HEADERS_AHEAD_BEYOND {
+                return None;
+            }
+            let dy = c.y - cy;
+            Some(((flat + dy * dy * 0.25) * 16.0) as i64)
+        }
+    }
+
+    /// chiacraft (headers-ahead, 12-09): whether region `r` lies within a region of the stretch from
+    /// `center` to `lead` cubes ahead (`ahead_key`'s), flat and in height: opened ahead.
+    fn on_lead(&self, center: IVec3, lead: f64) -> impl Fn(IVec3) -> bool {
+        let key = self.ahead_key(center, lead);
+        let side = crate::saves::REGION_CUBES as f64;
+        move |r: IVec3| key(r).is_some_and(|k| (k as f64) <= side * side * 16.0)
     }
 
     /// The send order's key (smaller first): flat distance in cubes to the stretch from `center`
@@ -1041,14 +1148,183 @@ impl FarAsync {
 /// Far readers' counts since the last `far send:` line: asked, read, µs reading, dropped.
 static FAR_READS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
+/// chiacraft (far-readers, 12-08): where a far reader is (`FarTimer`): waiting on its queue, the
+/// storage lock and the plan, the region file's opening (off the lock), its install (the lock, and
+/// a compaction if due), the cube's bytes read, their decode, the unknown-content lock, the cave
+/// biomes, and the answer sent. `Woken`: off the queue, before the view check (a wake the system
+/// is slow to schedule shows here and in the queue wait).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum FarPart {
+    Idle,
+    Plan,
+    /// chiacraft (region-ro, 12-08): the region file's open, step by step (`OpenStep`): its
+    /// folder, the read-write handle, the header, the reader, the writer; or the one read-only
+    /// handle (`core:region_read_only`).
+    Dir,
+    OpenRw,
+    Header,
+    ReaderOpen,
+    WriterOpen,
+    OpenRo,
+    /// chiacraft (region-flight, 12-09): waiting on a region another reader is opening.
+    OpenWait,
+    Install,
+    Read,
+    Decode,
+    Unknown,
+    Restore,
+    Send,
+    Woken,
+}
+
+const FAR_N: usize = 16;
+const FAR_PARTS: [&str; FAR_N] = [
+    "recv", "plan", "dir", "open rw", "header", "reader open", "writer open", "open ro", "open wait", "install", "read", "decode",
+    "unknown", "restore", "send", "woken",
+];
+/// chiacraft (region-flight, 12-09): region files opened to read since the last `far readers`
+/// line, and of them put in (the rest lost to another's open or a save): with single flight
+/// about one open a region.
+static REGION_OPENS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+/// Waits on a region another reader was opening: count, µs in all, slowest µs.
+static REGION_OPEN_WAITS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+fn region_open_waited(took: std::time::Duration) {
+    use std::sync::atomic::Ordering;
+    let us = took.as_micros() as u64;
+    REGION_OPEN_WAITS[0].fetch_add(1, Ordering::Relaxed);
+    REGION_OPEN_WAITS[1].fetch_add(us, Ordering::Relaxed);
+    REGION_OPEN_WAITS[2].fetch_max(us, Ordering::Relaxed);
+}
+
+/// chiacraft (region-flight, 12-09): region `r` of dimension `dim` opened ahead of the reads that
+/// will need it (read only with `core:region_read_only`), off the storage lock, as the one open
+/// of it (readers needing it meanwhile wait on it). False when it is open, being opened, has no
+/// file, or failed. For the header read-ahead queue.
+pub(crate) fn open_region_ahead(storage: &Arc<Mutex<Storage>>, dim: u32, r: IVec3) -> bool {
+    use super::storage_lock::{Site, lock};
+    use crate::saves::OpenedRegion;
+    let Some((path, writes)) = lock(storage, Site::RegionOpen).plan_open_ahead(dim, r) else { return false };
+    REGION_OPENS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    match OpenedRegion::open_to_read(path, &mut |_| {}) {
+        Ok(opened) => {
+            let installed = lock(storage, Site::RegionOpen).install_region(dim, r, opened, writes);
+            if installed {
+                REGION_OPENS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            installed
+        }
+        Err(e) => {
+            lock(storage, Site::RegionOpen).open_failed(dim, r);
+            log::error!("opening region {r} ahead: {e}");
+            false
+        }
+    }
+}
+/// Per part since the last `far readers` line: µs in all, and the slowest µs.
+static FAR_PART_US: [std::sync::atomic::AtomicU64; FAR_N] = [const { std::sync::atomic::AtomicU64::new(0) }; FAR_N];
+static FAR_PART_MAX: [std::sync::atomic::AtomicU64; FAR_N] = [const { std::sync::atomic::AtomicU64::new(0) }; FAR_N];
+/// A job's wait from asked to taken off the queue since the last line: µs in all, slowest µs, jobs.
+static FAR_QUEUE: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+/// A reader's part now and since when (µs from `far_clock`), for the stuck list.
+struct FarSlot {
+    part: std::sync::atomic::AtomicU8,
+    since: std::sync::atomic::AtomicU64,
+}
+static FAR_SLOTS: std::sync::OnceLock<Vec<FarSlot>> = std::sync::OnceLock::new();
+
+fn far_clock() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_micros() as u64
+}
+
+/// A far reader's clock over one read: each `step` ends the part before and starts the next.
+struct FarTimer {
+    slot: usize,
+    part: FarPart,
+    at: u64,
+    start: u64,
+    parts: [u64; FAR_N],
+}
+
+impl FarTimer {
+    /// A job just taken off the queue (asked at `asked`, `far_clock` µs).
+    fn new(slot: usize, asked: u64) -> Self {
+        let at = far_clock();
+        let waited = at.saturating_sub(asked);
+        FAR_QUEUE[0].fetch_add(waited, Ordering::Relaxed);
+        FAR_QUEUE[1].fetch_max(waited, Ordering::Relaxed);
+        FAR_QUEUE[2].fetch_add(1, Ordering::Relaxed);
+        let mut t = FarTimer { slot, part: FarPart::Idle, at, start: at, parts: [0; FAR_N] };
+        t.step(FarPart::Woken);
+        t
+    }
+
+    fn step(&mut self, part: FarPart) {
+        let now = far_clock();
+        self.parts[self.part as usize] += now - self.at;
+        self.part = part;
+        self.at = now;
+        if let Some(s) = FAR_SLOTS.get().and_then(|s| s.get(self.slot)) {
+            s.since.store(now, Ordering::Relaxed);
+            s.part.store(part as u8, Ordering::Relaxed);
+        }
+    }
+
+    /// The job is over (answer sent): its parts counted, and one of a second or more logged at once;
+    /// the reader back on its queue.
+    fn end(mut self, pos: IVec3) {
+        self.step(FarPart::Idle);
+        for (i, &us) in self.parts.iter().enumerate().skip(1) {
+            FAR_PART_US[i].fetch_add(us, Ordering::Relaxed);
+            FAR_PART_MAX[i].fetch_max(us, Ordering::Relaxed);
+        }
+        let took = self.at - self.start;
+        if took >= 1_000_000 {
+            let parts: Vec<String> = (1..FAR_N)
+                .filter(|&i| self.parts[i] >= 1000)
+                .map(|i| format!("{} {:.0}", FAR_PARTS[i], self.parts[i] as f64 / 1000.0))
+                .collect();
+            log::debug!(target: "load", "far read of cube {pos} took {:.0} ms: {} (ms)", took as f64 / 1000.0, parts.join(", "));
+        }
+    }
+}
+
+/// chiacraft (far-readers, 12-08, `core:far_readers_above`): far readers above normal priority, as the
+/// pools whose work they wait beside (rayon's, the server's, far records'): at normal, on Windows a
+/// thread under busy above-normal ones runs only when the system's starvation boost lifts it (about
+/// every 4 s), as the pairs' reads stalled 4-10 s. 0 = normal, as before.
+fn far_readers_above() -> bool {
+    crate::config::try_by_name("core:far_readers_above").is_none_or(|id| crate::config::get(id) > 0.5)
+}
+
+/// chiacraft (far-readers, 12-08, `core:far_readers`): how many far reader threads; 0 = three, as before.
+fn far_reader_count() -> usize {
+    let n = crate::config::try_by_name("core:far_readers").map_or(0.0, crate::config::get);
+    if n < 0.5 { 3 } else { (n as usize).clamp(1, 32) }
+}
+
 fn far_reader() -> &'static crossbeam_channel::Sender<FarJob> {
     static TX: std::sync::OnceLock<crossbeam_channel::Sender<FarJob>> = std::sync::OnceLock::new();
     TX.get_or_init(|| {
         let (tx, rx) = crossbeam_channel::unbounded::<FarJob>();
-        for i in 0..3 {
+        let count = far_reader_count();
+        let _ = FAR_SLOTS.set(
+            (0..count)
+                .map(|_| FarSlot { part: std::sync::atomic::AtomicU8::new(0), since: std::sync::atomic::AtomicU64::new(0) })
+                .collect(),
+        );
+        let above = far_readers_above();
+        log::info!(target: "load", "far readers: {count} threads, {} priority", if above { "above normal" } else { "normal" });
+        for i in 0..count {
             let rx = rx.clone();
             let _ = std::thread::Builder::new().name(format!("far reader {i}")).spawn(move || {
+                if above {
+                    crate::set_priority(crate::PRIORITY_ABOVE_NORMAL);
+                }
                 while let Ok(job) = rx.recv() {
+                    let mut timer = FarTimer::new(i, job.asked);
                     let (cx, cz, r) = (job.view[0].load(Ordering::Relaxed), job.view[1].load(Ordering::Relaxed), job.view[2].load(Ordering::Relaxed));
                     let (dx, dz) = (job.pos.x - cx, job.pos.z - cz);
                     let gone = dx * dx + dz * dz > (r + 2) * (r + 2);
@@ -1057,7 +1333,8 @@ fn far_reader() -> &'static crossbeam_channel::Sender<FarJob> {
                         None
                     } else if let Some(s) = job.storage.upgrade() {
                         let t = Instant::now();
-                        let cube = load_unlocked(&s, job.dim, job.pos).map(|(mut cube, _, _)| {
+                        let cube = load_unlocked(&s, job.dim, job.pos, Some(&mut timer)).map(|(mut cube, _, _)| {
+                            timer.step(FarPart::Restore);
                             restore_cave_biomes(content(), job.dim, job.seed, job.pos, &mut cube);
                             cube
                         });
@@ -1067,7 +1344,9 @@ fn far_reader() -> &'static crossbeam_channel::Sender<FarJob> {
                     } else {
                         None
                     };
+                    timer.step(FarPart::Send);
                     let _ = job.done.send(FarDone { epoch: job.epoch, pos: job.pos, cube });
+                    timer.end(job.pos);
                 }
             });
         }
@@ -1125,14 +1404,52 @@ fn far_send_probe(p: &Player, view: View, read: u64, sent: u64, took: std::time:
         if nearest == i32::MAX { -1 } else { nearest }
     );
     if far_async_on() {
+        // chiacraft (far-readers, 12-08): each part's µs a read and slowest ms, and the readers
+        // in one part for over half a second now.
+        let us: Vec<u64> = FAR_PART_US.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+        let max: Vec<u64> = FAR_PART_MAX.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+        let q: Vec<u64> = FAR_QUEUE.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+        let opens: Vec<u64> = REGION_OPENS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+        let waits: Vec<u64> = REGION_OPEN_WAITS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+        let jobs = q[2].max(1) as f64;
+        let parts: Vec<String> = (1..FAR_N)
+            .map(|i| format!("{} {:.0}/{:.1}", FAR_PARTS[i], us[i] as f64 / jobs, max[i] as f64 / 1000.0))
+            .collect();
+        let now = far_clock();
+        let stuck: Vec<String> = FAR_SLOTS
+            .get()
+            .map(|slots| {
+                slots
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, s)| {
+                        let part = s.part.load(Ordering::Relaxed) as usize;
+                        let held = now.saturating_sub(s.since.load(Ordering::Relaxed));
+                        (held >= 500_000).then(|| format!("{i} {} {:.0} ms", FAR_PARTS[part.min(FAR_N - 1)], held as f64 / 1000.0))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         log::debug!(
             target: "load",
-            "far readers: {} asked, {} read ({:.0} us each), {} dropped out of view; {} in flight",
+            "far readers: {} asked, {} read ({:.0} us each), {} dropped out of view; {} in flight, {} queued; {} jobs, queue wait {:.1}/{:.1} ms each/max; parts us a job/max ms: {}; in one state over 0.5 s: {}; region opens {}, put in {} ({:.2} opens a region), {} waits on one opening ({:.1}/{:.1} ms each/max)",
             r[0],
             r[1],
             r[2] as f64 / r[1].max(1) as f64,
             r[3],
-            p.far_async.asked.len()
+            p.far_async.asked.len(),
+            far_reader().len(),
+            q[2],
+            q[0] as f64 / jobs / 1000.0,
+            q[1] as f64 / 1000.0,
+            parts.join(", "),
+            if stuck.is_empty() { "none".to_string() } else { stuck.join(", ") },
+            opens[0],
+            opens[1],
+            opens[0] as f64 / opens[1].max(1) as f64,
+            waits[0],
+            waits[1] as f64 / waits[0].max(1) as f64 / 1000.0,
+            waits[2] as f64 / 1000.0
         );
     }
 }
@@ -1160,34 +1477,88 @@ struct HeaderJob {
     dim: u32,
     r: IVec3,
     path: std::path::PathBuf,
+    /// chiacraft (headers-ahead): read ahead of the view (`core:headers_ahead`), not for it.
+    ahead: Ahead,
+}
+
+/// chiacraft (headers-ahead): what a header job is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ahead {
+    /// The view needs it.
+    No,
+    /// Read ahead of the view.
+    Header,
+    /// Read ahead, and the region opened once it is in, if it has saved cubes (`open_region_ahead`).
+    Open,
+}
+
+/// chiacraft (headers-ahead, 12-09): header reads ahead of the view at most in flight at once (about
+/// half a second of the four threads, refilled every half second or sooner), so
+/// the order follows the flight (refilled every `send_far` look, nearest the stretch ahead first).
+const HEADERS_AHEAD_CAP: usize = 64;
+/// chiacraft (headers-ahead): how far from the stretch ahead, in cubes, headers are read (4096 blocks).
+const HEADERS_AHEAD_BEYOND: f64 = 256.0;
+static AHEAD_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Headers read ahead since the last batch line.
+static AHEAD_READ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Regions opened ahead (`Ahead::Open`) since the last batch line.
+static AHEAD_OPENED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// chiacraft (headers-ahead, 12-09): `core:headers_ahead`, the lead in blocks the dimension's region
+/// headers are read ahead along the flight (0: none, only the view's, as before); cubes here.
+fn headers_ahead_lead() -> Option<f64> {
+    if !headers_async() {
+        return None;
+    }
+    let blocks = crate::config::try_by_name("core:headers_ahead").map_or(1536.0, crate::config::get);
+    (blocks > 0.0).then_some(blocks / 16.0)
 }
 
 /// chiacraft (headers-async, 12-07): reads region `r`'s header on the header threads (four: a
 /// cold file opens in 35-70 ms on the 5090, I/O bound) and puts it in under the lock, in the
-/// order asked (nearest first). Logs each batch once the queue runs empty.
-fn read_header_later(storage: &Arc<Mutex<Storage>>, dim: u32, r: IVec3, path: std::path::PathBuf) {
-    static TX: std::sync::OnceLock<crossbeam_channel::Sender<HeaderJob>> = std::sync::OnceLock::new();
-    let tx = TX.get_or_init(|| {
+/// order asked (nearest first). Logs each batch once the queue runs empty. chiacraft
+/// (headers-ahead): those `ahead` of the view on a second queue, taken only when the view's is empty.
+fn read_header_later(storage: &Arc<Mutex<Storage>>, dim: u32, r: IVec3, path: std::path::PathBuf, ahead: Ahead) {
+    type Tx = crossbeam_channel::Sender<HeaderJob>;
+    static TX: std::sync::OnceLock<(Tx, Tx)> = std::sync::OnceLock::new();
+    let (now, later) = TX.get_or_init(|| {
         let (tx, rx) = crossbeam_channel::unbounded::<HeaderJob>();
+        let (tx_ahead, rx_ahead) = crossbeam_channel::unbounded::<HeaderJob>();
         for i in 0..4 {
-            let rx = rx.clone();
+            let (rx, rx_ahead) = (rx.clone(), rx_ahead.clone());
             let _ = std::thread::Builder::new()
                 .name(format!("region headers {i}"))
-                .spawn(move || {
-                    while let Ok(job) = rx.recv() {
-                        let t = Instant::now();
-                        let mask = crate::saves::read_header(&job.path);
-                        let ms = t.elapsed().as_secs_f64() * 1e3;
-                        if let Some(s) = job.storage.upgrade() {
-                            super::storage_lock::lock(&s, super::storage_lock::Site::HeaderRead).header_read(job.dim, job.r, mask);
+                .spawn(move || loop {
+                    let job = match rx.try_recv() {
+                        Ok(job) => job,
+                        Err(_) => crossbeam_channel::select_biased! {
+                            recv(rx) -> j => match j { Ok(j) => j, Err(_) => break },
+                            recv(rx_ahead) -> j => match j { Ok(j) => j, Err(_) => break },
+                        },
+                    };
+                    let t = Instant::now();
+                    let mask = crate::saves::read_header(&job.path);
+                    let ms = t.elapsed().as_secs_f64() * 1e3;
+                    let any = mask.iter().any(|&w| w != 0);
+                    if let Some(s) = job.storage.upgrade() {
+                        super::storage_lock::lock(&s, super::storage_lock::Site::HeaderRead).header_read(job.dim, job.r, mask);
+                        if job.ahead == Ahead::Open && any && open_region_ahead(&s, job.dim, job.r) {
+                            AHEAD_OPENED.fetch_add(1, Ordering::Relaxed);
                         }
-                        note_header(ms, rx.is_empty());
                     }
+                    if job.ahead != Ahead::No {
+                        AHEAD_IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
+                        AHEAD_READ.fetch_add(1, Ordering::Relaxed);
+                    }
+                    note_header(ms, rx.is_empty() && rx_ahead.is_empty());
                 });
         }
-        tx
+        (tx, tx_ahead)
     });
-    let _ = tx.send(HeaderJob { storage: Arc::downgrade(storage), dim, r, path });
+    if ahead != Ahead::No {
+        AHEAD_IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
+    }
+    let _ = (if ahead != Ahead::No { later } else { now }).send(HeaderJob { storage: Arc::downgrade(storage), dim, r, path, ahead });
 }
 
 /// The header threads' batch so far: (headers, since, slowest ms).
@@ -1202,8 +1573,10 @@ fn note_header(ms: f64, last: bool) {
         let (n, since, max) = b.take().expect("just set");
         log::info!(
             target: "load",
-            "region headers: {n} read off the storage lock in {:.0} ms (slowest {max:.0} ms)",
-            since.elapsed().as_secs_f64() * 1e3
+            "region headers: {n} read off the storage lock in {:.0} ms (slowest {max:.0} ms), {} of them ahead, {} regions opened ahead",
+            since.elapsed().as_secs_f64() * 1e3,
+            AHEAD_READ.swap(0, Ordering::Relaxed),
+            AHEAD_OPENED.swap(0, Ordering::Relaxed)
         );
     }
 }
@@ -1245,7 +1618,23 @@ fn load_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: crate::Pool = crate::Pool::new();
     let n =
         *N.get_or_init(|| crate::config::try_by_name("core:load_pool").map_or(2, |id| crate::config::get(id).clamp(0.0, 16.0) as usize));
-    (n > 0).then(|| crate::pool(&POOL, "server load", n, true))
+    // chiacraft (far-readers, 12-08, `core:load_pool_priority`): its threads below normal (0, as
+    // before), normal (1) or above normal (2), as the far readers: in the 5090's pairs generation
+    // stopped (0 a second) in the same seconds the far readers did, and both this pool and
+    // `background` sit below normal under the above-normal pools.
+    (n > 0).then(|| {
+        POOL.get_or_init(|| {
+            let level = crate::config::try_by_name("core:load_pool_priority").map_or(0.0, crate::config::get).round().clamp(0.0, 2.0) as i32;
+            let (priority, name) = [(-1, "below normal"), (0, "normal"), (crate::PRIORITY_ABOVE_NORMAL, "above normal")][level as usize];
+            log::info!(target: "load", "server load: {n} threads, {name} priority");
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(n)
+                .thread_name(|i| format!("server load {i}"))
+                .start_handler(move |_| crate::set_priority(priority))
+                .build()
+                .expect("server load")
+        })
+    })
 }
 
 #[cfg(test)]

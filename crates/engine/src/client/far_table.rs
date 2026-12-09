@@ -1,6 +1,6 @@
 //! chiacraft (far-gpu-table, 12-08, R4 of `reports/cpu-offload-status-2026-12-07.md`): the settled far
 //! tiles kept on the GPU, their draws made there each frame (`far_cull.wgsl`), as the cubes' are by
-//! `CubeTable` and `occlusion.wgsl`'s `cull`. `core:far_gpu_table` (off by default): on, a far tile done
+//! `CubeTable` and `occlusion.wgsl`'s `cull`. `core:far_gpu_table` (on by default since 12-08): on, a far tile done
 //! fading (its fade 2) whose camera-free facts are in the table is drawn from it, and the CPU's far loop
 //! (`WorldRenderer::draw`'s `tile`) walks only the rest (fading, morphing, new or changed tiles).
 //! `core:far_gpu_table_check` (debug): both run, the GPU's records not drawn, and the per-bucket record
@@ -496,7 +496,7 @@ impl FarTable {
     }
 }
 
-/// chiacraft (far-gpu-table): `core:far_gpu_table` (off): settled far tiles drawn from the GPU's table.
+/// chiacraft (far-gpu-table): `core:far_gpu_table` (on): settled far tiles drawn from the GPU's table.
 pub fn far_gpu_table() -> bool {
     crate::config::try_by_name("core:far_gpu_table").is_some_and(|id| crate::config::get(id) != 0.0)
 }
