@@ -1,0 +1,114 @@
+# One handover: far tiles to cubes (redesign, 12-09)
+
+Architect: LOD handover redesign. Branch `claude/lod-redesign-ed1abe`, cut from lodall 480f3a234.
+Read first: `reports/dh-voxy-smoothness.md`, `reports/lod-bottleneck-1209.md`, `notes/crew/glitches.md`,
+`notes/crew/lodall.md`, Near LOD smooth's `handover-plan-2026-12-09.md` (side notes), Run 4 (R4C, R4W).
+Code traced at 480f3a234. Everything here is pack off.
+
+## The short answer
+
+Today's glitches come from three causes, not twelve:
+
+1. **The handover happens where the data lands, not where nobody looks.** A column switches from far tile to
+   cubes the frame its cube mesh is uploaded, anywhere from 0 to 248 blocks (view 16), in one frame. At 20x
+   the cubes arrive in bursts from region reads, so whole buildings and hillsides switch at 150-250 blocks,
+   the distance where you see them best.
+2. **The far mesher builds faces from a height grid, not from blocks.** The colour function is shared
+   (`shade()`), but its inputs aren't: far AO reads the ground grid only, far building faces get full sky,
+   far grass walls get their own brighter shade, far glass has no room behind it. So every switch is also a
+   brightness step.
+3. **Five fade and hide mechanisms that don't know about each other.** Tile fades, first fades, the hide
+   disc, the horizon cull and the cube band each decide on their own, and some paths skip the fade.
+
+DH solves 1 with a distance band that moves with the camera and shrinks with speed. Voxy solves 1 and 2 by
+cutting LOD only where cubes are drawn and making both sides the same faces. We take DH's band (our tiles
+can't be pixel-identical yet) on top of what we already have (the per-column mask, Voxy's gate).
+
+## Causes, family by family
+
+| Family | Frames (Run 3/4) | Source cause | Cause # |
+|---|---|---|---|
+| (a) Cold cubes late, Run 4 cold regression | rose window f138 vs f116-122 | **Not new code.** Nothing in `server/` or `saves.rs` changed since Run 3. R4C's storage was slow before the flight (1407 vs 218 µs a cube), far readers sat at the 2048 cap, queue waits 100-355 ms, and 462-540 in-view cubes at 192-256 b weren't sent. The same build's two n1sp arms split the same way (f126 vs f132-141). What makes it *visible* is cause 1: the late cubes are released together and switch in one frame at ~200 b. | 1 (+ I/O spread) |
+| (b) Colour/darkness step at each switch: badlands f320-345, grass f246-280, stone f455-480, cathedral f126-141 | GR, N6 | Far inputs differ from cube inputs. In order of size: grass-band walls `shade = mix(SHADE,1,0.65)` and AO forced off (`world.wgsl` `lod_vertex`); building/overhang spans lit at sky 15 (span light carries block light only); span AO reads the ground grid, not the blocks beside (`lod.rs` `add_structures`); light is one 3-bit sky per face (sky 14 reads as 1.0, 13 as 0.8), not smooth per corner; far glass is texel × mix(0.3,1,α), lit at sky 15, no room behind. | 2 |
+| (c) First-fade pops and ghosts, missing dither | G1, D1, E1 | `fs_lod_open` (every tile outside the mask, and in-mask tiles past the cube reach) ignores the tile fade, so parent and children both draw whole during a level change and a new tile's ground appears whole while its trees dither. The horizon cull uses every tile as a solid occluder, fading or not, so a half-dithered tile hides what's behind it (sky through the dither). `lod_draw` isn't rebuilt while only first fades run, so a first fade can freeze part-way. `hide` cuts a tile mid-fade. | 3 |
+| (d) Floating builds as pillars in far columns | N1a, M1, D1 garden | `lod_tops.rs` `imported_ground`: a column's ground is its highest shown block, so a floating cap/lantern/flower head becomes the ground and the column fills solid to it. Fix built by Near LOD smooth (claude/far-float 90871c5da, `core:lod_import_float`), not merged. | own |
+| (e) Far content that differs from the cubes: crowns over sand, structure to forest, stone to green | N2, N4, warm swaps | Not traced to the end in this pass. Near LOD smooth's d1c2 stills ruled out opaque far leaves. Under cause 1 these switch at 100-250 b; under the ring they switch inside it. Left as the next clean step (see below). | 1 makes it visible; source open |
+| N5 nave windows grey then open, N6 sections | f1020-1055, f120-141 | Glass look (cause 2) plus sections arriving at different times (cause 1). | 1 + 2 |
+| One-frame switches with no fade at all | all near families | `core:lod_cube_fade_in` is off, so only the tile thins out; a cube added to a shown column, a window rebuild and a range shift set mask bits with no fade. | 1 |
+
+The cold I/O work (region headers ahead, region LRU, tile cache pack) is the bottleneck report's and is
+already in lodall. Run-to-run storage spread on the 5090 stays a test-noise source: judge cold by pairs.
+
+## The design: three parts, each behind its own key
+
+### Part R: the handover ring (`core:ho_ring`, cause 1)
+
+One radius `R` per frame decides where cubes are drawn; inside it cubes, outside it far tiles, with the
+existing 32-block dithered band (`core:cube_fade_band`) at `R`. Today `R` is fixed at `view*16-8`
+(`render.lod_fade`). The ring makes it move with speed, like DH's `getNearClipPlaneInBlocks`:
+
+- Target: full reach at ≤ 10 b/s, shrinking linearly to `core:ho_ring` × reach at ≥ 100 b/s (default 0.35:
+  about 87 blocks at view 16; DH goes to 0.2). Speed is the existing smoothed velocity (`ahead::speed`).
+- `R` follows the target at a limited rate (`core:ho_ring_in` 160 b/s, `core:ho_ring_out` 60 b/s), so the
+  band sweeps; nothing switches in one frame. After a stop the cubes come back as an outward-moving band.
+- Everything that reads `lod_fade` follows: the GPU cube cull (`occlusion.wgsl`), the translucent cull, the
+  tiles' `cubes_have` complement, the far ground cull. The hide disc is capped at `R - band`, so tiles are
+  kept wherever cubes are not drawn.
+- Why this fixes (a): at 20x the cubes only need to be there within about 90 blocks, which they are in
+  every run (the late ones are at 192-256 b). Late cubes past `R` stay loaded but undrawn; they appear
+  through the band when `R` reaches them.
+- Off: `core:ho_ring=1` (R = reach, as today).
+
+### Part F: one fade rule (`core:ho_fades`, cause 3)
+
+Every far path obeys the same fade, and nothing hides or occludes a tile that is mid-fade:
+- `fs_lod_open` applies the tile fade dither like `fs_lod`.
+- The horizon cull takes only whole tiles (fade done) as occluders.
+- `lod_draw` is rebuilt while first fades run, so they finish.
+- Off: `core:ho_fades=0`.
+
+### Part L: far faces lit like cubes (`core:ho_look`, cause 2 and (d))
+
+The four finished fixes that each remove one input difference, taken together as one part, plus the floating
+ground fix:
+- `core:lod_import_float` (far-float 90871c5da, Near LOD smooth): no pillars.
+- `core:far_span_ao` (far-relief ea5038d79, Near LOD smooth): building corners shaded by their own blocks.
+- `core:lod_canopy_level` (farwalls 610e42505 + farwalls-grass d536c5a1e, Horizon gap / Far tree cover):
+  far grass risers drawn as cubes draw them, terracotta and stone keep the band.
+- far-glass-cut 101af07bf (Near LOD smooth): far glass dark also on cut-out cells.
+- `core:ho_look` is a master switch: 0 turns all of them off at once for the "L off" arm, without touching
+  their own keys.
+
+Not in this round (named so nobody thinks they are done): sky light per corner for far faces under lips and
+in window reveals (needs 4 corner lights in the far record, a format change), riser texture per row below
+the top block. They're the remaining step towards Voxy's "same faces", and need the ring's result first: if
+the step is invisible inside an 87-block band at speed, they drop in priority.
+
+## What it replaces
+
+- Replaces the idea of fixing each switch where it happens (cube_hold_ms, saved_hold, more speed for region
+  reads as a look fix). Those stay as loading work, judged by the ahead metric, not by the film.
+- `core:lod_cube_fade_in` stays off; the ring band does that job where it matters.
+- `hide`/`hide_keep` keep working, capped by the ring.
+
+## Risks
+
+- **Far tiles closer to the camera at speed.** Between ~87 and 248 blocks at 20x the player sees L0 far
+  tiles, not cubes. That is what DH does, but our L0 tiles still lack plants detail and per-corner light. The
+  arms judge it. The floor is a setting.
+- **Holes while the ring shrinks**, if a tile inside the old hide disc hasn't been built yet. The ring
+  shrinks at a limited rate and the hide disc only shrinks to `R - band`; the glitch scan looks for sky holes.
+- **Slowing down shows a band moving outward** for about 3 s. DH has the same; it should read as cubes
+  growing out of the far land, not as pops.
+- Part L's two cache-keyed fixes (`lod_import_float`, `far_span_ao`) change the far tile cache key: warm
+  arms need their own warm pass.
+
+## The test (one batch, 5090, pack off, Run 4's 20x route)
+
+Arms: A = all parts on; R0 = ring off; F0 = fades off; L0 = look off; B = today's lodall (allr4b 4304c318a).
+Each cold and warm, A-B-B-A order per pair. Verdicts per family from Glitch finder (fixed / same / worse),
+plus far mesh time and cube arrival frames at the rose window, badlands and grass hill boxes.
+
+## Results
+
+(filled in when the batch lands)
