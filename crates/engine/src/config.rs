@@ -1522,7 +1522,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // carry, one at each of the cover hooks' samples with a plant, at its own block
         // (`client::lod` `far_plant_samples`): a coarse cell's single plant halved the ground's cover
         // at each level (ftc43: d2 and d1 banks bare). 1 = one at the cell's middle, as before.
-        number("core:far_plant_samples", ck::INT, 4.0, 1.0, 4.0, 1.0),
+        number("core:far_plant_samples", ck::INT, 1.0, 1.0, 4.0, 1.0),
         // chiacraft (import-hold, 12-08): in an imported world, the longest (ms) a far tile over a
         // saved index region still on its way waits for it while something else is drawn there
         // (`client::lod` `request`). 0 = made at once from the formula, as before.

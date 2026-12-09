@@ -3188,7 +3188,7 @@ fn far_import_scatter() -> bool {
 /// chiacraft (far-tree-cover, 12-09): `core:far_plant_samples`, the far plant records a coarse cell
 /// may carry (1 = one at its middle, as before).
 fn far_plant_samples() -> usize {
-    config::try_by_name("core:far_plant_samples").map_or(4.0, config::get).clamp(1.0, 4.0) as usize
+    config::try_by_name("core:far_plant_samples").map_or(1.0, config::get).clamp(1.0, 4.0) as usize
 }
 
 /// chiacraft (import-hold, 12-08): `core:far_import_hold_ms`, the longest a tile waits for its
