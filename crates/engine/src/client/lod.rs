@@ -1311,6 +1311,120 @@ pub const PLANTS: usize = 3;
 pub const FOREST: usize = 4;
 const PARTS: usize = 5;
 
+/// chiacraft (far-job-priority, 12-09, review L3, Naughty Dog's job queues, Gyrling GDC 2015):
+/// `core:lod_job_priority` (on): the far meshes (`made`) and the far starts (`Lod::request`) wait in one
+/// queue in front of their two pools, and each pool thread, when free, takes the best job now, not the
+/// oldest: (1) meshes, finishing before starting; then (2) starts of tiles in view; then (3) the rest,
+/// each by distance to the lead point (where the camera will be by the time a tile arrives), from the
+/// view of the last frame. On the pools' own first-in-first-out queues (tfallR1, cold hv8full) a mesh
+/// waited p50 0.4-1.1 s behind older meshes of tiles already passed, the 3 mesh threads ~95% busy, and a
+/// start up to 1-2 s behind older starts. Every job spawns one puller on its own pool, so a start thread
+/// also finishes meshes while they queue. Off: each job straight onto its pool, as before. Live.
+pub(super) mod jobs {
+    use std::sync::Mutex;
+
+    use glam::{DVec2, DVec3, Vec4};
+
+    use super::TileKey;
+    use crate::config;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Kind {
+        /// A tile the GPU made, to mesh: finishing.
+        Finish,
+        /// A tile to start (columns, cache, features).
+        Start,
+    }
+
+    struct Job {
+        key: TileKey,
+        seq: u64,
+        run: Box<dyn FnOnce() + Send>,
+    }
+
+    #[derive(Clone, Copy)]
+    struct View {
+        pos: DVec3,
+        lead: DVec2,
+        planes: [Vec4; 4],
+        heights: (f64, f64),
+    }
+
+    struct Queues {
+        finish: Vec<Job>,
+        start: Vec<Job>,
+        view: Option<View>,
+        seq: u64,
+    }
+
+    static Q: Mutex<Queues> = Mutex::new(Queues { finish: Vec::new(), start: Vec::new(), view: None, seq: 0 });
+
+    fn on() -> bool {
+        config::try_by_name("core:lod_job_priority").is_none_or(|id| config::get(id) != 0.0)
+    }
+
+    /// Each frame: the camera, its lead point and its view, for the next picks.
+    pub fn set_view(pos: DVec3, lead: DVec3, planes: [Vec4; 4], heights: (f64, f64)) {
+        let mut q = Q.lock().unwrap_or_else(|e| e.into_inner());
+        q.view = Some(View { pos, lead: DVec2::new(lead.x, lead.z), planes, heights });
+    }
+
+    /// Queues `f` for `key` and starts one puller on `pool`, which runs the best job queued then.
+    pub fn spawn(kind: Kind, key: TileKey, pool: &'static rayon::ThreadPool, f: impl FnOnce() + Send + 'static) {
+        if !on() {
+            pool.spawn(f);
+            return;
+        }
+        {
+            let mut q = Q.lock().unwrap_or_else(|e| e.into_inner());
+            q.seq += 1;
+            let job = Job { key, seq: q.seq, run: Box::new(f) };
+            match kind {
+                Kind::Finish => q.finish.push(job),
+                Kind::Start => q.start.push(job),
+            }
+        }
+        pool.spawn(run_best);
+    }
+
+    /// One puller per job queued: there is always one to take.
+    fn run_best() {
+        let job = {
+            let mut q = Q.lock().unwrap_or_else(|e| e.into_inner());
+            let view = q.view;
+            if q.finish.is_empty() { best(&mut q.start, view) } else { best(&mut q.finish, view) }
+        };
+        if let Some(job) = job {
+            (job.run)();
+        }
+    }
+
+    /// In view first, then nearest the lead point; with no view yet, the oldest.
+    fn best(jobs: &mut Vec<Job>, view: Option<View>) -> Option<Job> {
+        let score = |j: &Job| match view {
+            Some(v) => {
+                let o = j.key.origin().as_dvec2();
+                let n = j.key.size() as f64;
+                let margin = 16.0;
+                let min = (DVec3::new(o.x - margin, v.heights.0, o.y - margin) - v.pos).as_vec3();
+                let max = (DVec3::new(o.x + n + margin, v.heights.1, o.y + n + margin) - v.pos).as_vec3();
+                (!super::in_planes(min, max, &v.planes), j.key.distance(v.lead).0, j.seq)
+            }
+            None => (false, 0.0, j.seq),
+        };
+        let mut at = None;
+        let mut top = (true, f64::INFINITY, u64::MAX);
+        for (i, j) in jobs.iter().enumerate() {
+            let s = score(j);
+            if at.is_none() || s < top {
+                top = s;
+                at = Some(i);
+            }
+        }
+        at.map(|i| jobs.swap_remove(i))
+    }
+}
+
 /// chiacraft (lod-flight, 12-07, review #2): `core:lod_mesh_pool` (on): the tiles the GPU made are meshed
 /// on a small pool of their own (`MADE_THREADS`, below normal), finishing before starting. On the shared
 /// `background` FIFO they waited behind every tile start queued before them (up to `IN_FLIGHT`, ~6 ms
@@ -1362,7 +1476,8 @@ const MADE_THREADS: usize = 3;
 pub fn made(job: LodJob, mut words: Vec<u32>) {
     trace::step(job.key, "gpu-made", 0, false);
     timing::stamp(job.key, timing::Stage::Read);
-    made_pool().spawn(move || {
+    let key = job.key;
+    jobs::spawn(jobs::Kind::Finish, key, made_pool(), move || {
         let busy = timing::start();
         timing::stamp(job.key, timing::Stage::MeshStart);
         if !job.still_wanted() {
@@ -4787,6 +4902,9 @@ impl Lod {
             reach,
             ring: block_ring(view),
         };
+        // chiacraft (far-job-priority): the far job queue's picks follow this frame's view and lead point.
+        let ahead = (ahead::velocity() * (self.arrive_ms / 1000.0)).clamp_length_max(2048.0);
+        jobs::set_view(cam, cam + ahead, super::world_render::projection_planes(selection.projection), self.heights_at);
         if self.memory_retry.is_some_and(|t| t <= Instant::now()) {
             self.memory_retry = None;
             self.dirty = true;
@@ -7295,7 +7413,7 @@ impl Lod {
             let jobs = self.jobs.clone();
             let probe = !again && key.level < self.max_level && self.cached_heights.contains_key(&key) && !self.cache_misses.contains(&key);
             let alive = self.alive.clone();
-            start_pool().spawn(move || {
+            jobs::spawn(jobs::Kind::Start, key, start_pool(), move || {
                 let busy = timing::start();
                 timing::stamp(key, timing::Stage::Started);
                 if !alive.read().contains(&key) {
