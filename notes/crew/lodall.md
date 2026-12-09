@@ -587,3 +587,6 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - Films: DH makes a master whose index the film's own build has made, so the cold film shows our real cold start.
 - BUILD OK allfw 610e42505 (farwalls) at 08:52:11 (new tree, 5m23s). A/B: canopy_level 0 against 2.
 - BUILD OK allpk 2f67ef559 (lodall-c, lodall head) at 08:53:24 for tfallC1 (cold, shared, indexwait). If it passes, it's the film build.
+- indexkeep 0bee28c20 (Far bookkeeping, fix a): the saved LOD index is keyed by lod_tops.rs's code without its `// index-key: skip` blocks (`core:lod_index_key_rules`, on). Any lod_tops edit used to drop every world's index (the indexwait edit did).
+  - Proof IK needs two exes on new trees: A = lodall-ika on E:\lod\allik, B = lodall-ikb (claude/indexkeep-b, a skip-block-only edit, never merged) on E:\lod\allikb. A rebuilds once on a master copy, then keepindex; B must find the index and wait 0 s.
+  - Review before merge: the 1920-2672 skip block holds set_runtime/set_world/set_biomes (the ID and biome remaps), read_index_regions, put_index*, region_part and columns_by_region. Those decide how a saved index becomes columns, so a change there must still rebuild. Asked Far bookkeeping to narrow it.
