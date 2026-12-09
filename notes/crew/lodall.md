@@ -463,3 +463,5 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - Probe: the far readers line ends "region files opened: header/read/write/again after let go".
   - Proof pair to queue after O and M2, shared cold: defaults vs `core:region_lru=0,core:region_header_handover=0,core:region_read_only=0`.
   - Not in O's build (lodall-ro f60d474ab) or M2's (alleeb 153aff16c), on purpose.
+- M1b (8feb68a3258, shared cold, E:/C:, lod_cache_no_write=1 both): no starvation at all. 0 stall s, about 5500 far reads/s (write-on arms 700-2100), ahead median 2304 and 4096 (write-on: 0), shore clean. p95 rose to 5.3 ms (more far land per frame; flagged). Cause: one new client tile-cache file per far mesh, thousands a second in flight.
+- ecf16daa7: `core:lod_cache_write_rate` (0 = as before): one background writer, at most N files/s, queue 512, oldest dropped while half behind; logs every 10 s. lodall-p moved to it (rate 0 default, so P is unchanged). Proposed pair W: rate 64 vs no_write=1, then default 64 if equal.
