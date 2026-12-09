@@ -552,3 +552,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - Cause found by PP: stale tiles differ only in the columns hash, mostly d1fba762150c532c (the hash of no columns); early tiles overwrote whole ones.
   - Proof pair PE: cold, warm, and warm with early=0. Tree waits on DH. Not merged before proof.
   - Q's cold and warm launch commands are identical apart from the time limit, so Q's 101 hits have a code cause, not a flag; question with Far bookkeeping.
+- BUILD OK tree all 69b594ad003 (lodall-q) at 07:18:53, for the alone P timing pair (AB+BA, warm).
