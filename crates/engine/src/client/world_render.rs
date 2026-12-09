@@ -1246,6 +1246,10 @@ pub struct WorldRenderer {
     sorted: FxHashMap<MeshKey, SortedQuads>,
     /// The block the camera was in at the last sort, unless there is more to sort since.
     sorted_from: Option<IVec3>,
+    /// chiacraft (n3-glass, 12-09, `core:trans_fresh`): the world's cubes with see-through draws put
+    /// lately, and when: their translucent records skip the last frame's depth test for
+    /// `core:cube_fresh_ms`, as `CubeTable`'s `FRESH` places do (`occlusion.wgsl`'s `test`).
+    trans_put: FxHashMap<IVec3, std::time::Instant>,
     /// chiacraft (frame-passes, 12-07): `draw_shadow` calls so far, and the near cascade's
     /// see-through records with what made them (call, light, camera cube, leaning ones), for the
     /// tint pass right after it to take instead of walking every region again
@@ -1619,6 +1623,7 @@ impl WorldRenderer {
             trans: Vec::new(),
             sorted: FxHashMap::default(),
             sorted_from: None,
+            trans_put: FxHashMap::default(),
             shadow_calls: 0,
             shadow_share: None,
             translucent: 0,
@@ -3470,6 +3475,9 @@ impl WorldRenderer {
         } else {
             let Some(i) = self.meshes.remove(&key) else { return };
             self.sorted.remove(&key);
+            if key.0 == 0 {
+                self.trans_put.remove(&key.1);
+            }
             let r = region_of(key);
             let list = self.regions.get_mut(&r).unwrap();
             let (_, m) = list.swap_remove(i);
@@ -4035,6 +4043,10 @@ impl WorldRenderer {
         drop(part);
         if mesh.is_empty() {
             return;
+        }
+        // chiacraft (n3-glass, 12-09, `core:trans_fresh`): a cube with see-through draws just put.
+        if key.0 == 0 && (!mesh.faces[2].is_empty() || !mesh.quads[2].is_empty()) && trans_fresh() && !fresh_for().is_zero() {
+            self.trans_put.insert(key.1, std::time::Instant::now());
         }
         if key.0 == 0 && !mesh.lights.is_empty() {
             self.cube_lights.insert(key.1, mesh.lights.clone());
@@ -5317,8 +5329,19 @@ impl WorldRenderer {
             put(opaque + lods + j as u32, d);
         }
         let boxes = &mut gpu.mapped(obuf)[(n + 2 * lods) as usize * 16..(n + 2 * lods + trans.len() as u32) as usize * 16];
+        // chiacraft (n3-glass, 12-09, `core:trans_fresh`): the box's third word set for a world cube put
+        // lately: its see-through draws skip the last frame's depth (`occlusion.wgsl`'s `test`). The
+        // opaque cubes had that since 11-29 (`FRESH`), these not: where a cube took over from a far
+        // tile, the tile's depth over it hid a cathedral's rose window for a frame while its stone
+        // showed (tfallFF f127).
+        if !self.trans_put.is_empty() {
+            let (now, keep) = (std::time::Instant::now(), fresh_for());
+            self.trans_put.retain(|_, at| now.duration_since(*at) < keep);
+        }
+        let put = &self.trans_put;
         for (j, d) in trans.iter().enumerate() {
-            let b = [crate::gpu_layout::pack_corner(&d.6[..3]), crate::gpu_layout::pack_corner(&d.6[3..]), 0, 0];
+            let fresh = d.4[3] == 0 && !put.is_empty() && put.contains_key(&(cam_cube + IVec3::new(d.4[0], d.4[1], d.4[2])));
+            let b = [crate::gpu_layout::pack_corner(&d.6[..3]), crate::gpu_layout::pack_corner(&d.6[3..]), fresh as u32, 0];
             boxes[j * 16..j * 16 + 16].copy_from_slice(bytemuck::cast_slice(&b));
         }
         let mut start = 0;
@@ -5778,6 +5801,13 @@ const FADING: u32 = 8;
 /// 0: never fresh (tested at once, as upstream).
 fn fresh_for() -> std::time::Duration {
     std::time::Duration::from_millis(crate::config::by_name("core:cube_fresh_ms").map_or(500, |id| crate::config::get(id).max(0.0) as u64))
+}
+
+/// chiacraft (n3-glass, 12-09): `core:trans_fresh` (on; 0 = as before): a world cube's see-through
+/// draws skip the last frame's depth test for `core:cube_fresh_ms` after it is put. Read once.
+fn trans_fresh() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::try_by_name("core:trans_fresh").is_none_or(|id| crate::config::get(id) != 0.0))
 }
 
 /// chiacraft (turn-stutter, 12-06): `core:turn_bound`, whether a frame drawn without the cap (a turn or
