@@ -160,3 +160,13 @@ the cubes show tracery (the missing pane models, above). So part L does its job:
 
 Rule for the table (Manager 12-09): ho1's A, R0 and F0 arms carry far-float 51f9859ce (L on). A new hole or slab family seen
 only in those arms, not in L0 or B, is counted as that rule's overhang bug (fixed by e3e4e916a), not as part L.
+(Since the rebuild at da57ea52b, e3e4e916a is in every hored arm; the rule only matters for the void first try.)
+
+How the batch runs (12-09 evening, Manager): two complete sets, never compared across machines.
+- **5090** (ho1_chain.sh, DH scorecard's queue, after LVa2 ~20:20): hored da57ea52b (exe 19:48:57, far-float e3e4e916a
+  in), A:a B:a B:b A:b then R0 F0 L0 once, each cold then warm (14 runs, ~23:15). The first try's HOAac/HOAaw are void
+  (`_void`): my ho1s stills chain deleted HOAac's restored save at launch, so it flew a generated dimension 3.
+- **Laptop 3060** (Near LOD smooth's chain, from ~20:40): the same exe (sha256 f472afe4…4916), view 16, A R0 F0 L0 |
+  L0 F0 R0 A, cold then warm (16 runs, ~03:30), `tf_ours_full_cold_iw_lap.txt` = Run 4's script with `until near`
+  after each /tp (the laptop's tp lands late). Runs tlHO<arm><a|b><c|w>; GPU ≤70 C before each.
+
