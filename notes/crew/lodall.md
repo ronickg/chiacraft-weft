@@ -497,3 +497,7 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - groundvote deploy to alleeb fired at 03:23 (hv8m2 done).
 - Manager on M2: the ~5 s slowest header read waits on Ka (alone, pack on vs off). M2's build had no pack, so cache writes and Defender may explain it. If it stays ~5 s with the pack on, it goes to Far bookkeeping (what the open waits on: create_dir, AV, first-read size). If it drops, it's done.
 - BUILD OK alleeb f6bca546bac (groundvote) at 03:37:26; sent to DH and Horizon gap.
+- Merged claude/import-guards e489343b8 (Import hold race) as 012a7b7a6. It adds three fixes, on by default: core:import_load_retry, core:import_air and core:lod_saved_not_sky. It also adds the test key core:test_cube_send_stall (0 = off) and the import/handover probes.
+  - Proof G3 (forced 4 s stall, AB and BA): fixes off gave 41/39 handover lines and checker patches over shore water (g3_f225.jpg, right side); defaults gave 0/0 and clean film.
+  - G2 (no stall): p95 2.7 vs 2.6 ms. Cost under the stall: less near land ahead, because the far tile stands in.
+  - Clippy is clean. lodall-p stays pinned at 4293b12804f for P/PF; the next deploy of lodall carries import-guards.
