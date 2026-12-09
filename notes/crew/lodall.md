@@ -621,3 +621,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 12-09 — Run 4 (DH, Manager): the lodall head dbee0905fc5 pinned as lodall-r4 and pre-built on allr4. It's the final head for Run 4 unless fardither merges after FD, in which case allr4 is rebuilt on the new head.
 12-09 — reachflap proof line 7e4f68f79 merged as 0298e55f1 (notes only).
 12-09 — FD pair (16:04): fardither NOT READY (Horizon gap). FD1 dissolves the late land in, but tiles that start fading in and are then dropped show as pale ghosts for about 0.4 s (f764-784). It stays out. The final Run 4 build is allr4 dbee0905fc5 (built 14:58:24); the final BUILD OK went to DH.
+12-09 — fardither drop-log build (debug, not for merge): lodall-fd2 b82f6ff8902 on allfd2, built 16:15:25, head b82f6ff89. BUILD OK went to Horizon gap and DH.
