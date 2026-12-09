@@ -1431,7 +1431,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:far_forest_floor", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (farwalls, 12-09): far tiles from this level up draw a riser's foot as grass over it
         // (the "grass canopy" band, `client::lod` `canopy_level`); finer ones draw it as the cubes do, the top
-        // block's side over dirt with its shading. 0: every level (as before). Far tiles made again on a change.
+        // block's side over dirt with its shading; only under a grass top, others keep the band at every level.
+        // 0: every level (as before). Far tiles made again on a change.
         number("core:lod_canopy_level", ck::INT, 2.0, 0.0, 8.0, 1.0),
         // chiacraft (far-tree-cover #9, 12-07): with the cover on, the coarsest far tiles also draw their
         // trees as groves (`client::lod::far_tree_layer_on`); off, only the canopy's colour. New tiles.

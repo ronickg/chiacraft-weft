@@ -2073,7 +2073,7 @@ fn mesh(
                 if ny < y
                     && over(i, j).1 == 0
                     && light & 0xFF_FFFF == 0
-                    && key.level >= canopy_level()
+                    && (key.level >= canopy_level() || face_of(top, 3).1 != 1)
                     && let Some(cell) = plants(ni, nj)
                 {
                     // A taller grass canopy hides the foot of the next riser. A coarse
@@ -3153,6 +3153,9 @@ fn far_tree_cover_on() -> bool {
 /// canopy band over their foot. Below it a riser is drawn as the cubes draw it (the top block's side over
 /// dirt, its AO): the band, bright and green (`vs_lod`'s `grass_wall`), stood where the cubes past their
 /// tufts show dirt, and the hill beside the cubes' square read lighter than it (Ronald 12-09, f250-272).
+/// Only a riser under a grass top (top face tinted as grass): others keep the band at every level, as
+/// before (Near LOD smooth FW 12-09: badland terraces at level 0-1 read 4-5 luma lighter without it and
+/// met the cubes with a jump, f337-338).
 fn canopy_level() -> u32 {
     config::try_by_name("core:lod_canopy_level").map_or(2, |id| config::get(id).max(0.0) as u32)
 }
