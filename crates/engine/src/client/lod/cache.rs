@@ -238,7 +238,7 @@ mod tests {
         let bytes = fs::read(&entry.path).unwrap();
         for (terrain, edits) in [(18, 21), (17, 22)] {
             assert!(
-                Entry::new(&dir, 3, 42, key, terrain, edits, false, (false, false, false, false, false, 0))
+                Entry::new(&dir, 3, 42, key, terrain, edits, false, (false, false, false, false, false, 0, 0))
                     .decode(key, &bytes)
                     .is_none()
             );
