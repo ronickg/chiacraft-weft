@@ -23,6 +23,8 @@ use crate::ui::{Kind, Style, Ui};
 use crate::world::Cube;
 
 const REGION: i32 = 8;
+/// chiacraft (headers-ahead): a region's side in cubes, for the server's read-ahead order.
+pub const REGION_CUBES: i32 = REGION;
 const ENTRIES: usize = (REGION * REGION * REGION) as usize;
 /// chiacraft (joinwelcome): region files kept open (`Storage::keep_region`).
 const REGIONS_OPEN: usize = 128;
@@ -755,6 +757,10 @@ pub struct Storage {
     /// chiacraft (headers-async, 12-07): regions whose headers are being read off the lock
     /// (`saved_in_known`, put in with `header_read`).
     headers_pending: FxHashSet<(u32, IVec3)>,
+    /// chiacraft (headers-ahead, 12-09): dimensions whose region headers are all known or being
+    /// read (`headers_ahead` found none left): not looked through again (files made later are made
+    /// by a save, which knows them).
+    ahead_done: FxHashSet<u32>,
     /// Blocks of missing mods or packages in loaded cubes: (dimension, cube) to (block index,
     /// world id), so saving the cube writes their real names back while they are untouched.
     unknown: FxHashMap<(u32, IVec3), Vec<(usize, u32)>>,
@@ -1642,6 +1648,7 @@ impl Storage {
             on_disk,
             saved: FxHashMap::default(),
             headers_pending: FxHashSet::default(),
+            ahead_done: FxHashSet::default(),
             unknown: FxHashMap::default(),
             last_written: FxHashMap::default(),
             lod,
@@ -1875,6 +1882,51 @@ impl Storage {
         let nr = region_at(near);
         to_read.sort_by_key(|(r, _)| (*r - nr).length_squared());
         (out, waiting, to_read)
+    }
+
+    /// chiacraft (headers-ahead, 12-09, `core:headers_ahead`): up to `n` of dimension `dim`'s region
+    /// files whose header is not known, open nor being read, smallest `key` first (none: too far
+    /// for now, looked at again as the player moves), marked as being
+    /// read (`headers_pending`, put in by `header_read`), to be read off the lock. One look through
+    /// the dimension's files (`on_disk`) a call, none once all are known.
+    pub fn headers_ahead(&mut self, dim: u32, n: usize, key: impl Fn(IVec3) -> Option<i64>) -> Vec<(IVec3, PathBuf)> {
+        if n == 0 || self.ahead_done.contains(&dim) {
+            return Vec::new();
+        }
+        let mut beyond = false;
+        let mut left: Vec<(i64, IVec3)> = self
+            .on_disk
+            .iter()
+            .filter(|&&(d, r)| {
+                d == dim
+                    && !self.saved.contains_key(&(d, r))
+                    && !self.regions.contains_key(&(d, r))
+                    && !self.headers_pending.contains(&(d, r))
+            })
+            .filter_map(|&(_, r)| {
+                let k = key(r);
+                beyond |= k.is_none();
+                Some((k?, r))
+            })
+            .collect();
+        if left.is_empty() {
+            if !beyond && !self.headers_pending.iter().any(|&(d, _)| d == dim) {
+                self.ahead_done.insert(dim);
+                log::info!(target: "load", "region headers ahead: all of dimension {dim} known");
+            }
+            return Vec::new();
+        }
+        if left.len() > n {
+            left.select_nth_unstable_by_key(n, |e| e.0);
+            left.truncate(n);
+        }
+        left.sort_unstable_by_key(|e| e.0);
+        left.into_iter()
+            .map(|(_, r)| {
+                self.headers_pending.insert((dim, r));
+                (r, self.region_path(dim, r))
+            })
+            .collect()
     }
 
     /// chiacraft (headers-async): a header read off the lock (`saved_in_known`) put in, unless

@@ -1417,6 +1417,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // tick and the storage lock, its cubes held back till theirs are in (`load::send_far`); off,
         // read under the lock as before. Read once.
         number("core:headers_async", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (headers-ahead, 12-09, no page): the lead in blocks the dimension's other region
+        // headers are read ahead along the flight, nearest that stretch first, 64 at a time behind
+        // the view's own (`load::send_far`, `Storage::headers_ahead`); 0: only the view's, as before.
+        number("core:headers_ahead", ck::INT, 1536.0, 0.0, 8192.0, 128.0),
         // chiacraft (frame-passes, 12-07, no page): translucent cubes past 24 blocks sorted again only
         // after the eye moved this many blocks (0: every block, as before), and the near shadow
         // cascade's see-through records handed to the tint pass (off: walked again). Read once.
