@@ -543,3 +543,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - Direction only (shared pair): below the ring 3 vs 5 s, ahead median 2600 vs 1788.
 - Horizon gap READY on partfade with the PF proof (71 frames full size, popdetect 9/232 vs 24/686). Already merged and on; proof added to its ENGINE_CHANGES row.
 - BUILD OK tree all 06d8b9c0fca (packparts probe) at 06:53:50. PP runs: cold, then warm, shared; stdouts go to Far bookkeeping.
+- farscrub held (Horizon gap): the FS stills show plant share invisible on its own (S1/S0/S4 differ in under 0.15 % of pixels, near trees only). It now feeds Far tree cover's claude/far-cover-tint e73ea81d2 (built on farscrub c8d553250); both come together if the tint proves itself. Groundvote parked; partfade done.
