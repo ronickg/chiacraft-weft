@@ -595,3 +595,7 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - Ronald's priority (relayed by Manager): far land already there before the grass look; farwalls goes to the back of the queue; fjp, IK and TK come first. Untested levers I offered: lod_path_ms 3000→6000/9000 (prefetch along the flight path), headers_ahead 1536→3072, far_readers 8→12, far_records_kept=1, and a look call on lod_fade_ms 250. Suggested a path_ms A X A after fjp.
 - Manager: pair LV queued with DH, an alone cold A X A with indexwait on allpk (lodall-c 2f67ef559, current lodall code). A = defaults; X = lod_path_ms 6000 + headers_ahead 3072. If X is better with no regression, both become default; bisect only on a regression. far_readers and far_records_kept are dropped; lod_fade_ms waits on Horizon gap's count.
 - BUILD OK allik ef94eab78 (09:02:41) and allikb 6837e13d6 (09:08:53) for IK.
+- tfallC1 (allpk lodall-c 2f67ef559, shared cold, iw script) FAILS: ahead median 256, min 104, 10 s below ring.
+  - But it ran under the day's heaviest load: the index rebuild took 796 s (3x normal; FLf 493 s), alongside the pregen tail, FLB shared on alleeb, and the mountain import from 09:09. The index was built at 799 s, before the leg at 862 s.
+  - Far readers 10840/s with 118 dropped; client to_mesh median 564 (max 1203). The CPU and disk were saturated.
+  - Decision: no revert yet. LVa1 (alone, same build and tree, iw script, next after fjp) is the clean verdict. If LVa1 fails like PEc didn't, revert 8550ea9db. No film or film master on this build until LVa1 passes.
