@@ -1522,6 +1522,15 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // saved index region still on its way waits for it while something else is drawn there
         // (`client::lod` `request`). 0 = made at once from the formula, as before.
         number("core:far_import_hold_ms", ck::INT, 8000.0, 0.0, 30000.0, 500.0),
+        // chiacraft (import-guards, 12-09): in an imported world, a saved cube whose region could
+        // not be opened or read is read again (three tries) before anything else is made
+        // (`server::load` `load_checked`). 0 = made at once, as before.
+        number("core:import_load_retry", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (import-guards, 12-09): in an imported world, a cube missing from an imported
+        // chunk (Minecraft's air), or saved and never read, is made as air on the server, never
+        // from our formula; past the import's edge the formula still makes the land. 0 = from the
+        // formula, as before.
+        number("core:import_air", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (import-hold, 12-09): the hold above also where nothing is drawn yet (a hole
         // for a moment rather than the formula's land: tfallL0's shore posts). 0 = made at once, as before.
         number("core:far_import_hold_holes", ck::BOOL, 1.0, 0.0, 1.0, 0.0),

@@ -904,6 +904,8 @@ pub(super) fn gizmos_for(p: &Player, dim: &DimSet, tick: u64, me: DVec3) -> Vec<
 impl Player {
     /// What has power in a cube this player just got.
     pub(super) fn send_terrain_cube(&mut self, dim: &DimSet, pos: IVec3, cube: Arc<Cube>) {
+        // chiacraft (import-guards): a formula cube of an imported world sent (`import_probe`).
+        super::import_probe::sent(self.dim, pos);
         let space = dim
             .region_index(pos * 16)
             .map(|index| &*dim.regions[index].space);

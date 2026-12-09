@@ -582,6 +582,26 @@ fn note_saved_guesses(wrong: u64, dropped: bool) {
     }
 }
 
+/// chiacraft (import-guards, 12-09): server cubes of an imported world with something in them
+/// that the server never said were saved (`In::Saved`): its formula's, beside or inside the
+/// import. Logged at most each second while they come, with the box they came in.
+fn note_unsaved_cube(pos: IVec3) {
+    static SEEN: std::sync::Mutex<Option<(std::time::Instant, u64, IVec3, IVec3)>> = std::sync::Mutex::new(None);
+    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let (since, n, lo, hi) = g.get_or_insert((std::time::Instant::now(), 0, pos, pos));
+    *n += 1;
+    *lo = lo.min(pos);
+    *hi = hi.max(pos);
+    if since.elapsed() >= Duration::from_secs(1) {
+        log::info!(
+            target: "load",
+            "import probe (client): {n} server cubes with blocks the server never said were saved, in {:.1} s, cubes {lo} to {hi}",
+            since.elapsed().as_secs_f64()
+        );
+        *g = None;
+    }
+}
+
 /// `core:cube_queue_near` (on; off is upstream's FIFO with no dropping).
 /// chiacraft (lod-ab N2): how often `release_held` looks.
 const RELEASE_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
@@ -907,6 +927,15 @@ impl Terrain {
             }
             In::View { center, radius } => self.set_view(center, radius),
             In::Cube { pos, cube, edit } => {
+                // chiacraft (import-guards, 12-09): in an imported world, a server cube with
+                // something in it that the server never said was saved: made from a formula there.
+                if !edit
+                    && !self.saved.contains(&pos)
+                    && super::lod::imported(self.dim)
+                    && cube.uniform_state() != Some(crate::content::AIR)
+                {
+                    note_unsaved_cube(pos);
+                }
                 self.whole |= edit;
                 self.server.insert(pos);
                 self.waiting.remove(&pos);
