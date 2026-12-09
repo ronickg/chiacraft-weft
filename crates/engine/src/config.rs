@@ -1628,8 +1628,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:far_import_hold_holes", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-handover, 12-07): a far tile shown for the first time, with no coarser or
         // finer tile of its own to fade from (the reach's edge, after a /tp), comes out of the fog
-        // colour over this many ms (`Lod::draw_frontier`). 0 = at once, as before.
-        number("core:lod_first_fade_ms", ck::INT, 500.0, 0.0, 3000.0, 50.0),
+        // colour over this many ms (`Lod::draw_frontier`). 0 = at once, as before. 150 (Ronald 12-09, part F
+        // of the handover redesign; was 500).
+        number("core:lod_first_fade_ms", ck::INT, 150.0, 0.0, 3000.0, 50.0),
         // chiacraft (firstfog, 12-09): a far tile's first fade starts fully fogged in its first frame
         // (`client::lod` `first_frame_fogged`); off, that frame drew the tile whole and unfogged (the
         // one-frame towns over the horizon at 20x).

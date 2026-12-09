@@ -352,7 +352,7 @@ const FIRST_FADE_MIN: f32 = 0.001;
 /// time takes to come out of the fog (0: at once, as before).
 fn first_fade_len() -> Duration {
     config::try_by_name("core:lod_first_fade_ms")
-        .map_or(Duration::from_millis(500), |id| Duration::from_millis(config::get(id).max(0.0) as u64))
+        .map_or(Duration::from_millis(150), |id| Duration::from_millis(config::get(id).max(0.0) as u64))
 }
 
 fn fade_len() -> Duration {

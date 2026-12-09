@@ -66,6 +66,7 @@ Every far path obeys the same fade, and nothing hides or occludes a tile that is
 - The horizon cull takes only whole tiles (fade done) as occluders.
 - `lod_draw` is rebuilt while first fades run, so they finish.
 - Off: `core:ho_fades=0`.
+- The first fade is 150 ms by default (`core:lod_first_fade_ms`, was 500; Ronald 12-09).
 
 ### Part L: far faces lit like cubes (`core:ho_look`, cause 2 and (d))
 
