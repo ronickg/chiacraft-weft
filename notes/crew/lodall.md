@@ -577,3 +577,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - DH: PKc2 runs on allpk (it replaces the tree-all plan). Each arm gets its own emptied cache. BUILD OK pending (allpk is building).
 - BUILD OK alleeb b823011071d (route head: lodall plus mc-match plus packearly, no packform) at 08:29:03, for the route stills and then the scorecard films.
 - BUILD OK allpk e54f408a6 (lodall-pk) at 08:33:15 (fresh tree, 4m57s). The PKc2 / PKc0 concurrent cold pair starts.
+- farwalls 610e42505 (Horizon gap, Ronald's grass study fix 2): far risers drawn as the cubes draw them below level 2, `core:lod_canopy_level` (2; 0 = as before). Pinned as lodall-fw, building on the new tree E:\lodllfw. DH's A/B is the key at 0 vs 2 on that exe. Not merged until judged.
