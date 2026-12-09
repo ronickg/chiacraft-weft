@@ -180,6 +180,19 @@ visible (nearer than R - band) or hidden (behind the band). All four LV arms (lo
 first second of each 20x leg (t 530-532 and 546-548), a `far` spot at 92-124 b; R4C passed it. A watch point for A:
 the ring follows the smoothed speed and shrinks at 160 b/s, so in a leg's first second R may still be near 248.
 
+First A run against R4C (Glitch finder, tfallHOAac cold on da57ea52b, 12-09 20:5x; A vs B waits for B:a, B:b, A:b):
+- Fixed or weaker: the grass handover steps (GR, GRst, GRbd 0 events, R4C 19); cube arrival steps in the boxes tiny (rose -3,
+  grass +1, badlands -1 luma; R4C -18, -6); N6 rose s3 (R4C s63). View cone within 128: 0 s on both scales.
+- **PIL, new in A: mushroom caps as red pillars to the ground** (f88-102 at N1b, f1118-1130 in the garden). Likely cause: the
+  ring, not a new far bug. At 20x R is 87 b, so the garden 150-250 b out (camera 130 b up) is far tile in A, where R4C
+  drew cubes. The far tile's cap is a pillar there, the old (d) look that far-float should remove; the float rule does act
+  on caps elsewhere in this run (`far float: ... over it mc:red_mushroom_block`), so either it misses these columns or the
+  far mesher draws the moved cap with walls down to the ground. The ring's named risk ("far tiles closer at speed") showing
+  far content. Check: L0 (float off) should show it too; B (no ring) not.
+- **F1 back: far town shapes above the right horizon** (f273-285), clean in R4C. Suspect (Manager): part F's horizon cull,
+  which no longer takes mid-fade tiles as occluders, so what stands behind them is drawn. Check: F0 (fades off). hog's arms
+  carry `core:lod_flap_log=1` for Horizon gap (ho1's can't change mid-run).
+
 How the batch runs (12-09 evening, Manager): two complete sets, never compared across machines.
 - **5090** (ho1_chain.sh, DH scorecard's queue, after LVa2 ~20:20): hored da57ea52b (exe 19:48:57, far-float e3e4e916a
   in), A:a B:a B:b A:b then R0 F0 L0 once, each cold then warm (14 runs, ~23:15). The first try's HOAac/HOAaw are void
