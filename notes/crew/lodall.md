@@ -510,3 +510,7 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - Stores and keys are fine: the warm run opened with the cold run's 6791 tiles, and after compaction 2218 of 4895 lookups hit.
   - Below 512 MB it behaves exactly as before; the only cost is disk space. Merged on the diagnosis. Proof (a fresh cold run, then its warm rerun, with most of the corner and leg hitting) runs on the next lodall deploy, together with import-guards.
 - Plan change (DH): the lodall-p build never deployed. Q, then P, then PF all run on lodall-q 69b594ad003 on tree all, deployed on the next hv8kp done (after Ka). alleeb is on groundvote until about 05:40.
+- Ka (lodall-k 1915b10aaa6, alone cold, A X A; runs tfallKaA1/KaX/KaA2): with the pack on, the long header reads are gone.
+  - Slowest single header read: 361 / 5897 / 397 ms. With the pack on, the slow read is at start-up and the leg has none over 0.4 s.
+  - Ahead median 4096 / 2288 / 4096, below the ring 0 / 5 / 0 s, queue wait max 38 / 1566 / 42 ms.
+  - Shores clean, 0 stall s. The M2 ~5 s read was cache-write cost; nothing goes to Far bookkeeping. Closed.
