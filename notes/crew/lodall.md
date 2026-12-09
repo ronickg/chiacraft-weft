@@ -400,3 +400,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - 12-08 P3 (shared, concurrent; tfallold1 = eeb2508da on alleeb, tfallSd3 = c89840e1a27 on all\runB): both have ahead median 0 and min 0 (far), 17/18 s below ring+margin, against about 2200 alone. Storage at 45 s: 1165 / 577 us. Disk was light (9% mean, two 90% spikes).
   - Rings 850-905: no full gap in either, but the same coarse stepped slivers at left and centre in both.
   - So the far starvation under load is NOT new to c89840e1a27: the older eeb build starves the same way. It's the host and the near-put cap, as Far bookkeeping found. Q1 (head against alleeb, concurrent) tests the fix.
+- 21:12 head deploy to tree all FAILED: lib.rs's Windows-only priority_boost called log::info!, and at the crate root that resolves to crate::log (E0433). The Mac check never compiles it. Fixed with ::log::info! and redeployed. The previous all build (c89840e1a27) predates noboost's log line.
