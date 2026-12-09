@@ -427,3 +427,10 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - It rides the far_gpu_table deploy, after spotF1. Pair: head defaults against far_readers=0,far_readers_above=0, concurrent. If open/read still stall, a second pair with lod_cache_no_write=1 in both.
 - load_pool_priority 4b7dc3cca merged (Far bookkeeping): server load pool priority 0 below normal (default) / 1 normal / 2 above normal. Pair after R: defaults vs 2.
 - 12-08 B1 (alone, head, far_records_parallel=0): record per frame p50/p95 0.809/2.330 ms vs A1/A2 0.55/2.0-2.08, far records p50 0.373 vs 0.10 ms. B rule fails (B worse), so far_records_parallel stays ON. Alone on the head, ahead median 4096 and the readers never stall (8939 reads/s).
+- 12-08 det1 (la11's set on the 5090; head 34276557c8a, alone, seed 1 fresh, pack off). Frame ms, order 1/2: low 0.66/0.81, medium 0.71/0.82, high 0.83/0.90, max 0.96/0.96. All presets are under 1 ms.
+  - Far detail at Max (draws, k distant): d4 4681/2441, d3 3639/1836, d2 3639/1836, d1 2948/1383.
+  - Two faults:
+    - detail 2 and 3 give the same tiles.
+    - A detail change doesn't always re-pick. Going 4 -> 2 and 2 -> 3 kept max's 4681 in order 1, while 3 -> 1, 1 -> 3 and 2 -> 4 did re-pick.
+  - The "detail change re-picks" in 12-07's distance rule fails on some steps. Sent to Manager to route to the distance rule's owner.
+  - Menu far_detail costs from order 2 (no carry-over): d4 0.96, d3/d2 0.91, d1 0.84 ms frame.
