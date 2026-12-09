@@ -538,3 +538,6 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
     - open wait per job 1 µs (worst 18 ms) vs 78 µs (worst 182 ms).
   - Ahead median 3176 vs 3840 and frame p95 4.87 vs 4.21 ms are read as shared-pair spread (not a timing test). The p95 gap is noted; check it in the next alone timing run.
   - Decision: region_lru, region_header_handover and region_read_only stay on (read_only judged as part of the three).
+- PF (tree all, lodall-q 69b594ad003, shared cold pair; tfallPF1 / tfallPF0): partfade proven, so `core:lod_partial_refine_fade` stays on.
+  - Fade off: a pale ridge band at frame 910 and dark slivers floating above the horizon at 930. Fade on: clean (pf_horizon_910_930.png, checked full size).
+  - Direction only (shared pair): below the ring 3 vs 5 s, ahead median 2600 vs 1788.
