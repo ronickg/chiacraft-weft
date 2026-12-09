@@ -77,7 +77,7 @@ struct State {
     shared: bool,
 }
 
-const STATS: usize = 11;
+const STATS: usize = 12;
 
 /// chiacraft (pack-parts, 12-09): what a look in the pack found, as `cache::Entry` judged it.
 pub(super) enum Outcome {
@@ -85,6 +85,8 @@ pub(super) enum Outcome {
     Hit,
     /// None, or bytes that didn't decode.
     Miss,
+    /// chiacraft (pack-early): an early tile (`cache::Entry::early`) given its place's last tile.
+    Early,
     /// A tile stored under another signature: which of its parts (build, terrain, columns, flags) differ.
     Stale([bool; 4]),
 }
@@ -271,6 +273,7 @@ impl Pack {
         match outcome {
             Outcome::Hit => self.stats[3].fetch_add(1, Ordering::Relaxed),
             Outcome::Miss => self.stats[4].fetch_add(1, Ordering::Relaxed),
+            Outcome::Early => self.stats[11].fetch_add(1, Ordering::Relaxed),
             Outcome::Stale(parts) => {
                 for (i, differs) in parts.into_iter().enumerate() {
                     if differs {
@@ -404,7 +407,7 @@ impl Pack {
                     let rate = |h: u64, m: u64| if h + m == 0 { 0.0 } else { 100.0 * h as f64 / (h + m) as f64 };
                     log::info!(
                         target: "load",
-                        "far tile cache pack: {} tiles written in {} batches ({:.1} MB), {} hits, {} misses, {} stale (build {}, terrain {}, columns {}, flags {}) ({:.0}% from the cache; run {} hits, {} misses, {} stale, {:.0}%), held {:.1} s while moving; {} waiting ({} MB); {} tiles in a {} MB pack ({} MB in use)",
+                        "far tile cache pack: {} tiles written in {} batches ({:.1} MB), {} hits, {} misses, {} stale (build {}, terrain {}, columns {}, flags {}), {} early stand-ins ({:.0}% from the cache; run {} hits, {} misses, {} stale, {:.0}%), held {:.1} s while moving; {} waiting ({} MB); {} tiles in a {} MB pack ({} MB in use)",
                         st[0],
                         st[2],
                         st[1] as f64 / 1048576.0,
@@ -415,6 +418,7 @@ impl Pack {
                         st[8],
                         st[9],
                         st[10],
+                        st[11],
                         rate(st[3], st[4] + st[6]),
                         run[0],
                         run[1],

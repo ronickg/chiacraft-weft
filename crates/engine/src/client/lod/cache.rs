@@ -29,6 +29,9 @@ pub(super) struct Entry {
     /// stale one says what changed: the build (`VERSION`, `MESHER`), the terrain's signature, the
     /// columns' (and edits') hash, and the flags (`cells`, `imported`, `form`) as bits.
     parts: [u64; 4],
+    /// chiacraft (pack-early, 12-09): made before its imported columns came (`Lod`'s ask):
+    /// never stored, and its place's last tile taken whatever its columns hash.
+    early: bool,
 }
 
 /// Pack entries: signature, checksum, the parts, then the compressed tile.
@@ -77,7 +80,12 @@ impl Entry {
             signature: hash.finish(),
             pack,
             parts: [build, terrain, columns, flags],
+            early: false,
         }
+    }
+
+    pub(super) fn set_early(&mut self, early: bool) {
+        self.early = early;
     }
 
     pub(super) fn load(&mut self, key: TileKey) -> Option<LodMesh> {
@@ -91,6 +99,14 @@ impl Entry {
                 Some(raw) if raw.len() >= 16 + PARTS => {
                     let stored: [u64; 4] = std::array::from_fn(|i| u64::from_le_bytes(raw[16 + i * 8..24 + i * 8].try_into().unwrap()));
                     let differs: [bool; 4] = std::array::from_fn(|i| stored[i] != self.parts[i]);
+                    // Early: the last tile here, made from whole columns, stands in until they come.
+                    if self.early && differs == [false, false, true, false] && stored[2] != empty_columns() {
+                        let signature = u64::from_le_bytes(raw[..8].try_into().unwrap());
+                        if let Some(mesh) = self.decode_with(signature, key, &raw[..16], &raw[16 + PARTS..]) {
+                            pack.note(Outcome::Early);
+                            return Some(mesh);
+                        }
+                    }
                     stale_example(key, &stored, &self.parts);
                     (Outcome::Stale(differs), None)
                 }
@@ -134,7 +150,12 @@ impl Entry {
 
     /// A tile from its head (signature, checksum) and its compressed bytes.
     fn decode_split(&self, key: TileKey, head: &[u8], compressed: &[u8]) -> Option<LodMesh> {
-        if head.len() != 16 || head[..8] != self.signature.to_le_bytes() || compressed.len() > MAX_FILE {
+        self.decode_with(self.signature, key, head, compressed)
+    }
+
+    /// `decode_split` for a tile stored under `signature`.
+    fn decode_with(&self, signature: u64, key: TileKey, head: &[u8], compressed: &[u8]) -> Option<LodMesh> {
+        if head.len() != 16 || head[..8] != signature.to_le_bytes() || compressed.len() > MAX_FILE {
             return None;
         }
         let size = u32::from_le_bytes(compressed.get(..4)?.try_into().ok()?) as usize;
@@ -162,7 +183,7 @@ impl Entry {
     }
 
     pub(super) fn store(&self, mesh: &LodMesh) {
-        if mesh.quads.len() > MAX_QUADS || no_write() {
+        if mesh.quads.len() > MAX_QUADS || no_write() || self.early {
             return;
         }
         let mut raw = Vec::with_capacity(HEADER + mesh.quads.len() * 16);
@@ -192,6 +213,11 @@ impl Entry {
         }
         write_entry(&self.path, self.signature, &data);
     }
+}
+
+/// The columns hash of a tile with no saved columns (`tile_columns` hashing nothing).
+fn empty_columns() -> u64 {
+    DefaultHasher::new().finish()
 }
 
 /// chiacraft (pack-parts, 12-09): the first few stale tiles of a run, each with its stored and
