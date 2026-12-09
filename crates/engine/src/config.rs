@@ -692,10 +692,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // The same records in the same order either way.
         number("core:far_records_parallel", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-gpu-table, 12-08): settled far tiles drawn from a table on the GPU, their draws made by
-        // `far_cull.wgsl` (`client::far_table`); off: every far tile's records made by the CPU, as before. Off by
-        // default until its handover films pass. `core:far_gpu_table_check` (debug): both, the GPU's not drawn,
+        // `far_cull.wgsl` (`client::far_table`); off: every far tile's records made by the CPU, as before. On by
+        // default since 12-08 (Ronald via Manager: its la1 route films passed, fgtla). `core:far_gpu_table_check` (debug): both, the GPU's not drawn,
         // their per-bucket counts compared in the log.
-        number("core:far_gpu_table", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        number("core:far_gpu_table", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:far_gpu_table_check", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (no-draw-count proof, 12-08; debug): draw as a GPU without draw counts does (a phone): every
         // indirect group capped at what its slot's culling wrote last time (`capped_draws`), the cubes' and the far
