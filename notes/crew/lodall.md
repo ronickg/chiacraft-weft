@@ -401,3 +401,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - Rings 850-905: no full gap in either, but the same coarse stepped slivers at left and centre in both.
   - So the far starvation under load is NOT new to c89840e1a27: the older eeb build starves the same way. It's the host and the near-put cap, as Far bookkeeping found. Q1 (head against alleeb, concurrent) tests the fix.
 - 21:12 head deploy to tree all FAILED: lib.rs's Windows-only priority_boost called log::info!, and at the crate root that resolves to crate::log (E0433). The Mac check never compiles it. Fixed with ::log::info! and redeployed. The previous all build (c89840e1a27) predates noboost's log line.
+- 21:14 tree all BUILD OK at 34276557c8a (Columns, cubesave, pack and neighbour fixes, horizon_no_join, helpers). DH's chain goes on with Q1-Q3, then B1/det1.
