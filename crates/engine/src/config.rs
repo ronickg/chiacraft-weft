@@ -1287,6 +1287,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (tile-pack, 12-09): the far tile cache in one pack file written behind in batches,
         // held while the camera moves fast (`client::lod::cache_pack`). 0: a new file a tile, as before.
         number("core:lod_cache_pack", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (pack-size, 12-09): the tile pack's size in MB past which it is rewritten with its
+        // most recently used half (`client::lod::cache_pack::pack_max`). K1w: at 512 a warm rerun of
+        // one cold tfall run (about 500 MB of tiles) found half of them dropped. 512 = as before.
+        number("core:lod_cache_pack_mb", ck::INT, if cfg!(target_os = "android") { 512.0 } else { 2048.0 }, 128.0, 16384.0, 128.0),
         // chiacraft (far-readers, 12-08): far reader threads above normal priority, as the pools beside
         // them (`server::load::far_readers_above`); at normal, Windows runs a thread under busy
         // above-normal ones only on its starvation boost (about every 4 s). 0 = normal, as before.

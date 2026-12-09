@@ -17,9 +17,14 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex};
 use rustc_hash::FxHashMap;
 
-/// Past this the pack is written again with its most recently used tiles (`KEEP`), in a new file.
-const PACK_MAX: u64 = 512 << 20;
-const KEEP: u64 = 256 << 20;
+/// Past this (`core:lod_cache_pack_mb`) the pack is written again with its most recently used
+/// half, in a new file. chiacraft (pack-size, 12-09): was 512 MB, keeping 256: one cold tfall run
+/// (corner rebuild + 20x leg) wrote about 500 MB, so the warm rerun found half its tiles gone
+/// (K1w: 3289 hits, 11087 misses). 512 = as before.
+fn pack_max() -> u64 {
+    let mb = crate::config::try_by_name("core:lod_cache_pack_mb").map_or(2048.0, crate::config::get);
+    (mb.max(64.0) as u64) << 20
+}
 /// Tiles waiting to be written, held while the camera moves fast, at most (then written anyway);
 /// less on phones.
 const HELD_MAX: usize = if cfg!(target_os = "android") { 32 << 20 } else { 128 << 20 };
@@ -288,6 +293,8 @@ impl Pack {
         let mut slow_since: Option<Instant> = None;
         let mut held_since: Option<Instant> = None;
         let mut logged = Instant::now();
+        // Hits and misses over the run, for the line's running hit rate.
+        let mut run = [0u64; 2];
         loop {
             let mut s = self.state.lock();
             if !s.flush {
@@ -371,14 +378,21 @@ impl Pack {
                 logged = Instant::now();
                 let st: Vec<u64> = self.stats.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
                 if st.iter().any(|&n| n > 0) {
+                    run[0] += st[3];
+                    run[1] += st[4];
+                    let rate = |h: u64, m: u64| if h + m == 0 { 0.0 } else { 100.0 * h as f64 / (h + m) as f64 };
                     log::info!(
                         target: "load",
-                        "far tile cache pack: {} tiles written in {} batches ({:.1} MB), {} hits, {} misses, held {:.1} s while moving; {} waiting ({} MB); {} tiles in a {} MB pack ({} MB in use)",
+                        "far tile cache pack: {} tiles written in {} batches ({:.1} MB), {} hits, {} misses ({:.0}% from the cache; run {} hits, {} misses, {:.0}%), held {:.1} s while moving; {} waiting ({} MB); {} tiles in a {} MB pack ({} MB in use)",
                         st[0],
                         st[2],
                         st[1] as f64 / 1048576.0,
                         st[3],
                         st[4],
+                        rate(st[3], st[4]),
+                        run[0],
+                        run[1],
+                        rate(run[0], run[1]),
                         st[5] as f64 / 1000.0,
                         waiting.0,
                         waiting.1,
@@ -391,12 +405,13 @@ impl Pack {
         }
     }
 
-    /// Past `PACK_MAX`, the most recently used tiles up to `KEEP` copied to a new generation's
+    /// Past `pack_max`, the most recently used tiles up to half of it copied to a new generation's
     /// file, which takes over; the old one is removed (or at the next start, if still open).
     fn compact_if_due(&self) {
         let (old_file, old_generation, dir, mut keep) = {
             let s = self.state.lock();
-            if s.end <= PACK_MAX {
+            let max = pack_max();
+            if s.end <= max {
                 return;
             }
             let mut all: Vec<(u64, Spot)> = s.index.iter().map(|(&a, &sp)| (a, sp)).collect();
@@ -404,7 +419,7 @@ impl Pack {
             let mut bytes = 0;
             all.retain(|(_, sp)| {
                 bytes += sp.len as u64;
-                bytes <= KEEP
+                bytes <= max / 2
             });
             (s.file.clone(), s.generation, s.dir.clone(), all)
         };
