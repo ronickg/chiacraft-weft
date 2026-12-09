@@ -517,3 +517,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - BUILD OK tree all 69b594ad003 (lodall-q) at 05:02:41; Q, then P, then PF.
 - Ground-vote (lodall-gv f6bca546bac) is parked by Horizon gap after the hv8gv runs (done 05:36); not merged.
 - farscrub is pinned as lodall-ps 8fc12ec0134 (Horizon gap, for Manager via Far tree cover; 269f67907 plus 8fc12ec01). It adds `core:lod_plant_share` (on) and `core:lod_plant_levels` (2, as before). Deploying to alleeb; the build waits for Q's alone run. Stills at the forest spot beside tfmcmax1: share on, share off, and levels 4. Not merged before READY.
+- BUILD OK alleeb 8fc12ec013 (farscrub) at 05:51:05. The build wait printed 'alone run holds the slots ... (0s)' and built anyway (about 05:49-05:51); DH asked to flag any timed Q arm in that window.
