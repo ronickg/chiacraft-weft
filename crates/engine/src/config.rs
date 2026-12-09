@@ -749,6 +749,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // (`client::lod::water_blend_of`), as the cubes blend theirs; off: one biome's a cell, a hard
         // step between two seas' colours. Far tiles made after a change (far cache cleared, for an A/B).
         number("core:far_water_blend", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-glass, 12-09): a far tile's windows (glass, stained glass) mixed toward the dim
+        // room behind them by their texels' alpha, as the cubes draw them, not opaque and fully lit
+        // (the cathedral's rose window a bright blob until its cubes came). Live; 0: as before.
+        number("core:far_glass_dark", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (ringbudget, 12-03): the share of the far-tile memory the selection fills, in quads,
         // before the block ring (`core:lod_block_ring`) splits no further (`client::lod::ring_share`).
         number("core:lod_ring_share", ck::FLOAT, 0.75, 0.3, 1.0, 0.05),

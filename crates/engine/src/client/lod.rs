@@ -118,6 +118,12 @@ pub(crate) fn water_blend() -> bool {
     config::try_by_name("core:far_water_blend").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (far-glass, 12-09): `core:far_glass_dark`, far windows mixed toward the dim room behind
+/// them (`world.wgsl` `lod_face_color`; on by default, live).
+pub(crate) fn glass_dark() -> bool {
+    config::try_by_name("core:far_glass_dark").is_none_or(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft (far-water-match, 12-08): the biome other than `own` found most within `r` cells of a cell
 /// (`biome_at`, cell offsets; `r` 1 or 2, about the cubes' 4 blocks: `water_blend_r`) and, at each of
 /// the cell's corners (x + 2 z, 0/1 each), the share of that biome in the 2r x 2r cells around the
