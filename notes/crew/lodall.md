@@ -482,3 +482,9 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - 4293b1280 merged (fast-forward), Horizon gap's partfade: `core:lod_partial_refine_fade` (on) gives a root tile split over only part of itself the same fade as a whole split (O1's 0.4 s haze band). lodall-p moved to 4293b1280, so P runs with the pack on (region-open costs without the cache-write noise), hold_holes off, and partfade. The partfade proof pair (defaults vs `core:lod_partial_refine_fade=0`) can use the same build. W, if it still runs, needs `core:lod_cache_pack=0` added to both arms.
 - Horizon bars cause (Horizon gap): merge_cells keeps one child column (`middle`, k==3) as a coarse cell's ground, so at L6/L7 one saved column colours a 64-128 block cell. DH votes the children per slice. Fix proposed: `core:lod_ground_vote` (vote the top block, median height), waiting on Manager. PF pair (partfade on vs off) runs on P's deploy (lodall-p 4293b12804f).
 - groundvote f6bca546b (Horizon gap, `core:lod_ground_vote` on, plus a forget_area fix) is not merged yet; it waits on its proof. Pinned as lodall-gv f6bca546bac, deploying to alleeb after a new "hv8m2 done", so P and PF on tree all stay clean. Proof: on/off stills beside tfmcmax1, then a cold pair.
+- Pair K (1915b10aaa6, shared cold) is clean, so W is skipped. Both arms: 0 stall s, shore clean, no slot-file fallback.
+  - K1 (pack): 5523 reads/s, ahead median 1160 (min 256), 3 s below ring, p95 3.9 ms; 6791 tiles in a 272 MB pack.
+  - K0 (pack off, rate 64): 4956 reads/s, ahead median 2260 (min 88), 7 s below ring, 32 far reads dropped, p95 4.0 ms; 119-159 files per 10 s, none dropped.
+  - Defender mean 24.6 %.
+  - Pack stays the default. Committed: write_rate default 64, as the pack-off fallback.
+  - Open: K1's lower ahead median; DH checks it in the warm runs.
