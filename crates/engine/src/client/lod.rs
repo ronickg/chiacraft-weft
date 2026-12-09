@@ -3138,10 +3138,10 @@ fn import_hold_ms() -> u64 {
     config::try_by_name("core:far_import_hold_ms").map_or(8000.0, config::get).max(0.0) as u64
 }
 
-/// chiacraft (import-hold, 12-09): `core:far_import_hold_holes` (on): a far tile with nothing drawn
-/// where it goes is held for its imported region too; off, it is made at once from the formula.
+/// chiacraft (import-hold, 12-09): `core:far_import_hold_holes` (off since pair O): a far tile with
+/// nothing drawn where it goes is held for its imported region too; off, it is made at once from the formula.
 fn import_hold_holes() -> bool {
-    config::try_by_name("core:far_import_hold_holes").is_none_or(|id| config::get(id) != 0.0)
+    config::try_by_name("core:far_import_hold_holes").is_some_and(|id| config::get(id) != 0.0)
 }
 
 /// chiacraft (import-hold): the server's saved index region, in blocks (`lod_tops::REGION_BLOCKS`).
@@ -7247,9 +7247,8 @@ impl Lod {
             // over an index region still on its way waits for it while something else is drawn there
             // (its old self, a coarser tile, its children): made now, its land there is our formula's
             // (tfallSd3's posts and yellow block on the shore, gone ~30 frames later). Where nothing
-            // is drawn yet, it waits too (`core:far_import_hold_holes`, on, 12-09: tfallL0's posts
-            // were such a tile): nothing there for a moment rather than the formula's land; off, it
-            // is made at once, as before.
+            // is drawn yet, it waits too only with `core:far_import_hold_holes` (off since pair O: ~1100
+            // tiles held after a /tp); off, it is made at once, as before.
             if hold_ms > 0
                 && self.import_pending_dim == self.dim
                 && !self.import_pending.is_empty()
