@@ -406,6 +406,7 @@ impl TileKey {
     }
 }
 
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 /// chiacraft (lod-ab 11-29, diagnostic): `WEFT_LOD_TRACE=<blocks>` logs each tile asked within that
 /// many blocks of the camera through its steps (asked, columns, cache, GPU queue, dispatch, made,
 /// meshed, uploaded) with the time since it was asked and its distance to the camera now, to see where
@@ -487,6 +488,7 @@ pub mod ahead {
         STATE.lock().unwrap().velocity
     }
 }
+// tile-key: end skip
 
 /// chiacraft (lod-backpressure, 12-07, study #3 "back-pressure the detail, coarse cover first"):
 /// what `Lod::request` holds back while the queue is full or the camera is fast. Voxy asks for fewer
@@ -663,6 +665,7 @@ pub(super) fn near_first_on() -> bool {
     near_first()
 }
 
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 /// chiacraft (lod-ab, testkit, 11-29): what a flight looks like while it flies, not only after its stop
 /// (Ronald via Manager: "popin still has quite a few glitches... its gotta be super clean and smooth";
 /// the stop's settle times missed giant tiles, sky holes and black under the camera mid-flight).
@@ -776,7 +779,9 @@ pub mod flight {
         );
     }
 }
+// tile-key: end skip
 
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 pub(super) mod trace {
     use std::sync::{Mutex, OnceLock};
     use std::time::Instant;
@@ -837,7 +842,9 @@ pub(super) mod trace {
         log::info!("lodtrace {what} L{} {},{} d{d:.0} +{ms:.0}ms n{n}", key.level, key.x, key.z);
     }
 }
+// tile-key: end skip
 
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 /// chiacraft (far-g4a, 11-30): each far tile's time from asked to shown, stage by stage
 /// (`reports/fast-flight-gpu.md`, question 5). Off unless the `load` channel is at debug; then a
 /// summary every 5 s: per kind of tile (GPU-made, far, from the cache) the count and asked-to-shown
@@ -1018,6 +1025,7 @@ pub(super) mod timing {
         }
     }
 }
+// tile-key: end skip
 
 /// A tile for the GPU to make.
 pub struct LodJob {
@@ -3423,6 +3431,7 @@ struct LodView {
     ring: i32,
 }
 
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 impl LodView {
     fn similar(self, other: Self) -> bool {
         self.hide == other.hide
@@ -3498,6 +3507,7 @@ impl LodView {
         span.x as f64 * span.y as f64 * self.tiles_per_screen * 0.25
     }
 }
+// tile-key: end skip
 
 /// The client's distant terrain: which tiles to show, asking for missing ones, taking made ones.
 /// chiacraft (lod-ab fb1, 12-03): the dimensions (bit per id, under 64) whose world is an imported
@@ -3530,6 +3540,7 @@ pub(crate) fn imported(dim: u32) -> bool {
     dim < 64 && IMPORTED_DIMS.load(std::sync::atomic::Ordering::Relaxed) >> dim & 1 != 0
 }
 
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 pub struct Lod {
     /// The land's height at the camera's column, kept while it stays in it.
     ground: Option<((u32, IVec2), i32)>,
@@ -3775,6 +3786,7 @@ pub struct Lod {
     /// chiacraft (lod-ab, 12-01, `core:lod_flap_log`): when each tile last left the shown set.
     left_at: FxHashMap<TileKey, Instant>,
 }
+// tile-key: end skip
 
 #[derive(Clone, Copy, Default)]
 struct ReadyTile {
@@ -3831,6 +3843,7 @@ impl Drop for Lod {
     }
 }
 
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 impl Lod {
     /// chiacraft (first-compile-5): the distant tiles' shader once the GPU terrain is up after
     /// the join (`GpuTerrain::ready_now`): taken up at the next `update` as a world change is, the
@@ -7217,6 +7230,7 @@ impl Lod {
         false
     }
 
+// tile-key: end skip
     /// Asks for the nearest wanted tiles not made yet, or made before columns changed.
     fn request(&mut self, far: bool) {
         if self.memory_retry.is_some() {
@@ -7651,7 +7665,9 @@ impl Lod {
             );
         }
     }
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 }
+// tile-key: end skip
 
 fn sample_margin(level: u32, detail_margin: i32) -> i32 {
     forest::shadow_margin(1 << level).max(if level == 0 { detail_margin } else { 0 })

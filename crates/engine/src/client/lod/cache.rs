@@ -14,6 +14,21 @@ const VERSION: u32 = 10;
 // them makes a new key, with no hand bump (upstream: VERSION only; nc88 cs8 drew cs7's cached
 // sinkhole walls after the mesher changed).
 const MESHER: &str = env!("WEFT_LOD_MESHER");
+/// chiacraft (tile-key, 12-09): the code that shapes a tile without the selection, view and probe
+/// blocks marked in `lod.rs` (and `lod_tops.rs`'s marked bookkeeping), with `terrain_gpu.rs`
+/// (`build.rs`); `MESHER` hashed every byte of its files, comments too, so any edit to `lod.rs`
+/// made every cached tile again, while `terrain_gpu.rs`'s CPU parts were not in it at all.
+const TILE_CODE: &str = env!("WEFT_LOD_TILE_CODE");
+
+/// chiacraft (tile-key): the code part of the key: `TILE_CODE` with `core:lod_cache_code_rules`
+/// (on), `MESHER` at 0, as before.
+fn code() -> &'static str {
+    if crate::config::try_by_name("core:lod_cache_code_rules").is_none_or(|id| crate::config::get(id) != 0.0) {
+        TILE_CODE
+    } else {
+        MESHER
+    }
+}
 pub(super) const SLOTS: u64 = 4096;
 const MAX_FILE: usize = 128 << 10;
 const HEADER: usize = size_of::<Counts>() + 8;
@@ -63,7 +78,7 @@ impl Entry {
         // `core:lod_prefilter` at the tile's level (`super::prefilter`); and (forest-floor)
         // `core:far_forest_floor`, the floor patches' colour on the tops.
         let imported = super::imported(dim);
-        (VERSION, MESHER, terrain, columns, cells, imported, form).hash(&mut hash);
+        (VERSION, code(), terrain, columns, cells, imported, form).hash(&mut hash);
         // chiacraft (pack-form, 12-09, `core:lod_cache_form_place`): in the pack a tile made in
         // merged cells and the same tile made a column wide have places of their own. PE: near the
         // camera on and after the 20x leg one replaced the other (stale by flags, 60-210 a 10 s
@@ -78,7 +93,7 @@ impl Entry {
         let pack = super::cache_pack::get(dir).map(|p| (p, place));
         let build = {
             let mut h = DefaultHasher::new();
-            (VERSION, MESHER).hash(&mut h);
+            (VERSION, code()).hash(&mut h);
             h.finish()
         };
         let flags = [cells, imported, form.0, form.1, form.2, form.3, form.4]
@@ -351,7 +366,7 @@ fn view_file(dir: &Path, dim: u32, seed: u64, terrain: u64) -> (PathBuf, [u8; 8]
     (dim, seed).hash(&mut hash);
     // At most 64 world/dimension indices, about 5 MiB across all worlds.
     let path = dir.join(format!("view-{:02x}", hash.finish() % 64));
-    (VERSION, MESHER, terrain).hash(&mut hash);
+    (VERSION, code(), terrain).hash(&mut hash);
     (path, hash.finish().to_le_bytes())
 }
 
