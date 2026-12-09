@@ -3137,6 +3137,12 @@ fn import_hold_ms() -> u64 {
     config::try_by_name("core:far_import_hold_ms").map_or(8000.0, config::get).max(0.0) as u64
 }
 
+/// chiacraft (import-hold, 12-09): `core:far_import_hold_holes` (on): a far tile with nothing drawn
+/// where it goes is held for its imported region too; off, it is made at once from the formula.
+fn import_hold_holes() -> bool {
+    config::try_by_name("core:far_import_hold_holes").is_none_or(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft (import-hold): the server's saved index region, in blocks (`lod_tops::REGION_BLOCKS`).
 const IMPORT_REGION_BLOCKS: i32 = crate::server::lod_tops::REGION_BLOCKS;
 
@@ -4007,6 +4013,24 @@ impl Lod {
         }
     }
 
+    /// chiacraft (import-hold, 12-09): a whole message of saved columns taken (`Client` `lod_inbox`,
+    /// its last slice): the regions they are of are in. Marked per slice before, a region was "in"
+    /// with its first slice and a tile asked then had formula land over the rest (tfallL0's posts,
+    /// "0 tiles held").
+    pub fn import_columns_in(&mut self, dim: u32, cols: &[crate::server::lod_tops::LodColumn]) {
+        if dim != self.import_pending_dim || self.import_pending.is_empty() {
+            return;
+        }
+        let mut last = None;
+        for col in cols {
+            let r = IVec2::new(col.x, col.z).div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS));
+            if last != Some(r) {
+                last = Some(r);
+                self.import_region_in(r);
+            }
+        }
+    }
+
     /// chiacraft (import-hold): whether tile `key`'s columns (with its sampling border) reach into
     /// an imported region still on its way.
     fn import_region_pending(&self, key: TileKey) -> bool {
@@ -4034,17 +4058,6 @@ impl Lod {
             if let Some((_, since)) = self.import_wait.take_if(|(d, _)| *d == dim) {
                 log::info!("lod: dimension {dim}'s saved columns came after {:.1} s: far land shown", since.elapsed().as_secs_f64());
                 self.dirty = true;
-            }
-        }
-        // chiacraft (import-hold): the regions these columns are of are in.
-        if dim == self.import_pending_dim && !self.import_pending.is_empty() {
-            let mut last = None;
-            for col in cols {
-                let r = IVec2::new(col.x, col.z).div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS));
-                if last != Some(r) {
-                    last = Some(r);
-                    self.import_region_in(r);
-                }
             }
         }
         let changed = Arc::make_mut(&mut self.columns).set(
@@ -7225,12 +7238,14 @@ impl Lod {
             // over an index region still on its way waits for it while something else is drawn there
             // (its old self, a coarser tile, its children): made now, its land there is our formula's
             // (tfallSd3's posts and yellow block on the shore, gone ~30 frames later). Where nothing
-            // is drawn yet, it is made at once, as before, so no hole shows.
+            // is drawn yet, it waits too (`core:far_import_hold_holes`, on, 12-09: tfallL0's posts
+            // were such a tile): nothing there for a moment rather than the formula's land; off, it
+            // is made at once, as before.
             if hold_ms > 0
                 && self.import_pending_dim == self.dim
                 && !self.import_pending.is_empty()
                 && imported(self.dim)
-                && !hole(&self.ready, key)
+                && (import_hold_holes() || !hole(&self.ready, key))
                 && self.import_region_pending(key)
             {
                 let since = match self.import_held.entry(key) {

@@ -1522,6 +1522,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // saved index region still on its way waits for it while something else is drawn there
         // (`client::lod` `request`). 0 = made at once from the formula, as before.
         number("core:far_import_hold_ms", ck::INT, 8000.0, 0.0, 30000.0, 500.0),
+        // chiacraft (import-hold, 12-09): the hold above also where nothing is drawn yet (a hole
+        // for a moment rather than the formula's land: tfallL0's shore posts). 0 = made at once, as before.
+        number("core:far_import_hold_holes", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-handover, 12-07): a far tile shown for the first time, with no coarser or
         // finer tile of its own to fade from (the reach's edge, after a /tp), comes out of the fog
         // colour over this many ms (`Lod::draw_frontier`). 0 = at once, as before.
