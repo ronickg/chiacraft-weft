@@ -6172,6 +6172,22 @@ impl Lod {
         self.mask_parts = [0.0; 6];
         let mut slowest = 0f32;
         let mask_t = Instant::now();
+        // chiacraft (import-guards, 12-09, probe): each second, the column checks that found a column's
+        // ground shown over a missing cube taken as sky (`world::SKY_FORGIVEN`).
+        {
+            static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            if last.is_none_or(|t| t.elapsed().as_secs_f32() >= 1.0) {
+                *last = Some(Instant::now());
+                let n = super::world::SKY_FORGIVEN.swap(0, std::sync::atomic::Ordering::Relaxed);
+                if n > 0 {
+                    log::info!(
+                        target: "weft_engine::client::lod",
+                        "import probe (handover): {n} column checks in 1 s found ground shown over a missing cube taken as sky (columns whose surface cube isn't drawn)"
+                    );
+                }
+            }
+        }
         let changed = world.take_changed_columns();
         self.mask_redone = changed.len();
         self.mask_window = (0, false);

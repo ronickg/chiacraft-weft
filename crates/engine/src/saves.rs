@@ -936,6 +936,26 @@ pub struct RawCube {
     tables: std::sync::Arc<DecodeTables>,
 }
 
+/// chiacraft (import-guards, 12-09): the dimensions of the open world that are an imported
+/// world's (`far.bin` read, `Storage::imported`), one bit each.
+static IMPORTED_DIMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (import-guards): `Storage::imported` without the lock.
+pub fn imported_dim(dim: u32) -> bool {
+    dim < 64 && IMPORTED_DIMS.load(std::sync::atomic::Ordering::Relaxed) & (1 << dim) != 0
+}
+
+/// chiacraft (import-guards, 12-09): why a cube was not loaded (`Storage::miss_kind`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Miss {
+    /// Its region has no file.
+    NoFile,
+    /// Its region's header has no entry for it.
+    NotInHeader,
+    /// Saved, but its region could not be opened or its bytes read.
+    Unreadable,
+}
+
 /// chiacraft (joinwelcome): what `Storage::plan_read` leaves to do without the lock.
 pub enum ReadPlan {
     /// Not saved: generated.
@@ -1783,7 +1803,14 @@ impl Storage {
                     .ok()
                     .map(std::sync::Arc::new)
             })
-            .collect();
+            .collect::<Vec<Option<std::sync::Arc<Vec<u8>>>>>();
+        // chiacraft (import-guards): known to the cube loads without the lock (`imported_dim`).
+        let bits = far
+            .iter()
+            .enumerate()
+            .filter(|(d, f)| *d < 64 && f.as_ref().is_some_and(|f| !f.is_empty()))
+            .fold(0u64, |b, (d, _)| b | 1 << d);
+        IMPORTED_DIMS.store(bits, std::sync::atomic::Ordering::Relaxed);
         crate::chiacraft::join_timeline::mark("storage: far.bin read (imported worlds)");
         let mut light_stale = FxHashSet::default();
         for (dim, dir) in dim_dirs.iter().enumerate() {
@@ -2051,6 +2078,50 @@ impl Storage {
 
     fn region_exists(&self, dim: u32, r: IVec3) -> bool {
         self.on_disk.contains(&(dim, r))
+    }
+
+    /// chiacraft (import-guards, 12-09): whether dimension `dim` is an imported world's (its
+    /// `far.bin` was read), as the clients are told (`ToClient::LodFar`).
+    pub fn imported(&self, dim: u32) -> bool {
+        self.far.get(dim as usize).is_some_and(|f| f.as_ref().is_some_and(|f| !f.is_empty()))
+    }
+
+    /// chiacraft (import-guards, 12-09): why cube `pos` came back from no load
+    /// (`server::load::load_unlocked`): its region has no file, the region's header says it was
+    /// never saved, or it was saved and could not be read. Reads the header if it isn't known.
+    pub fn miss_kind(&mut self, dim: u32, pos: IVec3) -> Miss {
+        let (r, i) = region_of(pos);
+        if !self.region_exists(dim, r) {
+            return Miss::NoFile;
+        }
+        if self.saved_mask(dim, r)[i / 64] & (1 << (i % 64)) == 0 {
+            return Miss::NotInHeader;
+        }
+        if self.regions.get(&(dim, r)).is_some_and(|reg| reg.header[i].1 == 0) {
+            return Miss::NotInHeader;
+        }
+        Miss::Unreadable
+    }
+
+    /// chiacraft (import-guards, 12-09): whether the chunk column of cube `pos` has any cube saved
+    /// in the region files at its x and z (the region's own and up to four above and below): an
+    /// imported chunk, whose every section was saved (`chiacraft::mc_import` `chunk_cubes` writes
+    /// air for the ones Minecraft left out), so one of its cubes missing is air there. None
+    /// saved: past the import's edge, where the formula's land is right.
+    pub fn column_imported(&mut self, dim: u32, pos: IVec3) -> bool {
+        let r = region_at(pos);
+        let l = pos - r * REGION;
+        (r.y - 4..=r.y + 4).any(|ry| {
+            let q = IVec3::new(r.x, ry, r.z);
+            if !self.region_exists(dim, q) {
+                return false;
+            }
+            let mask = *self.saved_mask(dim, q);
+            (0..REGION).any(|ly| {
+                let i = ((ly * REGION + l.z) * REGION + l.x) as usize;
+                mask[i / 64] & (1 << (i % 64)) != 0
+            })
+        })
     }
 
     /// Which cubes of region `r` of dimension `dim` were saved, one bit each (`region_of`): read
