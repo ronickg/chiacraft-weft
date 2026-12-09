@@ -599,7 +599,9 @@ impl FarChunk {
         let mut out: Vec<FarBucket> = keys.into_iter().map(|k| (k, Vec::new())).collect();
         for c in chunks {
             for (key, recs) in c.buckets {
-                let b = out.binary_search_by(|o| o.0.cmp(&key)).expect("every key was collected");
+                let b = out
+                    .binary_search_by(|o| o.0.cmp(&key))
+                    .expect("every key was collected");
                 if out[b].1.is_empty() {
                     out[b].1 = recs;
                 } else {
@@ -4292,8 +4294,8 @@ impl WorldRenderer {
                     && key.0 == 0
                     && let Some(mask) = fade_in_mask
                 {
-                    fading = super::lod::cube_fade_state(&mask.0, mask.1.0, mask.1.1, key.1)
-                        .is_some_and(|(_, byte, new)| byte != 255 && new);
+                    fading =
+                        super::lod::cube_fade_state(&mask.0, mask.1.0, mask.1.1, key.1).is_some_and(|(_, byte, new)| byte != 255 && new);
                 }
                 if planes.iter().all(|pl| pl.dot(center.extend(1.0)) > -13.86) {
                     let from = out.len();
@@ -4310,7 +4312,9 @@ impl WorldRenderer {
         // chiacraft (prehelp): with `core:near_frame_helpers`, the frame thread culls beside its helpers, never asleep.
         let helpers = split != usize::MAX && near_frame_helpers();
         let faces_drawn: u64 = if helpers {
-            crate::frame_par_mut(&mut parts[..seen.len()], &cull_one).into_iter().sum()
+            crate::frame_par_mut(&mut parts[..seen.len()], &cull_one)
+                .into_iter()
+                .sum()
         } else {
             parts[..seen.len()]
                 .par_iter_mut()
@@ -4341,7 +4345,11 @@ impl WorldRenderer {
         let counts: Vec<Vec<u32>> = if helpers {
             crate::frame_par(seen_parts.len(), &|i| count(&seen_parts[i]))
         } else {
-            seen_parts.par_iter().with_min_len(split).map(count).collect()
+            seen_parts
+                .par_iter()
+                .with_min_len(split)
+                .map(count)
+                .collect()
         };
         let mut totals = vec![0u32; nb];
         for c in &counts {
@@ -4403,26 +4411,28 @@ impl WorldRenderer {
         // As `occlusion.wgsl`'s `hidden` (the box grown by how far the camera moved, its corners through
         // the last frame's matrix): whether it gives up on a box, judged here for the probe.
         // chiacraft (farkept, `core:far_giveup_probe`): only the `lod` log line reads it.
-        let giveup_of = last_frame.filter(|_| far_giveup_probe() || split_probe).map(|l| {
-            let moved = (cam.pos - l.1).as_vec3();
-            let grow = Vec3::splat(moved.length() + 0.5);
-            move |b: &[i32; 6]| {
-                let lo = Vec3::new(b[0] as f32, b[1] as f32, b[2] as f32) - cam_frac + moved - grow;
-                let hi = Vec3::new(b[3] as f32, b[4] as f32, b[5] as f32) - cam_frac + moved + grow;
-                (0..8).any(|c| {
-                    let p = Vec3::new(
-                        if c & 1 != 0 { hi.x } else { lo.x },
-                        if c & 2 != 0 { hi.y } else { lo.y },
-                        if c & 4 != 0 { hi.z } else { lo.z },
-                    );
-                    let clip = l.0 * p.extend(1.0);
-                    clip.w < 0.05 || {
-                        let ndc = clip.truncate() / clip.w;
-                        ndc.x.abs() > 1.0 || ndc.y.abs() > 1.0
-                    }
-                })
-            }
-        });
+        let giveup_of = last_frame
+            .filter(|_| far_giveup_probe() || split_probe)
+            .map(|l| {
+                let moved = (cam.pos - l.1).as_vec3();
+                let grow = Vec3::splat(moved.length() + 0.5);
+                move |b: &[i32; 6]| {
+                    let lo = Vec3::new(b[0] as f32, b[1] as f32, b[2] as f32) - cam_frac + moved - grow;
+                    let hi = Vec3::new(b[3] as f32, b[4] as f32, b[5] as f32) - cam_frac + moved + grow;
+                    (0..8).any(|c| {
+                        let p = Vec3::new(
+                            if c & 1 != 0 { hi.x } else { lo.x },
+                            if c & 2 != 0 { hi.y } else { lo.y },
+                            if c & 4 != 0 { hi.z } else { lo.z },
+                        );
+                        let clip = l.0 * p.extend(1.0);
+                        clip.w < 0.05 || {
+                            let ndc = clip.truncate() / clip.w;
+                            ndc.x.abs() > 1.0 || ndc.y.abs() > 1.0
+                        }
+                    })
+                }
+            });
         let masked = [-(self.lod_half as i32) * 16, (self.lod_half as i32 + 1) * 16];
         // chiacraft (horizon cull, 12-06): the tiles nearer far land hides, all of them taken as
         // occluders whether in view or not (`horizon`).
@@ -4586,8 +4596,7 @@ impl WorldRenderer {
             sig.cover_dropped.clear();
             sig.hidden_gen = self.lod_hidden_gen;
             // Tiles gone and columns not asked about again leave entries behind: start over past a bound.
-            sig.cover_all =
-                !cover_cache || all || c.entries.len() > 2 * self.lod.len() + 4096 || c.listed > 64 * (c.entries.len() + 1024);
+            sig.cover_all = !cover_cache || all || c.entries.len() > 2 * self.lod.len() + 4096 || c.listed > 64 * (c.entries.len() + 1024);
             if sig.cover_all {
                 c.clear();
             } else {
@@ -4597,14 +4606,7 @@ impl WorldRenderer {
         // chiacraft (farkept): records kept per tile, while the settings they were made under hold.
         let kept = far_records_kept() && !split_probe;
         {
-            let globals: KeptGlobals = (
-                self.lod_extra.is_some(),
-                horizon_mode as i32,
-                skip_kinds as u32,
-                cull_covered,
-                open,
-                end,
-            );
+            let globals: KeptGlobals = (self.lod_extra.is_some(), horizon_mode as i32, skip_kinds as u32, cull_covered, open, end);
             self.far_signals.globals_changed = self.lod_far_globals.replace(globals) != Some(globals);
             if !kept || self.lod_kept_globals != Some(globals) || self.lod_kept.len() > 2 * self.lod.len() + 4096 {
                 self.lod_kept.clear();
@@ -4760,18 +4762,18 @@ impl WorldRenderer {
             // the Infinix's tiled GPU those discarded fragments were ~10 ms of the world pass.
             let fresh = || {
                 cull_covered
-                && ground_kind == 3
-                && near_cubes
-                && super::lod::covered_columns(&mask_cpu.0, mask_cpu.1.0, mask_cpu.1.1, key, (y0, y1), spill, cam_cube).is_some_and(
-                    |(first, last, margin)| {
-                        let reach = (spill as i64 + margin) as f64;
-                        let lo = glam::DVec2::new(o.x as f64 - reach, o.y as f64 - reach);
-                        let hi = lo + glam::DVec2::splat(key.size() as f64 + 2.0 * reach);
-                        let c = glam::DVec2::new(cam.pos.x, cam.pos.z);
-                        let far = (lo - c).abs().max((hi - c).abs()).length();
-                        fade_from.is_none_or(|f| far + 1.0 <= f) && fades_settled(&mask_cpu.0, mask_cpu.1.1, first, last)
-                    },
-                )
+                    && ground_kind == 3
+                    && near_cubes
+                    && super::lod::covered_columns(&mask_cpu.0, mask_cpu.1.0, mask_cpu.1.1, key, (y0, y1), spill, cam_cube).is_some_and(
+                        |(first, last, margin)| {
+                            let reach = (spill as i64 + margin) as f64;
+                            let lo = glam::DVec2::new(o.x as f64 - reach, o.y as f64 - reach);
+                            let hi = lo + glam::DVec2::splat(key.size() as f64 + 2.0 * reach);
+                            let c = glam::DVec2::new(cam.pos.x, cam.pos.z);
+                            let far = (lo - c).abs().max((hi - c).abs()).length();
+                            fade_from.is_none_or(|f| far + 1.0 <= f) && fades_settled(&mask_cpu.0, mask_cpu.1.1, first, last)
+                        },
+                    )
             };
             // chiacraft (farrec2, `core:far_cover_cache`): the same test, its column scans kept per tile
             // (`CoverCache`); only the window, the copy's centre and the fade distance asked each frame.
@@ -4781,13 +4783,17 @@ impl WorldRenderer {
                 false
             } else {
                 use super::lod::Cover;
-                let (cover, settled) = match cover_entries.get(&key).filter(|e| e.tile == (y0, y1, spill)) {
+                let (cover, settled) = match cover_entries
+                    .get(&key)
+                    .filter(|e| e.tile == (y0, y1, spill))
+                {
                     Some(e) => (e.cover, e.settled),
                     None => {
                         let c = super::lod::cover_scan(&mask_cpu.0, mask_cpu.1.1, key, (y0, y1), spill);
                         let settled = matches!(c, Cover::Covered(f, l, _) if fades_settled(&mask_cpu.0, mask_cpu.1.1, f, l));
                         out.sums.cover_scans += 1;
-                        out.cover_new.push((key, CoverEntry { tile: (y0, y1, spill), cover: c, settled }));
+                        out.cover_new
+                            .push((key, CoverEntry { tile: (y0, y1, spill), cover: c, settled }));
                         (c, settled)
                     }
                 };
@@ -4797,7 +4803,11 @@ impl WorldRenderer {
                         if settled
                             && !mask_cpu.0.is_empty()
                             && mask_cpu.1.0 == center
-                            && (first - center).abs().max((last - center).abs()).max_element() <= mask_cpu.1.1 =>
+                            && (first - center)
+                                .abs()
+                                .max((last - center).abs())
+                                .max_element()
+                                <= mask_cpu.1.1 =>
                     {
                         let reach = (spill as i64 + margin) as f64;
                         let lo = glam::DVec2::new(o.x as f64 - reach, o.y as f64 - reach);
@@ -4944,7 +4954,8 @@ impl WorldRenderer {
                 out.kept_new.push((key, k));
             }
             if let Some(grid) = morph {
-                out.morphs.push((std::mem::take(&mut out.cur), grid.clone()));
+                out.morphs
+                    .push((std::mem::take(&mut out.cur), grid.clone()));
             }
         };
         let span = crate::diag::span("world/far records");
@@ -5013,7 +5024,10 @@ impl WorldRenderer {
                     let half = Vec3::new(key.size() as f32, (y1 - y0) as f32, key.size() as f32) / 2.0;
                     let center = Vec3::new(o.x as f32, y0 as f32, o.y as f32) + half - (cam_cube * 16).as_vec3() - cam_frac;
                     let reach = (half + Vec3::new(spill as f32, 0.0, spill as f32)).length();
-                    if planes.iter().any(|pl| (pl.dot(center.extend(1.0)) + reach).abs() < 0.05) {
+                    if planes
+                        .iter()
+                        .any(|pl| (pl.dot(center.extend(1.0)) + reach).abs() < 0.05)
+                    {
                         edge += 1;
                     }
                 }
@@ -5073,7 +5087,8 @@ impl WorldRenderer {
                     let (c, settled) = st.cover.unwrap_or_else(|| {
                         let c = super::lod::cover_scan(&mask_cpu.0, mask_cpu.1.1, key, (y0, y1), spill);
                         let settled = matches!(c, Cover::Covered(f, l, _) if fades_settled(&mask_cpu.0, mask_cpu.1.1, f, l));
-                        self.lod_cover.insert(key, CoverEntry { tile: st.ys, cover: c, settled });
+                        self.lod_cover
+                            .insert(key, CoverEntry { tile: st.ys, cover: c, settled });
                         (c, settled)
                     });
                     match c {
@@ -5308,7 +5323,12 @@ impl WorldRenderer {
         if parallel && far_frame_helpers() {
             crate::frame_par(buckets.len(), &|i| write((&buckets[i], &far_starts[i])));
         } else if parallel {
-            crate::far_records().install(|| buckets.par_iter().zip(far_starts.par_iter()).for_each(write));
+            crate::far_records().install(|| {
+                buckets
+                    .par_iter()
+                    .zip(far_starts.par_iter())
+                    .for_each(write)
+            });
         } else {
             buckets.iter().zip(far_starts.iter()).for_each(write);
         }
@@ -5395,7 +5415,8 @@ impl WorldRenderer {
             && let Some(pipe) = self.occlusion.far_cull_pipe()
         {
             let span = crate::diag::span("world/far table cull");
-            self.far_table.cull(gpu, early, frame.slot, pipe, vbuf, depths, params);
+            self.far_table
+                .cull(gpu, early, frame.slot, pipe, vbuf, depths, params);
             if let Some((per_bucket, held, edge)) = table_expect {
                 self.far_table.expect(frame.slot, per_bucket, held, edge);
             }
@@ -5512,7 +5533,9 @@ impl WorldRenderer {
                 .flatten()
                 .map(|n| n.max(self.table.peak.get(id as usize).copied().unwrap_or(0)));
             let draws = match &bound {
-                _ if capped => capped_draws(seen, max).saturating_add(self.table.growth(id)).min(max),
+                _ if capped => capped_draws(seen, max)
+                    .saturating_add(self.table.growth(id))
+                    .min(max),
                 Some(b) => b.get(id as usize).copied().unwrap_or(max).min(max),
                 None => max,
             };
@@ -5541,7 +5564,9 @@ impl WorldRenderer {
             });
         }
         self.table.log_draws(gpu_count, capped, issued);
-        self.table.cap_miss.note(frame.slot, capped.then_some(issued_by_group));
+        self.table
+            .cap_miss
+            .note(frame.slot, capped.then_some(issued_by_group));
         self.table.cap_miss.log("cubes");
         self.far_table.cap_miss.log("far table");
         if !cpu_opaque_drawn {
@@ -5572,7 +5597,9 @@ impl WorldRenderer {
         if let Some((_, origins, ..)) = self.buffers {
             let cam_cube = crate::world::cube_of(camera.pos.floor().as_ivec3());
             self.far_lod
-                .draw(list, &self.lod_draw, cam_cube, self.far_cull.as_ref(), true, |list, pipe, records| self.bind_run(list, pipe, records, origins));
+                .draw(list, &self.lod_draw, cam_cube, self.far_cull.as_ref(), true, |list, pipe, records| {
+                    self.bind_run(list, pipe, records, origins)
+                });
         }
         let n = self.runs.len();
         if self.buffers.is_some() && self.translucent < n {
@@ -6064,7 +6091,11 @@ impl CubeTable {
     /// The most draws group `id` can have gained since its slot's count was written: each place put in
     /// its bucket over the frames in flight, as many draws as a place may write there (`groups_of`).
     fn growth(&self, id: u32) -> u32 {
-        let places: u32 = self.grown.iter().map(|g| g.get(id as usize).copied().unwrap_or(0)).sum();
+        let places: u32 = self
+            .grown
+            .iter()
+            .map(|g| g.get(id as usize).copied().unwrap_or(0))
+            .sum();
         places.saturating_mul(if id & 4 == 0 { DRAWS_PER_FACES } else { 1 })
     }
 
@@ -6252,7 +6283,8 @@ impl CubeTable {
             let same = before == Some(buckets);
             self.seen.resize(self.per_bucket.len(), None);
             self.peak.resize(self.per_bucket.len(), 0);
-            self.cap_miss.check(slot, same.then(|| (0..self.per_bucket.len()).map(|id| words[id * 2])));
+            self.cap_miss
+                .check(slot, same.then(|| (0..self.per_bucket.len()).map(|id| words[id * 2])));
             for (id, (seen, peak)) in self.seen.iter_mut().zip(self.peak.iter_mut()).enumerate() {
                 *seen = same.then(|| words[id * 2]);
                 *peak = (*peak - *peak / 64).max(seen.unwrap_or(0));
@@ -6593,7 +6625,12 @@ impl Occlusion {
         if let Some((b, ..)) = self.depths.take() {
             gpu.destroy_buffer(b);
         }
-        for p in self.flight_pipe.take().into_iter().chain(self.far_pipe.take()) {
+        for p in self
+            .flight_pipe
+            .take()
+            .into_iter()
+            .chain(self.far_pipe.take())
+        {
             gpu.destroy_pipeline(p);
         }
         for (b, ..) in self.flight.drain(..).flatten() {

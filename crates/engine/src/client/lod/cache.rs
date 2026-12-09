@@ -320,7 +320,10 @@ fn writer(rx: crossbeam_channel::Receiver<WriteJob>) {
             let written = WRITES[0].swap(0, Ordering::Relaxed);
             let dropped = WRITES[1].swap(0, Ordering::Relaxed);
             if written + dropped > 0 {
-                log::info!("lod cache: {written} tile files written, {dropped} dropped in 10 s (at most {} a second, core:lod_cache_write_rate)", write_rate().unwrap_or(0));
+                log::info!(
+                    "lod cache: {written} tile files written, {dropped} dropped in 10 s (at most {} a second, core:lod_cache_write_rate)",
+                    write_rate().unwrap_or(0)
+                );
             }
         }
     }

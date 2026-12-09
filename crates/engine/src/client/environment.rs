@@ -501,7 +501,10 @@ impl Client {
         }
         if off("core:test_fog")
             && !crate::packs::in_use()
-            && !env.active.keys().any(|k| k.starts_with("liquid/") || k.starts_with("block/"))
+            && !env
+                .active
+                .keys()
+                .any(|k| k.starts_with("liquid/") || k.starts_with("block/"))
         {
             values.fog_start = 1e9;
             values.fog_end = 2e9;

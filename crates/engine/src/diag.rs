@@ -1529,8 +1529,11 @@ fn record_means(record_ms: f32, spans: &[(&'static str, f32)]) {
             let n = m.1.max(1) as f32;
             let mut steps = std::mem::take(&mut m.3);
             steps.sort_by(|a, b| b.1.total_cmp(&a.1));
-            let parts: Vec<String> =
-                steps.iter().filter(|s| s.1 / n >= 0.01).map(|(name, ms)| format!("{name} {:.3}", ms / n)).collect();
+            let parts: Vec<String> = steps
+                .iter()
+                .filter(|s| s.1 / n >= 0.01)
+                .map(|(name, ms)| format!("{name} {:.3}", ms / n))
+                .collect();
             log::debug!(target: "frame", "record per frame {:.3} ms over {} frames: {}", m.2 / n, m.1, parts.join(", "));
             *m = (Some(Instant::now()), 0, 0.0, Vec::new());
         }

@@ -212,7 +212,11 @@ fn off_thread() -> bool {
 /// `sounds/queued`. 0: no limit. With `core:sound_off_thread` a new file's size is also looked up
 /// on the sound files' thread, not the frame's.
 fn start_budget() -> (Duration, usize) {
-    let get = |n: &str, d: f64| crate::config::try_by_name(n).map_or(d, crate::config::get).max(0.0);
+    let get = |n: &str, d: f64| {
+        crate::config::try_by_name(n)
+            .map_or(d, crate::config::get)
+            .max(0.0)
+    };
     let ms = get("core:sound_start_ms", 4.0);
     let count = get("core:sound_starts_per_frame", 32.0) as usize;
     (if ms == 0.0 { Duration::MAX } else { Duration::from_secs_f64(ms / 1000.0) }, if count == 0 { usize::MAX } else { count })
@@ -254,7 +258,10 @@ fn discard(group: &mut TrackHandle, r: Ready) {
 /// chiacraft (sound-index, 12-08): `core:sound_keep_mb` in bytes, the small files the sound files'
 /// thread keeps in memory after joining (Unity's "compressed in memory", Minecraft's `preload`).
 fn keep_cap() -> u64 {
-    crate::config::try_by_name("core:sound_keep_mb").map_or(32.0, crate::config::get).max(0.0) as u64 * (1 << 20)
+    crate::config::try_by_name("core:sound_keep_mb")
+        .map_or(32.0, crate::config::get)
+        .max(0.0) as u64
+        * (1 << 20)
 }
 
 enum Handle {
@@ -1210,7 +1217,10 @@ impl Audio {
             if begun >= most || t0.elapsed() >= budget {
                 // The rest start next frame, before any queued meanwhile.
                 let later = std::mem::take(&mut self.queue);
-                self.queue = std::iter::once((id, p, looped, fade, lowpass)).chain(rest).chain(later).collect();
+                self.queue = std::iter::once((id, p, looped, fade, lowpass))
+                    .chain(rest)
+                    .chain(later)
+                    .collect();
                 break;
             }
             begun += 1;
@@ -1220,7 +1230,11 @@ impl Audio {
             slowest = slowest.max((t.elapsed(), sound));
         }
         if t0.elapsed() > Duration::from_millis(20) {
-            let name = content().game.sounds.get(slowest.1 as usize).map_or("?", |d| d.name.as_str());
+            let name = content()
+                .game
+                .sounds
+                .get(slowest.1 as usize)
+                .map_or("?", |d| d.name.as_str());
             log::info!(
                 "sounds queued: {begun} of {count} begun in {:.1} ms, slowest {name} {:.1} ms; files known {}",
                 t0.elapsed().as_secs_f64() * 1000.0,
@@ -1278,7 +1292,10 @@ impl Audio {
         }
         let small = || index.iter().filter(|f| f.2 <= STREAM_ABOVE);
         let (mut total, mut files) = (0u64, Vec::new());
-        for (name, path, size) in small().filter(|f| used.contains(f.0.as_str())).chain(small().filter(|f| !used.contains(f.0.as_str()))) {
+        for (name, path, size) in small()
+            .filter(|f| used.contains(f.0.as_str()))
+            .chain(small().filter(|f| !used.contains(f.0.as_str())))
+        {
             if total + size > cap {
                 break;
             }

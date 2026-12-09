@@ -1851,7 +1851,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (sound-index, 12-08): MiB of small sound files (up to 256 KiB each, compressed)
         // the sound files' thread keeps in memory after joining, so their first plays never wait on
         // the disk (`audio::keep_cap`). 0: none. Lower on phones. Read when a world is joined.
-        number("core:sound_keep_mb", ck::INT, if cfg!(any(target_os = "android", target_os = "ios")) { 8.0 } else { 32.0 }, 0.0, 256.0, 1.0),
+        number(
+            "core:sound_keep_mb",
+            ck::INT,
+            if cfg!(any(target_os = "android", target_os = "ios")) { 8.0 } else { 32.0 },
+            0.0,
+            256.0,
+            1.0,
+        ),
         number("core:allow_avatars", ck::BOOL, 1.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         number("core:keep_inventory", ck::BOOL, 0.0, 0.0, 1.0, 0.0).set(c::SCOPE, scope::WORLD),
         rule("core:ship_thrust", ck::FLOAT, 7.0, 0.0, 64.0),

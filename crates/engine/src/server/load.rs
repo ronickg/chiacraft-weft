@@ -57,7 +57,10 @@ impl Server {
         super::import_probe::report();
         // chiacraft (far-send probe, 12-08): whether far send's budget slows the tick.
         {
-            let t: Vec<u64> = TICK_US.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+            let t: Vec<u64> = TICK_US
+                .iter()
+                .map(|a| a.swap(0, Ordering::Relaxed))
+                .collect();
             log::debug!(
                 target: "load",
                 "server tick: {:.2} ms avg, {:.2} ms max over {} ticks",
@@ -612,7 +615,9 @@ impl Server {
             .par_iter()
             .map(|&pos| {
                 // chiacraft (import-guards): as the cube loads (`load_checked`).
-                let loaded = storage.as_ref().map_or(Loaded::Formula, |s| load_checked(s, dim, pos));
+                let loaded = storage
+                    .as_ref()
+                    .map_or(Loaded::Formula, |s| load_checked(s, dim, pos));
                 let fresh = !matches!(loaded, Loaded::Got(_));
                 let mut st = Instant::now();
                 let (cube, entities, lit) = match loaded {
@@ -932,8 +937,7 @@ pub(super) fn send_far(
                 // the lock; till theirs are in, cubes within a cube of those regions wait
                 // (`sync::send_cubes`, and below), so what the client made there meanwhile is
                 // dropped (`In::Saved`) before any of the server's cubes beside it come.
-                let (cubes, waiting, to_read) =
-                    st.saved_in_known(p.dim, lo, hi, center, |q| in_told(q) && !announced.contains(&q));
+                let (cubes, waiting, to_read) = st.saved_in_known(p.dim, lo, hi, center, |q| in_told(q) && !announced.contains(&q));
                 // chiacraft (headers-ahead, 12-09, `core:headers_ahead`): the dimension's other region
                 // headers too, nearest the stretch ahead of the flight first, a few at a time on the
                 // header threads' second queue (the view's own go first), so a region's header is in
@@ -955,7 +959,9 @@ pub(super) fn send_far(
                 // chiacraft (headers-ahead): those within a region of the stretch also opened once
                 // their header is in (`open_region_ahead`, single-flight), so the far readers find
                 // them open; the rest only known (open regions are capped, `REGIONS_OPEN`).
-                let on_lead = p.far_async.on_lead(center, headers_ahead_lead().unwrap_or(0.0));
+                let on_lead = p
+                    .far_async
+                    .on_lead(center, headers_ahead_lead().unwrap_or(0.0));
                 for (r, path) in ahead {
                     let open = on_lead(r);
                     read_header_later(s, p.dim, r, path, if open { Ahead::Open } else { Ahead::Header });
@@ -973,7 +979,8 @@ pub(super) fn send_far(
             p.to_send_far.extend(new);
             // chiacraft (far-send async, 12-08): nearest the stretch the player flies next first.
             let key = p.far_async.order(center, p.pace.map_or(0.0, |x| x.1));
-            p.to_send_far.sort_unstable_by_key(|q| std::cmp::Reverse(key(*q)));
+            p.to_send_far
+                .sort_unstable_by_key(|q| std::cmp::Reverse(key(*q)));
         }
     }
     let mut n = 0;
@@ -981,11 +988,8 @@ pub(super) fn send_far(
     let mut ahead = Vec::new();
     // chiacraft (far-send, 12-08): by time (`core:far_send_ms`), not 256 a tick.
     let budget_ms = crate::config::try_by_name("core:far_send_ms").map_or(8.0, crate::config::get);
-    let (cap, budget) = if budget_ms > 0.0 {
-        (4096, Some(std::time::Duration::from_secs_f64(budget_ms / 1000.0)))
-    } else {
-        (FAR_PER_TICK, None)
-    };
+    let (cap, budget) =
+        if budget_ms > 0.0 { (4096, Some(std::time::Duration::from_secs_f64(budget_ms / 1000.0))) } else { (FAR_PER_TICK, None) };
     let start = Instant::now();
     let mut sent_now = 0u64;
     let mut stopped = false;
@@ -1162,17 +1166,18 @@ impl FarAsync {
     fn ask(&mut self, storage: &Arc<Mutex<Storage>>, dim: u32, seed: u64, pos: IVec3) {
         self.asked.insert(pos);
         FAR_READS[0].fetch_add(1, Ordering::Relaxed);
-        far_reader().send(FarJob {
-            storage: Arc::downgrade(storage),
-            dim,
-            seed,
-            pos,
-            epoch: self.epoch,
-            view: self.view.clone(),
-            done: self.tx.clone(),
-            asked: far_clock(),
-        })
-        .ok();
+        far_reader()
+            .send(FarJob {
+                storage: Arc::downgrade(storage),
+                dim,
+                seed,
+                pos,
+                epoch: self.epoch,
+                view: self.view.clone(),
+                done: self.tx.clone(),
+                asked: far_clock(),
+            })
+            .ok();
     }
 
     fn take_done(&mut self) -> Vec<FarDone> {
@@ -1276,8 +1281,22 @@ enum FarPart {
 
 const FAR_N: usize = 16;
 const FAR_PARTS: [&str; FAR_N] = [
-    "recv", "plan", "dir", "open rw", "header", "reader open", "writer open", "open ro", "open wait", "install", "read", "decode",
-    "unknown", "restore", "send", "woken",
+    "recv",
+    "plan",
+    "dir",
+    "open rw",
+    "header",
+    "reader open",
+    "writer open",
+    "open ro",
+    "open wait",
+    "install",
+    "read",
+    "decode",
+    "unknown",
+    "restore",
+    "send",
+    "woken",
 ];
 /// chiacraft (region-flight, 12-09): region files opened to read since the last `far readers`
 /// line, and of them put in (the rest lost to another's open or a save): with single flight
@@ -1415,36 +1434,41 @@ fn far_reader() -> &'static crossbeam_channel::Sender<FarJob> {
         log::info!(target: "load", "far readers: {count} threads, {} priority", if above { "above normal" } else { "normal" });
         for i in 0..count {
             let rx = rx.clone();
-            let _ = std::thread::Builder::new().name(format!("far reader {i}")).spawn(move || {
-                if above {
-                    crate::set_priority(crate::PRIORITY_ABOVE_NORMAL);
-                }
-                while let Ok(job) = rx.recv() {
-                    let mut timer = FarTimer::new(i, job.asked);
-                    let (cx, cz, r) = (job.view[0].load(Ordering::Relaxed), job.view[1].load(Ordering::Relaxed), job.view[2].load(Ordering::Relaxed));
-                    let (dx, dz) = (job.pos.x - cx, job.pos.z - cz);
-                    let gone = dx * dx + dz * dz > (r + 2) * (r + 2);
-                    let cube = if gone {
-                        FAR_READS[3].fetch_add(1, Ordering::Relaxed);
-                        None
-                    } else if let Some(s) = job.storage.upgrade() {
-                        let t = Instant::now();
-                        let cube = load_unlocked(&s, job.dim, job.pos, Some(&mut timer)).map(|(mut cube, _, _)| {
-                            timer.step(FarPart::Restore);
-                            restore_cave_biomes(content(), job.dim, job.seed, job.pos, &mut cube);
+            let _ = std::thread::Builder::new()
+                .name(format!("far reader {i}"))
+                .spawn(move || {
+                    if above {
+                        crate::set_priority(crate::PRIORITY_ABOVE_NORMAL);
+                    }
+                    while let Ok(job) = rx.recv() {
+                        let mut timer = FarTimer::new(i, job.asked);
+                        let (cx, cz, r) =
+                            (job.view[0].load(Ordering::Relaxed), job.view[1].load(Ordering::Relaxed), job.view[2].load(Ordering::Relaxed));
+                        let (dx, dz) = (job.pos.x - cx, job.pos.z - cz);
+                        let gone = dx * dx + dz * dz > (r + 2) * (r + 2);
+                        let cube = if gone {
+                            FAR_READS[3].fetch_add(1, Ordering::Relaxed);
+                            None
+                        } else if let Some(s) = job.storage.upgrade() {
+                            let t = Instant::now();
+                            let cube = load_unlocked(&s, job.dim, job.pos, Some(&mut timer)).map(|(mut cube, _, _)| {
+                                timer.step(FarPart::Restore);
+                                restore_cave_biomes(content(), job.dim, job.seed, job.pos, &mut cube);
+                                cube
+                            });
+                            FAR_READS[1].fetch_add(1, Ordering::Relaxed);
+                            FAR_READS[2].fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
                             cube
-                        });
-                        FAR_READS[1].fetch_add(1, Ordering::Relaxed);
-                        FAR_READS[2].fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
-                        cube
-                    } else {
-                        None
-                    };
-                    timer.step(FarPart::Send);
-                    let _ = job.done.send(FarDone { epoch: job.epoch, pos: job.pos, cube });
-                    timer.end(job.pos);
-                }
-            });
+                        } else {
+                            None
+                        };
+                        timer.step(FarPart::Send);
+                        let _ = job
+                            .done
+                            .send(FarDone { epoch: job.epoch, pos: job.pos, cube });
+                        timer.end(job.pos);
+                    }
+                });
         }
         tx
     })
@@ -1470,7 +1494,10 @@ fn far_send_probe(p: &Player, view: View, read: u64, sent: u64, took: std::time:
         return;
     }
     let s: Vec<u64> = SUM.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
-    let r: Vec<u64> = FAR_READS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+    let r: Vec<u64> = FAR_READS
+        .iter()
+        .map(|a| a.swap(0, Ordering::Relaxed))
+        .collect();
     let center = view.center;
     let mut bands = [0u32; 5];
     let mut nearest = i32::MAX;
@@ -1502,12 +1529,30 @@ fn far_send_probe(p: &Player, view: View, read: u64, sent: u64, took: std::time:
     if far_async_on() {
         // chiacraft (far-readers, 12-08): each part's µs a read and slowest ms, and the readers
         // in one part for over half a second now.
-        let us: Vec<u64> = FAR_PART_US.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
-        let max: Vec<u64> = FAR_PART_MAX.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
-        let q: Vec<u64> = FAR_QUEUE.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
-        let opens: Vec<u64> = REGION_OPENS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
-        let waits: Vec<u64> = REGION_OPEN_WAITS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
-        let kinds: Vec<u64> = crate::saves::REGION_OPEN_KINDS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+        let us: Vec<u64> = FAR_PART_US
+            .iter()
+            .map(|a| a.swap(0, Ordering::Relaxed))
+            .collect();
+        let max: Vec<u64> = FAR_PART_MAX
+            .iter()
+            .map(|a| a.swap(0, Ordering::Relaxed))
+            .collect();
+        let q: Vec<u64> = FAR_QUEUE
+            .iter()
+            .map(|a| a.swap(0, Ordering::Relaxed))
+            .collect();
+        let opens: Vec<u64> = REGION_OPENS
+            .iter()
+            .map(|a| a.swap(0, Ordering::Relaxed))
+            .collect();
+        let waits: Vec<u64> = REGION_OPEN_WAITS
+            .iter()
+            .map(|a| a.swap(0, Ordering::Relaxed))
+            .collect();
+        let kinds: Vec<u64> = crate::saves::REGION_OPEN_KINDS
+            .iter()
+            .map(|a| a.swap(0, Ordering::Relaxed))
+            .collect();
         let jobs = q[2].max(1) as f64;
         let parts: Vec<String> = (1..FAR_N)
             .map(|i| format!("{} {:.0}/{:.1}", FAR_PARTS[i], us[i] as f64 / jobs, max[i] as f64 / 1000.0))
@@ -1629,35 +1674,37 @@ fn read_header_later(storage: &Arc<Mutex<Storage>>, dim: u32, r: IVec3, path: st
             let (rx, rx_ahead) = (rx.clone(), rx_ahead.clone());
             let _ = std::thread::Builder::new()
                 .name(format!("region headers {i}"))
-                .spawn(move || loop {
-                    let job = match rx.try_recv() {
-                        Ok(job) => job,
-                        Err(_) => crossbeam_channel::select_biased! {
-                            recv(rx) -> j => match j { Ok(j) => j, Err(_) => break },
-                            recv(rx_ahead) -> j => match j { Ok(j) => j, Err(_) => break },
-                        },
-                    };
-                    let t = Instant::now();
-                    let storage = job.storage.upgrade();
-                    // chiacraft (region-lru, 12-09, `core:region_header_handover`): the header read
-                    // through the region's own open, handed over to the readers.
-                    let (mask, opened) = match &storage {
-                        Some(s) if crate::saves::region_header_handover() => header_open(s, job.dim, job.r, &job.path),
-                        _ => (crate::saves::read_header(&job.path), false),
-                    };
-                    let ms = t.elapsed().as_secs_f64() * 1e3;
-                    let any = mask.iter().any(|&w| w != 0);
-                    if let Some(s) = storage {
-                        super::storage_lock::lock(&s, super::storage_lock::Site::HeaderRead).header_read(job.dim, job.r, mask);
-                        if job.ahead == Ahead::Open && any && (opened || open_region_ahead(&s, job.dim, job.r)) {
-                            AHEAD_OPENED.fetch_add(1, Ordering::Relaxed);
+                .spawn(move || {
+                    loop {
+                        let job = match rx.try_recv() {
+                            Ok(job) => job,
+                            Err(_) => crossbeam_channel::select_biased! {
+                                recv(rx) -> j => match j { Ok(j) => j, Err(_) => break },
+                                recv(rx_ahead) -> j => match j { Ok(j) => j, Err(_) => break },
+                            },
+                        };
+                        let t = Instant::now();
+                        let storage = job.storage.upgrade();
+                        // chiacraft (region-lru, 12-09, `core:region_header_handover`): the header read
+                        // through the region's own open, handed over to the readers.
+                        let (mask, opened) = match &storage {
+                            Some(s) if crate::saves::region_header_handover() => header_open(s, job.dim, job.r, &job.path),
+                            _ => (crate::saves::read_header(&job.path), false),
+                        };
+                        let ms = t.elapsed().as_secs_f64() * 1e3;
+                        let any = mask.iter().any(|&w| w != 0);
+                        if let Some(s) = storage {
+                            super::storage_lock::lock(&s, super::storage_lock::Site::HeaderRead).header_read(job.dim, job.r, mask);
+                            if job.ahead == Ahead::Open && any && (opened || open_region_ahead(&s, job.dim, job.r)) {
+                                AHEAD_OPENED.fetch_add(1, Ordering::Relaxed);
+                            }
                         }
+                        if job.ahead != Ahead::No {
+                            AHEAD_IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
+                            AHEAD_READ.fetch_add(1, Ordering::Relaxed);
+                        }
+                        note_header(ms, rx.is_empty() && rx_ahead.is_empty());
                     }
-                    if job.ahead != Ahead::No {
-                        AHEAD_IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
-                        AHEAD_READ.fetch_add(1, Ordering::Relaxed);
-                    }
-                    note_header(ms, rx.is_empty() && rx_ahead.is_empty());
                 });
         }
         (tx, tx_ahead)
@@ -1767,7 +1814,10 @@ fn load_pool() -> Option<&'static rayon::ThreadPool> {
     // `background` sit below normal under the above-normal pools.
     (n > 0).then(|| {
         POOL.get_or_init(|| {
-            let level = crate::config::try_by_name("core:load_pool_priority").map_or(0.0, crate::config::get).round().clamp(0.0, 2.0) as i32;
+            let level = crate::config::try_by_name("core:load_pool_priority")
+                .map_or(0.0, crate::config::get)
+                .round()
+                .clamp(0.0, 2.0) as i32;
             let (priority, name) = [(-1, "below normal"), (0, "normal"), (crate::PRIORITY_ABOVE_NORMAL, "above normal")][level as usize];
             log::info!(target: "load", "server load: {n} threads, {name} priority");
             rayon::ThreadPoolBuilder::new()

@@ -144,7 +144,9 @@ fn water_blend_of(own: u32, r: i32, biome_at: impl Fn(i32, i32) -> u32) -> Optio
             }
         }
     }
-    let &(other, _) = seen[..kinds].iter().max_by_key(|(id, n)| (*n, u32::MAX - *id))?;
+    let &(other, _) = seen[..kinds]
+        .iter()
+        .max_by_key(|(id, n)| (*n, u32::MAX - *id))?;
     if other >= 128 {
         return None;
     }
@@ -1879,7 +1881,8 @@ fn mesh(
             });
             let (tex, tint) = face_of(top, 3);
             if cave_mouth(i, j).is_none() || cave_has_floor(words, i, j) {
-                faces.push(Face { blend: 0,
+                faces.push(Face {
+                    blend: 0,
                     dir: 3,
                     at: [i * s, y, j * s],
                     size: [s, 1, s],
@@ -1901,7 +1904,8 @@ fn mesh(
                         continue;
                     }
                     let (tex, tint) = face_of(terrain.stone, dir as usize);
-                    faces.push(Face { blend: 0,
+                    faces.push(Face {
+                        blend: 0,
                         dir,
                         at: [i * s, by, j * s],
                         size: [s, 1, s],
@@ -1940,14 +1944,19 @@ fn mesh(
                     let (ni, nj) = (i + di, j + dj);
                     let col = IVec2::new(origin.x + ni * s + s / 2, origin.y + nj * s + s / 2);
                     if columns.is_empty()
-                        || columns.get(&col).and_then(|c| crate::server::lod_tops::light_biome(c.light)).is_some()
+                        || columns
+                            .get(&col)
+                            .and_then(|c| crate::server::lod_tops::light_biome(c.light))
+                            .is_some()
                     {
                         at(ni, nj).1
                     } else {
                         biome
                     }
                 };
-                if part == SURFACE && tint == 3 && water_blend()
+                if part == SURFACE
+                    && tint == 3
+                    && water_blend()
                     && let Some((other, corners)) = water_blend_of(biome, water_blend_r(key.level), known)
                 {
                     // The corners' low 3 bits beside the depth; 0xFF stays "no depth, plain AO" (the
@@ -1958,7 +1967,19 @@ fn mesh(
                     }
                     blend = (other + 1) | corners << 16;
                 }
-                faces.push(Face { blend, dir: 3, at: [i * s, top_y, j * s], size: [s, 1, s], tex, tint, biome, ao, light, part, cover: None });
+                faces.push(Face {
+                    blend,
+                    dir: 3,
+                    at: [i * s, top_y, j * s],
+                    size: [s, 1, s],
+                    tex,
+                    tint,
+                    biome,
+                    ao,
+                    light,
+                    part,
+                    cover: None,
+                });
                 hi = hi.max(top_y + 1);
             }
         }
@@ -2019,7 +2040,8 @@ fn mesh(
                             let ao = ao_span_with(&h, i, j, dir, end - 1, start, |x, y, z| {
                                 cave_gap(words, x, z).is_some_and(|(floor, roof)| (floor..roof).contains(&y))
                             });
-                            faces.push(Face { blend: 0,
+                            faces.push(Face {
+                                blend: 0,
                                 dir: dir as u32,
                                 at: [i * s, start, j * s],
                                 size: [s, end - start, s],
@@ -2081,7 +2103,8 @@ fn mesh(
                     let end = (start + (cell.height * s as f32).round() as i32).min(y + 1);
                     if end > start {
                         if start > bottom {
-                            faces.push(Face { blend: 0,
+                            faces.push(Face {
+                                blend: 0,
                                 dir: dir as u32,
                                 at: [i * s, bottom, j * s],
                                 size: [s, start - bottom, s],
@@ -2094,7 +2117,8 @@ fn mesh(
                                 cover: None,
                             });
                         }
-                        faces.push(Face { blend: 0,
+                        faces.push(Face {
+                            blend: 0,
                             dir: dir as u32,
                             at: [i * s, start, j * s],
                             size: [s, end - start, s],
@@ -2111,7 +2135,8 @@ fn mesh(
                 }
                 if has_top && bottom <= y {
                     let (tex, tint) = face_of(top, dir);
-                    faces.push(Face { blend: 0,
+                    faces.push(Face {
+                        blend: 0,
                         dir: dir as u32,
                         at: [i * s, y, j * s],
                         size: [s, 1, s],
@@ -2125,7 +2150,8 @@ fn mesh(
                     });
                 }
                 if bottom < y {
-                    faces.push(Face { blend: 0,
+                    faces.push(Face {
+                        blend: 0,
                         dir: dir as u32,
                         at: [i * s, bottom, j * s],
                         size: [s, y - bottom, s],
@@ -3161,7 +3187,9 @@ fn far_import_scatter() -> bool {
 /// chiacraft (import-hold, 12-08): `core:far_import_hold_ms`, the longest a tile waits for its
 /// imported index region (`Lod::request`); 0 = none, as before.
 fn import_hold_ms() -> u64 {
-    config::try_by_name("core:far_import_hold_ms").map_or(8000.0, config::get).max(0.0) as u64
+    config::try_by_name("core:far_import_hold_ms")
+        .map_or(8000.0, config::get)
+        .max(0.0) as u64
 }
 
 /// chiacraft (pack-early, 12-09): `core:lod_cache_early`, on; 0: a tile made before its imported
@@ -3242,7 +3270,10 @@ fn grove_rank(key: TileKey, view: (f64, f64, f64, f64, f64)) -> f64 {
         return near;
     }
     let margin = (size * 0.71 / d).atan();
-    let angle = (to / d).dot(glam::DVec2::new(view.2, view.3)).clamp(-1.0, 1.0).acos();
+    let angle = (to / d)
+        .dot(glam::DVec2::new(view.2, view.3))
+        .clamp(-1.0, 1.0)
+        .acos();
     if angle <= view.4 + margin { near } else { near * 4.0 + 4096.0 }
 }
 
@@ -3806,7 +3837,10 @@ impl<'a> FineIndex<'a> {
         levels.sort_unstable();
         levels.dedup();
         // A fine tile without a ground stays out: the search found it and gave no top, as a miss does.
-        let grounds = fine.iter().filter_map(|&k| Some((k, &**all.get(&k)?))).collect();
+        let grounds = fine
+            .iter()
+            .filter_map(|&k| Some((k, &**all.get(&k)?)))
+            .collect();
         FineIndex { grounds, levels }
     }
 
@@ -4021,7 +4055,8 @@ impl Lod {
             if self.import_pending.is_empty() {
                 self.import_probe = ImportHoldProbe { since: Some(Instant::now()), ..ImportHoldProbe::default() };
             }
-            self.import_pending.extend(pending.iter().map(|&(x, z)| IVec2::new(x, z)));
+            self.import_pending
+                .extend(pending.iter().map(|&(x, z)| IVec2::new(x, z)));
             self.import_probe.regions += pending.len();
         }
         if dim == self.import_pending_dim {
@@ -4482,7 +4517,8 @@ impl Lod {
             static LAST: std::sync::Mutex<Worst> = std::sync::Mutex::new((None, 0.0, 0, (0, false), [0.0; 6], 0.0));
             let mut last = LAST.lock().unwrap();
             if mask_ms > last.1 {
-                (last.1, last.2, last.3, last.4, last.5) = (mask_ms, self.mask_redone, self.mask_window, self.mask_parts, self.mask_slowest);
+                (last.1, last.2, last.3, last.4, last.5) =
+                    (mask_ms, self.mask_redone, self.mask_window, self.mask_parts, self.mask_slowest);
             }
             if last.0.is_none_or(|t| t.elapsed().as_secs() >= 1) {
                 let p = last.4;
@@ -4492,7 +4528,12 @@ impl Lod {
                     last.2,
                     last.3.0,
                     if last.3.1 { " (window made anew)" } else { "" },
-                    p[0], p[1], p[2], p[3], p[4], p[5],
+                    p[0],
+                    p[1],
+                    p[2],
+                    p[3],
+                    p[4],
+                    p[5],
                     last.5
                 );
                 *last = (Some(Instant::now()), 0.0, 0, (0, false), [0.0; 6], 0.0);
@@ -4603,7 +4644,10 @@ impl Lod {
                 // After the cap a tile stood in for it (a swap held 10 s); otherwise none did (first sight).
                 let swap = self.groves_capped.contains_key(&key);
                 if ms >= 1000 {
-                    log::info!("far trees: tile {key:?} drawn without its groves for {ms} ms ({})", if swap { "after the cap" } else { "first sight" });
+                    log::info!(
+                        "far trees: tile {key:?} drawn without its groves for {ms} ms ({})",
+                        if swap { "after the cap" } else { "first sight" }
+                    );
                 }
                 self.bare_after_cap += u32::from(swap);
                 self.bare_ms.push(ms);
@@ -5350,13 +5394,16 @@ impl Lod {
             let morph_part = crate::diag::part("lod frontier: morph");
             let morph = if morph_on() {
                 let index = hoist.then(|| FineIndex::new(&self.grounds, &fine));
-                let had: Option<FxHashMap<TileKey, &Arc<[i32]>>> =
-                    kept.filter(|_| hoist).map(|f| f.morph.iter().map(|(k, g)| (*k, g)).collect());
+                let had: Option<FxHashMap<TileKey, &Arc<[i32]>>> = kept
+                    .filter(|_| hoist)
+                    .map(|f| f.morph.iter().map(|(k, g)| (*k, g)).collect());
                 fine.iter()
                     .filter_map(|&k| {
                         let had = match &had {
                             Some(map) => map.get(&k).map(|&g| g.clone()),
-                            None => kept.and_then(|f| f.morph.iter().find(|(m, _)| *m == k)).map(|(_, g)| g.clone()),
+                            None => kept
+                                .and_then(|f| f.morph.iter().find(|(m, _)| *m == k))
+                                .map(|(_, g)| g.clone()),
                         };
                         Some((k, had.or_else(|| self.morph_grid(parent, k, &fine, index.as_ref()))?))
                     })
@@ -5873,7 +5920,9 @@ impl Lod {
         let v = ahead::velocity();
         let speed = glam::DVec2::new(v.x, v.z).length();
         let f = camera.forward();
-        let look = glam::DVec2::new(f.x as f64, f.z as f64).try_normalize().unwrap_or(glam::DVec2::X);
+        let look = glam::DVec2::new(f.x as f64, f.z as f64)
+            .try_normalize()
+            .unwrap_or(glam::DVec2::X);
         let dir = if speed > 2.0 { glam::DVec2::new(v.x, v.z) / speed } else { look };
         let wanted: FxHashSet<TileKey> = self.wanted.iter().copied().collect();
         let key = |p: glam::DVec2, level: u32| {
@@ -5936,7 +5985,12 @@ impl Lod {
                 (nearest, nearest_kind) = (d, k);
             }
             if d <= 128.0 {
-                within[match k { "cube" => 0, "coarse" => 1, "far" => 3, _ => 2 }] += 1;
+                within[match k {
+                    "cube" => 0,
+                    "coarse" => 1,
+                    "far" => 3,
+                    _ => 2,
+                }] += 1;
             }
         };
         let r = (ring / 16.0).ceil() as i32 + 1;
@@ -5945,7 +5999,10 @@ impl Lod {
             for x in -r..=r {
                 let col = c0 + IVec2::new(x, z);
                 let lo = (col * 16).as_dvec2();
-                let near = (lo - cam).max(cam - (lo + 16.0)).max(glam::DVec2::ZERO).length();
+                let near = (lo - cam)
+                    .max(cam - (lo + 16.0))
+                    .max(glam::DVec2::ZERO)
+                    .length();
                 let mid = lo + 8.0;
                 if near > ring || mid.distance(cam) > ring || !in_cone(mid) {
                     continue;
@@ -6413,7 +6470,11 @@ impl Lod {
             }
             for z in -half..=half {
                 for x in -half..=half {
-                    Self::mask_queue((&mut self.mask_pending, &mut self.mask_order, &mut self.mask_unsorted), center + IVec2::new(x, z), false);
+                    Self::mask_queue(
+                        (&mut self.mask_pending, &mut self.mask_order, &mut self.mask_unsorted),
+                        center + IVec2::new(x, z),
+                        false,
+                    );
                 }
             }
             self.mask_window = ((w * w) as usize, true);
@@ -6482,7 +6543,8 @@ impl Lod {
             // Nearest first: sorted farthest first, taken from the end.
             if self.mask_sorted_at != Some(center) || self.mask_unsorted {
                 let c = center;
-                self.mask_order.sort_unstable_by_key(|col| std::cmp::Reverse((*col - c).abs().max_element()));
+                self.mask_order
+                    .sort_unstable_by_key(|col| std::cmp::Reverse((*col - c).abs().max_element()));
                 self.mask_sorted_at = Some(center);
                 self.mask_unsorted = false;
             }
@@ -6797,8 +6859,8 @@ impl Lod {
         // it), and any fade or start-up overlap then failed an upload and raised the floor (fc3c:
         // 64-block slabs). Ring splits stop at `ring_share()` of the budget; the nearest, largest
         // tiles split first, so the ground just past the cubes keeps its blocks.
-        let mean = if flag("core:level_sums") { self.made_sums } else { level_sums(&self.made_quads) }
-            .map(|(q, n)| q.checked_div(n).unwrap_or(0));
+        let mean =
+            if flag("core:level_sums") { self.made_sums } else { level_sums(&self.made_quads) }.map(|(q, n)| q.checked_div(n).unwrap_or(0));
         let quads_of = |k: &TileKey| -> usize {
             self.made_quads
                 .get(k)
@@ -6930,7 +6992,11 @@ impl Lod {
         // a level, and the band kept the old rule's finer tiles a whole level: from 4 to 2 and from 2 to
         // 3 the pick kept detail 4's tiles, and 2 and 3 drew the same (tfalldet1: 3639 draws each).
         let banded = self.band_rule == Some(rule);
-        for &k in self.frontier.iter().filter(|k| banded && self.band.contains(k)) {
+        for &k in self
+            .frontier
+            .iter()
+            .filter(|k| banded && self.band.contains(k))
+        {
             let mut k = k;
             while k.level < self.max_level {
                 k = k.parent();
@@ -6939,8 +7005,8 @@ impl Lod {
                 }
             }
         }
-        let mean = if flag("core:level_sums") { self.made_sums } else { level_sums(&self.made_quads) }
-            .map(|(q, n)| q.checked_div(n).unwrap_or(0));
+        let mean =
+            if flag("core:level_sums") { self.made_sums } else { level_sums(&self.made_quads) }.map(|(q, n)| q.checked_div(n).unwrap_or(0));
         let quads_of = |k: &TileKey| -> usize {
             self.made_quads
                 .get(k)
@@ -7324,7 +7390,10 @@ impl Lod {
             }
             if let Some(since) = self.import_held.remove(&key) {
                 self.import_probe.released += 1;
-                self.import_probe.longest_ms = self.import_probe.longest_ms.max(since.elapsed().as_millis() as u64);
+                self.import_probe.longest_ms = self
+                    .import_probe
+                    .longest_ms
+                    .max(since.elapsed().as_millis() as u64);
             }
             let fine = key.level < coarse;
             if cover {
@@ -7570,7 +7639,9 @@ impl Lod {
                 );
             };
             if flag("core:lod_memory_off_thread") {
-                let _ = std::thread::Builder::new().name("lod memory log".into()).spawn(report);
+                let _ = std::thread::Builder::new()
+                    .name("lod memory log".into())
+                    .spawn(report);
             } else {
                 report();
             }
@@ -7753,7 +7824,9 @@ pub(crate) fn cube_fade_state(mask: &[u32], center: IVec2, half: i32, cube: IVec
     let fades = header + 2 + cols * stride;
     let byte = mask.get(fades + i / 4)? >> ((i % 4) * 8) & 255;
     let news = fades + cols.div_ceil(4);
-    let new = mask.get(news + i * stride + word).is_some_and(|v| v >> bit & 1 != 0);
+    let new = mask
+        .get(news + i * stride + word)
+        .is_some_and(|v| v >> bit & 1 != 0);
     Some((set, byte, new))
 }
 
@@ -8139,7 +8212,11 @@ mod tests {
         let coarse = dist_rule(4096.0, 2.0);
         let mut fresh = Lod::new(unbounded().0, PathBuf::new(), None);
         fresh.max_level = 7;
-        assert_eq!(lod.select_by_distance(view, heights, coarse), fresh.select_by_distance(view, heights, coarse), "a new rule keeps no band");
+        assert_eq!(
+            lod.select_by_distance(view, heights, coarse),
+            fresh.select_by_distance(view, heights, coarse),
+            "a new rule keeps no band"
+        );
         assert!(tiles.len() > 16 && dist_level(100.0, rule) == 0 && dist_level(600.0, rule) == 1);
     }
 
