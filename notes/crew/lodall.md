@@ -572,3 +572,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - Warm wins: 92 % real hits, 235 stale with 0 flags-stale, +18 MB pack.
   - Cold fails in flight: ahead median 144 and 11 s below the ring, against PEc's 3084 and 1 s. On the 20x leg the near view is giant coarse slabs and dark walls (pk_f240_c_w.jpg, checked full size), and the pack writes 189 MB in one 10 s line at the start of the leg. Back to Far bookkeeping.
 - Route head: lodall-h moved to b82301107 (lodall plus mc-match c891cdaf4, without packform); deploying to alleeb.
+- Far bookkeeping reads PKc's failure as load (server-side stall: tick 456 ms, near meshing queue median 1237; the neighbour game until 08:11). But PEc also ran during the pregen. PKc2 asked as a concurrent cold pair (on vs form_place=0, same exe, shared); DH picks the tree after PT or after the route stills. packform held until then.
