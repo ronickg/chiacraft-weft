@@ -474,6 +474,9 @@ impl Client {
             // chiacraft (lod-ab fb1): its grid isn't read (yet), but a far grid at all says the
             // dimension's world is an imported one (`lod::imported`).
             ToClient::LodFar { dim, grid } => self.lod.set_imported(dim, !grid.is_empty()),
+            // chiacraft (import-hold, 12-08): taken at once; the columns' own regions are marked in as
+            // they are taken from `lod_inbox`.
+            ToClient::LodRegions { dim, pending, done } => self.lod.set_regions(dim, &pending, &done),
             ToClient::Camera { mode, locked, transition, easing } => self.camera_from_server(mode, locked, transition, easing),
             ToClient::Knock { push } => {
                 let push = Vec3::from_array(push).as_dvec3();
