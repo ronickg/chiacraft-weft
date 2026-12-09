@@ -574,3 +574,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - Route head: lodall-h moved to b82301107 (lodall plus mc-match c891cdaf4, without packform); deploying to alleeb.
 - Far bookkeeping reads PKc's failure as load (server-side stall: tick 456 ms, near meshing queue median 1237; the neighbour game until 08:11). But PEc also ran during the pregen. PKc2 asked as a concurrent cold pair (on vs form_place=0, same exe, shared); DH picks the tree after PT or after the route stills. packform held until then.
 - New 5090 tree E:\lodllpk (lodall's, made 12-09 08:3x) for PKc2 (lodall-pk e54f408a644, on vs form_place=0 cold pair, shared). allx is left alone (the near-smooth laptop scripts use it).
+- DH: PKc2 runs on allpk (it replaces the tree-all plan). Each arm gets its own emptied cache. BUILD OK pending (allpk is building).
