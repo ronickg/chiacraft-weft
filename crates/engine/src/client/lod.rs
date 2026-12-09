@@ -6523,7 +6523,7 @@ impl Lod {
     /// 192-256 b). 1: the whole reach always, as before.
     fn ring_radius(&mut self, view: i32) -> u32 {
         let reach = (view * 16 - 8).max(0) as f32;
-        let floor = config::try_by_name("core:ho_ring").map_or(1.0, |id| config::get(id).clamp(0.05, 1.0));
+        let floor = config::try_by_name("core:ho_ring").map_or(1.0, |id| config::get(id).clamp(0.05, 1.0) as f32);
         let now = Instant::now();
         if floor >= 1.0 {
             self.ring = Some((reach, now));
@@ -6534,7 +6534,7 @@ impl Lod {
         let target = reach * (1.0 - k * (1.0 - floor));
         let (was, at) = self.ring.unwrap_or((target, now));
         let dt = (now - at).as_secs_f32().min(0.25);
-        let rate = |key: &str, default: f32| config::try_by_name(key).map_or(default, |id| config::get(id).max(1.0));
+        let rate = |key: &str, default: f32| config::try_by_name(key).map_or(default, |id| config::get(id).max(1.0) as f32);
         let r = if target < was {
             (was - rate("core:ho_ring_in", 160.0) * dt).max(target)
         } else {
