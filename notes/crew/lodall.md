@@ -521,3 +521,7 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - No overlap: tfallQc ended 05:49:00 before the alleeb build.
 - tfallQc (cold, alone): 4096/4096 ahead, 0 s below ring, shore clean. Pack: 11 % from the cache cold; 12842 tiles in 552 MB, past the old 512 cap and so no compaction now. The warm arm tfallQw comes next, before P and PF. Farscrub stills (head_fs) run after PF.
 - Merge note, farscrub with far-plants-detail (Horizon gap and Far tree cover agree): far-plants-detail's `far_plant_levels()` wins. It adds levels for a lower core:lod_detail on top of a base, and that base is farscrub's `core:lod_plant_levels`, read through `base_plant_levels()`. far-plants-detail's per-tile u8 is the cache-key part; drop farscrub's u32 from the cache form and mesh_form. merge.rs changes (Plants, share, water guard, forget_area) don't overlap.
+- Q (tree all, lodall-q 69b594ad003, alone; tfallQc and tfallQw): packsize proven. Both arms: 0 s below ring, 0 stall s, shores clean (import-guards on).
+  - Warm pack hit rate 97 % (14420 hits / 464 misses): corner 99 %, leg 95 %. K1w had 23 %.
+  - Qw: frame p95 3.28 ms, queue wait max 33 ms.
+  - Routed to Far bookkeeping: after Qw the pack file grew from 552 to 1105 MB with only 495 MB in use, even though the warm pass mostly hit. Hits seem to rewrite tiles (dead space) without compacting.
