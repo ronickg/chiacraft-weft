@@ -514,3 +514,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - Slowest single header read: 361 / 5897 / 397 ms. With the pack on, the slow read is at start-up and the leg has none over 0.4 s.
   - Ahead median 4096 / 2288 / 4096, below the ring 0 / 5 / 0 s, queue wait max 38 / 1566 / 42 ms.
   - Shores clean, 0 stall s. The M2 ~5 s read was cache-write cost; nothing goes to Far bookkeeping. Closed.
+- BUILD OK tree all 69b594ad003 (lodall-q) at 05:02:41; Q, then P, then PF.
