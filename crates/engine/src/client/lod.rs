@@ -118,6 +118,12 @@ pub(crate) fn water_blend() -> bool {
     config::try_by_name("core:far_water_blend").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (far-relief, 12-09): `core:far_span_ao`, a level-0 structure's far faces shaded at their
+/// corners by the spans beside them, not the ground grid alone (on by default; in the far cache's key).
+pub(crate) fn span_ao() -> bool {
+    config::try_by_name("core:far_span_ao").is_none_or(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft (far-glass, 12-09): `core:far_glass_dark`, far windows mixed toward the dim room behind
 /// them (`world.wgsl` `lod_face_color`; on by default, live).
 pub(crate) fn glass_dark() -> bool {
@@ -2707,6 +2713,12 @@ fn ao_bits(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, by: i32) -> u32 
 /// rock, so a wall in a cave beside a sinkhole's shaft had every corner shut, ao 0: cv1, the far
 /// wall a flat dark band where the cubes' wall goes from lit to dark).
 fn ao_bits_with(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, by: i32, air: impl Fn(i32, i32, i32) -> bool) -> u32 {
+    ao_bits_by(i, j, dir, by, |p| column(h, p[0], p[2]) >= p[1] && !air(p[0], p[1], p[2]))
+}
+
+/// chiacraft (far-relief, 12-09): `ao_bits_with` with the test for a solid block (cell x, y, cell z)
+/// given whole, so a structure's faces can read its spans too (`ao_span_solid`).
+fn ao_bits_by(i: i32, j: i32, dir: usize, by: i32, solid: impl Fn([i32; 3]) -> bool) -> u32 {
     let nrm = FACE_DIRS[dir];
     let axis = dir / 2;
     let (ta, tb) = match axis {
@@ -2726,7 +2738,6 @@ fn ao_bits_with(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, by: i32, ai
         p2[tb] += sb;
         p3[ta] += sa;
         p3[tb] += sb;
-        let solid = |p: [i32; 3]| column(h, p[0], p[2]) >= p[1] && !air(p[0], p[1], p[2]);
         let (s1, s2, s3) = (solid(p1), solid(p2), solid(p3));
         let ao = if s1 && s2 { 0 } else { 3 - u32::from(s1) - u32::from(s2) - u32::from(s3) };
         bits |= ao << (2 * k);
@@ -2740,8 +2751,13 @@ fn ao_span(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, top: i32, bot: i
 
 /// `ao_span` with `air` as in `ao_bits_with`.
 fn ao_span_with(h: &[[i32; GRID]; GRID], i: i32, j: i32, dir: usize, top: i32, bot: i32, air: impl Fn(i32, i32, i32) -> bool) -> u32 {
-    let hi = ao_bits_with(h, i, j, dir, top, &air);
-    let lo = ao_bits_with(h, i, j, dir, bot, &air);
+    ao_span_solid(i, j, dir, top, bot, |p| column(h, p[0], p[2]) >= p[1] && !air(p[0], p[1], p[2]))
+}
+
+/// chiacraft (far-relief, 12-09): `ao_span` with `ao_bits_by`'s whole solid test.
+fn ao_span_solid(i: i32, j: i32, dir: usize, top: i32, bot: i32, solid: impl Fn([i32; 3]) -> bool) -> u32 {
+    let hi = ao_bits_by(i, j, dir, top, &solid);
+    let lo = ao_bits_by(i, j, dir, bot, &solid);
     let mut bits = 0u32;
     for (k, c) in CORNERS[dir].iter().enumerate() {
         let src = if c[1] == 1 { hi } else { lo };
@@ -2863,6 +2879,31 @@ fn add_structures(
         }
         false
     };
+    // chiacraft (far-relief, 12-09, `core:far_span_ao`): at level 0 a structure's faces take their
+    // corner shade from the spans beside them as well as the ground grid, as the cubes' faces do.
+    // The grid is the ground alone, so every face standing above it had none: a far facade flat and
+    // light until its cubes came (the cathedral, FFfilmW f125 against f126: the relief's dark share
+    // half the cubes', Ronald "lighter, then it gets the correct shadow").
+    let span_ao = s == 1 && span_ao();
+    let occludes_of = std::cell::RefCell::new(rustc_hash::FxHashMap::<u32, bool>::default());
+    let occludes = |b: u32| {
+        *occludes_of.borrow_mut().entry(b).or_insert_with(|| {
+            let st = &c.states[b as usize];
+            st.layer == weft_abi::RenderLayer::Opaque
+                && (st.model == BlockModel::Cube
+                    || st.model == BlockModel::Boxes && {
+                        let boxes = model_boxes(st);
+                        boxes.len() == 1 && boxes[0].0 == [0; 3] && boxes[0].1 == [16; 3]
+                    })
+        })
+    };
+    let solid = |p: [i32; 3]| {
+        column(h, p[0], p[2]) >= p[1]
+            || span_ao
+                && columns
+                    .get(&IVec2::new(x0 + p[0] * s, z0 + p[2] * s))
+                    .is_some_and(|n| n.spans.iter().any(|sp| sp.bottom <= p[1] && p[1] <= sp.top && occludes(sp.block)))
+    };
     for p in here {
         if out.len() >= MAX_QUADS {
             return cut.get();
@@ -2946,7 +2987,7 @@ fn add_structures(
                                 tex,
                                 tint,
                                 biome,
-                                ao_bits(h, i, j, dir, top),
+                                ao_bits_by(i, j, dir, top, solid),
                                 light,
                                 scale,
                             );
@@ -2987,7 +3028,7 @@ fn add_structures(
                     .any(|s| s.bottom == span_hi + 1 && hides(block, s, true))
                 {
                     let (tex, tint) = face_of(block, 3);
-                    out.push(quad(3, lx, span_hi, lz, (1, 1, 1), tex, tint, biome, ao_bits(h, i, j, 3, span_hi), light, scale));
+                    out.push(quad(3, lx, span_hi, lz, (1, 1, 1), tex, tint, biome, ao_bits_by(i, j, 3, span_hi, solid), light, scale));
                 }
                 let held = col
                     .spans
@@ -2995,7 +3036,7 @@ fn add_structures(
                     .any(|s| s.top + 1 == bottom && hides(block, s, true));
                 if !held && bottom > ground + 1 {
                     let (tex, tint) = face_of(block, 2);
-                    out.push(quad(2, lx, bottom, lz, (1, 1, 1), tex, tint, biome, ao_bits(h, i, j, 2, bottom), light, scale));
+                    out.push(quad(2, lx, bottom, lz, (1, 1, 1), tex, tint, biome, ao_bits_by(i, j, 2, bottom, solid), light, scale));
                 }
                 for (dir, dx, dz) in [(0usize, -1, 0), (1, 1, 0), (4, 0, -1), (5, 0, 1)] {
                     let (tex, tint) = face_of(block, dir);
@@ -3012,7 +3053,7 @@ fn add_structures(
                         cover.push(Span { bottom: n_top.saturating_sub(4096), top: n_top, block: 0, light: 0 });
                     }
                     for (s0, e0) in exposed(bottom, span_hi, &cover) {
-                        let ao = ao_span(h, i, j, dir, e0 + 1, s0);
+                        let ao = ao_span_solid(i, j, dir, e0 + 1, s0, solid);
                         out.push(quad(dir as u32, lx, s0, lz, (1, e0 - s0 + 1, 1), tex, tint, biome, ao, light, scale));
                     }
                 }
