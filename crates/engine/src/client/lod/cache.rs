@@ -64,7 +64,18 @@ impl Entry {
         // `core:far_forest_floor`, the floor patches' colour on the tops.
         let imported = super::imported(dim);
         (VERSION, MESHER, terrain, columns, cells, imported, form).hash(&mut hash);
-        let pack = super::cache_pack::get(dir).map(|p| (p, address));
+        // chiacraft (pack-form, 12-09, `core:lod_cache_form_place`): in the pack a tile made in
+        // merged cells and the same tile made a column wide have places of their own. PE: near the
+        // camera on and after the 20x leg one replaced the other (stale by flags, 60-210 a 10 s
+        // line), each visit undoing the last.
+        let place = if cells && form_place() {
+            let mut h = DefaultHasher::new();
+            (address, "cells").hash(&mut h);
+            h.finish()
+        } else {
+            address
+        };
+        let pack = super::cache_pack::get(dir).map(|p| (p, place));
         let build = {
             let mut h = DefaultHasher::new();
             (VERSION, MESHER).hash(&mut h);
@@ -213,6 +224,12 @@ impl Entry {
         }
         write_entry(&self.path, self.signature, &data);
     }
+}
+
+/// chiacraft (pack-form, 12-09): `core:lod_cache_form_place`, on; 0: one place a tile, its forms
+/// replacing each other, as before.
+fn form_place() -> bool {
+    crate::config::try_by_name("core:lod_cache_form_place").is_none_or(|id| crate::config::get(id) > 0.5)
 }
 
 /// The columns hash of a tile with no saved columns (`tile_columns` hashing nothing).

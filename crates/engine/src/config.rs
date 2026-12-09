@@ -1295,6 +1295,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // came is not stored and may show its place's last tile meanwhile (`client::lod` `cache_early`);
         // PP: such tiles overwrote the whole ones. 0: stored and looked up as any other, as before.
         number("core:lod_cache_early", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (pack-form, 12-09): a far tile made in merged cells has its own place in the tile
+        // pack, beside the same tile made a column wide (`client::lod::cache::form_place`); PE: the two
+        // replaced each other near the camera on the leg. 0: one place a tile, as before.
+        number("core:lod_cache_form_place", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-readers, 12-08): far reader threads above normal priority, as the pools beside
         // them (`server::load::far_readers_above`); at normal, Windows runs a thread under busy
         // above-normal ones only on its starvation boost (about every 4 s). 0 = normal, as before.
