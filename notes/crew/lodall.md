@@ -441,3 +441,8 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - Suspect: Defender scanning writable opens. Asked Far bookkeeping for a split open probe, plus a setting for read-only region opens (write handles lazily at the first save), then a pair.
   - Shore: no posts in R1 or R0, so the import-hold proof is 2/2. Next: L running, then lod_cache_no_write=1 if a slot comes first.
 - regionro 4544558d8 merged (Far bookkeeping), clippy clean on its lines. core:region_read_only (on): a region opened only to read gets one read-only handle, with the write handles opened at its first save (off the lock via save_open_plan/install_region, else writable() under it). Read-only regions aren't compacted. The probe splits open into dir/open rw/header/reader/writer/open ro. The deploy waits for pair N to land. Then pair O: defaults against region_read_only=0.
+- 12-09 Manager's three builds (reports/lod-bottleneck-1209.md):
+  - #1 region headers ahead: 690232d47, core:headers_ahead 1536 blocks (0 = off). A second header queue taken only when the view's is empty, 64 in flight, nearest the stretch ahead first, regions more than 4096 blocks off waiting. Clippy --all-targets clean.
+  - #2 single-flight open: handed to Far bookkeeping, with an open_ahead hook asked for.
+  - #3 L8: already in (6b513d429, core:quad_src_set on).
+  - Deploy: alleeb rebuilt at lodall-hdr 690232d47 for M2 (alone cold A X A, X = headers_ahead=0). Tree all's pair O build is pinned to lodall-ro a3a354f3d.
