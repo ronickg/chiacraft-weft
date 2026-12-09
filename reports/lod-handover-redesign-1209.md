@@ -109,6 +109,20 @@ Arms: A = all parts on; R0 = ring off; F0 = fades off; L0 = look off; B = today'
 Each cold and warm, A-B-B-A order per pair. Verdicts per family from Glitch finder (fixed / same / worse),
 plus far mesh time and cube arrival frames at the rose window, badlands and grass hill boxes.
 
+## Built
+
+- Branch `claude/lod-redesign-ed1abe` at b88a0a9af. Part L merges far-float 90871c5da (and its log 51f9859ce),
+  far-glass-cut 101af07bf, farwalls-grass d536c5a1e, far-relief ea5038d79. Parts R/F/L in a6f8a9e97, and the f32
+  fix in b88a0a9af.
+- Checks (Mac): `cargo check --workspace --all-targets` clean; clippy on weft_engine adds no warning on this
+  branch's lines; shadercheck (tester-tools/shadercheck-redesign) 32 ok, 0 FAIL.
+- 5090: tree E:\lod\hored, weft.exe 2026-12-09T18:35:46.
+- The batch: `tester-tools/act-cost/dhfilm/ho1_chain.sh` (20 runs, A B B A then R0 F0 L0 L0 F0 R0, cold then warm
+  each, `core:lod_first_fade_ms=150` in every arm, Manager 12-09). The stills: `ho1s_chain.sh` with
+  `tester-tools/ho/ho_still.txt` (cathedral f121, grass hill f260, badlands f330 at ~150 b; view 16 against view 8
+  with `ho_look` 1 and 0).
+- The ring logs `ho ring: R blocks (target, reach, speed)` under `--log load=debug`.
+
 ## Results
 
 (filled in when the batch lands)
