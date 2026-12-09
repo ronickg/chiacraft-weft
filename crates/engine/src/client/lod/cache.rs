@@ -122,11 +122,96 @@ impl Entry {
         if data.len() + 16 > MAX_FILE {
             return;
         }
-        replace(&self.path, |file| {
-            file.write_all(&self.signature.to_le_bytes())?;
-            file.write_all(&checksum(&data).to_le_bytes())?;
-            file.write_all(&data)
-        });
+        if write_rate().is_some() {
+            later(self.path.clone(), self.signature, data);
+            return;
+        }
+        write_entry(&self.path, self.signature, &data);
+    }
+}
+
+fn write_entry(path: &Path, signature: u64, data: &[u8]) {
+    replace(path, |file| {
+        file.write_all(&signature.to_le_bytes())?;
+        file.write_all(&checksum(data).to_le_bytes())?;
+        file.write_all(data)
+    });
+}
+
+/// chiacraft (lod-cache-rate, 12-09, `core:lod_cache_write_rate`): tile files written a second by one
+/// background writer, `None` at 0 (each written at once by the mesh job, as before). M1b (shared cold
+/// pair, 5090): with no tile files written the far readers' starvation was gone in both games (0 stall
+/// seconds against 2-11, reads 5500 a second against 700-2100): a flight wrote thousands of new files
+/// a second, and each new file's scan held up the server's region opens.
+fn write_rate() -> Option<u32> {
+    let rate = crate::config::try_by_name("core:lod_cache_write_rate").map_or(0.0, crate::config::get);
+    (rate >= 1.0).then_some(rate as u32)
+}
+
+/// Tiles waiting for the writer at most; more are dropped (the cache is disposable: a dropped tile
+/// is made again on its next visit).
+const WRITE_QUEUE: usize = 512;
+
+type WriteJob = (PathBuf, u64, Vec<u8>);
+
+/// chiacraft (lod-cache-rate): `store`'s write for the writer thread, dropped when its queue is full.
+fn later(path: PathBuf, signature: u64, data: Vec<u8>) {
+    static TX: std::sync::OnceLock<crossbeam_channel::Sender<WriteJob>> = std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = crossbeam_channel::bounded::<WriteJob>(WRITE_QUEUE);
+        let _ = std::thread::Builder::new()
+            .name("lod-cache-writer".into())
+            .spawn(move || writer(rx));
+        tx
+    });
+    if tx.try_send((path, signature, data)).is_err() {
+        WRITES[1].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Tile files written and dropped since the last writer line.
+static WRITES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// chiacraft (lod-cache-rate): writes the queued tiles at `core:lod_cache_write_rate` a second at
+/// most, dropping the oldest when half the queue is behind (the tiles flown past), and
+/// says every 10 s what it wrote and dropped.
+fn writer(rx: crossbeam_channel::Receiver<WriteJob>) {
+    use std::time::{Duration, Instant};
+    let mut line = Instant::now();
+    let mut next = Instant::now();
+    while let Ok(mut job) = rx.recv() {
+        // Far behind (half the queue): the oldest dropped, the tiles flown past.
+        while rx.len() >= WRITE_QUEUE / 2 {
+            let Ok(newer) = rx.try_recv() else { break };
+            WRITES[1].fetch_add(1, Ordering::Relaxed);
+            job = newer;
+        }
+        write_one(&job);
+        next = pace(next);
+        if line.elapsed() >= Duration::from_secs(10) {
+            line = Instant::now();
+            let written = WRITES[0].swap(0, Ordering::Relaxed);
+            let dropped = WRITES[1].swap(0, Ordering::Relaxed);
+            if written + dropped > 0 {
+                log::info!("lod cache: {written} tile files written, {dropped} dropped in 10 s (at most {} a second, core:lod_cache_write_rate)", write_rate().unwrap_or(0));
+            }
+        }
+    }
+
+    fn write_one(job: &WriteJob) {
+        write_entry(&job.0, job.1, &job.2);
+        WRITES[0].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Sleeps till the next write's turn at the rate now set; the next turn.
+    fn pace(next: Instant) -> Instant {
+        let gap = Duration::from_secs_f64(1.0 / write_rate().unwrap_or(1_000_000) as f64);
+        let now = Instant::now();
+        let at = next.max(now.checked_sub(gap).unwrap_or(now)) + gap;
+        if at > now {
+            std::thread::sleep(at - now);
+        }
+        at
     }
 }
 
