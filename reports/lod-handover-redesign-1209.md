@@ -33,6 +33,7 @@ can't be pixel-identical yet) on top of what we already have (the per-column mas
 | (c) First-fade pops and ghosts, missing dither | G1, D1, E1 | `fs_lod_open` (every tile outside the mask, and in-mask tiles past the cube reach) ignores the tile fade, so parent and children both draw whole during a level change and a new tile's ground appears whole while its trees dither. The horizon cull uses every tile as a solid occluder, fading or not, so a half-dithered tile hides what's behind it (sky through the dither). `lod_draw` isn't rebuilt while only first fades run, so a first fade can freeze part-way. `hide` cuts a tile mid-fade. | 3 |
 | (d) Floating builds as pillars in far columns | N1a, M1, D1 garden | `lod_tops.rs` `imported_ground`: a column's ground is its highest shown block, so a floating cap/lantern/flower head becomes the ground and the column fills solid to it. Fix built by Near LOD smooth (claude/far-float 90871c5da, `core:lod_import_float`), not merged. | own |
 | (e) Far content that differs from the cubes: crowns over sand, structure to forest, stone to green | N2, N4, warm swaps | Not traced to the end in this pass. Near LOD smooth's d1c2 stills ruled out opaque far leaves. Under cause 1 these switch at 100-250 b; under the ring they switch inside it. Left as the next clean step (see below). | 1 makes it visible; source open |
+| (f) Near build-up: trees close to the camera (well inside 87 b) half built for a few frames, crowns with holes, leaves and flowers floating, filling in | Run 4 and Run 5 (HOAac) cathedral ~f136 (Manager 12-09) | A column's 16³ sections are made, uploaded and drawn **one at a time**, and nothing groups them. (1) A section meshes only when its 26 neighbours are in, or after `core:cube_hold_ms` (250 ms, `terrain.rs` `release_held`) without them; at 20x about 900-1600 sections wait this way every fast second (`held` in `lod ahead`). (2) Finished meshes past 2 sections from the camera wait in one upload queue drained under a 2-5 ms budget a frame, sorted per section (`client/mod.rs` upload loop; `URGENT`=2 in `world.rs`), so a tree's ground, trunk and crown sections land in different frames. (3) Arrival is per section too, ground band first (`terrain.rs` `request`). The far tile can't hide the gap: the handover is per section (`core:lod_cube_handover`), and a cube mesh draws the frame it is uploaded. Plants are in the same mesh as their section, not a later pass. | own (not the ring) |
 | N5 nave windows grey then open, N6 sections | f1020-1055, f120-141 | Glass look (cause 2) plus sections arriving at different times (cause 1). | 1 + 2 |
 | One-frame switches with no fade at all | all near families | `core:lod_cube_fade_in` is off, so only the tile thins out; a cube added to a shown column, a window rebuild and a range shift set mask bits with no fade. | 1 |
 
@@ -92,6 +93,12 @@ Not in this round (named so nobody thinks they are done): sky light per corner f
 in window reveals (needs 4 corner lights in the far record, a format change), riser texture per row below
 the top block. They're the remaining step towards Voxy's "same faces", and need the ring's result first: if
 the step is invisible inside an 87-block band at speed, they drop in priority.
+
+Next clean step for (f), not built: part G, a column shown whole (`core:ho_column`). A column's first-time meshes wait
+until every non-air section of it in view, and those of its side neighbours that a crown crosses into, has meshed;
+then they upload in one frame past the budget (as `URGENT` already does), and its mask bits set together. Where:
+`ClientWorld::take_meshes` (`client/world.rs`) and the upload loop in `client/mod.rs`. Cost to judge: one frame's upload
+spike per column, and cubes later by the slowest section (bounded by `cube_hold_ms`).
 
 ## What it replaces
 
