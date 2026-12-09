@@ -1503,6 +1503,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // client makes no guesses while it waits for the server to say whether the world is
         // imported (`ToClient::LodFar`); it stops waiting as soon as that comes. 0 = no wait, as before.
         number("core:import_wait_ms", ck::INT, 2000.0, 0.0, 10000.0, 100.0),
+        // chiacraft (import-hold, 12-08): in an imported world, our impostor scatter in level-0 far
+        // tiles (`client::lod` `far_import_scatter`): the import's land carries its own trees, and
+        // over columns not in yet ours stood on the formula's ground (the shore's posts). 1 = as before.
+        number("core:far_import_scatter", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (import-hold, 12-08): in an imported world, the longest (ms) a far tile over a
+        // saved index region still on its way waits for it while something else is drawn there
+        // (`client::lod` `request`). 0 = made at once from the formula, as before.
+        number("core:far_import_hold_ms", ck::INT, 8000.0, 0.0, 30000.0, 500.0),
         // chiacraft (lod-handover, 12-07): a far tile shown for the first time, with no coarser or
         // finer tile of its own to fade from (the reach's edge, after a /tp), comes out of the fog
         // colour over this many ms (`Lod::draw_frontier`). 0 = at once, as before.

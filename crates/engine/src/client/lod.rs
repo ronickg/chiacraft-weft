@@ -1715,7 +1715,10 @@ fn mesh(
         }
     }
     let mut forest = terrain.forest.instances(c, key, Some((words, &h)), columns);
-    let mut detail = (key.level == 0).then(|| detail::Detail::new(snapshot));
+    // chiacraft (import-hold, 12-08, `core:far_import_scatter`): none in an imported world, whose land
+    // carries its own trees: a level-0 tile over columns not in yet drew our scatter (saguaros, our
+    // trees) on the formula's ground there (`Detail::structures` asks only the saved columns).
+    let mut detail = (key.level == 0 && (!imported(snapshot.dim) || far_import_scatter())).then(|| detail::Detail::new(snapshot));
     let generated = detail
         .as_mut()
         .map(|detail| detail.structures(key, columns, &h, &mut forest));
@@ -3122,6 +3125,33 @@ fn far_forest_floor_on() -> bool {
     config::try_by_name("core:far_forest_floor").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (import-hold, 12-08): `core:far_import_scatter` (off): our impostor scatter in an
+/// imported world's level-0 tiles, as before when on.
+fn far_import_scatter() -> bool {
+    config::try_by_name("core:far_import_scatter").is_some_and(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (import-hold, 12-08): `core:far_import_hold_ms`, the longest a tile waits for its
+/// imported index region (`Lod::request`); 0 = none, as before.
+fn import_hold_ms() -> u64 {
+    config::try_by_name("core:far_import_hold_ms").map_or(8000.0, config::get).max(0.0) as u64
+}
+
+/// chiacraft (import-hold): the server's saved index region, in blocks (`lod_tops::REGION_BLOCKS`).
+const IMPORT_REGION_BLOCKS: i32 = crate::server::lod_tops::REGION_BLOCKS;
+
+/// chiacraft (import-hold, 12-08): what `Lod::request` held for imported regions since the server
+/// began a whole list (`Lod::set_regions`), logged when the last region is in.
+#[derive(Default)]
+struct ImportHoldProbe {
+    since: Option<Instant>,
+    regions: usize,
+    held: u64,
+    released: u64,
+    timed_out: u64,
+    longest_ms: u64,
+}
+
 /// chiacraft (forest-floor): the CPU-made levels whose tops take the floor's colour.
 const FAR_FLOOR_LEVELS: u32 = 4;
 
@@ -3501,6 +3531,15 @@ pub struct Lod {
     heights_at: (f64, f64),
     held: [u64; 4],
     held_fast: bool,
+    /// chiacraft (import-hold, 12-08): an imported world's saved index regions the server said are
+    /// on their way (`ToClient::LodRegions`) and not in yet, of dimension `import_pending_dim`; the
+    /// tiles `request` holds over them (`core:far_import_hold_ms`) and since when; when the first
+    /// held one runs out; and the probe: tiles held, released, past the limit, the longest wait.
+    import_pending: FxHashSet<IVec2>,
+    import_pending_dim: u32,
+    import_held: FxHashMap<TileKey, Instant>,
+    import_wake: Option<Instant>,
+    import_probe: ImportHoldProbe,
     /// chiacraft (lod-ab diagnostic): picks made and tiles new to the alive set since the last churn log.
     picks: u64,
     alive_new: u64,
@@ -3773,6 +3812,11 @@ impl Lod {
             heights_at: (-64.0, 320.0),
             held: [0; 4],
             held_fast: false,
+            import_pending: FxHashSet::default(),
+            import_pending_dim: u32::MAX,
+            import_held: FxHashMap::default(),
+            import_wake: None,
+            import_probe: ImportHoldProbe::default(),
             dim: u32::MAX,
             seed: 0,
             shader,
@@ -3911,6 +3955,60 @@ impl Lod {
         }
     }
 
+    /// chiacraft (import-hold, 12-08): the server's word on dimension `dim`'s saved index regions
+    /// (`ToClient::LodRegions`): `pending` on their way (a whole list begun), `done` sent with no
+    /// columns (their columns, when they have some, say so themselves: `set_columns`).
+    pub fn set_regions(&mut self, dim: u32, pending: &[(i32, i32)], done: &[(i32, i32)]) {
+        if !pending.is_empty() {
+            if dim != self.import_pending_dim {
+                self.import_pending.clear();
+                self.import_pending_dim = dim;
+            }
+            if self.import_pending.is_empty() {
+                self.import_probe = ImportHoldProbe { since: Some(Instant::now()), ..ImportHoldProbe::default() };
+            }
+            self.import_pending.extend(pending.iter().map(|&(x, z)| IVec2::new(x, z)));
+            self.import_probe.regions += pending.len();
+        }
+        if dim == self.import_pending_dim {
+            for &(x, z) in done {
+                self.import_region_in(IVec2::new(x, z));
+            }
+        }
+    }
+
+    /// chiacraft (import-hold): region `r` is in; the probe logged when the last one is.
+    fn import_region_in(&mut self, r: IVec2) {
+        if !self.import_pending.remove(&r) {
+            return;
+        }
+        self.dirty = true;
+        if self.import_pending.is_empty() {
+            let p = &self.import_probe;
+            log::info!(
+                "lod: import hold: {} regions in after {:.1} s; {} tiles held for them, {} asked when theirs came, {} past the limit ({} ms), longest {} ms",
+                p.regions,
+                p.since.map_or(0.0, |t| t.elapsed().as_secs_f64()),
+                p.held,
+                p.released,
+                p.timed_out,
+                import_hold_ms(),
+                p.longest_ms
+            );
+            self.import_held.clear();
+            self.import_wake = None;
+        }
+    }
+
+    /// chiacraft (import-hold): whether tile `key`'s columns (with its sampling border) reach into
+    /// an imported region still on its way.
+    fn import_region_pending(&self, key: TileKey) -> bool {
+        let margin = sample_margin(key.level, self.terrain.as_deref().map_or(1, |t| t.detail_margin)).max((BORDER + 1) << key.level);
+        let lo = (key.origin() - margin).div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS));
+        let hi = (key.origin() + (key.size() + margin)).div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS));
+        (lo.y..=hi.y).any(|z| (lo.x..=hi.x).any(|x| self.import_pending.contains(&IVec2::new(x, z))))
+    }
+
     pub fn set_columns(&mut self, dim: u32, all: bool, part: bool, cols: &[LodColumn]) {
         if all || dim != self.columns_dim {
             // chiacraft (lod-ab, step 2): paged to a swap file past `core:lod_memory` MB.
@@ -3929,6 +4027,17 @@ impl Lod {
             if let Some((_, since)) = self.import_wait.take_if(|(d, _)| *d == dim) {
                 log::info!("lod: dimension {dim}'s saved columns came after {:.1} s: far land shown", since.elapsed().as_secs_f64());
                 self.dirty = true;
+            }
+        }
+        // chiacraft (import-hold): the regions these columns are of are in.
+        if dim == self.import_pending_dim && !self.import_pending.is_empty() {
+            let mut last = None;
+            for col in cols {
+                let r = IVec2::new(col.x, col.z).div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS));
+                if last != Some(r) {
+                    last = Some(r);
+                    self.import_region_in(r);
+                }
             }
         }
         let changed = Arc::make_mut(&mut self.columns).set(
@@ -4740,6 +4849,11 @@ impl Lod {
         // need not bring a new pick before the queue drains).
         if self.held_fast && !backpressure::fast(backpressure::fine_speed()) {
             self.held_fast = false;
+            self.dirty = true;
+        }
+        // chiacraft (import-hold): a tile held for its region is asked once its hold runs out.
+        if self.import_wake.is_some_and(|at| at <= Instant::now()) {
+            self.import_wake = None;
             self.dirty = true;
         }
         // chiacraft (lodturn, 12-07): all around the camera (`core:lod_all_around`) the pick has no direction: a turn
@@ -7077,6 +7191,7 @@ impl Lod {
                 .map(|(rank, &k)| (rank, k, false)),
         );
         let heights = self.heights_at;
+        let hold_ms = import_hold_ms();
         for (rank, key, cover) in order {
             if self.pending.len() >= IN_FLIGHT + retired {
                 break;
@@ -7088,6 +7203,36 @@ impl Lod {
             let again = self.stale.contains(&key);
             if self.ready.contains_key(&key) && !again {
                 continue;
+            }
+            // chiacraft (import-hold, 12-08, `core:far_import_hold_ms`): in an imported world a tile
+            // over an index region still on its way waits for it while something else is drawn there
+            // (its old self, a coarser tile, its children): made now, its land there is our formula's
+            // (tfallSd3's posts and yellow block on the shore, gone ~30 frames later). Where nothing
+            // is drawn yet, it is made at once, as before, so no hole shows.
+            if hold_ms > 0
+                && self.import_pending_dim == self.dim
+                && !self.import_pending.is_empty()
+                && imported(self.dim)
+                && !hole(&self.ready, key)
+                && self.import_region_pending(key)
+            {
+                let since = match self.import_held.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(e) => *e.get(),
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        self.import_probe.held += 1;
+                        *e.insert(Instant::now())
+                    }
+                };
+                let until = since + Duration::from_millis(hold_ms);
+                if Instant::now() < until {
+                    self.import_wake = Some(self.import_wake.map_or(until, |w| w.min(until)));
+                    continue;
+                }
+                self.import_probe.timed_out += 1;
+            }
+            if let Some(since) = self.import_held.remove(&key) {
+                self.import_probe.released += 1;
+                self.import_probe.longest_ms = self.import_probe.longest_ms.max(since.elapsed().as_millis() as u64);
             }
             let fine = key.level < coarse;
             if cover {
