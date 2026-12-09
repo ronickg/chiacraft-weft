@@ -131,6 +131,25 @@ plus far mesh time and cube arrival frames at the rose window, badlands and gras
   with `ho_look` 1 and 0).
 - The ring logs `ho ring: R blocks (target, reach, speed)` under `--log load=debug`.
 
+## Stills: do L0 far tiles pass for cubes at ~150 b? (ho1s, 12-09)
+
+Same spot, ticks frozen, noon, pack off. hos_v16 = cubes out to 248 b (the reference); hos_v8L1 and hos_v8L0 = view 8,
+so everything past ~120 b is far tiles, with `core:ho_look` 1 and 0. Shots in
+`chiacraft-archive/images/act-cost/2026-12-09/hos_*`. Numbers are against hos_v16, below the horizon (rows 260-1080):
+luma difference (tile minus cube) by row band, and mean absolute pixel difference.
+
+| Spot | v8 L1: luma step | v8 L1: mad | v8 L0: luma step | v8 L0: mad |
+|---|---|---|---|---|
+| Cathedral (f121) | -0.1 to +0.6 | 2.2 | +0.3 to +1.9 | 3.0 |
+| Grass hill (f260) | -1.0 to -0.1 | 1.7 | +1.3 to +3.7 | 3.4 |
+| Badlands (f330) | 0.0 to +0.5 | 2.1 | +1.0 to +4.0 | 3.7 |
+
+By eye (full size): with L on, the grass hill keeps its riser lines and the view-8 edge is hard to find; with L off
+the hill is a paler flat sheet with a visible edge where the tiles start. Badlands L1 is near pixel-identical in
+colour. The one thing L doesn't fix is the cathedral's rose window: both view-8 arms show a light orange disc where
+the cubes show tracery (the missing pane models, above). So part L does its job: far tiles within 1 luma of cubes at
+150 b, against 2-4 with it off. What's left of (b) at that range is the panes and fine plant detail.
+
 ## Results
 
 (filled in when the batch lands)
