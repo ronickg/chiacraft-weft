@@ -1257,6 +1257,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // no mark came for this long (at most four times it), so neighbours arriving one by one
         // make one new mesh (`client::world` `settling`; 0: at once, as before), live.
         number("core:remesh_settle_ms", ck::INT, 200.0, 0.0, 2000.0, 50.0),
+        // chiacraft (n1-front-edge, 12-09): a batch held whole that waits for a cube's first mesh meshes
+        // its drawn cubes marked again at once, not after `core:remesh_settle_ms`: the new cubes' meshes
+        // waited in it up to 800 ms and the far tile stood in for their columns ahead of a flight
+        // (`client::world` `Batch::first`). 0 = as before. Read once.
+        number("core:batch_first_now", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-send, 12-08): ms a server tick may spend reading a player's saved cubes
         // from storage to send them (`server::load::send_far`, at most 4096 a tick). An imported
         // world's near cubes come only this way, and the old 256 a tick (5120/s) held a 20x flight
@@ -1466,6 +1471,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-ab, 11-29): how long a cube just meshed skips the GPU cull's test against the
         // last frame's depth (`client::world_render::fresh_for`; 0: tested at once), live.
         number("core:cube_fresh_ms", ck::INT, 500.0, 0.0, 2000.0, 100.0),
+        // chiacraft (n3-glass, 12-09): a world cube's see-through draws skip that test too for
+        // `core:cube_fresh_ms` after it is put (`client::world_render` `trans_put`): a rose window's
+        // glass was culled for a frame by the far tile's depth while its stone showed. 0 = as before. Read once.
+        number("core:trans_fresh", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (turn-stutter, 12-06): a frame drawn without the draw cap (a turn) issues only what the
         // cubes in its frustum could write (`client::world_render::turn_bound`), live.
         number("core:turn_bound", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
