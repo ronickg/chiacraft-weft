@@ -160,7 +160,7 @@ fn write_entry(path: &Path, signature: u64, data: &[u8]) {
 /// seconds against 2-11, reads 5500 a second against 700-2100): a flight wrote thousands of new files
 /// a second, and each new file's scan held up the server's region opens.
 fn write_rate() -> Option<u32> {
-    let rate = crate::config::try_by_name("core:lod_cache_write_rate").map_or(0.0, crate::config::get);
+    let rate = crate::config::try_by_name("core:lod_cache_write_rate").map_or(64.0, crate::config::get);
     (rate >= 1.0).then_some(rate as u32)
 }
 

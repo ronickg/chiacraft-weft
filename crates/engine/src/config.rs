@@ -1281,8 +1281,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-cache-rate, 12-09): far tile meshes written to the run's tile cache by one
         // background writer at most this many a second, the newest kept when it falls behind, the rest
         // dropped (made again on a later visit): M1b found the thousands of new tile files a flight
-        // writes starve the server's region opens. 0 = each written at once, as before.
-        number("core:lod_cache_write_rate", ck::INT, 0.0, 0.0, 4096.0, 16.0),
+        // writes starve the server's region opens. 64 since pair K (K0: 0 stall s, 4956 reads/s with
+        // the pack off); with the pack on (the default) it is unused. 0 = each written at once, as before.
+        number("core:lod_cache_write_rate", ck::INT, 64.0, 0.0, 4096.0, 16.0),
         // chiacraft (tile-pack, 12-09): the far tile cache in one pack file written behind in batches,
         // held while the camera moves fast (`client::lod::cache_pack`). 0: a new file a tile, as before.
         number("core:lod_cache_pack", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
