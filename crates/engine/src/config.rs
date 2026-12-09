@@ -1526,6 +1526,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (far-tree-cover, 12-09): no far plant record at or under the water beside it
         // (`client::lod` `far_plant_wet_guard`); off only to show where they were.
         number("core:far_plant_wet_guard", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-tree-cover, 12-09): a saved plant over a water bed (an imported world's seagrass,
+        // kelp) stands on the bed under the water, past the water checks (`client::lod`
+        // `far_water_plants_on_bed`); off, on the water's top as before. Ronald 12-09: "Under the water".
+        number("core:far_water_plants_on_bed", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-tree-cover, 12-09): no far plant records on a level whose plants stand under
         // this many pixels tall in the middle of its distance band (`client::lod` `far_plant_levels`);
         // 0 off. Ronald 12-09: a plant under a pixel isn't drawn.

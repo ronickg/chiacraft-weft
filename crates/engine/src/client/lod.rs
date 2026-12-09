@@ -1812,15 +1812,26 @@ fn mesh(
                 } else {
                     spots[0].0 = IVec2::splat(s / 2);
                 }
+                let water_plants_on_bed = far_water_plants_on_bed();
                 let mut planted = false;
                 for &(offset, sampled, xs, zs) in &spots[..count] {
+                    // chiacraft (far-tree-cover, 12-09, `core:far_water_plants_on_bed`): a saved plant in a
+                    // column with water over its bed (an imported world's seagrass, kelp) stands on that
+                    // bed under the water, as the cubes draw it, past the water checks below; it stood on
+                    // `LodColumn::top_y`, the water's top (farwater-beds), a tuft on the sea (ftc58: the
+                    // bay's seagrass in clumps on the surface). Ronald 12-09: "Under the water".
+                    let at_pos = corner_at + offset;
+                    let col = columns.get(&at_pos);
+                    let saved = col.map_or(0, |col| col.plant);
+                    let saved_plant = saved != 0 && saved != crate::server::lod_tops::NO_PLANT;
+                    let on_bed = saved_plant && water_plants_on_bed && col.is_some_and(|col| col.has_water());
                     // chiacraft (far-tree-cover, 12-09): no record over water. The cell's own corner
                     // is dry (`over` above), but the ground mesh dips to the sea at a wet corner
                     // beside it, and a record reaching that corner's half stood on the water (ftc46
                     // probe: magenta dots over the sea by the islets at d2).
                     let near_x: &[i32] = match (xs[0] < 8, xs[1] > 8) { (true, true) => &[0, 1], (true, false) => &[0], _ => &[1] };
                     let near_z: &[i32] = match (zs[0] < 8, zs[1] > 8) { (true, true) => &[0, 1], (true, false) => &[0], _ => &[1] };
-                    if near_x.iter().any(|&dx| near_z.iter().any(|&dz| over(i + dx, j + dz).1 != 0)) {
+                    if !on_bed && near_x.iter().any(|&dx| near_z.iter().any(|&dz| over(i + dx, j + dz).1 != 0)) {
                         continue;
                     }
                     // Nor on a bar at the sea's own level beside water: its top is flush with the sea
@@ -1828,23 +1839,22 @@ fn mesh(
                     // sandbar out in the bay, pack on and off).
                     let top = column(&h, i, j);
                     let wet_guard = far_plant_wet_guard();
-                    if wet_guard && (-1..=1).any(|dz| (-1..=1).any(|dx| matches!(over(i + dx, j + dz), (sea, s) if s != 0 && top <= sea))) {
+                    if !on_bed && wet_guard && (-1..=1).any(|dz| (-1..=1).any(|dx| matches!(over(i + dx, j + dz), (sea, s) if s != 0 && top <= sea))) {
                         continue;
                     }
-                    let at_pos = corner_at + offset;
                     // A saved plant (an imported world's grass or flower), or a saved none, first. A
                     // saved plant stands on its column's top as drawn (`LodColumn::top_y`), which may be
-                    // spans over the cell's ground (an imported hill over the terrain formula's).
-                    let col = columns.get(&at_pos);
-                    let saved = col.map_or(0, |col| col.plant);
+                    // spans over the cell's ground (an imported hill over the terrain formula's); a water
+                    // plant on its bed (above).
                     let y = match col {
-                        Some(col) if saved != 0 && saved != crate::server::lod_tops::NO_PLANT => col.top_y() + 1,
+                        Some(col) if on_bed => col.y + 1,
+                        Some(col) if saved_plant => col.top_y() + 1,
                         _ => column(&h, i, j) + 1,
                     };
                     // chiacraft (far-tree-cover, 12-09, `core:far_plant_wet_guard`): never under water: no record
                     // whose base is at or below the water's surface in its cell or one beside it, at any
                     // level, saved plants too (Ronald 12-09: "check if the plants are underwater").
-                    if wet_guard && (-1..=1).any(|dz| (-1..=1).any(|dx| matches!(over(i + dx, j + dz), (sea, s) if s != 0 && y <= sea))) {
+                    if !on_bed && wet_guard && (-1..=1).any(|dz| (-1..=1).any(|dx| matches!(over(i + dx, j + dz), (sea, s) if s != 0 && y <= sea))) {
                         continue;
                     }
                     if saved == 0 && col.is_some_and(|col| col.spans.iter().any(|s| s.bottom <= y && s.top >= y)) {
@@ -3234,7 +3244,16 @@ fn far_import_scatter() -> bool {
 /// chiacraft (far-tree-cover, 12-09): `core:far_plant_tint` in twentieths, for the cache key and the
 /// mesh form (`cover::Cover::plant_floor` reads the setting itself).
 fn far_plant_tint() -> u8 {
-    (config::try_by_name("core:far_plant_tint").map_or(0.0, config::get).clamp(0.0, 1.0) * 20.0).round() as u8 + 128 * !far_plant_wet_guard() as u8
+    (config::try_by_name("core:far_plant_tint").map_or(0.0, config::get).clamp(0.0, 1.0) * 20.0).round() as u8
+        + 128 * !far_plant_wet_guard() as u8
+        + 64 * !far_water_plants_on_bed() as u8
+}
+
+/// chiacraft (far-tree-cover, 12-09): `core:far_water_plants_on_bed`, a saved plant over a water bed
+/// stands on the bed under the water, not on the water's top (on by default; Ronald 12-09: "Under the
+/// water"). In the cache key with `far_plant_tint`.
+fn far_water_plants_on_bed() -> bool {
+    config::try_by_name("core:far_water_plants_on_bed").is_none_or(|id| config::get(id) != 0.0)
 }
 
 /// chiacraft (far-tree-cover, 12-09): `core:far_plant_wet_guard`, no far plant record at or under the
