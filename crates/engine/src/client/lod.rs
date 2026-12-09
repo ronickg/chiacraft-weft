@@ -325,6 +325,14 @@ fn coarsen_fade() -> bool {
     config::try_by_name("core:lod_coarsen_fade").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (partfade, 12-09): `core:lod_partial_refine_fade` (on): a far tile split into children that cover
+/// only part of it (at the reach's edge, past which they aren't picked, or at the hide disc) fades out over
+/// them, as a whole group does. Off: it went in one frame and its children came in from the fog over
+/// `core:lod_first_fade_ms` (tfallO1: the horizon band was haze for 0.4 s after a turn-back).
+fn partial_refine_fade() -> bool {
+    config::try_by_name("core:lod_partial_refine_fade").is_none_or(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft (lod-coarsen, 12-07, `core:hole_log`): why far tiles left the picture in one frame.
 const CUT_WHY: [&str; 6] = [
     "coarsen over part of the parent (coarsen fade off)",
@@ -5263,7 +5271,11 @@ impl Lod {
             // chiacraft (lod-coarsen, 12-07, `core:lod_coarsen_fade`): a coarser tile still fades in
             // over the finer ones that leave, which stay drawn in the dither's complement until it
             // has; where they never covered it, it comes in through the dither from nothing.
-            if fine.iter().map(|&k| area(k)).sum::<u64>() != area(parent) && (refining || !coarsen_fade()) {
+            // chiacraft (partfade, 12-09): a refine over part of the parent fades too (`partial_refine_fade`): its
+            // parent stays in the dither's complement, and where no child takes its place (past the reach,
+            // all fog there; in the hide disc, under the cubes' mask) it dithers out instead of going at once.
+            let partial_ok = if refining { partial_refine_fade() } else { coarsen_fade() };
+            if fine.iter().map(|&k| area(k)).sum::<u64>() != area(parent) && !partial_ok {
                 if !refining && log_cuts {
                     self.cut(0, parent, now);
                 }

@@ -1315,6 +1315,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // the reach's edge, after holes): there the finer tiles and their trees went in one frame
         // (ftc10, a row of horizon trees cut to bare hills). 0 = only whole groups fade, as before.
         number("core:lod_coarsen_fade", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (partfade, 12-09): a far tile split into children covering only part of it (at the
+        // reach's edge or the hide disc) fades over them; 0 = it goes in one frame and they come in from
+        // the fog, as before (tfallO1's 0.4 s horizon gap).
+        number("core:lod_partial_refine_fade", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-coarsen, 12-07): a fade between far tiles lasts at least this many frames
         // as well as `core:lod_fade_ms` (at 30 fps 250 ms is 7 frames). 0 = by time only.
         number("core:lod_fade_min_frames", ck::INT, 15.0, 0.0, 60.0, 1.0),
