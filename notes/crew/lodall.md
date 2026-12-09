@@ -413,3 +413,6 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - 12-08 Q2 (shared; tfallsio0 = head with save_io_off_lock=0, tfallH2 = head defaults): save_io_off_lock stays ON.
   - With it on, there were no cube save holds over 20 ms (off: 7, max 121 ms, almost all runs read). At 44 s, cube save max 10.1 vs 97.8 ms, region open waited 208 vs 2073 ms, and cube load waited 139 vs 562 ms.
   - Ring and ahead are the same as Q1 (ahead 0 both): the far readers' starvation is unchanged, and Q4 tests it.
+- 12-08 Q3 (shared; tfallhfwb0 = head with far_water_blend=0, tfallhnps0 = head with near_put_split=0): the ring is the same as in the defaults arms, with no side gap in any Q arm, and ahead is 0 in both.
+  - far_water_blend stays on: off doesn't change the ring, and the gap hasn't come back in any arm since fade0/fade1. near_put_split stays on: neutral here, and it cut hold times in lodspikes.
+  - Shore posts (shore_check/crop_H2_sio0_fwb0_nps0.png, frames 204-276 every 12): H2 clean, sio0 posts 228-252, fwb0 posts 240-252, nps0 clean; H1 earlier ~252. So it's timing, in half the head arms, and not tied to near_put_split. Far tree cover's fix (no scatter in imports, hold tiles for their region) is the answer.
