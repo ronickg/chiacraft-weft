@@ -3683,6 +3683,11 @@ pub struct Lod {
     cut_lines: u32,
     cut_logged: Option<Instant>,
     frontier: FxHashSet<TileKey>,
+    /// chiacraft (lod-detail-band, 12-08): the last all-around pick by distance (`select_by_distance`'s
+    /// tree) and the rule it was made with (`dist_rule`): a shown tile keeps the band only if that pick
+    /// chose it under the rule in force now.
+    band: FxHashSet<TileKey>,
+    band_rule: Option<(f64, f64, f64)>,
     /// chiacraft (saved-guess): dropped guesses' columns without and with far cover
     /// (`check_dropped_cover`), a few uncovered ones for the next log line, and its last time.
     drop_cover: [u64; 2],
@@ -3867,6 +3872,8 @@ impl Lod {
             grounds_kept: 0,
             solid: Vec::new(),
             frontier: FxHashSet::default(),
+            band: FxHashSet::default(),
+            band_rule: None,
             drop_cover: [0; 2],
             drop_uncovered: Vec::new(),
             drop_logged: None,
@@ -6730,7 +6737,12 @@ impl Lod {
             (flat * flat + dy * dy).sqrt()
         };
         let mut split_now = FxHashSet::default();
-        for &k in &self.frontier {
+        // chiacraft (lod-detail-band, 12-08): the band holds only for tiles the last pick chose under
+        // this rule. A change of `core:lod_detail` (or the unit, the base) moves every boundary by up to
+        // a level, and the band kept the old rule's finer tiles a whole level: from 4 to 2 and from 2 to
+        // 3 the pick kept detail 4's tiles, and 2 and 3 drew the same (tfalldet1: 3639 draws each).
+        let banded = self.band_rule == Some(rule);
+        for &k in self.frontier.iter().filter(|k| banded && self.band.contains(k)) {
             let mut k = k;
             while k.level < self.max_level {
                 k = k.parent();
@@ -6824,6 +6836,11 @@ impl Lod {
             Some(wide) if !view.similar(wide) => (self.select_in(view, heights, false), Some(self.select(wide, heights))),
             _ => (self.select(normal.unwrap_or(view), heights), None),
         };
+        // chiacraft (lod-detail-band): what the all-around pick by distance chose, and by which rule.
+        if all_around() && by_distance() {
+            self.band = wide.as_ref().unwrap_or(&needed).clone();
+            self.band_rule = Some(dist_rule(normal.unwrap_or(view).reach as f64, lod_detail()));
+        }
         let p = glam::DVec2::new(view.pos.x, view.pos.z);
         let reach = view.reach as f64;
         self.remembered.retain(|&key, at| {
@@ -7878,12 +7895,21 @@ mod tests {
             let wanted = dist_level(centre.distance(DVec2::ZERO), rule);
             assert!(ahead.level <= wanted && wanted <= ahead.level + 1, "{d}: level {} wanted {wanted}", ahead.level);
         }
-        // The band: a tile at its wanted level, split now, stays split.
+        // The band: a tile at its wanted level, split now (and chosen so by the last pick under this
+        // rule), stays split.
         let at = leaf(&tiles, 0.5, -1500.0);
         assert!(at.level > 0);
         lod.frontier.extend(at.children());
+        lod.band = tiles.iter().copied().chain(at.children()).collect();
+        lod.band_rule = Some(rule);
         let held = lod.select_by_distance(view, heights, rule);
         assert_eq!(leaf(&held, 0.5, -1500.0).level + 1, at.level, "split now stays split");
+        // chiacraft (lod-detail-band): under another rule (lod_detail 2) the same shown tiles keep no
+        // band: the coarser rule's pick is the one it makes from nothing.
+        let coarse = dist_rule(4096.0, 2.0);
+        let mut fresh = Lod::new(unbounded().0, PathBuf::new(), None);
+        fresh.max_level = 7;
+        assert_eq!(lod.select_by_distance(view, heights, coarse), fresh.select_by_distance(view, heights, coarse), "a new rule keeps no band");
         assert!(tiles.len() > 16 && dist_level(100.0, rule) == 0 && dist_level(600.0, rule) == 1);
     }
 
