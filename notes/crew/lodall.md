@@ -559,3 +559,6 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - Merged claude/packearly c03ca76b3 as a77fb29a9: `core:lod_cache_early` on, plus packparts' real hit counting, WLTPACK2 and the stale-part logs. Clippy clean. Proof added to ENGINE_CHANGES.
 - farscrub c471e821e1e is redeploying to alleeb for the route stills (waiter fired on hv8pe done).
 - PEwa (alone warm) later on tree all after PT; now it can run on the lodall head.
+- packearly 28711ff9f (only a notes commit on top of c03ca76b3) is not merged: lodall already has c03ca76b3 and the PE proof in ENGINE_CHANGES (d0b93ff4a).
+- PEwa dropped (Far bookkeeping): 88 % makes Q's alone-vs-shared question moot.
+- Later job, not needed now: the stale tiles left are real data changes. Level 6-7 merged columns change while the far index rebuild fills in at the corner, and near-camera merged-cell tiles stand against column-wide ones on the leg. Options: key places by form, or don't store a coarse tile while its index is rebuilding.
