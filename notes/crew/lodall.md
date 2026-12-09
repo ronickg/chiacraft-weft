@@ -436,3 +436,7 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - Menu far_detail costs from order 2 (no carry-over): d4 0.96, d3/d2 0.91, d1 0.84 ms frame.
 - import-hold ebc0465d8 merged (f79e84e6e; ENGINE_CHANGES conflict resolved by keeping both rows), clippy clean on its lines. ih1: shore clean in both arms (didn't reproduce), no holes, ahead no worse, hold held 6 tiles at join (longest 7.3 s), none in flight. Revised cause (Far tree cover): the server sends only columns that differ from the formula, so a matching column reads as 'ours' and Detail draws our scatter. far_import_scatter=0 fixes that whatever the timing. Proof: no head arm shows the posts after this deploy.
 - 23:21 tree all BUILD OK at 8feb68a3258 (far_gpu_table on, farreaders, load_pool_priority, import-hold). DH's pair R next, then L, then the far_records_kept arm.
+- 12-08 pair R (8feb68a3258, concurrent): far readers stay on. Stall seconds (2048 in flight, 0 read) 4 vs 8, worst job 3.8 vs 7.3 s, queue wait max 3.8 vs 10.1 s. Ahead is still 0 in both.
+  - Every slow job is all "open" (OpenedRegion::open: create_dir, an rw+create open, header read, reader open and, since cubesave, a write handle), with the disk at about 15%.
+  - Suspect: Defender scanning writable opens. Asked Far bookkeeping for a split open probe, plus a setting for read-only region opens (write handles lazily at the first save), then a pair.
+  - Shore: no posts in R1 or R0, so the import-hold proof is 2/2. Next: L running, then lod_cache_no_write=1 if a slot comes first.
