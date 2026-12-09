@@ -585,3 +585,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - Manager's condition: packform stays only if the next cold arm with indexwait matches PE (about 1 s below the ring, ahead median in the thousands); otherwise revert 8550ea9db. That arm, tfallC1, runs shared on allpk with lodall-c 2f67ef559 (deploying now), before the scorecard films.
 - The index rebuild is a real job, sent to Far bookkeeping: keep the index across builds when its format is the same, or don't make far loading wait for it.
 - Films: DH makes a master whose index the film's own build has made, so the cold film shows our real cold start.
+- BUILD OK allfw 610e42505 (farwalls) at 08:52:11 (new tree, 5m23s). A/B: canopy_level 0 against 2.
