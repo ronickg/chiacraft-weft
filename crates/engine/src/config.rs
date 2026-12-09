@@ -1299,6 +1299,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // pack, beside the same tile made a column wide (`client::lod::cache::form_place`); PE: the two
         // replaced each other near the camera on the leg. 0: one place a tile, as before.
         number("core:lod_cache_form_place", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (index-keep, 12-09): the saved LOD index is keyed by the code that makes its
+        // columns, not by edits to `server/lod_tops.rs`'s marked bookkeeping blocks
+        // (`server::lod_tops::index_key`): an update touching only those keeps every world's index
+        // (an import's rebuild took 475-514 s under load). 0: by the whole file, as before.
+        number("core:lod_index_key_rules", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-readers, 12-08): far reader threads above normal priority, as the pools beside
         // them (`server::load::far_readers_above`); at normal, Windows runs a thread under busy
         // above-normal ones only on its starvation boost (about every 4 s). 0 = normal, as before.
