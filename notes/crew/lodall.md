@@ -605,3 +605,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - IKa (allik ef94eab78, shared cold, iw, includes packform 8550ea9db) looks PE-like: ahead median 4096, min 176, 1 s below the ring; rebuild 275 s, index built at 510 s, leg at 545 s. That supports C1's failure being load. LVa1/LVf0 alone still decide.
 - BUILD OK allfa 305d5b4da (farahead) at 10:04:19; a 20x pair of pick_ahead 1 vs 0, ahead of farwalls.
 - firstfog d711df9dc (Horizon gap; the one-frame towns, Ronald's priority 1): solid_fade returned exactly 1.0 in a tile's first shown frame, which the shader read as 'no first fade', so fogged far land behind hills drew whole for one frame. Fix: `core:lod_first_frame_fogged` (on). Pinned as lodall-ff, building on the new tree E:\lodllff. Its A/B runs before farahead's pair.
+- BUILD OK allff d711df9dc (firstfog) at 10:20:33; the A/B of first_frame_fogged 1 vs 0 goes before farahead.
