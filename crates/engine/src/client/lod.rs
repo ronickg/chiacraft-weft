@@ -298,6 +298,19 @@ fn trim_recent() -> Duration {
         .map_or(Duration::from_millis(3000), |id| Duration::from_millis(config::get(id).max(0.0) as u64))
 }
 
+/// chiacraft (firstfog, 12-09): `core:lod_first_frame_fogged`. A far tile's first fade starts just
+/// past 1.0 (`FIRST_FADE_MIN`), fully fogged, not at 1.0: the shader's `first_fade` takes 1.0 and
+/// under for a cross-fade's dither value and draws the tile as it is. Every tile new to the shown set
+/// with no fade of its own (mostly far land behind hills and at the reach, under full fog) drew whole
+/// for its first frame: the one-frame towns over the horizon at 20x (tfallPEw f268, f525, f716;
+/// FLCq with `core:lod_horizon=0`: more, f268, f513, f773). Off: from 1.0, as before.
+fn first_frame_fogged() -> bool {
+    config::try_by_name("core:lod_first_frame_fogged").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// The least first-fade progress `Lod::solid_fade` gives (`first_frame_fogged`).
+const FIRST_FADE_MIN: f32 = 0.001;
+
 /// chiacraft (lod-handover, 12-07): `core:lod_first_fade_ms`, how long a tile shown for the first
 /// time takes to come out of the fog (0: at once, as before).
 fn first_fade_len() -> Duration {
@@ -5535,7 +5548,11 @@ impl Lod {
         match self.first_shown.get(&key) {
             Some(&t) => {
                 let p = (now - t).as_secs_f32() / first_fade_len().as_secs_f32().max(1e-3);
-                if p >= 1.0 { 2.0 } else { 1.0 + p.clamp(0.0, 0.99) }
+                // chiacraft (firstfog, 12-09): the first frame (p 0) gave exactly 1.0, which the
+                // shader reads as no first fade (`first_fade`: `f <= 1.0`) and `lod_fade_visible` as
+                // shown: the tile drew whole and unfogged for one frame before its fade from the fog.
+                let low = if first_frame_fogged() { FIRST_FADE_MIN } else { 0.0 };
+                if p >= 1.0 { 2.0 } else { 1.0 + p.clamp(low, 0.99) }
             }
             None => 2.0,
         }

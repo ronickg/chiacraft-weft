@@ -1581,6 +1581,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // finer tile of its own to fade from (the reach's edge, after a /tp), comes out of the fog
         // colour over this many ms (`Lod::draw_frontier`). 0 = at once, as before.
         number("core:lod_first_fade_ms", ck::INT, 500.0, 0.0, 3000.0, 50.0),
+        // chiacraft (firstfog, 12-09): a far tile's first fade starts fully fogged in its first frame
+        // (`client::lod` `first_frame_fogged`); off, that frame drew the tile whole and unfogged (the
+        // one-frame towns over the horizon at 20x).
+        number("core:lod_first_frame_fogged", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:hide_reach", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (turnback-eye, lod code review 12-07 #6): the far pick's `hide` held (shrinks at once,
         // grows by 64 blocks or after 0.5 s) and kept out of the turn-back tiles' clearing
