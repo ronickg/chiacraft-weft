@@ -547,3 +547,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - PP done 07:16 (tree all, packparts 06d8b9c0fca, shared cold then warm): the terrain signature is the same in both runs; only the columns hash goes stale. Warm real hits are 82 %, counted after the signature check.
   - The stale tiles share one value, d1fba762150c532c, apparently a placeholder for columns not yet loaded. Fix goes to Far bookkeeping.
 - FS on alleeb finished 07:13 (sheets with Horizon gap). Tree all and alleeb are both free.
+- Manager: tree all gets an alone timing pair (AB+BA, warm), lodall-q defaults vs the three region switches off, for P's p95 question; queued behind fjp. lodall-q 69b594ad003 is redeploying to tree all. alleeb: mountain pregen and route stills (shared) if not done; route stills go to Manager before filming. Then the columns-hash pair.
