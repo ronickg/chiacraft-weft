@@ -606,3 +606,5 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - BUILD OK allfa 305d5b4da (farahead) at 10:04:19; a 20x pair of pick_ahead 1 vs 0, ahead of farwalls.
 - firstfog d711df9dc (Horizon gap; the one-frame towns, Ronald's priority 1): solid_fade returned exactly 1.0 in a tile's first shown frame, which the shader read as 'no first fade', so fogged far land behind hills drew whole for one frame. Fix: `core:lod_first_frame_fogged` (on). Pinned as lodall-ff, building on the new tree E:\lodllff. Its A/B runs before farahead's pair.
 - BUILD OK allff d711df9dc (firstfog) at 10:20:33; the A/B of first_frame_fogged 1 vs 0 goes before farahead.
+
+12-09 — firstfog merged: 6caba031e (d711df9dc + its ENGINE_CHANGES proof line) into lodall as f56480d89. `core:lod_first_frame_fogged` on by default: a glitch fix (one-frame towns over the horizon, Ronald's priority 1), not a look change. Proof: FF A-B-B-A, 5090 alone, warm, horizon cull off. With it off, towns flash in FF0a and FF0b; with it on, none in FF1a, FF1b or the cold fill. The engine clippy (all targets) is clean on the new lines.
