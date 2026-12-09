@@ -70,8 +70,29 @@ fn far_plant_levels() -> u32 {
     // Read from `dist_rule`, so a pinned `core:lod_unit` (which no detail moves) adds none.
     let ((at_4, base, _), (here, ..)) = (dist_rule(0.0, 4.0), dist_rule(0.0, lod_detail()));
     let up = (at_4 / here).ln() / base.ln();
-    FAR_PLANT_LEVELS + (up - 1e-6).ceil().max(0.0) as u32
+    let levels = FAR_PLANT_LEVELS + (up - 1e-6).ceil().max(0.0) as u32;
+    // chiacraft (far-tree-cover, 12-09, `core:far_plant_min_px`): no level whose plants stand under
+    // that many pixels tall in the middle of its band (`dist_level`: level L from unit * base^L to
+    // unit * base^(L+1), its middle base^(L+0.5)): a 1-block record there is drawn for nothing
+    // (Ronald 12-09: "if a plant is smaller than a pixel, one shouldn't draw it because it speeds up
+    // things"; ftc47: levels past 2 added records and no cover). By the window's height and the
+    // `core:fov` setting, not the live fov a sprint widens, which would remake every tile.
+    let min_px = config::try_by_name("core:far_plant_min_px").map_or(1.0, config::get);
+    let height = PLANT_SCREEN_H.load(std::sync::atomic::Ordering::Relaxed);
+    if min_px <= 0.0 || height == 0 {
+        return levels;
+    }
+    let fov = config::try_by_name("core:fov").map_or(70.0, config::get).clamp(10.0, 170.0);
+    // Blocks off at which one block stands `min_px` tall.
+    let reach = height as f64 / (2.0 * (fov.to_radians() / 2.0).tan()) / min_px;
+    // The levels whose middles lie within it: base^(L+0.5) * unit <= reach.
+    let shown = ((reach / here).ln() / base.ln() - 0.5).floor();
+    if shown < 0.0 { 0 } else { levels.min(shown as u32) }
 }
+
+/// chiacraft (far-tree-cover, 12-09): the window's height in pixels, for `far_plant_levels`' cull (0
+/// until the first frame: no cull).
+static PLANT_SCREEN_H: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 const GRID: usize = (CELLS + 2) as usize;
 /// Words per sample and per tile coming back from the GPU.
 const WORDS: usize = lod_gpu::WORDS as usize;
@@ -4880,6 +4901,7 @@ impl Lod {
         // (smaller under render scale or an upscaler): a low render scale blurs, it doesn't coarsen
         // the far terrain (`screen`).
         let viewport = screen::of((frame.width, frame.height));
+        PLANT_SCREEN_H.store(viewport.1, std::sync::atomic::Ordering::Relaxed);
         let far_compute = far_compute.filter(|_| render.far_lod.enabled());
         let quality = lod_detail();
         let aspect = viewport.0.max(1) as f32 / viewport.1.max(1) as f32;
