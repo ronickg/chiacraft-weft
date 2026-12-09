@@ -553,3 +553,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - Proof pair PE: cold, warm, and warm with early=0. Tree waits on DH. Not merged before proof.
   - Q's cold and warm launch commands are identical apart from the time limit, so Q's 101 hits have a code cause, not a flag; question with Far bookkeeping.
 - BUILD OK tree all 69b594ad003 (lodall-q) at 07:18:53, for the alone P timing pair (AB+BA, warm).
+- Q's 101 hits are still unexplained: packparts didn't change the signature, and no crates/ or mods/ commits lie between lodall-q and packparts' base. The only difference is that Q ran alone and PP shared. Alone, the camera may outrun the imported columns more often. PE settles it; if its warm arm stays under 82 %, the probe names the part.
