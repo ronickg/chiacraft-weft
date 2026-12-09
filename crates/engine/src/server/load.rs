@@ -436,7 +436,7 @@ impl Server {
                 }
                 let t = Instant::now();
                 let mut st = t;
-                let loaded = storage.and_then(|s| load_unlocked(&s, dim, pos));
+                let loaded = storage.and_then(|s| load_unlocked(&s, dim, pos, None));
                 let fresh = loaded.is_none();
                 dim::gen_stage(4, &mut st);
                 let (cube, entities, lit) = make_ready(content(), dim, seed, &edits, pos, loaded, &mut st);
@@ -604,7 +604,7 @@ impl Server {
         let mut made: Vec<(IVec3, Cube, Vec<u8>, u16, dim::Lit, bool)> = load
             .par_iter()
             .map(|&pos| {
-                let loaded = storage.as_ref().and_then(|s| load_unlocked(s, dim, pos));
+                let loaded = storage.as_ref().and_then(|s| load_unlocked(s, dim, pos, None));
                 let fresh = loaded.is_none();
                 let (cube, entities, lit) = make_ready(c, dim, seed, edits, pos, loaded, &mut Instant::now());
                 let conn = dim::see_through(c, &cube);
@@ -643,17 +643,26 @@ impl Server {
 /// longer wait on each other (the imported world's spawn: 742 us a cube, all in turn, lc9).
 /// The cube stored at `pos`, its entities' bytes, and whether its saved light may hold light gone
 /// since (`Storage::light_stale`).
-fn load_unlocked(storage: &Arc<Mutex<Storage>>, dim: u32, pos: IVec3) -> Option<(Cube, Vec<u8>, bool)> {
+/// `timer`: a far reader's, timing each part (`FarTimer`); None elsewhere.
+fn load_unlocked(storage: &Arc<Mutex<Storage>>, dim: u32, pos: IVec3, timer: Option<&mut FarTimer>) -> Option<(Cube, Vec<u8>, bool)> {
     use super::storage_lock::{Site, lock};
     use crate::saves::{OpenedRegion, ReadPlan};
+    let mut timer = timer;
+    let mut step = |part: FarPart| {
+        if let Some(t) = timer.as_deref_mut() {
+            t.step(part);
+        }
+    };
     // chiacraft (joinwelcome, 12-05): the lock only to find the cube; its region opened and its
     // bytes read without it (the spawn's loads queued on it for 6.2 s on the 5090, jc_h5).
     let mut raw = None;
     for _ in 0..4 {
+        step(FarPart::Plan);
         let plan = lock(storage, Site::CubeLoad).plan_read(dim, pos);
         match plan {
             ReadPlan::None => return None,
             ReadPlan::Read(p) => {
+                step(FarPart::Read);
                 raw = Some(p.read()?);
                 break;
             }
@@ -662,24 +671,36 @@ fn load_unlocked(storage: &Arc<Mutex<Storage>>, dim: u32, pos: IVec3) -> Option<
                 raw = Some(r);
                 break;
             }
-            ReadPlan::Open { dim, r, path, writes } => match OpenedRegion::open(path) {
-                Ok(opened) => lock(storage, Site::RegionOpen).install_region(dim, r, opened, writes),
-                Err(e) => {
-                    log::error!("opening the region of cube {pos}: {e}");
-                    return None;
+            ReadPlan::Open { dim, r, path, writes } => {
+                step(FarPart::Open);
+                let opened = OpenedRegion::open(path);
+                match opened {
+                    Ok(opened) => {
+                        step(FarPart::Install);
+                        lock(storage, Site::RegionOpen).install_region(dim, r, opened, writes)
+                    }
+                    Err(e) => {
+                        log::error!("opening the region of cube {pos}: {e}");
+                        return None;
+                    }
                 }
-            },
+            }
         }
     }
     // Saves kept changing its region: read as before, under the lock.
     let raw = match raw {
         Some(raw) => raw,
-        None => lock(storage, Site::CubeLoad).load_raw(dim, pos)?,
+        None => {
+            step(FarPart::Plan);
+            lock(storage, Site::CubeLoad).load_raw(dim, pos)?
+        }
     };
+    step(FarPart::Decode);
     let missing = raw.missing_content();
     let stale = raw.light_stale;
     let (cube, entities, unknown, hash) = raw.decode_hashed();
     if missing || hash.is_some() || stale {
+        step(FarPart::Unknown);
         let mut s = lock(storage, Site::CubeUnknown);
         s.loaded(dim, pos, unknown, hash);
         if stale {
@@ -941,6 +962,8 @@ struct FarJob {
     epoch: u64,
     view: Arc<[std::sync::atomic::AtomicI32; 3]>,
     done: crossbeam_channel::Sender<FarDone>,
+    /// When asked (`far_clock` µs): the queue wait.
+    asked: u64,
 }
 
 /// chiacraft (far-send async, 12-08): a player's storage reads off the tick (`send_far`): asked,
@@ -1005,6 +1028,7 @@ impl FarAsync {
             epoch: self.epoch,
             view: self.view.clone(),
             done: self.tx.clone(),
+            asked: far_clock(),
         })
         .ok();
     }
@@ -1046,14 +1070,131 @@ impl FarAsync {
 /// Far readers' counts since the last `far send:` line: asked, read, µs reading, dropped.
 static FAR_READS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
+/// chiacraft (far-readers, 12-08): where a far reader is (`FarTimer`): waiting on its queue, the
+/// storage lock and the plan, the region file's opening (off the lock), its install (the lock, and
+/// a compaction if due), the cube's bytes read, their decode, the unknown-content lock, the cave
+/// biomes, and the answer sent. `Woken`: off the queue, before the view check (a wake the system
+/// is slow to schedule shows here and in the queue wait).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum FarPart {
+    Idle,
+    Plan,
+    Open,
+    Install,
+    Read,
+    Decode,
+    Unknown,
+    Restore,
+    Send,
+    Woken,
+}
+
+const FAR_N: usize = 10;
+const FAR_PARTS: [&str; FAR_N] = ["recv", "plan", "open", "install", "read", "decode", "unknown", "restore", "send", "woken"];
+/// Per part since the last `far readers` line: µs in all, and the slowest µs.
+static FAR_PART_US: [std::sync::atomic::AtomicU64; FAR_N] = [const { std::sync::atomic::AtomicU64::new(0) }; FAR_N];
+static FAR_PART_MAX: [std::sync::atomic::AtomicU64; FAR_N] = [const { std::sync::atomic::AtomicU64::new(0) }; FAR_N];
+/// A job's wait from asked to taken off the queue since the last line: µs in all, slowest µs, jobs.
+static FAR_QUEUE: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+/// A reader's part now and since when (µs from `far_clock`), for the stuck list.
+struct FarSlot {
+    part: std::sync::atomic::AtomicU8,
+    since: std::sync::atomic::AtomicU64,
+}
+static FAR_SLOTS: std::sync::OnceLock<Vec<FarSlot>> = std::sync::OnceLock::new();
+
+fn far_clock() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_micros() as u64
+}
+
+/// A far reader's clock over one read: each `step` ends the part before and starts the next.
+struct FarTimer {
+    slot: usize,
+    part: FarPart,
+    at: u64,
+    start: u64,
+    parts: [u64; FAR_N],
+}
+
+impl FarTimer {
+    /// A job just taken off the queue (asked at `asked`, `far_clock` µs).
+    fn new(slot: usize, asked: u64) -> Self {
+        let at = far_clock();
+        let waited = at.saturating_sub(asked);
+        FAR_QUEUE[0].fetch_add(waited, Ordering::Relaxed);
+        FAR_QUEUE[1].fetch_max(waited, Ordering::Relaxed);
+        FAR_QUEUE[2].fetch_add(1, Ordering::Relaxed);
+        let mut t = FarTimer { slot, part: FarPart::Idle, at, start: at, parts: [0; FAR_N] };
+        t.step(FarPart::Woken);
+        t
+    }
+
+    fn step(&mut self, part: FarPart) {
+        let now = far_clock();
+        self.parts[self.part as usize] += now - self.at;
+        self.part = part;
+        self.at = now;
+        if let Some(s) = FAR_SLOTS.get().and_then(|s| s.get(self.slot)) {
+            s.since.store(now, Ordering::Relaxed);
+            s.part.store(part as u8, Ordering::Relaxed);
+        }
+    }
+
+    /// The job is over (answer sent): its parts counted, and one of a second or more logged at once;
+    /// the reader back on its queue.
+    fn end(mut self, pos: IVec3) {
+        self.step(FarPart::Idle);
+        for (i, &us) in self.parts.iter().enumerate().skip(1) {
+            FAR_PART_US[i].fetch_add(us, Ordering::Relaxed);
+            FAR_PART_MAX[i].fetch_max(us, Ordering::Relaxed);
+        }
+        let took = self.at - self.start;
+        if took >= 1_000_000 {
+            let parts: Vec<String> = (1..FAR_N)
+                .filter(|&i| self.parts[i] >= 1000)
+                .map(|i| format!("{} {:.0}", FAR_PARTS[i], self.parts[i] as f64 / 1000.0))
+                .collect();
+            log::debug!(target: "load", "far read of cube {pos} took {:.0} ms: {} (ms)", took as f64 / 1000.0, parts.join(", "));
+        }
+    }
+}
+
+/// chiacraft (far-readers, 12-08, `core:far_readers_above`): far readers above normal priority, as the
+/// pools whose work they wait beside (rayon's, the server's, far records'): at normal, on Windows a
+/// thread under busy above-normal ones runs only when the system's starvation boost lifts it (about
+/// every 4 s), as the pairs' reads stalled 4-10 s. 0 = normal, as before.
+fn far_readers_above() -> bool {
+    crate::config::try_by_name("core:far_readers_above").is_none_or(|id| crate::config::get(id) > 0.5)
+}
+
+/// chiacraft (far-readers, 12-08, `core:far_readers`): how many far reader threads; 0 = three, as before.
+fn far_reader_count() -> usize {
+    let n = crate::config::try_by_name("core:far_readers").map_or(0.0, crate::config::get);
+    if n < 0.5 { 3 } else { (n as usize).clamp(1, 32) }
+}
+
 fn far_reader() -> &'static crossbeam_channel::Sender<FarJob> {
     static TX: std::sync::OnceLock<crossbeam_channel::Sender<FarJob>> = std::sync::OnceLock::new();
     TX.get_or_init(|| {
         let (tx, rx) = crossbeam_channel::unbounded::<FarJob>();
-        for i in 0..3 {
+        let count = far_reader_count();
+        let _ = FAR_SLOTS.set(
+            (0..count)
+                .map(|_| FarSlot { part: std::sync::atomic::AtomicU8::new(0), since: std::sync::atomic::AtomicU64::new(0) })
+                .collect(),
+        );
+        let above = far_readers_above();
+        log::info!(target: "load", "far readers: {count} threads, {} priority", if above { "above normal" } else { "normal" });
+        for i in 0..count {
             let rx = rx.clone();
             let _ = std::thread::Builder::new().name(format!("far reader {i}")).spawn(move || {
+                if above {
+                    crate::set_priority(crate::PRIORITY_ABOVE_NORMAL);
+                }
                 while let Ok(job) = rx.recv() {
+                    let mut timer = FarTimer::new(i, job.asked);
                     let (cx, cz, r) = (job.view[0].load(Ordering::Relaxed), job.view[1].load(Ordering::Relaxed), job.view[2].load(Ordering::Relaxed));
                     let (dx, dz) = (job.pos.x - cx, job.pos.z - cz);
                     let gone = dx * dx + dz * dz > (r + 2) * (r + 2);
@@ -1062,7 +1203,8 @@ fn far_reader() -> &'static crossbeam_channel::Sender<FarJob> {
                         None
                     } else if let Some(s) = job.storage.upgrade() {
                         let t = Instant::now();
-                        let cube = load_unlocked(&s, job.dim, job.pos).map(|(mut cube, _, _)| {
+                        let cube = load_unlocked(&s, job.dim, job.pos, Some(&mut timer)).map(|(mut cube, _, _)| {
+                            timer.step(FarPart::Restore);
                             restore_cave_biomes(content(), job.dim, job.seed, job.pos, &mut cube);
                             cube
                         });
@@ -1072,7 +1214,9 @@ fn far_reader() -> &'static crossbeam_channel::Sender<FarJob> {
                     } else {
                         None
                     };
+                    timer.step(FarPart::Send);
                     let _ = job.done.send(FarDone { epoch: job.epoch, pos: job.pos, cube });
+                    timer.end(job.pos);
                 }
             });
         }
@@ -1130,14 +1274,44 @@ fn far_send_probe(p: &Player, view: View, read: u64, sent: u64, took: std::time:
         if nearest == i32::MAX { -1 } else { nearest }
     );
     if far_async_on() {
+        // chiacraft (far-readers, 12-08): each part's µs a read and slowest ms, and the readers
+        // in one part for over half a second now.
+        let us: Vec<u64> = FAR_PART_US.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+        let max: Vec<u64> = FAR_PART_MAX.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+        let q: Vec<u64> = FAR_QUEUE.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+        let jobs = q[2].max(1) as f64;
+        let parts: Vec<String> = (1..FAR_N)
+            .map(|i| format!("{} {:.0}/{:.1}", FAR_PARTS[i], us[i] as f64 / jobs, max[i] as f64 / 1000.0))
+            .collect();
+        let now = far_clock();
+        let stuck: Vec<String> = FAR_SLOTS
+            .get()
+            .map(|slots| {
+                slots
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, s)| {
+                        let part = s.part.load(Ordering::Relaxed) as usize;
+                        let held = now.saturating_sub(s.since.load(Ordering::Relaxed));
+                        (held >= 500_000).then(|| format!("{i} {} {:.0} ms", FAR_PARTS[part.min(FAR_N - 1)], held as f64 / 1000.0))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         log::debug!(
             target: "load",
-            "far readers: {} asked, {} read ({:.0} us each), {} dropped out of view; {} in flight",
+            "far readers: {} asked, {} read ({:.0} us each), {} dropped out of view; {} in flight, {} queued; {} jobs, queue wait {:.1}/{:.1} ms each/max; parts us a job/max ms: {}; in one state over 0.5 s: {}",
             r[0],
             r[1],
             r[2] as f64 / r[1].max(1) as f64,
             r[3],
-            p.far_async.asked.len()
+            p.far_async.asked.len(),
+            far_reader().len(),
+            q[2],
+            q[0] as f64 / jobs / 1000.0,
+            q[1] as f64 / 1000.0,
+            parts.join(", "),
+            if stuck.is_empty() { "none".to_string() } else { stuck.join(", ") }
         );
     }
 }

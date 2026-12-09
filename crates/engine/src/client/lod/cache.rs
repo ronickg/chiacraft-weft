@@ -110,7 +110,7 @@ impl Entry {
     }
 
     pub(super) fn store(&self, mesh: &LodMesh) {
-        if mesh.quads.len() > MAX_QUADS {
+        if mesh.quads.len() > MAX_QUADS || no_write() {
             return;
         }
         let mut raw = Vec::with_capacity(HEADER + mesh.quads.len() * 16);
@@ -182,6 +182,12 @@ pub(super) fn write_heights(dir: &Path, dim: u32, seed: u64, terrain: u64, tiles
         file.write_all(&checksum(&rows).to_le_bytes())?;
         file.write_all(&rows)
     });
+}
+
+/// chiacraft (far-readers, 12-08, `core:lod_cache_no_write`): a test of whether this cache's file
+/// writes (one new file per tile) stall other file work: tiles still read from it, none written.
+fn no_write() -> bool {
+    crate::config::try_by_name("core:lod_cache_no_write").is_some_and(|id| crate::config::get(id) > 0.5)
 }
 
 // A second client can use the same cache, or an edit can catch a job in flight.

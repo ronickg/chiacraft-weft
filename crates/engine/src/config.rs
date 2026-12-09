@@ -1268,6 +1268,20 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // they read, nearest the stretch the player flies next first. 0 = read on the tick
         // (`core:far_send_ms`).
         number("core:far_send_async", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-readers, 12-08): how many far reader threads (`server::load::far_reader`), read
+        // at the first far read. A pair on the 5090 (Q4) left all three in one read each for 5.4 s
+        // (the volume stalled: 4 KB header reads took up to 10 s while both games wrote thousands
+        // of tile-cache files), with nothing read and 2048 waiting; more threads keep reads that
+        // aren't stuck going. 0 = three, as before.
+        number("core:far_readers", ck::INT, 8.0, 0.0, 32.0, 1.0),
+        // chiacraft (far-readers, 12-08): a test: far tile meshes still read from the run's tile cache
+        // but none written to it (`client::lod::cache::Entry::store`), to see whether its thousands of
+        // new files a flight stall other file reads. 0 = written, as before.
+        number("core:lod_cache_no_write", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-readers, 12-08): far reader threads above normal priority, as the pools beside
+        // them (`server::load::far_readers_above`); at normal, Windows runs a thread under busy
+        // above-normal ones only on its starvation boost (about every 4 s). 0 = normal, as before.
+        number("core:far_readers_above", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // How long a far tile fades into its finer or coarser level, and far tiles thin out over
         // a column the cubes just took (`client::lod` `fade_len`; 0: switched at once), live.
         number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),
