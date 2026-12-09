@@ -854,10 +854,15 @@ pub(super) fn send_far(
                 new.extend(cubes);
                 p.headers_wait = waiting.into_iter().collect();
                 for (r, path) in to_read {
-                    read_header_later(s, p.dim, r, path, false);
+                    read_header_later(s, p.dim, r, path, Ahead::No);
                 }
+                // chiacraft (headers-ahead): those within a region of the stretch also opened once
+                // their header is in (`open_region_ahead`, single-flight), so the far readers find
+                // them open; the rest only known (open regions are capped, `REGIONS_OPEN`).
+                let on_lead = p.far_async.on_lead(center, headers_ahead_lead().unwrap_or(0.0));
                 for (r, path) in ahead {
-                    read_header_later(s, p.dim, r, path, true);
+                    let open = on_lead(r);
+                    read_header_later(s, p.dim, r, path, if open { Ahead::Open } else { Ahead::Header });
                 }
             } else {
                 new.extend(st.saved_in(p.dim, lo, hi, |q| in_told(q) && !announced.contains(&q)));
@@ -1110,6 +1115,14 @@ impl FarAsync {
         }
     }
 
+    /// chiacraft (headers-ahead, 12-09): whether region `r` lies within a region of the stretch from
+    /// `center` to `lead` cubes ahead (`ahead_key`'s), flat and in height: opened ahead.
+    fn on_lead(&self, center: IVec3, lead: f64) -> impl Fn(IVec3) -> bool {
+        let key = self.ahead_key(center, lead);
+        let side = crate::saves::REGION_CUBES as f64;
+        move |r: IVec3| key(r).is_some_and(|k| (k as f64) <= side * side * 16.0)
+    }
+
     /// The send order's key (smaller first): flat distance in cubes to the stretch from `center`
     /// to where the player is in 1.5 s at `speed` b/s along its smoothed direction, and height.
     fn order(&mut self, center: IVec3, speed: f64) -> impl Fn(IVec3) -> i64 {
@@ -1189,7 +1202,6 @@ fn region_open_waited(took: std::time::Duration) {
 /// will need it (read only with `core:region_read_only`), off the storage lock, as the one open
 /// of it (readers needing it meanwhile wait on it). False when it is open, being opened, has no
 /// file, or failed. For the header read-ahead queue.
-#[allow(dead_code)] // called by the header read-ahead (lod-bottleneck #1), built apart
 pub(crate) fn open_region_ahead(storage: &Arc<Mutex<Storage>>, dim: u32, r: IVec3) -> bool {
     use super::storage_lock::{Site, lock};
     use crate::saves::OpenedRegion;
@@ -1466,7 +1478,18 @@ struct HeaderJob {
     r: IVec3,
     path: std::path::PathBuf,
     /// chiacraft (headers-ahead): read ahead of the view (`core:headers_ahead`), not for it.
-    ahead: bool,
+    ahead: Ahead,
+}
+
+/// chiacraft (headers-ahead): what a header job is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ahead {
+    /// The view needs it.
+    No,
+    /// Read ahead of the view.
+    Header,
+    /// Read ahead, and the region opened once it is in, if it has saved cubes (`open_region_ahead`).
+    Open,
 }
 
 /// chiacraft (headers-ahead, 12-09): header reads ahead of the view at most in flight at once (about
@@ -1478,6 +1501,8 @@ const HEADERS_AHEAD_BEYOND: f64 = 256.0;
 static AHEAD_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Headers read ahead since the last batch line.
 static AHEAD_READ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Regions opened ahead (`Ahead::Open`) since the last batch line.
+static AHEAD_OPENED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// chiacraft (headers-ahead, 12-09): `core:headers_ahead`, the lead in blocks the dimension's region
 /// headers are read ahead along the flight (0: none, only the view's, as before); cubes here.
@@ -1493,7 +1518,7 @@ fn headers_ahead_lead() -> Option<f64> {
 /// cold file opens in 35-70 ms on the 5090, I/O bound) and puts it in under the lock, in the
 /// order asked (nearest first). Logs each batch once the queue runs empty. chiacraft
 /// (headers-ahead): those `ahead` of the view on a second queue, taken only when the view's is empty.
-fn read_header_later(storage: &Arc<Mutex<Storage>>, dim: u32, r: IVec3, path: std::path::PathBuf, ahead: bool) {
+fn read_header_later(storage: &Arc<Mutex<Storage>>, dim: u32, r: IVec3, path: std::path::PathBuf, ahead: Ahead) {
     type Tx = crossbeam_channel::Sender<HeaderJob>;
     static TX: std::sync::OnceLock<(Tx, Tx)> = std::sync::OnceLock::new();
     let (now, later) = TX.get_or_init(|| {
@@ -1514,10 +1539,14 @@ fn read_header_later(storage: &Arc<Mutex<Storage>>, dim: u32, r: IVec3, path: st
                     let t = Instant::now();
                     let mask = crate::saves::read_header(&job.path);
                     let ms = t.elapsed().as_secs_f64() * 1e3;
+                    let any = mask.iter().any(|&w| w != 0);
                     if let Some(s) = job.storage.upgrade() {
                         super::storage_lock::lock(&s, super::storage_lock::Site::HeaderRead).header_read(job.dim, job.r, mask);
+                        if job.ahead == Ahead::Open && any && open_region_ahead(&s, job.dim, job.r) {
+                            AHEAD_OPENED.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
-                    if job.ahead {
+                    if job.ahead != Ahead::No {
                         AHEAD_IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
                         AHEAD_READ.fetch_add(1, Ordering::Relaxed);
                     }
@@ -1526,10 +1555,10 @@ fn read_header_later(storage: &Arc<Mutex<Storage>>, dim: u32, r: IVec3, path: st
         }
         (tx, tx_ahead)
     });
-    if ahead {
+    if ahead != Ahead::No {
         AHEAD_IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
     }
-    let _ = (if ahead { later } else { now }).send(HeaderJob { storage: Arc::downgrade(storage), dim, r, path, ahead });
+    let _ = (if ahead != Ahead::No { later } else { now }).send(HeaderJob { storage: Arc::downgrade(storage), dim, r, path, ahead });
 }
 
 /// The header threads' batch so far: (headers, since, slowest ms).
@@ -1544,9 +1573,10 @@ fn note_header(ms: f64, last: bool) {
         let (n, since, max) = b.take().expect("just set");
         log::info!(
             target: "load",
-            "region headers: {n} read off the storage lock in {:.0} ms (slowest {max:.0} ms), {} of them ahead",
+            "region headers: {n} read off the storage lock in {:.0} ms (slowest {max:.0} ms), {} of them ahead, {} regions opened ahead",
             since.elapsed().as_secs_f64() * 1e3,
-            AHEAD_READ.swap(0, Ordering::Relaxed)
+            AHEAD_READ.swap(0, Ordering::Relaxed),
+            AHEAD_OPENED.swap(0, Ordering::Relaxed)
         );
     }
 }
