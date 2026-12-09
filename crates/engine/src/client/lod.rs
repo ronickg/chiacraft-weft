@@ -308,6 +308,15 @@ fn first_frame_fogged() -> bool {
     config::try_by_name("core:lod_first_frame_fogged").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (holeprobe, 12-09): `core:lod_first_fade_dither`. A tile's first fade (no tile of its
+/// own to fade from) comes in by the cross-fade's dither instead of out of the fog colour: a far tile
+/// shown late against the sky behind a ridge came in as a fog-grey silhouette growing for 500 ms
+/// (FF1a f778-781, f1186-1189, the Manager), where a dither shows what is behind it till it is whole.
+/// On by default (Ronald 12-09, HP0a/HP1a pair).
+fn first_fade_dither() -> bool {
+    config::try_by_name("core:lod_first_fade_dither").is_none_or(|id| config::get(id) != 0.0)
+}
+
 /// The least first-fade progress `Lod::solid_fade` gives (`first_frame_fogged`).
 const FIRST_FADE_MIN: f32 = 0.001;
 
@@ -586,6 +595,11 @@ fn level_sums(made: &FxHashMap<TileKey, u32>) -> [(usize, usize); MAX_LEVEL as u
 /// chiacraft (farbook 12-07): a `core:` on/off switch by name, on when not registered.
 fn flag(name: &str) -> bool {
     crate::config::try_by_name(name).is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (holeprobe, 12-09): `core:lod_hole_probe`, `Lod::log_holes` on (log only).
+fn hole_probe() -> bool {
+    crate::config::try_by_name("core:lod_hole_probe").is_some_and(|id| crate::config::get(id) != 0.0)
 }
 
 fn hide_keep() -> bool {
@@ -5670,7 +5684,15 @@ impl Lod {
                 // shader reads as no first fade (`first_fade`: `f <= 1.0`) and `lod_fade_visible` as
                 // shown: the tile drew whole and unfogged for one frame before its fade from the fog.
                 let low = if first_frame_fogged() { FIRST_FADE_MIN } else { 0.0 };
-                if p >= 1.0 { 2.0 } else { 1.0 + p.clamp(low, 0.99) }
+                if p >= 1.0 {
+                    2.0
+                } else if first_fade_dither() {
+                    // chiacraft (holeprobe, 12-09): under 1, the dither of a fade in (`lod_fade_visible`):
+                    // the tile comes in pixel by pixel over what is behind it, unfogged.
+                    p.clamp(FIRST_FADE_MIN, 0.99)
+                } else {
+                    1.0 + p.clamp(low, 0.99)
+                }
             }
             None => 2.0,
         }
@@ -6100,6 +6122,9 @@ impl Lod {
                 }
             }
         }
+        // chiacraft (holeprobe, 12-09): the in-view holes, for `log_holes`.
+        let probe = hole_probe();
+        let mut holes: Vec<(f64, TileKey)> = Vec::new();
         for &k in &self.wanted {
             if self.frontier.contains(&k) {
                 continue;
@@ -6114,9 +6139,26 @@ impl Lod {
             if !in_cone(mid) && !in_cone(closest) {
                 continue;
             }
-            if let Some(kind) = fails(mid, mid.distance(cam).clamp(ring + 1.0, reach.max(ring + 1.0))) {
-                note(near.max(ring), kind);
+            // chiacraft (holeprobe, 12-09): test the tile's point toward its centre that lies between the
+            // ring and the reach. Its centre itself, with the distance clamped, counted a tile straddling the
+            // reach as a hole (nothing is drawn past the reach, by design) and one over the camera as one (the
+            // cubes cover it): 261 of 261 "holes" in HP0a's 20x flight were those.
+            let to_mid = mid - cam;
+            let along = to_mid.length().clamp(ring + 16.0, (reach - 16.0).max(ring + 16.0));
+            let p = (cam + to_mid.try_normalize().unwrap_or(dir) * along).clamp(lo, lo + k.size() as f64);
+            let d = p.distance(cam);
+            if d <= ring || d > reach {
+                continue;
             }
+            if let Some(kind) = fails(p, d) {
+                note(near.max(ring), kind);
+                if probe && kind == "hole" {
+                    holes.push((near, k));
+                }
+            }
+        }
+        if probe {
+            self.log_holes(holes, cam);
         }
         let q = world.near_queues();
         log::debug!(
@@ -6135,6 +6177,70 @@ impl Lod {
             q[3],
             q[4]
         );
+    }
+
+    /// chiacraft (holeprobe, 12-09, `core:lod_hole_probe`): once a second with `log_ahead`, the wanted
+    /// far tiles in view with nothing shown where they go (`lod ahead`'s cone_kind=hole), counted by why
+    /// and the nearest `HOLE_LINES` each on a line. Why: `not asked` (neither made nor in flight: held
+    /// back by `request`'s throttle, speed or arrival cull, or not reached yet), `in flight` (asked, not
+    /// made), `grove wait` (made, held for its groves: `showable`), `made, not shown` (made and showable
+    /// but the frontier has not taken it), with how long ago it left the shown set (`left_at`) and the
+    /// nearest made and the nearest shown ancestor. The warm 20x return leg had holes 2.8-3.6 km out in
+    /// view every second (FF1a), filled late with a first fade from the fog (grey ghosts).
+    fn log_holes(&self, mut holes: Vec<(f64, TileKey)>, cam: glam::DVec2) {
+        const HOLE_LINES: usize = 12;
+        holes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let now = Instant::now();
+        let why = |k: &TileKey| -> &'static str {
+            if self.ready.contains_key(k) {
+                if self.showable(*k) { "made, not shown" } else { "grove wait" }
+            } else if self.pending.contains(k) {
+                "in flight"
+            } else {
+                "not asked"
+            }
+        };
+        let mut count: FxHashMap<&'static str, usize> = FxHashMap::default();
+        for (_, k) in &holes {
+            *count.entry(why(k)).or_default() += 1;
+        }
+        let mut by: Vec<_> = count.into_iter().collect();
+        by.sort_unstable();
+        log::info!(
+            "lod hole probe: {} in view; {}",
+            holes.len(),
+            by.iter().map(|(w, n)| format!("{w} {n}")).collect::<Vec<_>>().join(", ")
+        );
+        for &(near, k) in holes.iter().take(HOLE_LINES) {
+            let (mut made, mut shown) = (None, None);
+            let mut up = k;
+            while up.level < self.max_level {
+                up = up.parent();
+                if made.is_none() && self.ready.contains_key(&up) {
+                    made = Some(up.level);
+                }
+                if shown.is_none() && self.frontier.contains(&up) {
+                    shown = Some(up.level);
+                }
+            }
+            let kids = k.children().iter().filter(|c| self.frontier.contains(c)).count();
+            let left = self.left_at.get(&k).map(|t| (now - *t).as_millis() as i64).unwrap_or(-1);
+            let lvl = |l: Option<u32>| l.map_or("none".to_string(), |l| format!("L{l}"));
+            log::info!(
+                "lod hole: L{} {} {} {:.0} b ({:.0}, {:.0} from the camera): {}; left the shown set {} ms ago (-1 never); made ancestor {}, shown ancestor {}, children shown {kids}/4; cache miss {}",
+                k.level,
+                k.x,
+                k.z,
+                near,
+                k.origin().x as f64 + k.size() as f64 * 0.5 - cam.x,
+                k.origin().y as f64 + k.size() as f64 * 0.5 - cam.y,
+                why(&k),
+                left,
+                lvl(made),
+                lvl(shown),
+                self.cache_misses.contains(&k)
+            );
+        }
     }
 
     /// chiacraft (lod-ab, testkit): one in-flight sample every 0.25 s while `flight::leg()` is set,
