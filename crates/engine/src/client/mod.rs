@@ -4723,7 +4723,8 @@ impl Client {
                 self.behind[2],
                 (self.vanilla_fog() as u32
                     + 2 * crate::app::api::plain() as u32
-                    + 4 * crate::app::api::mc_121_look() as u32
+                    // chiacraft (mc-match, 12-09): vanilla's lightmap with no shader pack too (`world_lightmap`).
+                    + 4 * (crate::app::api::mc_121_look() || crate::app::api::plain()) as u32
                     + 8 * crate::app::api::mc_look() as u32
                     // chiacraft (far-water-match, 12-08): bit 16, far water over the far ground under it
                     // (`core:far_water_behind`, `world.wgsl` `far_bed_behind`).
