@@ -397,3 +397,6 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - `core:far_gpu_table`: Far uploads turns it on once its la1 films are clean.
   - `core:far_records_kept` (farkept, off "until measured"): its laptop la9 A X X A never reported. Now it gets a 5090 alone arm on the head instead, after B1/det1 and once far_gpu_table's default is in, since the table takes over most of the tiles kept records would save.
   - Nothing else is held for the laptop: sort_far_step was settled on c53/c54, and alloc_purge/vk_host_alloc are diagnostics.
+- 12-08 P3 (shared, concurrent; tfallold1 = eeb2508da on alleeb, tfallSd3 = c89840e1a27 on all\runB): both have ahead median 0 and min 0 (far), 17/18 s below ring+margin, against about 2200 alone. Storage at 45 s: 1165 / 577 us. Disk was light (9% mean, two 90% spikes).
+  - Rings 850-905: no full gap in either, but the same coarse stepped slivers at left and centre in both.
+  - So the far starvation under load is NOT new to c89840e1a27: the older eeb build starves the same way. It's the host and the near-put cap, as Far bookkeeping found. Q1 (head against alleeb, concurrent) tests the fix.
