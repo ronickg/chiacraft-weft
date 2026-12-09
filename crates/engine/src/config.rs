@@ -1555,6 +1555,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // `around_of`): that cube waits, and the far tile stands in till the column's surface is
         // here, instead of its underground stone showing. 0 = as before.
         number("core:lod_saved_not_sky", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (import-guards, 12-09), test only: in an imported world, every other saved cube
+        // the server sends (by position) is kept back on the client this many seconds before it is
+        // taken, so columns arrive part by part as under M1c's slow far reads (`client::terrain`
+        // `test_stall_hold`). Logged each second. 0 = off, as before.
+        number("core:test_cube_send_stall", ck::FLOAT, 0.0, 0.0, 30.0, 0.5),
         // chiacraft (import-hold, 12-09): the hold above also where nothing is drawn yet (a hole
         // for a moment rather than the formula's land). Off (pair O): it held ~1100 tiles after the
         // corner /tp (5 without), 12 past the limit, longest 12 s, and the shore posts it aimed at
