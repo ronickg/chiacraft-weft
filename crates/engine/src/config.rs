@@ -1586,8 +1586,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // one-frame towns over the horizon at 20x).
         number("core:lod_first_frame_fogged", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (holeprobe, 12-09): a far tile's first fade comes in by the dither of a fade in, not
-        // out of the fog colour (`client::lod` `first_fade_dither`). Off: from the fog, as before.
-        number("core:lod_first_fade_dither", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // out of the fog colour (`client::lod` `first_fade_dither`). On (Ronald 12-09); 0: from the fog, as before.
+        number("core:lod_first_fade_dither", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (holeprobe, 12-09): with the `load` debug log, once a second the far tiles in view with
         // nothing shown where they go, and why (`client::lod` `log_holes`). Log only.
         number("core:lod_hole_probe", ck::BOOL, 0.0, 0.0, 1.0, 0.0),

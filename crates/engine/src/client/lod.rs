@@ -312,9 +312,9 @@ fn first_frame_fogged() -> bool {
 /// own to fade from) comes in by the cross-fade's dither instead of out of the fog colour: a far tile
 /// shown late against the sky behind a ridge came in as a fog-grey silhouette growing for 500 ms
 /// (FF1a f778-781, f1186-1189, the Manager), where a dither shows what is behind it till it is whole.
-/// Off by default until its pair is proven.
+/// On by default (Ronald 12-09, HP0a/HP1a pair).
 fn first_fade_dither() -> bool {
-    config::try_by_name("core:lod_first_fade_dither").is_some_and(|id| config::get(id) != 0.0)
+    config::try_by_name("core:lod_first_fade_dither").is_none_or(|id| config::get(id) != 0.0)
 }
 
 /// The least first-fade progress `Lod::solid_fade` gives (`first_frame_fogged`).
