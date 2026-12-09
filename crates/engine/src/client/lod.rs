@@ -327,10 +327,11 @@ fn first_fade_dither() -> bool {
 const FIRST_FADE_MIN: f32 = 0.001;
 
 /// chiacraft (lod-handover, 12-07): `core:lod_first_fade_ms`, how long a tile shown for the first
-/// time takes to come out of the fog (0: at once, as before).
+/// time takes to come out of the fog (0: at once, as before). 150 ms since firstfade150 (12-09,
+/// Ronald's pick: dithered in over 500 ms, late far land read as a pale ghost for ~25 frames at 20x).
 fn first_fade_len() -> Duration {
     config::try_by_name("core:lod_first_fade_ms")
-        .map_or(Duration::from_millis(500), |id| Duration::from_millis(config::get(id).max(0.0) as u64))
+        .map_or(Duration::from_millis(150), |id| Duration::from_millis(config::get(id).max(0.0) as u64))
 }
 
 fn fade_len() -> Duration {
