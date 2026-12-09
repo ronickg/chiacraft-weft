@@ -101,6 +101,8 @@ impl Client {
             }
             *done = end;
             if end >= cols.len() {
+                // chiacraft (import-hold, 12-09): its regions are in only now, with every slice taken.
+                self.lod.import_columns_in(dim, cols);
                 self.lod_inbox.pop_front();
             }
             // chiacraft (v64-speed): a step far over its budget, to find what holds it (the swap's
@@ -474,6 +476,9 @@ impl Client {
             // chiacraft (lod-ab fb1): its grid isn't read (yet), but a far grid at all says the
             // dimension's world is an imported one (`lod::imported`).
             ToClient::LodFar { dim, grid } => self.lod.set_imported(dim, !grid.is_empty()),
+            // chiacraft (import-hold, 12-08): taken at once; the columns' own regions are marked in as
+            // they are taken from `lod_inbox`.
+            ToClient::LodRegions { dim, pending, done } => self.lod.set_regions(dim, &pending, &done),
             ToClient::Camera { mode, locked, transition, easing } => self.camera_from_server(mode, locked, transition, easing),
             ToClient::Knock { push } => {
                 let push = Vec3::from_array(push).as_dvec3();
@@ -722,6 +727,14 @@ impl Client {
         let counting = super::cube_times::on();
         let mut cubes = 0u64;
         let mut cut = 0u64;
+        // chiacraft (lod-flight, `core:end_batch_budget`): cubes earlier batches left to make
+        // ready go first, then new batches carry theirs over too.
+        let carry = end_batch_budget();
+        if carry {
+            let _p = crate::diag::part("end batch: settle");
+            self.world
+                .settle(self.budget.saturating_sub(start.elapsed()).max(SETTLE_MIN));
+        }
         while start.elapsed() < self.budget {
             let batch = match self.terrain_left.take() {
                 Some(b) => b,
@@ -752,7 +765,14 @@ impl Client {
                 }
             }
             let _p = crate::diag::part("end batch (no budget)");
-            self.world.end_batch();
+            // A batch a landing waits for is made ready now (`finish_landings` reads it).
+            self.world.end_batch(carry && landings.is_empty());
+            drop(_p);
+            if carry {
+                let _p = crate::diag::part("end batch: settle");
+                self.world
+                    .settle(self.budget.saturating_sub(start.elapsed()).max(SETTLE_MIN));
+            }
             for frame in landings {
                 if let Some(landing) = self.landings.get_mut(&frame) {
                     landing.ready = true;
@@ -800,3 +820,13 @@ impl Client {
         }
     }
 }
+
+/// chiacraft (lod-flight, 12-07): a loading batch's cubes are made ready a budget at a time
+/// (`ClientWorld::settle`), not all in the frame the batch ends (`core:end_batch_budget`, off
+/// until measured), live.
+fn end_batch_budget() -> bool {
+    crate::config::by_name("core:end_batch_budget").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// What settling gets a frame even when taking terrain used the budget up: the queue keeps moving.
+const SETTLE_MIN: std::time::Duration = std::time::Duration::from_micros(500);

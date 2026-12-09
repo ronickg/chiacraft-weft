@@ -6495,6 +6495,9 @@ pub mod client_flags {
     /// chiacraft: a shader pack is chosen and in use: not held back while it compiles behind, no
     /// reload for it waiting (`until pack_ready` in testkit scripts).
     pub const PACK_READY: u32 = 16384;
+    /// chiacraft (index-wait): no saved LOD (far index) rebuild is running on the local server
+    /// (`until lod_index_built` in testkit scripts). A rebuild deferred and not begun doesn't count.
+    pub const LOD_INDEX_BUILT: u32 = 32768;
 }
 
 /// What a client callback can see of the local client, filled by `Host::client_state`.
@@ -6839,6 +6842,16 @@ pub struct SurfaceCoverSample {
     pub ground: u32,
     /// Plant state, or 0 for bare ground.
     pub plant: u32,
+    /// chiacraft (forest-floor, 12-07): the width in blocks of the cell this sample stands for
+    /// (1 at a far tile's level 0), for `floor_share` to be the cell's share, not one column's.
+    pub span: u32,
+    /// chiacraft (forest-floor): the block a decoration lays over the ground here (a forest's leaf
+    /// litter, moss, bare dirt), 0 for none; and how much of the cell it covers (0 to 1).
+    pub floor: u32,
+    pub floor_share: f32,
+    /// chiacraft (forest-floor): the share of the ground under tree crowns here (0 to 1), the
+    /// biome's tree cover as the far forest draws it, for rules thicker under the crowns.
+    pub crowns: f32,
 }
 
 crate::data! {

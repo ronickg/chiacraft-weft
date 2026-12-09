@@ -5,7 +5,7 @@ use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use log::Level;
@@ -204,6 +204,44 @@ pub struct CountingAlloc;
 
 static INNER: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// chiacraft (memhunt, 12-07): bytes live in our allocator (handed out, not freed yet), counted
+/// from the start, so the `alloc` channel can tell live data from what mimalloc keeps committed
+/// (the 5090's 20x flight: ~8 GB committed against ~4.4 GB resident). Spread over shards, one per
+/// thread (taken in turn), so threads seldom write the same cache line: a relaxed add a call.
+const LIVE_SHARDS: usize = 64;
+
+#[repr(align(128))]
+struct Shard(AtomicI64);
+
+static LIVE: [Shard; LIVE_SHARDS] = [const { Shard(AtomicI64::new(0)) }; LIVE_SHARDS];
+static NEXT_SHARD: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    // A const initializer and no destructor: safe to read from inside the allocator, also while
+    // the thread is being torn down.
+    static SHARD: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+#[inline]
+fn live(delta: i64) {
+    let i = SHARD
+        .try_with(|s| {
+            let mut i = s.get();
+            if i == usize::MAX {
+                i = NEXT_SHARD.fetch_add(1, Ordering::Relaxed) % LIVE_SHARDS;
+                s.set(i);
+            }
+            i
+        })
+        .unwrap_or(0);
+    LIVE[i].0.fetch_add(delta, Ordering::Relaxed);
+}
+
+/// Bytes our allocator has handed out and not had back (`live`).
+pub fn live_bytes() -> i64 {
+    LIVE.iter().map(|s| s.0.load(Ordering::Relaxed)).sum()
+}
+
 unsafe impl GlobalAlloc for CountingAlloc {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
@@ -211,7 +249,11 @@ unsafe impl GlobalAlloc for CountingAlloc {
             ALLOCS.add(1);
             ALLOC_BYTES.add(layout.size() as u64);
         }
-        unsafe { INNER.alloc(layout) }
+        let p = unsafe { INNER.alloc(layout) };
+        if !p.is_null() {
+            live(layout.size() as i64);
+        }
+        p
     }
     #[inline]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
@@ -219,10 +261,15 @@ unsafe impl GlobalAlloc for CountingAlloc {
             ALLOCS.add(1);
             ALLOC_BYTES.add(layout.size() as u64);
         }
-        unsafe { INNER.alloc_zeroed(layout) }
+        let p = unsafe { INNER.alloc_zeroed(layout) };
+        if !p.is_null() {
+            live(layout.size() as i64);
+        }
+        p
     }
     #[inline]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        live(-(layout.size() as i64));
         unsafe { INNER.dealloc(ptr, layout) }
     }
     #[inline]
@@ -231,8 +278,63 @@ unsafe impl GlobalAlloc for CountingAlloc {
             ALLOCS.add(1);
             ALLOC_BYTES.add(new_size as u64);
         }
-        unsafe { INNER.realloc(ptr, layout, new_size) }
+        let p = unsafe { INNER.realloc(ptr, layout, new_size) };
+        if !p.is_null() {
+            live(new_size as i64 - layout.size() as i64);
+        }
+        p
     }
+}
+
+unsafe extern "C" {
+    fn mi_stats_get_json(buf_size: usize, buf: *mut std::ffi::c_char) -> *mut std::ffi::c_char;
+    fn mi_free(p: *mut std::ffi::c_void);
+}
+
+/// chiacraft (memhunt, 12-07): mimalloc's own counts (its JSON stats; kept in release builds):
+/// (committed now, committed peak, reserved now, committed inside its pages now, purged in all)
+/// in bytes, and the process's commit now and at its peak as mimalloc reads them. None if the
+/// stats can't be read.
+pub fn mimalloc_stats() -> Option<[i64; 7]> {
+    // SAFETY: mimalloc allocates the text (buf_size 0) and we give it back with `mi_free`.
+    let text = unsafe {
+        let p = mi_stats_get_json(0, std::ptr::null_mut());
+        if p.is_null() {
+            return None;
+        }
+        let t = std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned();
+        mi_free(p.cast());
+        t
+    };
+    let count = |name: &str, field: &str| -> Option<i64> {
+        let at = text.find(&format!("\"{name}\": {{"))?;
+        let rest = &text[at..];
+        let f = rest.find(&format!("\"{field}\": "))? + field.len() + 4;
+        rest[f..]
+            .split(|c: char| !(c.is_ascii_digit() || c == '-'))
+            .next()?
+            .parse()
+            .ok()
+    };
+    let value = |name: &str| -> Option<i64> {
+        let at = text.find(&format!("\"{name}\": "))? + name.len() + 4;
+        text[at..]
+            .split(|c: char| !(c.is_ascii_digit() || c == '-'))
+            .next()?
+            .parse()
+            .ok()
+    };
+    Some([
+        count("committed", "current")?,
+        count("committed", "peak")?,
+        count("reserved", "current")?,
+        count("page_committed", "current").unwrap_or(-1),
+        value("purged")
+            .or_else(|| count("purged", "total"))
+            .unwrap_or(-1),
+        value("commit_current").unwrap_or(-1),
+        value("commit_peak").unwrap_or(-1),
+    ])
 }
 
 // chiacraft (batch-unpack, 12-06): mimalloc's own option calls (compiled into libmimalloc-sys
@@ -272,6 +374,19 @@ pub fn collect_rayon_heaps() {
     // SAFETY: a plain allocator call, on each pool thread's own heap.
     rayon::broadcast(|_| unsafe { mi_collect(true) });
     unsafe { mi_collect(true) };
+}
+
+/// chiacraft (host-alloc, 12-07): `core:alloc_purge`, read at start (Windows only, off): mimalloc
+/// gives freed memory back to the system at once for the whole run, not after its 10 ms purge
+/// delay. memhunt mh2 (5090, tf_ours route, MIMALLOC_PURGE_DELAY=0 against default, two arms
+/// each): the commit peak 9.1 to 8.3 GB, the commit held mid-run the same; its frame cost is still
+/// to be judged in an alone run. A `PurgeAtOnce` guard puts this back, not the 10 ms, on drop.
+pub fn purge_at_once_always() {
+    if cfg!(windows) {
+        // SAFETY: as in `PurgeAtOnce::new`.
+        unsafe { mi_option_set(MI_OPTION_PURGE_DELAY, 0) };
+        log::info!(target: "alloc", "alloc purge: mimalloc's purge delay 0 for the run (core:alloc_purge)");
+    }
 }
 
 impl Drop for PurgeAtOnce {
@@ -814,6 +929,27 @@ impl Reporter {
         if on(Channel::Alloc, Level::Debug) {
             let (n, bytes) = (ALLOCS.take(), ALLOC_BYTES.take());
             log::debug!(target: "alloc", "{:.0} allocations/s, {}/s, {} resident", n as f64 / secs, size((bytes as f64 / secs) as u64), size(memory()));
+            // chiacraft (memhunt, 12-07): live data against what mimalloc holds and the process commits.
+            let live = live_bytes();
+            let mb = |b: i64| b as f64 / 1048576.0;
+            match mimalloc_stats() {
+                Some([committed, committed_peak, reserved, in_pages, purged, commit, commit_peak]) => log::debug!(
+                    target: "alloc",
+                    "memory: live {:.0} MB; mimalloc committed {:.0} MB (peak {:.0}), in pages {:.0}, reserved {:.0}, purged {:.0} in all; kept free {:.0} MB; process commit {:.0} MB (peak {:.0}), outside mimalloc {:.0} MB, resident {:.0} MB",
+                    mb(live),
+                    mb(committed),
+                    mb(committed_peak),
+                    mb(in_pages),
+                    mb(reserved),
+                    mb(purged),
+                    mb(committed - live),
+                    mb(commit),
+                    mb(commit_peak),
+                    mb(commit - committed),
+                    memory() as f64 / 1048576.0
+                ),
+                None => log::debug!(target: "alloc", "memory: live {:.0} MB; mimalloc stats not readable", mb(live)),
+            }
         }
         self.frames = 0;
         self.frame_sum = 0.0;
@@ -1297,15 +1433,27 @@ pub fn end_parts() {
 }
 
 /// The parts' average and maximum per frame over `frames` frames, slowest first, and starts again.
+/// chiacraft (lod-flight, 12-07): this frame's times so far (`end_parts` has not taken them yet)
+/// stay: taken with the rest, the frame that ran when this report came (after a long frame, the
+/// slow one) logged no parts in its `slow frame` line.
 fn log_parts(frames: f64) {
-    let parts = PARTS.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    let parts: Vec<_> = PARTS.with(|p| {
+        let mut p = p.borrow_mut();
+        let out = p
+            .iter()
+            .filter(|e| e.1 > 0.0)
+            .map(|e| (e.0, e.1 / frames.max(1.0), e.2))
+            .collect();
+        p.retain(|e| e.3 > 0.0);
+        for e in p.iter_mut() {
+            (e.1, e.2) = (0.0, 0.0);
+        }
+        out
+    });
     if parts.is_empty() {
         return;
     }
-    let mut parts: Vec<_> = parts
-        .into_iter()
-        .map(|e| (e.0, e.1 / frames.max(1.0), e.2))
-        .collect();
+    let mut parts = parts;
     parts.sort_by(|a, b| b.1.total_cmp(&a.1));
     let line: Vec<String> = parts
         .iter()
@@ -1355,11 +1503,46 @@ pub fn slow_main(ui_ms: f32) {
     log::debug!(target: "frame", "slow main {ui_ms:.1} ms: {}", steps.join(", "));
 }
 
+/// chiacraft (recspans, 12-07): with `--log frame=debug`, once a second the mean per frame of record and
+/// of each timed step in it (`span`; nested ones count inside their parent too), so where the frame thread's
+/// record goes shows on every frame, not only the slow ones.
+fn record_means(record_ms: f32, spans: &[(&'static str, f32)]) {
+    thread_local! {
+        static MEANS: std::cell::RefCell<(Option<Instant>, u32, f32, Vec<(&'static str, f32)>)> =
+            const { std::cell::RefCell::new((None, 0, 0.0, Vec::new())) };
+    }
+    if !log::log_enabled!(target: "frame", log::Level::Debug) {
+        return;
+    }
+    MEANS.with(|m| {
+        let mut m = m.borrow_mut();
+        let start = *m.0.get_or_insert_with(Instant::now);
+        m.1 += 1;
+        m.2 += record_ms;
+        for &(name, ms) in spans {
+            match m.3.iter_mut().find(|e| e.0 == name) {
+                Some(e) => e.1 += ms,
+                None => m.3.push((name, ms)),
+            }
+        }
+        if start.elapsed().as_secs_f32() >= 1.0 {
+            let n = m.1.max(1) as f32;
+            let mut steps = std::mem::take(&mut m.3);
+            steps.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let parts: Vec<String> =
+                steps.iter().filter(|s| s.1 / n >= 0.01).map(|(name, ms)| format!("{name} {:.3}", ms / n)).collect();
+            log::debug!(target: "frame", "record per frame {:.3} ms over {} frames: {}", m.2 / n, m.1, parts.join(", "));
+            *m = (Some(Instant::now()), 0, 0.0, Vec::new());
+        }
+    });
+}
+
 /// Ends a frame's record: with `--log frame=debug`, one that took `record_ms` over
 /// `SLOW_RECORD_MS` logs its timed steps, slowest first. The hitches standing still in Ronald's
 /// window (11-04: 25-77 ms frames about once a second, nothing loading) were all in "record".
 pub fn slow_record(record_ms: f32) {
     let mut spans = SPANS.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    record_means(record_ms, &spans);
     if record_ms < SLOW_RECORD_MS {
         return;
     }

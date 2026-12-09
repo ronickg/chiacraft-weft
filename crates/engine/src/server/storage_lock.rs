@@ -20,10 +20,25 @@ pub(crate) enum Site {
     Join,
     WorldSave,
     RegionOpen,
+    /// chiacraft (headers-async): a region header read off the lock, put in (`load::read_header_later`).
+    HeaderRead,
+    /// chiacraft (lodspikes 12-08): the far regions read near the players, put in (`Server::apply_lod_reads`).
+    NearPut,
 }
 
-const SITES: [&str; 9] =
-    ["cube load", "cube unknown", "saved_in", "far send load", "cube save", "lod tick", "join", "world save", "region open"];
+const SITES: [&str; 11] = [
+    "cube load",
+    "cube unknown",
+    "saved_in",
+    "far send load",
+    "cube save",
+    "lod tick",
+    "join",
+    "world save",
+    "region open",
+    "header read",
+    "near put",
+];
 const N: usize = SITES.len();
 
 static WAIT_NS: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];

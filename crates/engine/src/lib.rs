@@ -118,6 +118,236 @@ pub(crate) fn workers() -> usize {
     })
 }
 
+/// chiacraft (near-threads, 12-06): `core:finish_threads`, the client's terrain finishing pool
+/// (`client_terrain`); 0 (default): `workers()` as before. Its tasks wait inside (column starts, a
+/// neighbour's light, locks) for most of their wall time (bands measure 12-06: on a core 21-34 %),
+/// so more threads than cores may finish more. Read once when the pool starts.
+pub fn finish_threads() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        let n = crate::config::by_name("core:finish_threads").map_or(0, |id| crate::config::get(id) as usize);
+        if n == 0 { workers() } else { n.clamp(1, 128) }
+    })
+}
+
+/// chiacraft (near-threads, 12-06): this thread's CPU time so far, in ns (0 where not known): a
+/// pool's busy time against its threads' time on a core (`client::cube_times`).
+pub fn thread_cpu_ns() -> u64 {
+    #[cfg(unix)]
+    {
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: a valid out pointer; CLOCK_THREAD_CPUTIME_ID is the calling thread's clock.
+        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0 {
+            return ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64;
+        }
+        0
+    }
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[derive(Default, Clone, Copy)]
+        struct FileTime(u32, u32);
+        unsafe extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn GetThreadTimes(t: isize, c: *mut FileTime, e: *mut FileTime, k: *mut FileTime, u: *mut FileTime) -> i32;
+        }
+        let (mut c, mut e, mut k, mut u) = (FileTime::default(), FileTime::default(), FileTime::default(), FileTime::default());
+        // SAFETY: valid out pointers; the pseudo handle of the calling thread.
+        if unsafe { GetThreadTimes(GetCurrentThread(), &mut c, &mut e, &mut k, &mut u) } != 0 {
+            let t = |f: FileTime| ((f.1 as u64) << 32 | f.0 as u64) * 100;
+            return t(k) + t(u);
+        }
+        0
+    }
+    #[cfg(not(any(unix, windows)))]
+    0
+}
+
+/// chiacraft (farrec, 12-07): the frame's own helpers for far tiles' draw records (`WorldRenderer::draw`,
+/// `core:far_records_parallel`): a few threads above normal priority that nothing else queues on, so the
+/// frame never waits behind loading (the shared pool held it 20-70 ms, 11-04).
+pub fn far_records() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        rayon::ThreadPoolBuilder::new()
+            .num_threads((cores / 4).clamp(2, 4))
+            .thread_name(|i| format!("far records {i}"))
+            .start_handler(|_| set_priority(PRIORITY_ABOVE_NORMAL))
+            .build()
+            .expect("far records")
+    })
+}
+
+/// chiacraft (farhelp, 12-08): `f(0..n)` on the calling thread and a few helper threads, the results in index
+/// order. The caller takes items itself and never sleeps: it spins only for items a helper has already taken
+/// (each a fraction of a millisecond), so a helper slow to wake costs nothing. `far_records().install` slept
+/// the frame thread on a latch: with the global pool's meshing on every core at the same priority, the frame
+/// woke 10-40 ms after its 1 ms of work was done (tfallfullcold9, cold 20x: "far records slow: 12.7 ms ...
+/// chunk work 0.8 ms", far sort 31-42 ms). The helpers run at the highest priority, for their short bursts.
+/// Calls from two threads at once: the second runs alone on its thread.
+pub fn frame_par<T: Send>(n: usize, f: &(dyn Fn(usize) -> T + Sync)) -> Vec<T> {
+    frame_helpers::run(n, f)
+}
+
+/// chiacraft (farhelp): `f` on every item of `items`, spread as `frame_par` does.
+pub fn frame_par_each<T: Send>(items: &mut [T], f: &(dyn Fn(&mut T) + Sync)) {
+    frame_par_mut(items, &|_, t| f(t));
+}
+
+/// chiacraft (prehelp, 12-08): `f(i, &mut items[i])` for every item, spread as `frame_par` does, the results
+/// in index order.
+pub fn frame_par_mut<T: Send, R: Send>(items: &mut [T], f: &(dyn Fn(usize, &mut T) -> R + Sync)) -> Vec<R> {
+    struct Items<T>(*mut T);
+    // SAFETY: each index is handed out once (`frame_par`), so no two threads hold the same item.
+    unsafe impl<T: Send> Sync for Items<T> {}
+    let at = Items(items.as_mut_ptr());
+    let at = &at;
+    frame_par(items.len(), &|i| f(i, unsafe { &mut *at.0.add(i) }))
+}
+
+/// chiacraft (prehelp, 12-08): the frame thread's priority, highest (`core:frame_thread_highest`) or above
+/// normal as `init_workers` set it; set again only when the setting changes. Call from the frame thread.
+pub fn frame_thread_priority(highest: bool) {
+    static SET: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1);
+    let want = highest as i8;
+    if SET.swap(want, std::sync::atomic::Ordering::Relaxed) != want {
+        set_priority(if highest { PRIORITY_HIGHEST } else { PRIORITY_ABOVE_NORMAL });
+    }
+}
+
+/// chiacraft (noboost, 12-08): `core:priority_boost_off`, Windows' dynamic priority boosts off for the whole
+/// process (on), set again only when the setting changes. A thread woken from a wait gets +1 for a time slice:
+/// the global pool's meshing threads (above normal, 9), waking and sleeping all through loading, then tie the
+/// frame thread and `frame_par`'s helpers (highest, 10), and a tie waits for a time slice to end (tfallwarm10:
+/// a helper inside the far records job off its core 8-28 ms, the frame spinning on it). Without boosts the
+/// frame's threads stay strictly above them. Elsewhere nothing.
+pub fn priority_boost(off: bool) {
+    static SET: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1);
+    let want = off as i8;
+    #[cfg(windows)]
+    if SET.swap(want, std::sync::atomic::Ordering::Relaxed) != want {
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn SetProcessPriorityBoost(process: isize, disable: i32) -> i32;
+        }
+        // SAFETY: the current process's pseudo handle.
+        let ok = unsafe { SetProcessPriorityBoost(GetCurrentProcess(), off as i32) } != 0;
+        ::log::info!(target: "load", "priority boosts {} for the process ({})", if off { "off" } else { "on" }, if ok { "set" } else { "refused" });
+    }
+    #[cfg(not(windows))]
+    SET.store(want, std::sync::atomic::Ordering::Relaxed);
+}
+
+mod frame_helpers {
+    use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+    use std::sync::{Mutex, OnceLock};
+
+    /// `STATE`: bits 0-31 helpers inside the current job, bit 32 the job open to new helpers, 33+ its number.
+    const COUNT: u64 = (1 << 32) - 1;
+    const OPEN: u64 = 1 << 32;
+    const GEN: u32 = 33;
+    static STATE: AtomicU64 = AtomicU64::new(0);
+    /// The open job: a `*const &(dyn Fn() + Sync)` on the caller's stack, valid while helpers are inside.
+    static JOB: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
+    static CALLER: Mutex<()> = Mutex::new(());
+    static THREADS: OnceLock<Vec<std::thread::Thread>> = OnceLock::new();
+
+    fn threads() -> &'static [std::thread::Thread] {
+        THREADS.get_or_init(|| {
+            let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+            (0..(cores / 4).clamp(2, 4))
+                .filter_map(|i| {
+                    std::thread::Builder::new()
+                        .name(format!("frame helper {i}"))
+                        .spawn(helper)
+                        .ok()
+                        .map(|h| h.thread().clone())
+                })
+                .collect()
+        })
+    }
+
+    fn helper() {
+        super::set_priority(super::PRIORITY_HIGHEST);
+        let mut seen = 0u64;
+        loop {
+            let s = STATE.load(Ordering::Acquire);
+            if s & OPEN == 0 || s >> GEN == seen {
+                std::thread::park();
+                continue;
+            }
+            if STATE.compare_exchange(s, s + 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+                continue;
+            }
+            seen = s >> GEN;
+            // SAFETY: the caller set JOB before opening this job and waits for every helper inside it
+            // (COUNT back to 0) before its stack frame, and so the job, goes.
+            let job = unsafe { *(JOB.load(Ordering::Acquire) as *const &(dyn Fn() + Sync)) };
+            job();
+            STATE.fetch_sub(1, Ordering::Release);
+        }
+    }
+
+    pub(super) fn run<T: Send>(n: usize, f: &(dyn Fn(usize) -> T + Sync)) -> Vec<T> {
+        let alone = || (0..n).map(f).collect();
+        if n < 2 {
+            return alone();
+        }
+        let Ok(_caller) = CALLER.try_lock() else { return alone() };
+        let helpers = threads();
+        if helpers.is_empty() {
+            return alone();
+        }
+        let next = AtomicUsize::new(0);
+        let slots: Vec<Mutex<Option<T>>> = (0..n).map(|_| Mutex::new(None)).collect();
+        let panicked = std::sync::atomic::AtomicBool::new(false);
+        let work = || {
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= n {
+                    break;
+                }
+                // A panic on a helper must not leave the caller spinning: noted, and raised on the caller.
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(i))) {
+                    Ok(v) => *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(v),
+                    Err(_) => {
+                        panicked.store(true, Ordering::Relaxed);
+                        next.store(n, Ordering::Relaxed);
+                    }
+                }
+            }
+        };
+        let job: &(dyn Fn() + Sync) = &work;
+        JOB.store(&job as *const &(dyn Fn() + Sync) as *mut (), Ordering::Release);
+        let generation = (STATE.load(Ordering::Relaxed) >> GEN) + 1;
+        STATE.store(generation << GEN | OPEN, Ordering::Release);
+        for t in helpers {
+            t.unpark();
+        }
+        work();
+        // Closed to helpers not yet inside, then wait for those inside: each is finishing the one item it took.
+        STATE.fetch_and(!OPEN, Ordering::AcqRel);
+        let mut spins = 0u32;
+        while STATE.load(Ordering::Acquire) & COUNT != 0 {
+            spins += 1;
+            if spins.is_multiple_of(4096) {
+                std::thread::yield_now();
+            } else {
+                std::hint::spin_loop();
+            }
+        }
+        JOB.store(std::ptr::null_mut(), Ordering::Release);
+        if panicked.load(Ordering::Relaxed) {
+            panic!("frame_par: an item panicked");
+        }
+        slots
+            .into_iter()
+            .map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner()).expect("every item was made"))
+            .collect()
+    }
+}
+
 /// The pool for bulk work queued by the thousand (generating and saving cubes). Work that
 /// something waits for (region ticks, path searches, meshing) runs on the global pool: queued
 /// behind a full generation backlog there, a tick or a frame waited for all of it.
@@ -138,7 +368,7 @@ pub fn client_terrain() -> &'static rayon::ThreadPool {
     }
     POOL.get_or_init(|| {
         rayon::ThreadPoolBuilder::new()
-            .num_threads(workers())
+            .num_threads(finish_threads())
             .thread_name(|i| format!("client terrain {i}"))
             .start_handler(|_| lower_priority())
             .build()
@@ -182,6 +412,8 @@ pub fn lower_priority() {
 
 const PRIORITY_BELOW_NORMAL: i32 = -1;
 pub(crate) const PRIORITY_ABOVE_NORMAL: i32 = 1;
+/// chiacraft (farhelp): `frame_par`'s helpers, above the global pool's frame work (Windows THREAD_PRIORITY_HIGHEST).
+pub(crate) const PRIORITY_HIGHEST: i32 = 2;
 
 /// The calling thread's scheduling priority (Windows values; Linux maps them onto nice; macOS only
 /// with `WEFT_BULK_QOS=utility`).

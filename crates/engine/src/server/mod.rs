@@ -17,6 +17,7 @@ pub(crate) mod extend;
 pub mod forced;
 mod gaze;
 mod guard;
+mod import_probe;
 pub mod holder;
 mod light_bench;
 mod lightning;
@@ -38,7 +39,7 @@ mod sync;
 pub use builtin::COMMANDS as BUILTIN_COMMANDS;
 pub use extend::explanation;
 use load::send_far;
-use player_file::save_player;
+use player_file::{player_text, save_player, write_player};
 mod grab;
 pub mod menu;
 pub mod persist;
@@ -161,7 +162,12 @@ pub struct Player {
     /// The view `announced` was last brought up to: a new one is told about before any of its
     /// cubes go (`load::send_far`).
     announced_view: Option<View>,
+    /// chiacraft (headers-async, 12-07): regions of the told view whose headers are still being
+    /// read (`load::send_far`): no cube within a cube of one goes till it is in (`sync::send_cubes`).
+    headers_wait: FxHashSet<IVec3>,
     to_send_far: Vec<IVec3>,
+    /// chiacraft (far-send async, 12-08): its storage reads off the tick (`load::send_far`).
+    far_async: load::FarAsync,
     known: FxHashSet<u64>,
     known_blocks: FxHashMap<u64, (crate::net::BlockView, bool)>,
     joined: bool,
@@ -342,6 +348,8 @@ pub struct Server {
     /// chiacraft (lodstall, 12-05): whole lists of saved far columns still being sent, a few
     /// regions a tick (`send_lod_sweep`).
     lod_sweeps: Vec<LodSweep>,
+    /// chiacraft (asyncsave, 12-08, `core:save_off_tick`): the autosave writing off the tick, if any.
+    save_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 /// chiacraft (lodstall, 12-05): a dimension's whole list of saved far columns on its way to the
@@ -432,6 +440,16 @@ impl Drop for ServerHandle {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// chiacraft (asyncsave, 12-08): `core:save_off_tick`, on unless set off.
+fn save_off_tick() -> bool {
+    crate::config::try_by_name("core:save_off_tick").is_none_or(|id| crate::config::get(id) > 0.5)
+}
+
+/// chiacraft (asyncsave, 12-08): `core:flush_off_lock`, on unless set off.
+fn flush_off_lock() -> bool {
+    crate::config::try_by_name("core:flush_off_lock").is_none_or(|id| crate::config::get(id) > 0.5)
 }
 
 /// What a server's threads take as theirs (chiacraft): its world's content and its own values of
@@ -706,6 +724,7 @@ impl Server {
             incoming,
             backlog: Default::default(),
             lod_sweeps: Vec::new(),
+            save_thread: None,
             wanted: FxHashSet::default(),
             storage: storage.map(|s| Arc::new(Mutex::new(s))),
             shared,
@@ -802,7 +821,9 @@ impl Server {
                 provisional: FxHashSet::default(),
                 announced: FxHashSet::default(),
                 announced_view: None,
+                headers_wait: FxHashSet::default(),
                 to_send_far: Vec::new(),
+                far_async: load::FarAsync::default(),
                 known: FxHashSet::default(),
                 known_blocks: FxHashMap::default(),
                 joined: false,
@@ -1044,6 +1065,10 @@ impl Server {
         let us = start.elapsed().as_micros() as u64;
         self.shared.tick_us.store(us, Ordering::Relaxed);
         self.shared.tick_max_us.fetch_max(us, Ordering::Relaxed);
+        // chiacraft (far-send probe, 12-08): ticks' time over the second, for `server tick:` (`report_load`).
+        load::TICK_US[0].fetch_add(us, Ordering::Relaxed);
+        load::TICK_US[1].fetch_max(us, Ordering::Relaxed);
+        load::TICK_US[2].fetch_add(1, Ordering::Relaxed);
         if self.shared.stats.load(Ordering::Relaxed) {
             let phases = std::array::from_fn(|i| self.shared.phase_us[i].load(Ordering::Relaxed) as u32);
             self.shared.tick_samples.lock().push((us as u32, phases));
@@ -1376,6 +1401,8 @@ impl Server {
             .map(|(dim, tops)| {
                 let dim = dim as u32;
                 tops.finish_checks(c, dim, seed);
+                // chiacraft (lodspikes): the cubes saved during a rebuild, once their regions are in.
+                tops.refresh_later_some(c, dim, seed);
                 let all = tops.finish_rebuild(c, dim, seed);
                 // chiacraft (lodstale, 12-06): the regions a rebuild wrote, before the changes.
                 let swaps = tops.take_swaps();
@@ -1432,6 +1459,15 @@ impl Server {
                 let since = tops.index_reads();
                 let files = (!from_files.is_empty()).then(|| tops.index_reader(from_files));
                 regions.reverse();
+                // chiacraft (import-hold, 12-08): the regions on their way, for the clients' hold.
+                let m = ToClient::LodRegions { dim, pending: regions.iter().map(|r| (r.x, r.y)).collect(), done: Vec::new() };
+                for p in self
+                    .players
+                    .iter_mut()
+                    .filter(|p| p.streams_world() && p.dim == dim)
+                {
+                    p.conn.send(m.clone());
+                }
                 self.lod_sweeps.retain(|w| w.dim != dim);
                 self.lod_sweeps
                     .push(LodSweep { dim, regions, first: true, files, ready: FxHashMap::default(), since });
@@ -1470,6 +1506,8 @@ impl Server {
         let Some(s) = storage.try_lock() else { return };
         let t = Instant::now();
         let mut sweeps = std::mem::take(&mut self.lod_sweeps);
+        // chiacraft (import-hold): regions sent with no columns, said once a tick.
+        let mut empty: Vec<(u32, (i32, i32))> = Vec::new();
         for w in &mut sweeps {
             let Some(tops) = s.lod.get(w.dim as usize) else {
                 w.regions.clear();
@@ -1511,6 +1549,9 @@ impl Server {
                     tops.region_part(r)
                 };
                 w.regions.pop();
+                if part.is_empty() {
+                    empty.push((w.dim, (r.x, r.y)));
+                }
                 if !part.is_empty() || w.first {
                     self.send_lod_part(w.dim, w.first, part);
                     w.first = false;
@@ -1528,6 +1569,18 @@ impl Server {
         }
         sweeps.retain(|w| !w.regions.is_empty() || w.first);
         self.lod_sweeps = sweeps;
+        empty.sort_unstable();
+        for chunk in empty.chunk_by(|a, b| a.0 == b.0) {
+            let dim = chunk[0].0;
+            let m = ToClient::LodRegions { dim, pending: Vec::new(), done: chunk.iter().map(|e| e.1).collect() };
+            for p in self
+                .players
+                .iter_mut()
+                .filter(|p| p.streams_world() && p.dim == dim)
+            {
+                p.conn.send(m.clone());
+            }
+        }
     }
 
     /// chiacraft (lodstall, 12-05): the saved far regions near the players that `keep_near`'s
@@ -1535,7 +1588,8 @@ impl Server {
     /// tried, as the sweep's.
     fn apply_lod_reads(&mut self) {
         let Some(storage) = self.storage.clone() else { return };
-        let Some(mut s) = storage.try_lock() else { return };
+        // chiacraft (lodspikes): timed as its own site (`near put`), so the lock log shows its holds.
+        let Some(mut s) = storage_lock::try_lock(&storage, storage_lock::Site::NearPut) else { return };
         for tops in s.lod.iter_mut() {
             tops.apply_near_reads(LOD_SWEEP_BUDGET / 2);
         }
@@ -1555,6 +1609,20 @@ impl Server {
     }
 
     fn save_all(&mut self, players: bool) {
+        // chiacraft (asyncsave, 12-08, `core:save_off_tick`): an autosave gathers what it saves on
+        // the tick (the cubes' bytes, the world's values, the players' files) and writes it on a
+        // thread of its own, as Minecraft's IO worker and Paper's region file IO thread do. Written
+        // here, every 30 s the tick stopped 70-370 ms (lodall ahd: `saved 6 cubes in 211 ms`), most of
+        // it the far files' flush under the storage lock (`saves::flush_shared`). One at a time: an
+        // autosave due while the last still writes is skipped; any other save waits for it first.
+        let off_tick = !players && save_off_tick();
+        if off_tick && self.save_thread.as_ref().is_some_and(|h| !h.is_finished()) {
+            log::debug!(target: "load", "autosave skipped: the last one is still writing");
+            return;
+        }
+        if let Some(h) = self.save_thread.take() {
+            let _ = h.join();
+        }
         for r in self.dims.iter_mut().flat_map(|d| d.regions.iter_mut()) {
             r.finish_moving(crate::content::content());
         }
@@ -1610,27 +1678,18 @@ impl Server {
                 }
             }
         }
-        {
-            use rayon::prelude::*;
-            // On the server's content and settings, as its own thread is (`Scope`).
-            let scope = Scope::current().unwrap_or_else(Scope::now);
-            jobs.par_iter().for_each(|(dim, pos, cube, around, bytes)| {
-                scope.with(|| crate::saves::save_shared(&storage, c, *dim, *pos, cube, around, bytes))
-            });
-        }
-        let mut s = storage_lock::lock(&storage, storage_lock::Site::WorldSave);
-        s.meta.times = self
+        let times: Vec<(String, u64)> = self
             .dims
             .iter()
             .map(|d| (c.dims[d.id as usize].name.clone(), d.time))
             .collect();
-        s.meta.day_offsets = self
+        let day_offsets: Vec<(String, i64)> = self
             .dims
             .iter()
             .filter(|d| d.day_offset != 0)
             .map(|d| (c.dims[d.id as usize].name.clone(), d.day_offset))
             .collect();
-        s.meta.weather = self
+        let weather: Vec<(String, String, u64)> = self
             .dims
             .iter()
             .filter_map(|d| {
@@ -1638,7 +1697,7 @@ impl Server {
                 Some((c.dims[d.id as usize].name.clone(), c.game.weathers[id as usize].name.clone(), d.weather_until))
             })
             .collect();
-        s.meta.timers = self
+        let timers: Vec<(String, u64, String, Vec<u8>)> = self
             .dims
             .iter()
             .flat_map(|d| {
@@ -1648,7 +1707,7 @@ impl Server {
                     .map(|(at, e, data)| (c.dims[d.id as usize].name.clone(), *at, c.game.events[*e as usize].name.clone(), data.to_vec()))
             })
             .collect();
-        s.meta.edits = self
+        let edits: Vec<(String, String)> = self
             .dims
             .iter()
             .flat_map(|d| {
@@ -1657,19 +1716,65 @@ impl Server {
                     .map(|e| (c.dims[d.id as usize].name.clone(), e.spec(c)))
             })
             .collect();
-        s.meta.configs = crate::config::world_values();
-        s.meta.forced = self.forced_specs(c);
-        s.meta.next_entity = self.next_id.load(Ordering::Relaxed);
-        for p in &mut self.players {
-            if p.joined || players {
-                if let Some(r) = self.dims[p.dim as usize].entity_region_ref(p.entity) {
-                    save_player(&s, p, r);
+        let configs = crate::config::world_values();
+        let forced = self.forced_specs(c);
+        let next_entity = self.next_id.load(Ordering::Relaxed);
+        let player_files: Vec<_> = self
+            .players
+            .iter()
+            .filter(|p| p.joined || players)
+            .filter_map(|p| player_text(p, self.dims[p.dim as usize].entity_region_ref(p.entity)?))
+            .collect();
+        let gathered = t.elapsed().as_secs_f64() * 1000.0;
+        let scope = Scope::current().unwrap_or_else(Scope::now);
+        let thread_scope = scope.clone();
+        let work = move || {
+            {
+                use rayon::prelude::*;
+                // On the server's content and settings, as its own thread is (`Scope`).
+                jobs.par_iter().for_each(|(dim, pos, cube, around, bytes)| {
+                    scope.with(|| crate::saves::save_shared(&storage, c, *dim, *pos, cube, around, bytes))
+                });
+            }
+            let off_lock = flush_off_lock();
+            {
+                let mut s = storage_lock::lock(&storage, storage_lock::Site::WorldSave);
+                s.meta.times = times;
+                s.meta.day_offsets = day_offsets;
+                s.meta.weather = weather;
+                s.meta.timers = timers;
+                s.meta.edits = edits;
+                s.meta.configs = configs;
+                s.meta.forced = forced;
+                s.meta.next_entity = next_entity;
+                for f in &player_files {
+                    write_player(&s, f);
+                }
+                if !off_lock {
+                    s.flush();
                 }
             }
+            if off_lock {
+                crate::saves::flush_shared(&storage);
+            }
+            if n > 0 {
+                log::info!(
+                    "saved {n} cubes in {:.1} ms{}",
+                    t.elapsed().as_secs_f64() * 1000.0,
+                    if off_tick { format!(" ({gathered:.1} ms of it on the tick)") } else { String::new() }
+                );
+            }
+        };
+        if !off_tick {
+            work();
+            return;
         }
-        s.flush();
-        if n > 0 {
-            log::info!("saved {n} cubes in {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+        match std::thread::Builder::new()
+            .name("autosave".into())
+            .spawn(move || thread_scope.with(work))
+        {
+            Ok(h) => self.save_thread = Some(h),
+            Err(e) => log::error!("autosave: no thread ({e}); not saved this time"),
         }
     }
 
@@ -1758,7 +1863,9 @@ impl Server {
             p.provisional.clear();
             p.announced.clear();
             p.announced_view = None;
+            p.headers_wait.clear();
             p.to_send_far.clear();
+            p.far_async.reset();
             p.gen_done = None;
             p.unsent.clear();
             p.sync_range = None;
@@ -2202,14 +2309,27 @@ fn near_chunk(pos: DVec3) -> glam::IVec2 {
 
 /// chiacraft: a join's saved far columns, one message per region nearest first (the first
 /// replaces what the client had); upstream built one message of every column.
+/// chiacraft (import-hold, 12-08): first the regions on their way (`ToClient::LodRegions`), each
+/// by its first column: the client takes the columns a few at a time and holds a far tile over a
+/// region of an imported world till its columns are taken.
 fn lod_region_messages(dim: u32, regions: Vec<Vec<lod_tops::LodColumn>>) -> Vec<ToClient> {
     if regions.is_empty() {
         return vec![ToClient::LodColumns { dim, all: true, part: false, cols: Vec::new() }];
     }
-    regions
-        .into_iter()
-        .enumerate()
-        .map(|(i, cols)| ToClient::LodColumns { dim, all: i == 0, part: i > 0, cols })
+    let side = glam::IVec2::splat(lod_tops::REGION_BLOCKS);
+    let pending = regions
+        .iter()
+        .filter_map(|cols| cols.first())
+        .map(|col| glam::IVec2::new(col.x, col.z).div_euclid(side))
+        .map(|r| (r.x, r.y))
+        .collect();
+    std::iter::once(ToClient::LodRegions { dim, pending, done: Vec::new() })
+        .chain(
+            regions
+                .into_iter()
+                .enumerate()
+                .map(|(i, cols)| ToClient::LodColumns { dim, all: i == 0, part: i > 0, cols }),
+        )
         .collect()
 }
 

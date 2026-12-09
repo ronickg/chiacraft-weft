@@ -13,6 +13,7 @@ use weft_render::*;
 
 // chiacraft: compiles kept within the machine's memory (shader-compile, 11-29).
 mod compile_gate;
+mod host_alloc;
 #[cfg(feature = "ngx")]
 mod ngx;
 mod rt;
@@ -510,6 +511,11 @@ impl VulkanBackend {
             } else {
                 vk::API_VERSION_1_1
             };
+            // chiacraft (host-alloc, 12-07): the driver's CPU memory counted (`core:vk_host_alloc`).
+            if desc.host_alloc_report {
+                host_alloc::enable();
+                log::info!("vk host memory: counting the driver's CPU memory (core:vk_host_alloc)");
+            }
             let app = vk::ApplicationInfo::default()
                 .application_name(c"Weft")
                 .engine_name(c"Weft")
@@ -525,7 +531,7 @@ impl VulkanBackend {
                         .application_info(&app)
                         .enabled_extension_names(&exts)
                         .enabled_layer_names(&layers),
-                    None,
+                    host_alloc::callbacks(),
                 )
                 .map_err(err("vkCreateInstance"))?;
 
@@ -800,6 +806,24 @@ impl VulkanBackend {
             let mut bda_features = vk::PhysicalDeviceBufferDeviceAddressFeatures::default().buffer_device_address(true);
             let mut accel_features = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default().acceleration_structure(true);
             let mut query_features = vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
+            // chiacraft (gate-cache-probe, 12-07): a pipeline asked only of the cache
+            // (`FAIL_ON_PIPELINE_COMPILE_REQUIRED`), so a warm finds what the driver already has
+            // without a compile_gate ticket (`warm_batch`). Vulkan 1.3, or its extension before.
+            let cache_core = api >= vk::API_VERSION_1_3 && props.api_version >= vk::API_VERSION_1_3;
+            let cache_ext = !cache_core && has_ext(ext::pipeline_creation_cache_control::NAME);
+            let cache_control = (cache_core || cache_ext) && {
+                let mut c = vk::PhysicalDevicePipelineCreationCacheControlFeatures::default();
+                let mut f = vk::PhysicalDeviceFeatures2::default().push_next(&mut c);
+                instance.get_physical_device_features2(pdev, &mut f);
+                c.pipeline_creation_cache_control != vk::FALSE
+            };
+            let mut cache_features =
+                vk::PhysicalDevicePipelineCreationCacheControlFeatures::default().pipeline_creation_cache_control(true);
+            if cache_ext && cache_control {
+                dev_exts.push(ext::pipeline_creation_cache_control::NAME.as_ptr());
+            }
+            CACHE_CONTROL.store(cache_control, std::sync::atomic::Ordering::Relaxed);
+            log::info!("{device_name}: pipelines asked of the cache alone: {cache_control}");
             if ray_query {
                 dev_exts.push(khr::acceleration_structure::NAME.as_ptr());
                 dev_exts.push(khr::ray_query::NAME.as_ptr());
@@ -827,8 +851,11 @@ impl VulkanBackend {
                     .push_next(&mut accel_features)
                     .push_next(&mut query_features);
             }
+            if cache_control {
+                device_info = device_info.push_next(&mut cache_features);
+            }
             let device = instance
-                .create_device(pdev, &device_info, None)
+                .create_device(pdev, &device_info, host_alloc::callbacks())
                 .map_err(err("vkCreateDevice"))?;
             let queue = device.get_device_queue(queue_family, 0);
 
@@ -2830,6 +2857,8 @@ impl VulkanBackend {
             }
             // chiacraft: what `compile_gate` saw: the biggest guesses, the commit, the starts it held.
             let compile_gate::Stats { held, peak, peak_guessed, ceiling, idle } = compile_gate::take_stats();
+            // chiacraft (gate-cache-probe): those of this warm found without a ticket, and the rest.
+            let (hits, misses) = probe_stats();
             let mut guesses: Vec<(u64, usize)> = prepared
                 .iter()
                 .enumerate()
@@ -2844,7 +2873,7 @@ impl VulkanBackend {
             // chiacraft (first-compile): what the compiles really took against their guesses at
             // the peak (the guess's calibration on this machine's driver).
             log::info!(
-                "warm memory: peak commit {:.1} GB under a {:.1} GB ceiling ({:.1} GB over the idle {:.1} GB, ~{:.1} GB guessed in flight then), {held} starts held; biggest guesses {}",
+                "warm memory: peak commit {:.1} GB under a {:.1} GB ceiling ({:.1} GB over the idle {:.1} GB, ~{:.1} GB guessed in flight then), {held} starts held, {hits} found in the cache alone and {misses} compiled; biggest guesses {}",
                 compile_gate::gb(peak),
                 compile_gate::gb(ceiling),
                 compile_gate::gb(peak.saturating_sub(idle)),
@@ -3430,6 +3459,41 @@ fn warm_batch(
                         .as_ref()
                         .is_none_or(|t| t.shaders == "engine" && t.set == weft_render::crumb::SET_PLAIN);
                     let lane = if first { compile_gate::Lane::World } else { compile_gate::Lane::Rest };
+                    // chiacraft (gate-cache-probe, 12-07): first asked of the cache alone; found, it
+                    // needs no ticket (it commits next to nothing). The gate charged every one its
+                    // full compile: on the laptop lodall's 31 world pipelines, all in the cache
+                    // (3.0 s of work), waited 8.4 s for memory after a preset change (12-07, la2).
+                    let one = std::time::Instant::now();
+                    let probed = if weft_render::crumb::cache_probe() && CACHE_CONTROL.load(std::sync::atomic::Ordering::Relaxed) {
+                        weft_render::crumb::compiling(&name, p.tag.as_ref());
+                        let r =
+                            unsafe { build_pipeline_with(device, cache, p, vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED) };
+                        weft_render::crumb::done();
+                        match r {
+                            Ok(raw) if raw != vk::Pipeline::null() => {
+                                PROBE_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                Some(raw)
+                            }
+                            _ => {
+                                PROBE_MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(raw) = probed {
+                        took.lock().unwrap().push((one.elapsed().as_secs_f32(), i));
+                        if let Some(c) = count {
+                            c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        if keep {
+                            made.lock().unwrap().push((i, raw));
+                        } else {
+                            unsafe { device.destroy_pipeline(raw, None) };
+                        }
+                        continue;
+                    }
                     let Some(_ticket) = compile_gate::enter(p.guess, p.key, lane, &name, stop) else { break };
                     // Flushed: a driver that aborts (LLVM out of memory, a fail-fast no handler sees,
                     // 3060 Laptop 11-29) still leaves the line in logs/latest.log.
@@ -3477,6 +3541,27 @@ fn warm_batch(
 /// then Metal's compiler, seconds for a big shader pack). The pipeline cache is internally
 /// synchronized, so this may run on several threads at once.
 unsafe fn build_pipeline(device: &ash::Device, cache: vk::PipelineCache, p: &PreparedPipeline) -> Result<vk::Pipeline, vk::Result> {
+    unsafe { build_pipeline_with(device, cache, p, vk::PipelineCreateFlags::empty()) }
+}
+
+/// chiacraft (gate-cache-probe): the device has `pipelineCreationCacheControl` on.
+static CACHE_CONTROL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// chiacraft (gate-cache-probe): warm pipelines found in the cache alone, and those that needed a
+/// compile, since the last `probe_stats`.
+static PROBE_HITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static PROBE_MISSES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn probe_stats() -> (u32, u32) {
+    (PROBE_HITS.swap(0, std::sync::atomic::Ordering::Relaxed), PROBE_MISSES.swap(0, std::sync::atomic::Ordering::Relaxed))
+}
+
+/// `build_pipeline` with `flags` (`FAIL_ON_PIPELINE_COMPILE_REQUIRED`: the cache's, or null).
+unsafe fn build_pipeline_with(
+    device: &ash::Device,
+    cache: vk::PipelineCache,
+    p: &PreparedPipeline,
+    flags: vk::PipelineCreateFlags,
+) -> Result<vk::Pipeline, vk::Result> {
     let mut stages = vec![
         vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::VERTEX)
@@ -3516,6 +3601,7 @@ unsafe fn build_pipeline(device: &ash::Device, cache: vk::PipelineCache, p: &Pre
     let dynamic = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
     let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic);
     let info = vk::GraphicsPipelineCreateInfo::default()
+        .flags(flags)
         .stages(&stages)
         .vertex_input_state(&vertex_input)
         .input_assembly_state(&assembly)
@@ -4192,6 +4278,41 @@ impl Backend for VulkanBackend {
                 );
             }
         }
+        // chiacraft (memhunt, 12-07): with `--log alloc=debug`, once a second the upload memory each
+        // frame slot keeps (`Staging`: chunks doubling from 8 MB, kept until the device goes) and how
+        // much of it this round used: the 5090's 20x flight grew the process's 1-64 MiB blocks by
+        // ~0.55 GB, never given back.
+        if log::log_enabled!(target: "alloc", log::Level::Debug) {
+            static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+            let mut last = LAST.lock().unwrap();
+            if last.is_none_or(|t| t.elapsed().as_secs() >= 1) {
+                *last = Some(began);
+                let slots: Vec<String> = self
+                    .frames
+                    .iter()
+                    .map(|f| {
+                        let kept: u64 = f.staging.chunks.iter().map(|c| c.2).sum();
+                        let used: u64 = f
+                            .staging
+                            .chunks
+                            .iter()
+                            .take(f.staging.current)
+                            .map(|c| c.2)
+                            .sum::<u64>()
+                            + f.staging.used;
+                        format!("{:.0}/{:.0} MB in {}", used as f64 / 1048576.0, kept as f64 / 1048576.0, f.staging.chunks.len())
+                    })
+                    .collect();
+                let kept: u64 = self
+                    .frames
+                    .iter()
+                    .flat_map(|f| f.staging.chunks.iter())
+                    .map(|c| c.2)
+                    .sum();
+                log::debug!(target: "alloc", "upload memory: {:.0} MB kept over {} slots (used/kept in chunks: {})", kept as f64 / 1048576.0, self.frames.len(), slots.join(", "));
+            }
+        }
+        host_alloc::report();
         // Reflex's markers round the submit and the present (the upscaler's own, if it has Reflex).
         if let Some(u) = self.upscaler.as_mut() {
             u.mark(upscale::Mark::RenderSubmitStart);
@@ -4862,12 +4983,12 @@ impl Drop for VulkanBackend {
                 self.destroy_swapchain(sc);
             }
             ManuallyDrop::drop(&mut self.allocator);
-            self.device.destroy_device(None);
+            self.device.destroy_device(host_alloc::callbacks());
             self.surface_fn.destroy_surface(self.surface, None);
             if let Some((f, m)) = self.debug.take() {
                 f.destroy_debug_utils_messenger(m, None);
             }
-            self.instance.destroy_instance(None);
+            self.instance.destroy_instance(host_alloc::callbacks());
         }
     }
 }

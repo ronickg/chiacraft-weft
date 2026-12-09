@@ -143,13 +143,54 @@ pub fn thinned_by_share(
     if grade.is_none() && share.is_none() {
         return false;
     }
+    (((random >> 24) & 4095) as i32) < share_taken(grade, share, f, x, z, height)
+}
+
+/// chiacraft (far-tree-cover, 12-07): what a mod's thinning hook costs (riverside_trees ~15 ms a
+/// site, LOD all-in): calls and their total, every 4096 calls; each call over 5 ms counted, and the
+/// first 8 of those and every 64th logged with its place.
+fn share_hook_timed(took: std::time::Duration, x: i32, z: i32) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static N: AtomicU64 = AtomicU64::new(0);
+    static US: AtomicU64 = AtomicU64::new(0);
+    static SLOW: AtomicU64 = AtomicU64::new(0);
+    let us = took.as_micros() as u64;
+    let total = US.fetch_add(us, Relaxed) + us;
+    if us >= 5000 {
+        let slow = SLOW.fetch_add(1, Relaxed) + 1;
+        if slow <= 8 || slow.is_multiple_of(64) {
+            log::info!("thin share hook: {:.1} ms at {x} {z} (slow call {slow})", us as f64 / 1e3);
+        }
+    }
+    let n = N.fetch_add(1, Relaxed) + 1;
+    if n.is_multiple_of(4096) {
+        log::info!(
+            "thin share hook: {n} calls, {:.3} ms a call, {} over 5 ms",
+            total as f64 / n as f64 / 1e3,
+            SLOW.load(Relaxed)
+        );
+    }
+}
+
+/// chiacraft (far-tree-cover, 12-06): the share (Q12, 0 to 4096) `thinned_by_share` takes away at
+/// (`x`, `z`) on ground `height` high, for the far tiles' tree cover (`lod::forest::Forest::cover`).
+pub fn share_taken(
+    grade: Option<&Grade>,
+    share: Option<(ModId, abi::Callback)>,
+    f: &weft_noise::fixed::Fields,
+    x: i32,
+    z: i32,
+    height: i32,
+) -> i32 {
     let mut s = grade.map_or(0, |g| g.share(f, x, z, height));
     if let Some((owner, cb)) = share {
         let mut a = abi::ThinShareArgs { seed: f.seed, continent_scale: f.continent_scale, x, z, ground: height, share: 0 };
+        let t = std::time::Instant::now();
         crate::host::invoke(owner, cb, &mut a);
+        share_hook_timed(t.elapsed(), x, z);
         s = s.saturating_add(a.share);
     }
-    (((random >> 24) & 4095) as i32) < s.clamp(0, 4096)
+    s.clamp(0, 4096)
 }
 
 /// Where a feature on a grid may stand.
@@ -1031,7 +1072,12 @@ fn grid_starts(c: &Content, def: &DimensionDef, dim: u32, seed: u64, fi: usize, 
 /// Every start on a grid whose box reaches into cube column (`x`, `z`), in feature order: the
 /// same for every cube of the column, so worked out once for it.
 pub(crate) fn column_starts(c: &Content, def: &DimensionDef, dim: u32, seed: u64, x: i32, z: i32) -> Arc<Vec<Arc<Start>>> {
-    def.sites.get(seed, x, z, || {
+    // chiacraft (near-threads, `core:load_times`): time spent waiting while another thread works
+    // them out (the cell was busy as asked and this thread did not run the closure).
+    let probe = crate::client::cube_times::on() && def.sites.busy(seed, x, z);
+    let (t, mut ran) = (std::time::Instant::now(), false);
+    let r = def.sites.get(seed, x, z, || {
+        ran = true;
         if warm_stats::COUNTING.with(|k| k.get()) {
             warm_stats::COLUMNS_WORKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut out = Vec::new();
@@ -1045,7 +1091,13 @@ pub(crate) fn column_starts(c: &Content, def: &DimensionDef, dim: u32, seed: u64
         (0..def.features.len())
             .flat_map(|fi| grid_starts(c, def, dim, seed, fi, x, z))
             .collect()
-    })
+    });
+    if probe && !ran {
+        use std::sync::atomic::Ordering::Relaxed;
+        crate::client::cube_times::STARTS_WAIT_NS.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+        crate::client::cube_times::STARTS_WAITS.fetch_add(1, Relaxed);
+    }
+    r
 }
 
 /// chiacraft (load-priority, 12-06): another worker is working out the starts of cube column
@@ -1054,6 +1106,14 @@ pub fn starts_busy(c: &Content, dim: u32, seed: u64, x: i32, z: i32) -> bool {
     c.dims
         .get(dim as usize)
         .is_some_and(|def| def.sites.busy(seed, x, z))
+}
+
+/// chiacraft (near-threads, 12-06): cube column (`x`, `z`)'s starts are made already: a cube of
+/// it finishes without working them out or waiting for them (no grid features: never).
+pub fn starts_ready(c: &Content, dim: u32, seed: u64, x: i32, z: i32) -> bool {
+    c.dims
+        .get(dim as usize)
+        .is_some_and(|def| def.sites.peek(seed, x, z).is_some())
 }
 
 /// `core:load_skip_busy`, on unless set off (chiacraft, load-priority 12-06): a worker passes over

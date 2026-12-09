@@ -2803,7 +2803,7 @@ fn faded(in: VOut) -> bool {
 // unfaded lies wholly nearer than the band (`far <= end - band` in its cull), where this is
 // false; a moving structure's blocks (`kind.y`) are drawn past the end as before.
 fn band_left(in: VOut) -> bool {
-    return in.kind.y == 0u && faded(in);
+    return in.kind.y == 0u && (faded(in) || cube_fading_in(in));
 }
 
 // `faded` for a place `rel` from the camera at `pixel` (lod-ab 11-29: `g.extra.y` is the end in its low
@@ -2825,7 +2825,7 @@ fn band_faded(rel: vec3<f32>, pixel: vec2<f32>) -> bool {
 @fragment
 fn fs_opaque_fade(in: VOut) -> WorldOut {
     look_init();
-    if faded(in) {
+    if faded(in) || (in.kind.y == 0u && cube_fading_in(in)) {
         discard;
     }
     return world_out(in, pass_tint(opaque(in), vec3(1.0, 0.15, 0.15), false));
@@ -3089,6 +3089,12 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
     // on a covered face: elsewhere the field is the tint kind, and kind 3 is water (fc3: far water
     // tinted as grass, a pale yellow bay).
     let table_leaves = covered && kind_raw == LOD_FACE_TABLE_LEAVES;
+    // chiacraft (forest-floor, 12-07): a far top with floor patches (`lod_set_floor`): its block
+    // light bits hold its biome and whether its ground is tinted as grass; its tint field the
+    // floor's share; word 1 the floor's colour.
+    let floor = covered && kind_raw >= LOD_FACE_FLOOR;
+    let floor_bits = ((w2 >> LOD_FACE_LIGHT_RG_SHIFT) & 63u) | (((w3 >> LOD_FACE_LIGHT_B_SHIFT) & 7u) << 6u);
+    let floor_grass = floor && (floor_bits >> 8u) != 0u;
     let kind = select(kind_raw, LOD_FACE_FILLED_LEAVES, table_leaves);
     let plant = partial && covered && kind == LOD_FACE_PLANT;
     // A far plant past where the tufts stop (`grass_reach`) stands as a far tuft instead (`FAR_TUFT_*`):
@@ -3118,7 +3124,16 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
     let fine_cell = cell_leaves && ((data >> LOD_DRAW_FINE_SHIFT) & 1u) != 0u;
     // Vanilla's corner shade on the ground's box faces (`lod_ao`; after upstream Weft f69243fd),
     // the quad split along its lighter diagonal, as the cubes'.
-    let a = select(lod_ao(w3), vec4(3u), grass_wall || cover);
+    // chiacraft (farwater-depth, 12-06): a see-through sea's top carries its depth (1..15) in the
+    // AO byte (the engine's `lod.rs`), not corner shade.
+    // chiacraft (far-water-match, 12-08, `core:far_water_blend`): a sea top by a biome border carries
+    // 0x80 | corner shares << 4 | depth in that byte, the other biome in its block light bits and more
+    // shares in its sky bits (the engine's `lod_set_water_blend`): not corner shade either, and its
+    // tint mixed per corner below. Read as shade it laid a dark one-block band along the border.
+    let ao_byte = w3 >> 24u;
+    let water_mix = dir == 3u && !covered && !partial && kind_raw == TINT_WATER && (ao_byte & 0x80u) != 0u && ao_byte != 0xFFu;
+    let sea_top = (dir == 3u && !covered && !partial && kind_raw == TINT_WATER && ao_byte <= 15u) || water_mix;
+    let a = select(lod_ao(w3), vec4(3u), grass_wall || cover || sea_top);
     var c = vi % 4u;
     if a.x + a.z < a.y + a.w {
         c = (c + 1u) % 4u;
@@ -3127,6 +3142,8 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
     let corner = CORNERS[dir * 4u + c];
     let at = lod_corner(w0, w2, w3, corner);
     var local = (lod_pos(w0, w2) + at) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
+    // chiacraft (lod-morph): fading over its parent, the ground slides to it (the engine's `lod_morph`).
+    local.y += lod_morph(data, w0, w2, at);
     var tuft_normal = vec3(0.0, 1.0, 0.0);
     if cover {
         // An upright tuft (Ronald 12-03: tufts far out like Bliss): a plane turned to the eye at a
@@ -3171,7 +3188,7 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
     out.glow = 0xffffffffu;
     // No block shader; its biome for the snow lying (`snow_cover`), unless a merged far cell's
     // colour holds its place (`covered`).
-    out.slot = select(slot_biome(w1 >> FACE_BIOME_SHIFT), 0u, covered);
+    out.slot = select(select(slot_biome(w1 >> FACE_BIOME_SHIFT), 0u, covered), slot_biome(floor_bits & 255u), floor);
     out.overlay = 0u;
     // A little of the near blocks' corner shading: their slopes' sides darker than their tops.
     out.light = vec4(1.0, 0.0, 0.0, 0.0);
@@ -3183,7 +3200,7 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
     out.ao = mix(0.85, 0.95, clamp(out.normal.y, 0.0, 1.0)) * mix(0.55, 1.0, f32(a[c]) / 3.0);
     // Not traced: it is past the blocks the client keeps. Its tint kind, so far water is drawn as
     // water (and far leaves as leaves); z the tile's fade between detail levels + 1 (`lod_faded`).
-    let tint_kind = select(kind, 0u, covered);
+    let tint_kind = select(select(kind, 0u, covered), TINT_GRASS, floor_grass);
     // y: 1 (not traced), and 2 for a box part's face (`lod_hidden`).
     // A merged far cell of leaves (an imported world's trees: blocks, not the forest's crowns) is
     // covered, so without a mark it reached the fragment with no crown flag and none of the crowns'
@@ -3248,6 +3265,15 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
                 tint = unpack_rgb(biomes[(rgb & 1023u) * g.extra.z + k - 1u]);
             }
         }
+        // chiacraft (forest-floor, 12-07): the ground tinted from the live table (the seasons), the
+        // floor's colour mixed in after by its share, as the engine's `lod_floor_tint`.
+        if floor {
+            var ground = vec3(1.0);
+            if floor_grass {
+                ground = unpack_rgb(biomes[(floor_bits & 255u) * g.extra.z + TINT_GRASS - 1u]);
+            }
+            tint = mix(ground, tint, f32(kind_raw - LOD_FACE_FLOOR + 1u) / f32(LOD_FACE_FLOOR_LEVELS));
+        }
         if grass_wall {
             out.ao = mix(out.ao, 1.0, 0.65);
         }
@@ -3259,6 +3285,13 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
         // Not with an overlay: then the tint is the overlay's, and far off only the base is drawn (a
         // cherry's pink blossom tinted whole came out brown-red).
         tint = unpack_rgb(biomes[(w1 >> FACE_BIOME_SHIFT) * g.extra.z + kind - 1u]);
+        if water_mix {
+            let b_bits = (w3 >> LOD_FACE_LIGHT_B_SHIFT) & 7u;
+            let other = ((w2 >> LOD_FACE_LIGHT_RG_SHIFT) & 63u) | ((b_bits & 1u) << 6u);
+            let shares = ((ao_byte >> 4u) & 7u) | (((w0 >> LOD_FACE_SKY_SHIFT) & 7u) << 3u) | ((b_bits >> 1u) << 6u);
+            let ci = u32(corner.x > 0.5) + 2u * u32(corner.z > 0.5);
+            tint = mix(tint, unpack_rgb(biomes[other * g.extra.z + kind - 1u]), f32((shares >> (2u * ci)) & 3u) / 3.0);
+        }
         // Its stand's colour on a leaf (`stand_hue`), as the near leaves take it.
         if kind != TINT_GRASS && kind != TINT_WATER {
             tint *= stand_hue(out.pos.xz);
@@ -3322,7 +3355,7 @@ fn lod_face_cut(w0: u32, w2: u32, w3: u32, dir: u32, scale: f32, origin: vec4<i3
     let col = vec2<i32>(floor(mid.xz / 16.0));
     let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
     let header = 2u * ((u32(w * w) + 31u) / 32u);
-    let fades = header + 2u + u32(w * w) * lod_mask[header + 1u];
+    let fades = header + 2u + u32(w * w) * (lod_mask[header + 1u] & 0x7FFFFFFFu);
     return ((lod_mask[fades + i / 4u] >> ((i % 4u) * 8u)) & 255u) == 255u;
 }
 
@@ -3491,12 +3524,15 @@ fn lod_shown(pos: vec3<f32>, part: u32) -> bool {
     let w = 2 * half + 1;
     let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
     let words = (u32(w * w) + 31u) / 32u;
-    if ((lod_mask[i / 32u + part * words] >> (i % 32u)) & 1u) == 0u {
+    let header = 2u * words;
+    // chiacraft (lod-handover, 12-07): the stride's top bit, `core:lod_cube_handover`: by cube,
+    // the layer bits alone (the engine's `shown_by_cubes`).
+    let per_cube = (lod_mask[header + 1u] >> 31u) != 0u;
+    if ((lod_mask[i / 32u + part * words] >> (i % 32u)) & 1u) == 0u && !per_cube {
         return false;
     }
-    let header = 2u * words;
     let layer = i32(floor(pos.y / 16.0)) - bitcast<i32>(lod_mask[header]);
-    let stride = lod_mask[header + 1u];
+    let stride = lod_mask[header + 1u] & 0x7FFFFFFFu;
     if layer < 0 || u32(layer) / 32u >= stride {
         return false;
     }
@@ -3518,10 +3554,59 @@ fn lod_taken(pos: vec3<f32>, part: u32, pixel: vec2<f32>) -> bool {
     let w = 2 * half + 1;
     let col = vec2<i32>(floor(pos.xz / 16.0));
     let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
-    let header = 2u * ((u32(w * w) + 31u) / 32u);
-    let fades = header + 2u + u32(w * w) * lod_mask[header + 1u];
-    let byte = (lod_mask[fades + i / 4u] >> ((i % 4u) * 8u)) & 255u;
+    let byte = cube_fade_byte(pos, false);
     return byte == 255u || lod_threshold(pixel) < f32(byte) / 254.0;
+}
+
+// chiacraft (cube-fade-in, 12-08): the fade byte of the column at `pos` for its cube there, 255 when
+// that cube shows whole (the engine's `cube_fade_byte`): with `core:lod_cube_fade_in` only a column's
+// new cubes (a layer word per column after the fade bytes) fade, the rest whole; a column with no new
+// bits fades all of them (as before), or none when `only_new`.
+fn cube_fade_byte(pos: vec3<f32>, only_new: bool) -> u32 {
+    let half = i32(g.extra.w & 0x7FFFFFu);
+    let col = vec2<i32>(floor(pos.xz / 16.0));
+    let d = col - g.cam_cube.xz;
+    if abs(d.x) > half || abs(d.y) > half {
+        return 255u;
+    }
+    let w = 2 * half + 1;
+    let cols = u32(w * w);
+    let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
+    let header = 2u * ((cols + 31u) / 32u);
+    let stride = lod_mask[header + 1u] & 0x7FFFFFFFu;
+    let fades = header + 2u + cols * stride;
+    let byte = (lod_mask[fades + i / 4u] >> ((i % 4u) * 8u)) & 255u;
+    if byte == 255u {
+        return 255u;
+    }
+    let news = fades + (cols + 3u) / 4u + i * stride;
+    if news + stride > arrayLength(&lod_mask) {
+        return select(byte, 255u, only_new);
+    }
+    var any = 0u;
+    for (var k = 0u; k < stride; k++) {
+        any |= lod_mask[news + k];
+    }
+    if any == 0u {
+        return select(byte, 255u, only_new);
+    }
+    let layer = i32(floor(pos.y / 16.0)) - bitcast<i32>(lod_mask[header]);
+    if layer < 0 || u32(layer) / 32u >= stride {
+        return 255u;
+    }
+    let bit = u32(layer);
+    if ((lod_mask[news + bit / 32u] >> (bit % 32u)) & 1u) != 0u {
+        return byte;
+    }
+    return 255u;
+}
+
+// chiacraft (cube-fade-in, 12-08): a pixel a cube new to its column leaves to the far tile while the
+// column fades in (the engine's `cube_fading_in`), the complement of `lod_taken`; read a little away
+// from the eye, inside the block whose face it is.
+fn cube_fading_in(in: VOut) -> bool {
+    let byte = cube_fade_byte(in.pos + normalize(in.rel) * 0.02, true);
+    return byte != 255u && !(lod_threshold(in.clip.xy) < f32(byte) / 254.0);
 }
 
 // Whether real cubes stand where this distant tile pixel is: then the tile is left out (the engine's
@@ -3680,13 +3765,15 @@ struct FarDraw {
     cube: vec3<i32>,
     step: i32,
     fade: f32,
+    // chiacraft (far-slab, 12-07): the tile's first word in `records`, its slot in the slab.
+    base: u32,
 }
 
 var<immediate> far_draw: FarDraw;
 
 @vertex
 fn vs_lod_far(@builtin(vertex_index) vi: u32) -> VOut {
-    let at = 8u + (vi / 6u) * 3u;
+    let at = far_draw.base + 8u + (vi / 6u) * 3u;
     let face = records[at];
     let y = records[at + 1u];
     let rgba = records[at + 2u];
@@ -3700,7 +3787,7 @@ fn vs_lod_far(@builtin(vertex_index) vi: u32) -> VOut {
     let sloped = far_sloped(vi / 6u, dir);
     var y_here = mix(lo, hi, corner.y);
     if sloped {
-        y_here = far_corner_top(face, corner);
+        y_here = far_corner_top(far_draw.base, face, corner);
     }
     let local = vec3(
         (f32(face & 31u) + corner.x) * f32(far_draw.step),
@@ -3717,7 +3804,7 @@ fn vs_lod_far(@builtin(vertex_index) vi: u32) -> VOut {
     out.uv = out.pos.xz;
     out.normal = FACE_DIRS[dir];
     if sloped {
-        out.normal = far_corner_normal(face, corner, f32(far_draw.step));
+        out.normal = far_corner_normal(far_draw.base, face, corner, f32(far_draw.step));
     }
     out.ao = mix(0.85, 0.95, clamp(out.normal.y, 0.0, 1.0));
     out.light = vec4(1.0, 0.0, 0.0, 0.0);
@@ -3784,20 +3871,35 @@ fn fs_lod_far_water(in: VOut) -> @location(0) vec4<f32> {
 // one of `FOREST_VIEWS` x `FOREST_ELEVATIONS` views. Its yaw and elevation in `blend` and `size`.
 @vertex
 fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
-    let f = (vi / 4u) * 4u;
+    let data = u32(origins[ii].w);
+    let scale = exp2(f32((data >> LOD_DRAW_SCALE_SHIFT) & LOD_DRAW_SCALE_MASK));
+    return forest_vertex((vi / 4u) * 4u, vi % 4u, origins[ii].xyz, scale, (data & LOD_DRAW_FADE_MASK) + 1u);
+}
+
+// chiacraft (far-tree-cover #9, 12-07): a GPU-made far tile's groves (the engine's `far_trees`),
+// after its samples, six vertices a grove, x/z in sixteenths of the tile's step; its fade as
+// `vs_lod_far`'s.
+@vertex
+fn vs_forest_far(@builtin(vertex_index) vi: u32) -> VOut {
+    let tri = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
+    let f = far_draw.base + FAR_TILE_TREES_AT + 4u + (vi / 6u) * 4u;
+    let fade = select(u32(clamp((far_draw.fade + 1.0) / 3.0, 0.0, 1.0) * f32(LOD_DRAW_FADE_MASK)) + 1u, 0u, far_draw.fade > 1.0);
+    return forest_vertex(f, tri[vi % 6u], far_draw.cube, f32(far_draw.step) / 16.0, fade);
+}
+
+// A tree record's quad corner `c`, its fade as `lod_faded` reads `kind.z` (0: none).
+fn forest_vertex(f: u32, c: u32, cube: vec3<i32>, scale: f32, fade: u32) -> VOut {
     let xz = records[f];
     let y = records[f + 1u];
     let radius = bitcast<f32>(records[f + 2u]);
-    let data = u32(origins[ii].w);
-    let scale = exp2(f32((data >> LOD_DRAW_SCALE_SHIFT) & LOD_DRAW_SCALE_MASK));
     let half = vec3(radius, f32(y >> 16u) * 0.5, radius);
     let center = vec3(f32(xz & 65535u) * scale, f32(i32(y << 16u) >> 16u) + half.y - 0.125, f32(xz >> 16u) * scale);
-    let rel = finish(center, vec4<i32>(origins[ii].xyz, 0)).xyz;
+    let rel = finish(center, vec4<i32>(cube, 0)).xyz;
     let normal = normalize(-rel / half);
     let yaw = atan2(normal.x, select(1.0, normal.z, dot(normal.xz, normal.xz) > 1e-12));
     let right = vec3(cos(yaw), 0.0, -sin(yaw));
     let up = cross(normal, right);
-    let corner = array<vec2<f32>, 4>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0))[vi % 4u];
+    let corner = array<vec2<f32>, 4>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0))[c];
     let offset = (right * corner.x + up * corner.y) * sqrt(3.0) * half;
     var out: VOut;
     out.rel = rel + offset;
@@ -3806,7 +3908,7 @@ fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     out.layer = records[f + 3u] & 0xffffu;
     // The tree's biome + 1 (the engine's `instance_atlas`, 0 unknown) for `snow_cover`, as `slot_biome` puts it.
     out.slot = (records[f + 3u] >> 16u) << 16u;
-    out.pos = vec3<f32>((origins[ii].xyz + g.cam_cube.xyz) * 16) + center + offset;
+    out.pos = vec3<f32>((cube + g.cam_cube.xyz) * 16) + center + offset;
     out.dist = length(out.rel);
     // Lit as a crown's top: the sun's side of it is what a far tree shows from above and around.
     out.normal = vec3(0.0, 1.0, 0.0);
@@ -3818,7 +3920,7 @@ fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     let pi = 3.14159265;
     out.blend = fract(yaw / (2.0 * pi) + 1.0) * f32(FOREST_VIEWS);
     out.size = (asin(clamp(normal.y, -1.0, 1.0)) / pi + 0.5) * f32(FOREST_ELEVATIONS - 1u);
-    out.kind = vec4(TINT_FOLIAGE, 1u, (data & LOD_DRAW_FADE_MASK) + 1u, 0u);
+    out.kind = vec4(TINT_FOLIAGE, 1u, fade, 0u);
     return out;
 }
 

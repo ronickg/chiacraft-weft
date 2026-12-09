@@ -261,7 +261,15 @@ pub(super) fn gb_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> Option<[Pi
 /// The depth prepass pipelines' descriptions (`pre_pipelines`); empty without the pack's
 /// `fs_cutout_depth`.
 pub(super) fn pre_descs(shader: &Shader) -> Vec<PipelineDesc<'_>> {
-    if !crate::packs::pack_uses("world.wgsl", "fs_cutout_depth") {
+    // chiacraft (far-ground-draw, 12-07): with no pack, the engine's own `world.wgsl` has it too
+    // (`core:prepass_cubes` with shaders off).
+    let own = crate::packs::pack_source("world.wgsl").is_none()
+        && shader
+            .module
+            .entry_points
+            .iter()
+            .any(|p| p.name == "fs_cutout_depth");
+    if !own && !crate::packs::pack_uses("world.wgsl", "fs_cutout_depth") {
         return Vec::new();
     }
     let lay = Some(DepthState { write: true, compare: Compare::GreaterEqual });
@@ -1220,6 +1228,22 @@ impl WorldRenderer {
             }
             if let Some(l) = last {
                 crate::diag::probe(list, PRE_LOD_PROBES[l]);
+            }
+            // chiacraft (far-gpu-table): the far table's ground buckets too.
+            if self.far_table_draw
+                && let Some((draws, origins, counts)) = self.far_table.out(self.far_table_slot)
+            {
+                for (kind, layer, page, bucket, base, room) in self.far_table.groups() {
+                    let Some(k) = super::lod_depth_slot(kind).filter(|&k| layer == 0 && self.lod_pre_kinds & (1 << k) != 0) else { continue };
+                    self.bind_run(list, p[k], self.pipe_of(kind, layer, page).1, origins);
+                    list.push(Cmd::DrawIndexedIndirectCount {
+                        buffer: draws,
+                        offset: base as u64 * 20,
+                        count_buffer: counts,
+                        count_offset: bucket as u64 * 8,
+                        max: self.far_table_max(bucket, room),
+                    });
+                }
             }
         }
         list.push(Cmd::EndPass);

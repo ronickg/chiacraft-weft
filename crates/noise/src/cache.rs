@@ -87,6 +87,28 @@ impl<T> ColumnCache<T> {
                 }
             }
         };
-        cell.get_or_init(|| Arc::new(make())).clone()
+        // chiacraft (near-threads, 12-06): time a thread waited here for another computing it.
+        if let Some(v) = cell.get() {
+            return v.clone();
+        }
+        let t = std::time::Instant::now();
+        let mut ran = false;
+        let v = cell
+            .get_or_init(|| {
+                ran = true;
+                Arc::new(make())
+            })
+            .clone();
+        if !ran {
+            WAIT_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            WAITS.fetch_add(1, Ordering::Relaxed);
+        }
+        v
     }
 }
+
+/// chiacraft (near-threads, 12-06): time threads waited in `ColumnCache::get` for another thread
+/// computing the same column or grid cell (every cache: heights, biomes, grid starts), and how many
+/// waits; read and reset by the client's load line (`core:load_times`).
+pub static WAIT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static WAITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

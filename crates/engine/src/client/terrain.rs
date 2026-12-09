@@ -523,6 +523,95 @@ pub static CUBES_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
 pub static CUBES_MADE: AtomicU64 = AtomicU64::new(0);
 pub static CUBES_MADE_GONE: AtomicU64 = AtomicU64::new(0);
 
+/// chiacraft (saved-guess, 12-07): cubes made here that the server then said it has its own of
+/// (`In::Saved`), and how many of them were dropped (`core:drop_saved_guesses`).
+pub static SAVED_GUESSES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// chiacraft (cube-ground, 12-08): `core:import_guesses` (0: none). In a world whose saved cubes
+/// were not made by our terrain formula (an imported one: the server sent its far grid,
+/// `lod::imported`), a cube made here is a wrong guess by construction (our formula's mountain
+/// where the import has a forest: the grey walls of gw1A/A2 at cold 20x, 12k-15k of them dropped
+/// in 5 s); with 0 none is made and the far land stands in till the server's cube comes. Our own
+/// worlds keep their guesses (right there). 1 = guesses everywhere, as before.
+/// chiacraft (cube-ground, 12-08): `core:import_wait_ms` (2000; 0 = off). After a join or a change
+/// of dimension the server's `LodFar` says whether the world is imported; till it comes (or this
+/// long passes: a server with no storage sends none) no guesses are made, so none from our formula
+/// land in an imported world before the client knows it is one.
+fn import_hold(dim: u32, since: std::time::Instant) -> bool {
+    if super::lod::import_known(dim) {
+        return false;
+    }
+    let ms = crate::config::try_by_name("core:import_wait_ms").map_or(2000.0, crate::config::get);
+    (since.elapsed().as_secs_f64() * 1000.0) < ms
+}
+
+/// chiacraft (import-guards, 12-09): `core:lod_saved_not_sky` (on): in an imported world a cube the
+/// server has (`In::Saved`) and that is not here yet is never taken as sky over the cube under it
+/// (`Terrain::around_of`); 0 = as before.
+fn saved_not_sky() -> bool {
+    crate::config::try_by_name("core:lod_saved_not_sky").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+fn import_guesses(dim: u32) -> bool {
+    !super::lod::imported(dim) || crate::config::try_by_name("core:import_guesses").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// `core:drop_saved_guesses` (on; off keeps a wrong guess drawn till the server's cube comes).
+fn drop_saved_guesses() -> bool {
+    crate::config::try_by_name("core:drop_saved_guesses").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (saved-guess near, 12-07): `core:saved_keep_near`, columns (square) around the view's centre
+/// where a wrong guess is kept: the far land is masked out there, so a drop showed nothing.
+fn saved_keep_near() -> i32 {
+    crate::config::try_by_name("core:saved_keep_near").map_or(3, |id| crate::config::get(id).max(0.0) as i32)
+}
+
+/// Counts `wrong` guesses (`SAVED_GUESSES`) and logs the totals at most every 5 s while they grow.
+fn note_saved_guesses(wrong: u64, dropped: bool) {
+    if wrong == 0 {
+        return;
+    }
+    SAVED_GUESSES[0].fetch_add(wrong, Ordering::Relaxed);
+    if dropped {
+        SAVED_GUESSES[1].fetch_add(wrong, Ordering::Relaxed);
+    }
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap();
+    if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+        *last = Some(std::time::Instant::now());
+        log::info!(
+            target: "load",
+            "saved guesses: {} cubes made here where the server has its own, {} dropped for the far land till it comes",
+            SAVED_GUESSES[0].load(Ordering::Relaxed),
+            SAVED_GUESSES[1].load(Ordering::Relaxed)
+        );
+    }
+}
+
+/// chiacraft (import-guards, `core:test_cube_send_stall`): saved cubes kept back since the last line.
+static TEST_STALLED: AtomicU64 = AtomicU64::new(0);
+
+/// chiacraft (import-guards, 12-09): server cubes of an imported world with something in them
+/// that the server never said were saved (`In::Saved`): its formula's, beside or inside the
+/// import. Logged at most each second while they come, with the box they came in.
+fn note_unsaved_cube(pos: IVec3) {
+    static SEEN: std::sync::Mutex<Option<(std::time::Instant, u64, IVec3, IVec3)>> = std::sync::Mutex::new(None);
+    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let (since, n, lo, hi) = g.get_or_insert((std::time::Instant::now(), 0, pos, pos));
+    *n += 1;
+    *lo = lo.min(pos);
+    *hi = hi.max(pos);
+    if since.elapsed() >= Duration::from_secs(1) {
+        log::info!(
+            target: "load",
+            "import probe (client): {n} server cubes with blocks the server never said were saved, in {:.1} s, cubes {lo} to {hi}",
+            since.elapsed().as_secs_f64()
+        );
+        *g = None;
+    }
+}
+
 /// `core:cube_queue_near` (on; off is upstream's FIFO with no dropping).
 /// chiacraft (lod-ab N2): how often `release_held` looks.
 const RELEASE_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
@@ -669,6 +758,10 @@ struct Terrain {
     whole: bool,
     /// chiacraft (lod-ab): when the waiting cubes were last joined (`insert_waiting`).
     inserted_at: std::time::Instant,
+    /// chiacraft (cube-ground, 12-08): when this terrain was made (a reset): `core:import_wait_ms`.
+    reset_at: std::time::Instant,
+    /// chiacraft (cube-ground, 12-08): the end of `core:import_wait_ms`'s hold was logged.
+    hold_logged: bool,
     /// chiacraft (near cubes, `core:load_times`): when the cube queue's line was last logged.
     queue_logged: std::time::Instant,
     /// chiacraft (T2, `core:bands_ahead`): the bands being worked out ahead, the columns they are
@@ -676,6 +769,10 @@ struct Terrain {
     bands_job: Option<Receiver<Bands>>,
     bands_flight: FxHashSet<IVec2>,
     bands_from: usize,
+    /// chiacraft (import-guards, `core:test_cube_send_stall`, test only): saved cubes kept back
+    /// till their time.
+    test_stalled: Vec<(std::time::Instant, IVec3, Arc<Cube>)>,
+    test_releasing: bool,
 }
 
 impl Terrain {
@@ -724,10 +821,14 @@ impl Terrain {
             gpu_on: false,
             whole: false,
             inserted_at: std::time::Instant::now(),
+            reset_at: std::time::Instant::now(),
+            hold_logged: false,
             queue_logged: std::time::Instant::now(),
             bands_job: None,
             bands_flight: FxHashSet::default(),
             bands_from: 0,
+            test_stalled: Vec::new(),
+            test_releasing: false,
         }
     }
 
@@ -767,6 +868,7 @@ impl Terrain {
             if self.released_at.elapsed() >= RELEASE_EVERY {
                 self.released_at = std::time::Instant::now();
                 self.release_held();
+                self.test_stall_release();
                 let asked = near_check_asked();
                 if asked != self.near_check {
                     self.near_check = asked;
@@ -808,10 +910,56 @@ impl Terrain {
             }
             crate::diag::terrain_part(9, &mut t2);
             crate::diag::TERRAIN_BUSY_NS.add(busy.elapsed().as_nanos() as u64);
-            let scanning = if self.vis_on { !self.wanted.is_empty() } else { self.rest_cursor < self.offsets.len() };
+            // chiacraft (cube-ground, 12-08): with `core:import_guesses` 0 in an imported world
+            // nothing is scanned (request() stops), so nothing counts as left: scripts' `loaded`.
+            let scanning = import_guesses(self.dim)
+                && if self.vis_on { !self.wanted.is_empty() } else { self.rest_cursor < self.offsets.len() };
             let left = self.generating.len() + self.waiting.len() + scanning as usize;
             self.pending.store(left as u64, Ordering::Relaxed);
             CUBES_IN_FLIGHT.store(self.generating.len() as u64, Ordering::Relaxed);
+        }
+    }
+
+    /// chiacraft (import-guards, 12-09), `core:test_cube_send_stall` (test only, 0 = off): in an
+    /// imported world, every other saved cube from the server (by position) waits that many
+    /// seconds here, so a column's cubes arrive part by part, the way M1c's stalled far reads
+    /// sent them. True when kept back.
+    fn test_stall_hold(&mut self, pos: IVec3, cube: &Arc<Cube>) -> bool {
+        let secs = crate::config::try_by_name("core:test_cube_send_stall").map_or(0.0, crate::config::get);
+        if secs <= 0.0 || !super::lod::imported(self.dim) || !self.saved.contains(&pos) {
+            return false;
+        }
+        if self.test_releasing || (pos.x ^ pos.y ^ pos.z) & 1 == 0 {
+            return false;
+        }
+        let due = std::time::Instant::now() + Duration::from_secs_f64(secs);
+        self.test_stalled.push((due, pos, cube.clone()));
+        TEST_STALLED.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    fn test_stall_release(&mut self) {
+        if self.test_stalled.is_empty() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let (due, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.test_stalled).into_iter().partition(|(t, _, _)| *t <= now);
+        self.test_stalled = kept;
+        self.test_releasing = true;
+        for (_, pos, cube) in due {
+            self.handle(In::Cube { pos, cube, edit: false });
+        }
+        self.test_releasing = false;
+        static LOGGED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        let mut l = LOGGED.lock().unwrap_or_else(|e| e.into_inner());
+        if l.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            *l = Some(now);
+            log::info!(
+                target: "load",
+                "test cube send stall: {} saved cubes kept back since last line, {} waiting",
+                TEST_STALLED.swap(0, Ordering::Relaxed),
+                self.test_stalled.len()
+            );
         }
     }
 
@@ -839,6 +987,18 @@ impl Terrain {
             }
             In::View { center, radius } => self.set_view(center, radius),
             In::Cube { pos, cube, edit } => {
+                if !edit && self.test_stall_hold(pos, &cube) {
+                    return;
+                }
+                // chiacraft (import-guards, 12-09): in an imported world, a server cube with
+                // something in it that the server never said was saved: made from a formula there.
+                if !edit
+                    && !self.saved.contains(&pos)
+                    && super::lod::imported(self.dim)
+                    && cube.uniform_state() != Some(crate::content::AIR)
+                {
+                    note_unsaved_cube(pos);
+                }
                 self.whole |= edit;
                 self.server.insert(pos);
                 self.waiting.remove(&pos);
@@ -890,9 +1050,45 @@ impl Terrain {
             }
             In::SpaceLanded(frame) => self.landings.push(frame),
             In::Saved(list) => {
+                let drop = drop_saved_guesses();
+                let keep = saved_keep_near();
+                let centre = IVec2::new(self.view.center.x, self.view.center.z);
+                let mut wrong = 0;
+                let mut dropped = Vec::new();
                 for p in list {
                     self.saved.insert(p);
+                    // chiacraft (saved-guess, 12-07): a cube made here before the server said it
+                    // has its own there is a wrong guess (an imported world's: our terrain
+                    // formula's mountain where Minecraft's lake is), and it stayed drawn till the
+                    // server's came, which at 20x it often never did before the camera got there
+                    // (`server::load::send_far`'s 256 a tick against ~800 a row of view). It goes
+                    // now; the far land stands in for it till the server's cube comes.
+                    if self.server.contains(&p) || !self.cubes.contains_key(&p) {
+                        continue;
+                    }
+                    wrong += 1;
+                    // Near the player the far land is left out (the cubes' mask), so the guess
+                    // stays: a wrong cube a moment is better than a hole until the server's comes.
+                    let near = (IVec2::new(p.x, p.z) - centre).abs().max_element() <= keep;
+                    if drop && !near {
+                        self.cubes.remove(&p);
+                        self.conn.remove(&p);
+                        self.held_since.remove(&p);
+                        let early = self.early.remove(&p).is_some();
+                        if !self.held.remove(&p) || early {
+                            self.out.push(Out::Unload(p));
+                        }
+                        dropped.push(IVec2::new(p.x, p.z));
+                    }
                 }
+                if !dropped.is_empty() {
+                    // Capped: with the far land off nothing takes them.
+                    let mut q = super::lod::DROPPED_GUESSES.lock().unwrap();
+                    if q.len() < 1 << 16 {
+                        q.extend(dropped);
+                    }
+                }
+                note_saved_guesses(wrong, drop);
             }
             In::Edits { edits, all } => {
                 self.whole |= !all;
@@ -1074,6 +1270,26 @@ impl Terrain {
     /// fill reached (`core:client_visibility`), or every cube in view.
     fn request(&mut self) {
         if !self.active || self.view.radius == 0 {
+            return;
+        }
+        // chiacraft (cube-ground, 12-08, `core:import_guesses`): in an imported world nothing is
+        // made here: the server's cubes only, the far land standing in till they come.
+        if import_hold(self.dim, self.reset_at) {
+            return;
+        }
+        if !self.hold_logged {
+            self.hold_logged = true;
+            log::info!(
+                target: "load",
+                "import wait: dimension {} after {} ms: told {}, imported {}; cubes asked before it {}",
+                self.dim,
+                self.reset_at.elapsed().as_millis(),
+                super::lod::import_known(self.dim),
+                super::lod::imported(self.dim),
+                self.generating.len() + self.waiting.len()
+            );
+        }
+        if !import_guesses(self.dim) {
             return;
         }
         // The GPU answers a few frames later whatever the count: it needs far more asked at once
@@ -1777,16 +1993,24 @@ impl Terrain {
         let def = &content().dims[self.dim as usize];
         let mut around = Around::default();
         let mut waits = false;
+        // chiacraft (import-guards, 12-09, `core:lod_saved_not_sky`): in an imported world a cube the
+        // server said it has (`In::Saved`) is coming, never sky for now: taken as sky, the cube under
+        // it was drawn and its column counted as ground (`world::shows_ground` forgives a gap under
+        // sky), so the far land there was cut away and its underground stone showed (tfallM1c's grey
+        // patches and posts on the shore while far send stalled). Now the cube waits for it, and the
+        // far tile stands in till the column's surface is here.
+        let coming_guard = saved_not_sky() && super::lod::imported(self.dim);
         for i in 0..27u32 {
             let n = pos + crate::world::cube::around(i as i32);
             if i == 13 || n.y < def.min_cube_y || n.y > def.max_cube_y || self.cubes.contains_key(&n) {
                 continue;
             }
+            let coming = coming_guard && self.saved.contains(&n);
             // Outside the ground of a column not asked for whole yet: above it is sky for now,
             // and under it nothing to see.
             let col = IVec2::new(n.x, n.z);
             if let Some(&(lo, hi)) = self.bands.get(&col).filter(|_| !self.done.contains(&col)) {
-                if n.y > hi {
+                if n.y > hi && !coming {
                     around.sky |= 1 << i;
                     continue;
                 }
@@ -1796,8 +2020,10 @@ impl Terrain {
                 }
             }
             if self.in_view(n) && (!self.vis_on || self.vis.seen.contains(&n)) {
-                if early {
+                if early && !coming {
                     around.sky |= 1 << i;
+                } else if early {
+                    // Coming: in neither mask, so the client waits for it (`neighbors_known`).
                 } else if self.held.contains(&pos) {
                     waits = true;
                 }
@@ -1908,5 +2134,35 @@ impl Terrain {
                 self.emit(n);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod saved_guess_tests {
+    use super::*;
+
+    /// chiacraft (saved-guess, 12-07): a cube made here goes when the server says it has its own
+    /// there; one the server sent stays.
+    #[test]
+    fn a_saved_notice_drops_the_guess_not_the_servers() {
+        let (tx, _rx) = unbounded();
+        let mut t = Terrain::new(Arc::new(AtomicU64::new(0)), tx);
+        let (guess, theirs) = (IVec3::new(3, 4, 5), IVec3::new(3, 5, 5));
+        t.cubes.insert(guess, Arc::new(Cube::uniform(1, 0)));
+        t.cubes.insert(theirs, Arc::new(Cube::uniform(1, 0)));
+        t.server.insert(theirs);
+        t.handle(In::Saved(vec![guess, theirs]));
+        assert!(!t.cubes.contains_key(&guess) && t.saved.contains(&guess));
+        assert!(t.cubes.contains_key(&theirs));
+        assert!(
+            t.out
+                .iter()
+                .any(|o| matches!(o, Out::Unload(p) if *p == guess))
+        );
+        assert!(
+            !t.out
+                .iter()
+                .any(|o| matches!(o, Out::Unload(p) if *p == theirs))
+        );
     }
 }

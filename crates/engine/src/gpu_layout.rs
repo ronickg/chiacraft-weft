@@ -24,6 +24,7 @@ shared! {
         SIDE = super::terrain::far_lod::SIDE,
         WORDS = super::terrain::far_lod::WORDS,
         SCRATCH = super::terrain::far_lod::SCRATCH,
+        TREES_AT = super::terrain::far_lod::TREES_AT,
     }
     atmosphere_flags {
         RAIN_MEDIA = 1,
@@ -149,6 +150,14 @@ shared! {
         /// chiacraft (lod-ab step 2b): `FILLED_LEAVES` whose word-1 slot is its biome and tint
         /// kind (`lod_leaf_table`), tinted from the live biome table, not a baked colour.
         TABLE_LEAVES = 3,
+        /// chiacraft (forest-floor, 12-07, `core:far_forest_floor`): a far top face with floor
+        /// patches (leaf litter, moss, dirt) over part of its ground (`lod_set_floor`): the tint
+        /// field from `FLOOR` up is the floor's share in `FLOOR_LEVELS` steps (`FLOOR` + level - 1),
+        /// word 1's slot the floor's RGB565 gain, and the block light bits (lost, as on a grass
+        /// wall) the biome (8 bits) and whether the ground takes grass's tint (kind 1): the shader
+        /// tints the ground from the live table (the seasons) and mixes the floor in after.
+        FLOOR = 4,
+        FLOOR_LEVELS = 12,
         /// On a covered wall, the pattern texture uses the AO byte and block light bits.
         PATTERN_LOW_SHIFT = 24,
         PATTERN_MID_MASK = 63,
@@ -172,6 +181,15 @@ shared! {
         /// merged leaf cells as the leaf blocks' boxes they stand in for (`vs_lod` w 4).
         FINE_SHIFT = 22,
         FADE_MASK = 65535,
+        /// chiacraft (lod-morph, `core:lod_morph`): a fine tile fading in or out over its parent: its
+        /// height grid's slot + 1 (0 none) among those after the frame's draws in `origins`, from
+        /// `g.ids.x` (`LOD_MORPH`). A grid is a header (cell size and level 0's pad in record units)
+        /// and its cells -1..=32 a side, `MORPH_SIDE` of them: each its ground's top (low 16 bits)
+        /// and how far its parent's lies from it (high 16; -32768: past the parent, no morph).
+        MORPH_SHIFT = 23,
+        MORPH_MASK = 255,
+        MORPH_SIDE = 34,
+        MORPH_VEC4S = 290,
         /// Largest tile stored in block units before horizontal scaling is needed.
         PACKED_LEVEL = 5,
     }
@@ -350,6 +368,15 @@ pub mod terrain {
             /// chiacraft (terrain-wins): a scratch sample's first word is y in its low 16 bits and
             /// the biome in its high 16; read it through `terrain.wgsl`'s `far_sample`/`far_y`.
             SCRATCH = HEADER + (SOLID_MAX + WATER_MAX) * WORDS,
+            /// chiacraft (far-tree-cover #9, 12-07): after the samples, the tree layer: an indirect
+            /// draw (4 words), then up to `TREES` groves, 4 words each as the finer tiles' forest
+            /// records (`terrain.wgsl` `far_trees`, `world.wgsl` `vs_forest_far`), x/z in steps.
+            TREES_AT = SCRATCH + SAMPLES * 3,
+            /// 512 (Far land, 12-07): CPU-made groves (`lod::Forest::far_records`) are one a patch of
+            /// two cells or more per scatter, 256 a scatter at most, and a biome may have two.
+            TREES = 512,
+            /// The tile's words: what its buffer holds and the far land's budget counts.
+            TILE = SCRATCH + SAMPLES * 3 + 4 + TREES * 4,
         }
         /// A sampled crown (`terrain_gpu::describe_lod`), first word: radius, top above the site,
         /// its lowest leaves, the widest layer (fifteenths of the way from the lowest to the top),
@@ -448,6 +475,10 @@ pub mod terrain {
 ",
             "@group(1) @binding(2) var<storage, read_write> outp: array<u32>;
 ",
+            "// chiacraft (far-slab): per far tile made this frame its height range (`lod_far`).
+",
+            "@group(1) @binding(3) var<storage, read_write> far_range: array<i32>;
+",
             "struct Params {
     cubes: u32,
     custom: u32,
@@ -465,6 +496,8 @@ pub mod terrain {
         pub const DESC: u32 = 0;
         pub const JOBS: u32 = 1;
         pub const OUT: u32 = 2;
+        /// chiacraft (far-slab, 12-07): the far tiles' height ranges, read back (`far_lod`).
+        pub const RANGE: u32 = 3;
     }
 }
 
@@ -598,10 +631,36 @@ pub fn lod_leaf_table(biome: u16, kind: u8) -> u16 {
     biome.min(1023) | u16::from(kind.min(63)) << 10
 }
 
+/// chiacraft (far-water-match, 12-08, `core:far_water_blend`): a far sea top's other biome (7 bits)
+/// and its corners' shares (`corners`, 2 bits a corner, x + 2 z): the biome and corner bits 6-7 in
+/// its block light bits (as a floor face keeps its biome there, `lod_set_floor`), corner bits 3-5
+/// in its sky light bits (a sea top is under the open sky: `vs_lod` reads it as full); bits 0-2 are
+/// in the AO byte (0x80 | bits << 4 | depth, `lod.rs`). `vs_lod` mixes the two biomes' water tints
+/// by k/3 at each corner.
+pub fn lod_set_water_blend(r: &mut [u32; 4], other: u32, corners: u32) {
+    use lod_face as l;
+    r[0] = (r[0] & !(7 << l::SKY_SHIFT)) | (((corners >> 3) & 7) << l::SKY_SHIFT);
+    r[2] = (r[2] & !(63 << l::LIGHT_RG_SHIFT)) | ((other & 63) << l::LIGHT_RG_SHIFT);
+    r[3] = (r[3] & !(7 << l::LIGHT_B_SHIFT)) | ((((other >> 6) & 1) | ((corners >> 6) & 3) << 1) << l::LIGHT_B_SHIFT);
+}
+
 pub fn lod_set_gain(r: &mut [u32; 4], gain: u16) {
     r[0] &= !(tint::MASK << lod_face::TINT_SHIFT);
     r[1] = (r[1] & face::TEX_MASK) | (u32::from(gain) << face::BIOME_SHIFT);
     r[3] |= 1 << lod_face::COVER_SHIFT;
+}
+
+/// chiacraft (forest-floor, 12-07): `r`, a far top face, with floor patches (`lod_face::FLOOR`):
+/// `gain` the floor's colour over the ground texture's (RGB565, `lod_color_gain`), `level` its
+/// share in 1..=`FLOOR_LEVELS`, `biome` (under 256) and `grass` (the ground tinted as kind 1).
+pub fn lod_set_floor(r: &mut [u32; 4], gain: u16, level: u32, biome: u32, grass: bool) {
+    use lod_face as l;
+    debug_assert!(biome < 256 && (1..=l::FLOOR_LEVELS).contains(&level));
+    lod_set_gain(r, gain);
+    r[0] |= (l::FLOOR + level - 1) << l::TINT_SHIFT;
+    let bits = (biome & 255) | (grass as u32) << 8;
+    r[2] = (r[2] & !(63 << l::LIGHT_RG_SHIFT)) | (bits & 63) << l::LIGHT_RG_SHIFT;
+    r[3] = (r[3] & !(7 << l::LIGHT_B_SHIFT)) | (bits >> 6) << l::LIGHT_B_SHIFT;
 }
 
 fn face_dir_lod(word: u32) -> u32 {
@@ -1312,6 +1371,84 @@ pub struct CubeEntry {
     pub pad: [u32; 2],
 }
 
+/// chiacraft (far-gpu-table, 12-08): a settled far tile in `far_cull.wgsl`'s table: what of its draw
+/// records doesn't change with the camera (`client::world_render::far_table`).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct FarEntry {
+    /// Its lowest block corner x and z, and its heights y0 and y1.
+    pub org: [i32; 4],
+    /// Its size in blocks, its spill, its level and its page.
+    pub size: i32,
+    pub spill: i32,
+    pub level: u32,
+    pub page: u32,
+    /// Its first quad on the page, `FAR_ENTRY_*` flags, its cover's margin and its records' `origin.w`
+    /// (`lod_draw_data(level, 2.0)`).
+    pub offset: u32,
+    pub flags: u32,
+    pub margin: i32,
+    pub data: i32,
+    /// Its cover's first and last mask column (x, z each), when `FAR_ENTRY_COVER`.
+    pub cover: [i32; 4],
+    /// `lod::Counts`: quads by part (always, beside cubes, surface, plants, forest) and direction rank.
+    pub counts: [[u32; 6]; 5],
+    pub pad: [u32; 2],
+}
+
+/// `FarEntry::flags`: behind nearer far land (the horizon cull's set).
+pub const FAR_ENTRY_BEHIND: u32 = 1;
+/// `FarEntry::flags`: its cover scan found every column it reaches covered and settled.
+pub const FAR_ENTRY_COVER: u32 = 2;
+/// `FarEntry::flags`: a free place.
+pub const FAR_ENTRY_FREE: u32 = 4;
+
+/// chiacraft (far-gpu-table): what `far_cull.wgsl` goes by this frame beside `occlusion.wgsl`'s `View`:
+/// the far loop's inputs (`WorldRenderer::draw`).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct FarParams {
+    /// The camera's cube column (x, z), the mask's half size (`lod_half + 1`), the cover window's half.
+    pub cam_col: [i32; 2],
+    pub mask_half: i32,
+    pub window: i32,
+    /// The cubes' box across, from the camera's cube in blocks (`masked`).
+    pub masked: [i32; 2],
+    /// Where the cubes end and their fade begins, blocks from the camera (-1: none); where far land's
+    /// end fade begins.
+    pub cubes_end: f32,
+    pub fade_from: f32,
+    pub end_from: f32,
+    /// `FAR_*` flags.
+    pub flags: u32,
+    /// `core:lod_skip_kinds`; places in `active`; pages (buckets are `page * FAR_BUCKETS + slot`).
+    pub skip_kinds: u32,
+    pub count: u32,
+    pub pages: u32,
+    pub pad: [u32; 3],
+}
+
+/// `FarParams::flags`: the open and the end pipelines exist (kinds 6 and 7).
+pub const FAR_OPEN: u32 = 1;
+pub const FAR_END: u32 = 2;
+/// `core:lod_cull_covered`.
+pub const FAR_CULL_COVERED: u32 = 4;
+/// The CPU's mask copy is there and centred on the camera's column: covers may hold.
+pub const FAR_MASK_OK: u32 = 8;
+/// The distant forest is drawn (`lod_extra`).
+pub const FAR_FOREST: u32 = 16;
+/// `core:lod_horizon` 1: tiles behind nearer far land leave out all but their forest.
+pub const FAR_HORIZON_DROP: u32 = 32;
+/// `core:far_gpu_table_check`: no depth test, so the records match the CPU's.
+pub const FAR_CHECK: u32 = 64;
+/// `fade_from` holds (the cubes fade out from there); without it every cover's distance passes.
+pub const FAR_FADE_FROM: u32 = 128;
+/// Buckets a page has: ground kinds 3, 6 and 7, then forest (layer 1) and see-through (layer 2), kind 3.
+pub const FAR_BUCKETS: u32 = 5;
+/// `far_cull.wgsl`'s `sums` words: drawn quads by level (8), by ground kind (3), behind nearer far land
+/// (1), then per bucket records and quads.
+pub const FAR_SUMS_BUCKETS: u32 = 12;
+
 /// `particle_sim.wgsl`'s push constants.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -1597,6 +1734,18 @@ bindings! {
         OUT_ORIGINS "out_origins": "array<vec4<i32>>",
         FACES_DRAWN "faces_drawn": "Counter",
     }
+    // chiacraft (far-gpu-table, 12-08): settled far tiles' draws, made on the GPU (`far_table`).
+    far_cull "far_cull.wgsl" {
+        DEPTHS "depths": "array<f32>",
+        VIEW "view": "View",
+        FAR "far": "FarParams",
+        TABLE "table": "array<FarEntry>",
+        PLACES "places": "array<u32>",
+        BUCKETS "buckets": "array<Bucket>",
+        OUT_DRAWS "out_draws": "array<u32>",
+        OUT_ORIGINS "out_origins": "array<vec4<i32>>",
+        SUMS "sums": "array<atomic<u32>>",
+    }
     particle_sim "particle_sim.wgsl" {
         SIM "sim": "array<SimParticle>",
         DST "dst": "array<Particle>",
@@ -1866,6 +2015,7 @@ pub fn prelude(shader: &str, common: &str) -> String {
     }
     if shader == "world.wgsl" {
         s.push_str(FAR_SLOPE);
+        s.push_str(LOD_MORPH);
         s.push_str(SOLID_AT);
         s.push_str(MAT_AT);
         s.push_str(if RT_PRELUDE.load(std::sync::atomic::Ordering::Relaxed) { RT_SUN } else { RT_SUN_OFF });
@@ -1975,30 +2125,80 @@ fn bake_consts(shader: &str) -> String {
 /// `vs_lod_far` reads from the tile's samples after its faces (`terrain.wgsl` `lod_far`). Flat at
 /// the corners' mean, 32-64 block cells stood in steps that made a checkerboard of strips on gentle
 /// far slopes (gland ft2 still_shore, lod-ab fsp-fsw).
+/// chiacraft (lod-morph, 12-07, LOD study #5b, CDLOD's geomorph by the fade): how far a far tile's
+/// ground vertex rises or sinks while the tile fades in over its parent (or out to it): its parent's
+/// ground there less its own, times what is left of the fade (`detail` 0 at the parent's, 1 its
+/// own), so a level change slides the steps instead of swapping them. A vertex takes the mean of the
+/// cells round its corner whose top lies at its height (the grid in `origins`, `lod_draw` MORPH):
+/// every vertex at one place and height moves alike, so tops, walls and their neighbours stay
+/// closed; at the parent's edge (beside tiles not fading) nothing moves. Whole faces only.
+const LOD_MORPH: &str = "
+fn lod_morph(data: u32, w0: u32, w2: u32, shape: vec3<f32>) -> f32 {
+    let slot = (data >> LOD_DRAW_MORPH_SHIFT) & LOD_DRAW_MORPH_MASK;
+    let detail = f32(data & LOD_DRAW_FADE_MASK) / f32(LOD_DRAW_FADE_MASK) * 3.0 - 1.0;
+    if slot == 0u || g.ids.x == 0u || detail <= 0.0 || detail >= 1.0 || (w0 >> LOD_FACE_PARTIAL_SHIFT) != 0u {
+        return 0.0;
+    }
+    let base = g.ids.x + (slot - 1u) * LOD_DRAW_MORPH_VEC4S;
+    let head = origins[base];
+    let p = vec3<i32>(round(lod_pos(w0, w2) + shape));
+    let at = p.xz - vec2(head.y);
+    if any(at % vec2(head.x) != vec2(0)) {
+        return 0.0;
+    }
+    let cell = at / vec2(head.x);
+    let side = i32(LOD_DRAW_MORPH_SIDE);
+    if any(cell < vec2(0)) || any(cell > vec2(side - 2)) {
+        return 0.0;
+    }
+    var sum = 0;
+    var n = 0;
+    for (var k = 0; k < 4; k++) {
+        let c = cell + vec2(k & 1, k >> 1);
+        let i = c.y * side + c.x;
+        let w = origins[base + 1u + u32(i / 4)][i % 4];
+        let lift = w >> 16u;
+        if lift == -32768 {
+            return 0.0;
+        }
+        if ((w << 16u) >> 16u) == p.y {
+            sum += lift;
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return 0.0;
+    }
+    return f32(sum) / f32(n) * (1.0 - detail);
+}
+";
+
 const FAR_SLOPE: &str = "
 fn far_sloped(index: u32, dir: u32) -> bool {
     return dir == 3u && index < FAR_TILE_CELLS * FAR_TILE_CELLS;
 }
 
 // The top of the sample at a far top's corner (`corner` 0 or 1 each way, as `CORNERS`).
-fn far_corner_top(face: u32, corner: vec3<f32>) -> f32 {
+// chiacraft (far-slab, 12-07): `base`, the tile's first word in `records` (its slot in the slab).
+fn far_corner_top(base: u32, face: u32, corner: vec3<f32>) -> f32 {
     let x = (face & 31u) + u32(corner.x);
     let z = ((face >> 5u) & 31u) + u32(corner.z);
     let i = (z + 1u) * FAR_TILE_SIDE + x + 1u;
-    return f32(bitcast<i32>(records[FAR_TILE_SCRATCH + i * 3u] << 16u) >> 16u) + 1.0;
+    return f32(bitcast<i32>(records[base + FAR_TILE_SCRATCH + i * 3u] << 16u) >> 16u) + 1.0;
 }
 
 // The ground's normal at a far top's corner (cells `step` wide), from the samples either side of it
 // each way (a tile keeps a sample past its edge all round), so the light runs smoothly over the
 // slopes: lit by each triangle's own normal, the far hills showed their facets (lod-ab fsb_slope).
-fn far_corner_normal(face: u32, corner: vec3<f32>, step: f32) -> vec3<f32> {
+fn far_corner_normal(base: u32, face: u32, corner: vec3<f32>, step: f32) -> vec3<f32> {
     let x = (face & 31u) + u32(corner.x);
     let z = ((face >> 5u) & 31u) + u32(corner.z);
     let i = (z + 1u) * FAR_TILE_SIDE + x + 1u;
-    let east = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i + 1u) * 3u] << 16u) >> 16u);
-    let west = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i - 1u) * 3u] << 16u) >> 16u);
-    let south = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i + FAR_TILE_SIDE) * 3u] << 16u) >> 16u);
-    let north = f32(bitcast<i32>(records[FAR_TILE_SCRATCH + (i - FAR_TILE_SIDE) * 3u] << 16u) >> 16u);
+    let s = base + FAR_TILE_SCRATCH;
+    let east = f32(bitcast<i32>(records[s + (i + 1u) * 3u] << 16u) >> 16u);
+    let west = f32(bitcast<i32>(records[s + (i - 1u) * 3u] << 16u) >> 16u);
+    let south = f32(bitcast<i32>(records[s + (i + FAR_TILE_SIDE) * 3u] << 16u) >> 16u);
+    let north = f32(bitcast<i32>(records[s + (i - FAR_TILE_SIDE) * 3u] << 16u) >> 16u);
     return normalize(vec3(west - east, 2.0 * step, north - south));
 }
 ";
@@ -2769,16 +2969,58 @@ pub const CALM_ON: &str = "const CALM: bool = true;\n";
 pub const DRY_OFF: &str = "const DRY: bool = false;\n";
 pub const DRY_ON: &str = "const DRY: bool = true;\n";
 
+/// `occlusion.wgsl`'s `View` (`OcclusionView`), and `far_cull.wgsl`'s.
+const OCCLUSION_VIEW: &str = "struct View {\n    prev: mat4x4<f32>,\n    planes: array<vec4<f32>, 4>,\n    moved: vec4<f32>,\n    cam_frac: vec4<f32>,\n    cam_cube: vec4<i32>,\n    size: vec2<u32>,\n    skip: vec2<u32>,\n    levels: u32,\n    hiz: u32,\n    pad: vec2<u32>,\n}\n";
+
+/// chiacraft (far-gpu-table, 12-08): what goes in front of `far_cull.wgsl`: `occlusion.wgsl`'s view and
+/// depth test (`hiz.wgsl`), the far table's structs, bindings and constants.
+pub fn far_cull_prelude() -> String {
+    let mut s = String::from(OCCLUSION_VIEW);
+    s.push_str(
+        "struct FarEntry {\n    org: vec4<i32>,\n    size: i32,\n    spill: i32,\n    level: u32,\n    page: u32,\n    offset: u32,\n    flags: u32,\n    margin: i32,\n    data: i32,\n    cover: vec4<i32>,\n    counts: array<array<u32, 6>, 5>,\n    pad: vec2<u32>,\n}\nstruct FarParams {\n    cam_col: vec2<i32>,\n    mask_half: i32,\n    window: i32,\n    masked: vec2<i32>,\n    cubes_end: f32,\n    fade_from: f32,\n    end_from: f32,\n    flags: u32,\n    skip_kinds: u32,\n    count: u32,\n    pages: u32,\n    pad0: u32,\n    pad1: u32,\n    pad2: u32,\n}\nstruct Bucket {\n    count: atomic<u32>,\n    base: u32,\n}\n",
+    );
+    for (i, (name, ty)) in bindings("far_cull.wgsl").iter().enumerate() {
+        let access = if matches!(*name, "view" | "far" | "table" | "places") { "read" } else { "read_write" };
+        s.push_str(&format!("@group(1) @binding({i}) var<storage, {access}> {name}: {ty};\n"));
+    }
+    for (name, v) in [
+        ("OCCLUSION_TIGHT", OCCLUSION_TIGHT),
+        ("OCCLUSION_FINER", OCCLUSION_FINER),
+        ("FAR_ENTRY_BEHIND", FAR_ENTRY_BEHIND),
+        ("FAR_ENTRY_COVER", FAR_ENTRY_COVER),
+        ("FAR_ENTRY_FREE", FAR_ENTRY_FREE),
+        ("FAR_OPEN", FAR_OPEN),
+        ("FAR_END", FAR_END),
+        ("FAR_CULL_COVERED", FAR_CULL_COVERED),
+        ("FAR_MASK_OK", FAR_MASK_OK),
+        ("FAR_FOREST", FAR_FOREST),
+        ("FAR_HORIZON_DROP", FAR_HORIZON_DROP),
+        ("FAR_CHECK", FAR_CHECK),
+        ("FAR_FADE_FROM", FAR_FADE_FROM),
+        ("FAR_BUCKETS", FAR_BUCKETS),
+        ("FAR_SUMS_BUCKETS", FAR_SUMS_BUCKETS),
+        ("FAR_CELLS", crate::client::lod::CELLS as u32),
+        ("FAR_DETAIL_PAD", lod_face::DETAIL_PAD / 16),
+    ] {
+        s.push_str(&format!("const {name}: u32 = {v}u;\n"));
+    }
+    s.push_str(include_str!("../assets/shaders/hiz.wgsl"));
+    s
+}
+
 /// What goes in front of `occlusion.wgsl`.
 pub fn occlusion_prelude() -> String {
-    let mut s = String::from(
-        "struct View {\n    prev: mat4x4<f32>,\n    planes: array<vec4<f32>, 4>,\n    moved: vec4<f32>,\n    cam_frac: vec4<f32>,\n    cam_cube: vec4<i32>,\n    size: vec2<u32>,\n    skip: vec2<u32>,\n    levels: u32,\n    hiz: u32,\n    pad: vec2<u32>,\n}\nstruct Entry {\n    cube: vec3<i32>,\n    bucket: u32,\n    start: u32,\n    counts: array<u32, 3>,\n    lo: u32,\n    hi: u32,\n    pad: vec2<u32>,\n}\nstruct Bucket {\n    count: atomic<u32>,\n    base: u32,\n}\nstruct Counter {\n    count: atomic<u32>,\n}\nstruct Args {\n    size: vec2<u32>,\n    src: u32,\n    dst: u32,\n    count: u32,\n    pad: u32,\n}\nvar<immediate> args: Args;\n",
+    let mut s = String::from(OCCLUSION_VIEW);
+    s.push_str(
+        "struct Entry {\n    cube: vec3<i32>,\n    bucket: u32,\n    start: u32,\n    counts: array<u32, 3>,\n    lo: u32,\n    hi: u32,\n    pad: vec2<u32>,\n}\nstruct Bucket {\n    count: atomic<u32>,\n    base: u32,\n}\nstruct Counter {\n    count: atomic<u32>,\n}\nstruct Args {\n    size: vec2<u32>,\n    src: u32,\n    dst: u32,\n    count: u32,\n    pad: u32,\n}\nvar<immediate> args: Args;\n",
     );
     for (i, (name, ty)) in bindings("occlusion.wgsl").iter().enumerate() {
         let access = if matches!(*name, "origins" | "view" | "table") { "read" } else { "read_write" };
         s.push_str(&format!("@group(1) @binding({i}) var<storage, {access}> {name}: {ty};\n"));
     }
     s.push_str(&format!("const OCCLUSION_TIGHT: u32 = {OCCLUSION_TIGHT}u;\nconst OCCLUSION_FINER: u32 = {OCCLUSION_FINER}u;\n"));
+    // chiacraft (far-gpu-table, 12-08): the depth pyramid's test, shared with `far_cull.wgsl`.
+    s.push_str(include_str!("../assets/shaders/hiz.wgsl"));
     s
 }
 

@@ -1,0 +1,543 @@
+//! chiacraft (far-gpu-table, 12-08, R4 of `reports/cpu-offload-status-2026-12-07.md`): the settled far
+//! tiles kept on the GPU, their draws made there each frame (`far_cull.wgsl`), as the cubes' are by
+//! `CubeTable` and `occlusion.wgsl`'s `cull`. `core:far_gpu_table` (on by default since 12-08): on, a far tile done
+//! fading (its fade 2) whose camera-free facts are in the table is drawn from it, and the CPU's far loop
+//! (`WorldRenderer::draw`'s `tile`) walks only the rest (fading, morphing, new or changed tiles).
+//! `core:far_gpu_table_check` (debug): both run, the GPU's records not drawn, and the per-bucket record
+//! and quad counts of the tiles the table holds are compared and logged (`far table check`).
+//!
+//! What a place keeps doesn't change with the camera: the tile's box, level, page and first quad, its
+//! quad counts by part and side, whether it is behind nearer far land, and its cover scan. Everything that
+//! does (the frustum, in the cubes' mask or past them, the ground kind, covered now, the sides seen) is
+//! the shader's, from `FarParams` and `occlusion.wgsl`'s `View`.
+
+use rustc_hash::FxHashMap;
+use weft_render::{Backend, BufferId, Cmd, CommandList, PipelineId, usage};
+
+use super::lod::{Counts, TileKey};
+use crate::gpu_layout::{FAR_BUCKETS, FAR_ENTRY_BEHIND, FAR_ENTRY_COVER, FAR_ENTRY_FREE, FAR_SUMS_BUCKETS, FarEntry, FarParams};
+
+/// A place's size on the GPU.
+const ENTRY_BYTES: u64 = size_of::<FarEntry>() as u64;
+
+/// The most draws one tile writes into a bucket of each slot (`far_cull.wgsl` `slot_of`): its ground's
+/// runs over 12 groups (at most 6) and, in kind 3, its plants; forest one; see-through runs over 6 (3).
+const RUNS: [u32; FAR_BUCKETS as usize] = [7, 6, 6, 1, 3];
+
+/// A bucket's (kind, layer) by its slot in a page.
+pub const SLOTS: [(u8, u8); FAR_BUCKETS as usize] = [(3, 0), (6, 0), (7, 0), (3, 1), (3, 2)];
+
+/// What a far tile's place keeps: its camera-free facts, made by the far loop's code.
+#[derive(Clone, Copy, PartialEq)]
+pub struct FarFacts {
+    /// Lowest block corner x and z, heights y0 and y1.
+    pub org: [i32; 4],
+    pub size: i32,
+    pub spill: i32,
+    pub level: u32,
+    pub page: u32,
+    pub offset: u32,
+    pub behind: bool,
+    /// `Cover::Covered(first, last, margin)` with every fade settled, else None.
+    pub cover: Option<([i32; 2], [i32; 2], i32)>,
+    pub counts: Counts,
+    /// Its records' `origin.w`: `lod_draw_data(level, 2.0)`.
+    pub data: i32,
+}
+
+impl FarFacts {
+    fn entry(&self) -> FarEntry {
+        let (cover, margin, cf) = match self.cover {
+            Some((f, l, m)) => ([f[0], f[1], l[0], l[1]], m, FAR_ENTRY_COVER),
+            None => ([0; 4], 0, 0),
+        };
+        FarEntry {
+            org: self.org,
+            size: self.size,
+            spill: self.spill,
+            level: self.level,
+            page: self.page,
+            offset: self.offset,
+            flags: cf | if self.behind { FAR_ENTRY_BEHIND } else { 0 },
+            margin,
+            data: self.data,
+            cover,
+            counts: self.counts,
+            pad: [0; 2],
+        }
+    }
+}
+
+/// What `cull` wrote: draws (20 bytes each) and their origins (16), one of each for all frames in flight
+/// (they run in order on the GPU), and how many records they hold.
+struct Out {
+    draws: BufferId,
+    origins: BufferId,
+    capacity: u32,
+}
+
+/// Per frame slot: what the CPU's loop counted for the tiles the table held that frame (check mode), and
+/// whether that slot's GPU sums are this table's (its buffers weren't made anew since).
+#[derive(Default)]
+struct Expect {
+    per_bucket: Vec<(u32, u32)>,
+    held: u32,
+    /// Held tiles on a frustum plane's edge (a near tie of the CPU's and the shader's float tests).
+    edge: u32,
+}
+
+#[derive(Default)]
+pub struct FarTable {
+    entries: Vec<FarEntry>,
+    facts: Vec<Option<(TileKey, FarFacts)>>,
+    slot_of: FxHashMap<TileKey, u32>,
+    free: Vec<u32>,
+    dirty: Vec<u32>,
+    buffer: Option<(BufferId, u32)>,
+    /// Places by page, for each bucket's room.
+    per_page: Vec<u32>,
+    /// This frame's places, in `lod_draw`'s order.
+    active: Vec<u32>,
+    /// chiacraft (no-draw-count cap): which places were drawn last frame, and per page how many places became
+    /// drawable (newly held, or no longer behind nearer far land) this frame and in the last few (`grown`): a
+    /// capped bucket gets room for all their runs, since its last-time count can't know them (`growth`).
+    was_active: Vec<bool>,
+    grow_now: Vec<u32>,
+    grown: std::collections::VecDeque<Vec<u32>>,
+    actives: Vec<(BufferId, u32)>,
+    params: Vec<(BufferId, u32)>,
+    buckets: Vec<(BufferId, u32)>,
+    sums: Vec<(BufferId, u32)>,
+    out: Option<Out>,
+    /// Per bucket what its slot's culling wrote last time (`CubeTable::seen`'s use, for a GPU without
+    /// draw counts), and each bucket's first record and room this frame.
+    pub seen: Vec<Option<u32>>,
+    /// What capped draws left out (`core:debug_no_draw_count`'s reading, `world_render::CapMiss`).
+    pub(crate) cap_miss: super::world_render::CapMiss,
+    groups: Vec<(u32, u32, u32)>,
+    expect: Vec<Option<Expect>>,
+    /// The last frame's GPU sums read back: drawn quads by level, by ground kind, behind nearer far land.
+    pub drawn_level: [u64; 8],
+    pub drawn_kind: [u64; 3],
+    pub horizon_quads: u64,
+    check_logged: Option<std::time::Instant>,
+}
+
+impl FarTable {
+    /// How many tiles it holds.
+    pub fn len(&self) -> usize {
+        self.slot_of.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slot_of.is_empty()
+    }
+
+    /// Forgets every tile (a setting the facts were made under changed, or the far view started over).
+    pub fn clear(&mut self) {
+        let keys: Vec<TileKey> = self.slot_of.keys().copied().collect();
+        for k in keys {
+            self.remove(k);
+        }
+    }
+
+    /// The tiles it holds.
+    pub fn keys(&self) -> impl Iterator<Item = TileKey> + '_ {
+        self.slot_of.keys().copied()
+    }
+
+    /// The facts kept for `key`, if any.
+    pub fn facts(&self, key: TileKey) -> Option<&FarFacts> {
+        let &slot = self.slot_of.get(&key)?;
+        self.facts[slot as usize].as_ref().map(|f| &f.1)
+    }
+
+    /// The place `key` has, if any.
+    pub fn slot(&self, key: TileKey) -> Option<u32> {
+        self.slot_of.get(&key).copied()
+    }
+
+    /// Keeps `facts` for `key`: a new place, or the old one written again if they differ.
+    pub fn put(&mut self, key: TileKey, facts: FarFacts) -> u32 {
+        if let Some(&slot) = self.slot_of.get(&key) {
+            let old = self.facts[slot as usize].as_ref().map(|f| f.1);
+            if old != Some(facts) {
+                if let Some(o) = old {
+                    self.page_count(o.page, -1);
+                }
+                self.page_count(facts.page, 1);
+                self.facts[slot as usize] = Some((key, facts));
+                self.entries[slot as usize] = facts.entry();
+                self.dirty.push(slot);
+            }
+            return slot;
+        }
+        let slot = self.free.pop().unwrap_or_else(|| {
+            self.entries.push(FarEntry { flags: FAR_ENTRY_FREE, ..bytemuck::Zeroable::zeroed() });
+            self.facts.push(None);
+            self.entries.len() as u32 - 1
+        });
+        self.page_count(facts.page, 1);
+        self.facts[slot as usize] = Some((key, facts));
+        self.entries[slot as usize] = facts.entry();
+        self.slot_of.insert(key, slot);
+        self.dirty.push(slot);
+        slot
+    }
+
+    /// Lets `key`'s place go (the tile was removed or made again, its cover asked again).
+    pub fn remove(&mut self, key: TileKey) {
+        let Some(slot) = self.slot_of.remove(&key) else { return };
+        if let Some((_, f)) = self.facts[slot as usize].take() {
+            self.page_count(f.page, -1);
+        }
+        self.entries[slot as usize].flags = FAR_ENTRY_FREE;
+        self.dirty.push(slot);
+        self.free.push(slot);
+        // A place given to another tile is new when next drawn.
+        if let Some(w) = self.was_active.get_mut(slot as usize) {
+            *w = false;
+        }
+    }
+
+    /// Sets whether `key` is behind nearer far land (the horizon cull's set changed).
+    pub fn set_behind(&mut self, key: TileKey, behind: bool) {
+        let Some(&slot) = self.slot_of.get(&key) else { return };
+        if let Some((_, f)) = &mut self.facts[slot as usize]
+            && f.behind != behind
+        {
+            f.behind = behind;
+            let page = f.page;
+            self.entries[slot as usize] = f.entry();
+            self.dirty.push(slot);
+            if !behind {
+                self.grow(page);
+            }
+        }
+    }
+
+    fn grow(&mut self, page: u32) {
+        let p = page as usize;
+        if self.grow_now.len() <= p {
+            self.grow_now.resize(p + 1, 0);
+        }
+        self.grow_now[p] += 1;
+    }
+
+    /// chiacraft (no-draw-count cap): the most records `bucket` can have gained since its slot's count was
+    /// written: every run of each place that became drawable in its page over the last frames.
+    pub fn growth(&self, bucket: u32) -> u32 {
+        let (page, slot) = ((bucket / FAR_BUCKETS) as usize, (bucket % FAR_BUCKETS) as usize);
+        let tiles: u32 = self.grown.iter().map(|g| g.get(page).copied().unwrap_or(0)).sum();
+        tiles.saturating_mul(RUNS[slot])
+    }
+
+    fn page_count(&mut self, page: u32, by: i32) {
+        let p = page as usize;
+        if self.per_page.len() <= p {
+            self.per_page.resize(p + 1, 0);
+        }
+        self.per_page[p] = self.per_page[p].saturating_add_signed(by);
+    }
+
+    /// This frame's places to draw, in order; replaces the last frame's.
+    pub fn set_active(&mut self, slots: impl IntoIterator<Item = u32>) {
+        for &s in &self.active {
+            if let Some(w) = self.was_active.get_mut(s as usize) {
+                *w = false;
+            }
+        }
+        self.active.clear();
+        self.active.extend(slots);
+        if self.was_active.len() < self.entries.len() {
+            self.was_active.resize(self.entries.len(), false);
+        }
+        for i in 0..self.active.len() {
+            let s = self.active[i] as usize;
+            if !self.was_active[s]
+                && let Some((_, f)) = self.facts[s]
+            {
+                self.grow(f.page);
+            }
+        }
+        for &s in &self.active {
+            self.was_active[s as usize] = true;
+        }
+    }
+
+    /// How many places are drawn from the table this frame.
+    pub fn active_len(&self) -> usize {
+        self.active.len()
+    }
+
+    /// A bucket's id: `page * FAR_BUCKETS + slot`.
+    pub fn bucket(page: u32, kind: u8, layer: u8) -> Option<u32> {
+        SLOTS
+            .iter()
+            .position(|&s| s == (kind, layer))
+            .map(|s| page * FAR_BUCKETS + s as u32)
+    }
+
+    fn upload(&mut self, gpu: &mut dyn Backend) {
+        let n = self.entries.len() as u32;
+        if self.buffer.is_none_or(|b| b.1 < n.max(1)) {
+            if let Some((b, _)) = self.buffer.take() {
+                gpu.destroy_buffer(b);
+            }
+            let cap = n.max(1024).next_power_of_two();
+            let b = gpu.create_buffer(cap as u64 * ENTRY_BYTES, usage::STORAGE, "far table");
+            if n > 0 {
+                gpu.write_buffer(b, 0, bytemuck::cast_slice(&self.entries));
+            }
+            self.buffer = Some((b, cap));
+            self.dirty.clear();
+            return;
+        }
+        let Some((buffer, _)) = self.buffer else { return };
+        self.dirty.sort_unstable();
+        self.dirty.dedup();
+        let mut i = 0;
+        while i < self.dirty.len() {
+            let first = self.dirty[i];
+            let mut end = i + 1;
+            while end < self.dirty.len() && self.dirty[end] == first + (end - i) as u32 {
+                end += 1;
+            }
+            let run = &self.entries[first as usize..first as usize + (end - i)];
+            gpu.write_buffer(buffer, first as u64 * ENTRY_BYTES, bytemuck::cast_slice(run));
+            i = end;
+        }
+        self.dirty.clear();
+    }
+
+    /// The buckets' first records and room: each page's places times the most runs a tile writes there.
+    fn layout(&mut self) -> u32 {
+        self.groups.clear();
+        let mut base = 0;
+        for &n in &self.per_page {
+            for runs in RUNS {
+                let room = n * runs;
+                self.groups.push((base, room, 0));
+                base += room;
+            }
+        }
+        base.max(1)
+    }
+
+    /// Uploads what changed and dispatches `far_cull` for this frame's places (`set_active`), reading back
+    /// first what this frame slot's last culling counted. `params.count` and `params.pages` are set here.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cull(
+        &mut self,
+        gpu: &mut dyn Backend,
+        list: &mut CommandList,
+        slot: usize,
+        pipe: PipelineId,
+        view: BufferId,
+        depths: Option<BufferId>,
+        mut params: FarParams,
+    ) {
+        self.upload(gpu);
+        // This frame's growth joins the last frames' (as many as are in flight, and this one): a slot's count is
+        // that many frames old.
+        self.grown.push_back(std::mem::take(&mut self.grow_now));
+        while self.grown.len() > gpu.frames_in_flight() + 1 {
+            self.grown.pop_front();
+        }
+        let needed = self.layout();
+        if self.out.as_ref().is_none_or(|o| o.capacity < needed) {
+            if let Some(o) = self.out.take() {
+                gpu.destroy_buffer(o.draws);
+                gpu.destroy_buffer(o.origins);
+            }
+            let capacity = needed.next_power_of_two().max(4096);
+            self.out = Some(Out {
+                draws: gpu.create_buffer(capacity as u64 * 20, usage::INDIRECT | usage::STORAGE, "far table draws"),
+                origins: gpu.create_buffer(capacity as u64 * 16, usage::STORAGE, "far table origins"),
+                capacity,
+            });
+        }
+        let Some((out_draws, out_origins)) = self.out.as_ref().map(|o| (o.draws, o.origins)) else { return };
+        let nb = self.groups.len();
+        let before = self.buckets.get(slot).map(|b| b.0);
+        let buckets = crate::gpu_layout::frame_buffer(gpu, &mut self.buckets, slot, nb.max(1) as u32, 8, usage::STORAGE | usage::INDIRECT, "far table buckets");
+        let sums_words = FAR_SUMS_BUCKETS + 2 * nb as u32;
+        let before_sums = self.sums.get(slot).map(|b| b.0);
+        let sums = crate::gpu_layout::frame_buffer(gpu, &mut self.sums, slot, sums_words, 4, usage::STORAGE, "far table sums");
+        // What this slot's culling wrote last time (its frame is done on the GPU by now).
+        {
+            let same = before == Some(buckets);
+            let words: &mut [u32] = bytemuck::cast_slice_mut(gpu.mapped(buckets));
+            self.seen.resize(nb, None);
+            self.cap_miss.check(slot, same.then(|| (0..nb).map(|id| words[id * 2])));
+            for (id, seen) in self.seen.iter_mut().enumerate() {
+                *seen = same.then(|| words[id * 2]);
+            }
+            for (id, g) in self.groups.iter().enumerate() {
+                words[id * 2] = 0;
+                words[id * 2 + 1] = g.0;
+            }
+        }
+        {
+            let same = before_sums == Some(sums);
+            self.expect.resize_with(gpu.frames_in_flight().max(slot + 1), || None);
+            let expect = self.expect[slot].take();
+            let words: &mut [u32] = bytemuck::cast_slice_mut(gpu.mapped(sums));
+            if same {
+                self.drawn_level = std::array::from_fn(|l| words[l] as u64);
+                self.drawn_kind = std::array::from_fn(|k| words[8 + k] as u64);
+                self.horizon_quads = words[11] as u64;
+                if let Some(e) = expect {
+                    self.compare(&e, words);
+                }
+            }
+            words[..sums_words as usize].fill(0);
+        }
+        let actives = crate::gpu_layout::frame_buffer(gpu, &mut self.actives, slot, self.active.len().max(1) as u32, 4, usage::STORAGE, "far table active");
+        gpu.mapped(actives)[..self.active.len() * 4].copy_from_slice(bytemuck::cast_slice(&self.active));
+        params.count = self.active.len() as u32;
+        params.pages = self.per_page.len() as u32;
+        let pbuf = crate::gpu_layout::frame_buffer(gpu, &mut self.params, slot, 1, size_of::<FarParams>() as u64, usage::STORAGE, "far table params");
+        gpu.mapped(pbuf)[..size_of::<FarParams>()].copy_from_slice(bytemuck::bytes_of(&params));
+        let Some((table, _)) = self.buffer else { return };
+        use crate::gpu_layout::bind::far_cull as b;
+        // Drawn by count draws (`DrawIndexedIndirectCount`), which a backend without them compacts
+        // (`render::count_draws`), as the cube table's (`world_render::INDIRECT_COUNT`).
+        list.push(Cmd::Barrier);
+        list.pipeline(pipe);
+        list.bind(b::VIEW, view);
+        list.bind(b::FAR, pbuf);
+        list.bind(b::TABLE, table);
+        list.bind(b::PLACES, actives);
+        list.bind(b::BUCKETS, buckets);
+        list.bind(b::OUT_DRAWS, out_draws);
+        list.bind(b::OUT_ORIGINS, out_origins);
+        list.bind(b::SUMS, sums);
+        // Bound whether the shader reads it or not: by one written anyway (a buffer read in one binding
+        // can't be written in another).
+        list.bind(b::DEPTHS, depths.unwrap_or(sums));
+        list.push(Cmd::Dispatch { x: (self.active.len() as u32).div_ceil(64).max(1), y: 1, z: 1 });
+        list.push(Cmd::Barrier);
+    }
+
+    /// The buckets with room, as draws: (kind, layer, page, bucket, first record, room).
+    pub fn groups(&self) -> impl Iterator<Item = (u8, u8, u32, u32, u32, u32)> + '_ {
+        self.groups
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.1 > 0)
+            .map(|(id, g)| {
+                let (kind, layer) = SLOTS[id % FAR_BUCKETS as usize];
+                (kind, layer, (id / FAR_BUCKETS as usize) as u32, id as u32, g.0, g.1)
+            })
+    }
+
+    /// The draws and origins `cull` writes, and the buckets' counts for this slot (8 bytes each: count,
+    /// first record), for count draws.
+    pub fn out(&self, slot: usize) -> Option<(BufferId, BufferId, BufferId)> {
+        let o = self.out.as_ref()?;
+        Some((o.draws, o.origins, self.buckets.get(slot)?.0))
+    }
+
+    /// chiacraft (`core:far_gpu_table_check`): what the CPU's far loop counted this frame for the tiles the
+    /// table held, per bucket (records, quads), compared with the GPU's when this slot comes round again.
+    pub fn expect(&mut self, slot: usize, per_bucket: Vec<(u32, u32)>, held: u32, edge: u32) {
+        if self.expect.len() <= slot {
+            self.expect.resize_with(slot + 1, || None);
+        }
+        self.expect[slot] = Some(Expect { per_bucket, held, edge });
+    }
+
+    fn compare(&mut self, e: &Expect, words: &[u32]) {
+        let nb = self.groups.len().max(e.per_bucket.len());
+        let mut diffs = Vec::new();
+        let (mut cpu_q, mut gpu_q) = (0u64, 0u64);
+        // With `far_cull.wgsl`'s frustum margin the GPU may keep a tile the CPU drops, never the reverse:
+        // a bucket the GPU has less in is the case that could show as a hole.
+        let mut below = 0u32;
+        for id in 0..nb {
+            let cpu = e.per_bucket.get(id).copied().unwrap_or((0, 0));
+            let at = FAR_SUMS_BUCKETS as usize + 2 * id;
+            let gpu = (words.get(at).copied().unwrap_or(0), words.get(at + 1).copied().unwrap_or(0));
+            cpu_q += cpu.1 as u64;
+            gpu_q += gpu.1 as u64;
+            if cpu != gpu {
+                below += u32::from(gpu.0 < cpu.0 || gpu.1 < cpu.1);
+                let (kind, layer) = SLOTS[id % FAR_BUCKETS as usize];
+                diffs.push(format!("p{} k{kind} l{layer}: cpu {}/{} gpu {}/{}", id / FAR_BUCKETS as usize, cpu.0, cpu.1, gpu.0, gpu.1));
+            }
+        }
+        let due = self.check_logged.is_none_or(|t| t.elapsed().as_secs_f32() >= 1.0);
+        if !diffs.is_empty() || due {
+            self.check_logged = Some(std::time::Instant::now());
+            log::info!(
+                target: "lod",
+                "far table check: {} tiles held ({} on a frustum edge), {} buckets differ (records/quads; {below} with the GPU below the CPU), quads cpu {cpu_q} gpu {gpu_q}{}{}",
+                e.held,
+                e.edge,
+                diffs.len(),
+                if diffs.is_empty() { "" } else { ": " },
+                diffs.iter().take(8).cloned().collect::<Vec<_>>().join(", "),
+            );
+        }
+    }
+
+    pub fn destroy(&mut self, gpu: &mut dyn Backend) {
+        if let Some((b, _)) = self.buffer.take() {
+            gpu.destroy_buffer(b);
+        }
+        if let Some(o) = self.out.take() {
+            gpu.destroy_buffer(o.draws);
+            gpu.destroy_buffer(o.origins);
+        }
+        for (b, _) in self.actives.drain(..).chain(self.params.drain(..)).chain(self.buckets.drain(..)).chain(self.sums.drain(..)) {
+            gpu.destroy_buffer(b);
+        }
+    }
+}
+
+/// chiacraft (far-gpu-table): `core:far_gpu_table` (on): settled far tiles drawn from the GPU's table.
+pub fn far_gpu_table() -> bool {
+    crate::config::try_by_name("core:far_gpu_table").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (far-gpu-table): `core:far_gpu_table_check` (off, debug): both paths, the GPU's not drawn,
+/// their counts compared in the log.
+pub fn far_gpu_table_check() -> bool {
+    crate::config::try_by_name("core:far_gpu_table_check").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts(page: u32) -> FarFacts {
+        FarFacts {
+            org: [0, 0, 60, 70],
+            size: 32,
+            spill: 1,
+            level: 0,
+            page,
+            offset: 0,
+            behind: false,
+            cover: None,
+            counts: [[1; 6]; 5],
+            data: 0,
+        }
+    }
+
+    #[test]
+    fn places_are_reused_and_pages_counted() {
+        let mut t = FarTable::default();
+        let (a, b) = (TileKey { level: 0, x: 0, z: 0 }, TileKey { level: 0, x: 1, z: 0 });
+        let sa = t.put(a, facts(0));
+        t.put(b, facts(2));
+        assert_eq!(t.per_page, vec![1, 0, 1]);
+        t.remove(a);
+        assert_eq!(t.per_page[0], 0);
+        assert_eq!(t.put(TileKey { level: 1, x: 0, z: 0 }, facts(0)), sa);
+        assert_eq!(t.layout(), 2 * RUNS.iter().sum::<u32>());
+        assert_eq!(FarTable::bucket(2, 3, 2), Some(2 * FAR_BUCKETS + 4));
+        assert_eq!(FarTable::bucket(0, 5, 0), None);
+    }
+}

@@ -783,6 +783,49 @@ const OPS: &[(&str, &str, Run)] = &[
         weft_sdk::info!("tk hash at {x} {z} r {r}: {h:016x} blocks {n} solid {solid}");
         Ok(format!("hash {h:016x} blocks {n} solid {solid}"))
     }),
+    // far-tree-cover (12-07): what column (x, z)'s ground is at each generation stage, to tell
+    // where coarse far tiles (the terrain's own surface rules) and finer ones (the generated
+    // blocks) part: "x z height biome | terrain top | final ground (first non-plant, non-tree from
+    // above) at y | first block from above".
+    ("surf", "<x:int> <z:int>", |w, cmd, _, _| {
+        static OVERWORLD: Dimension = Dimension::named("base:overworld");
+        let (x, z): (i32, i32) = (int(cmd, "x")?, int(cmd, "z")?);
+        let seed = w.seed();
+        let c = OVERWORLD.column(seed, x, z);
+        let biome = name_of(ek::BIOME, c.biome);
+        let terrain = block_name(
+            OVERWORLD
+                .generation(seed, abi::stage::UNDERGROUND)
+                .read([x, c.height, z]),
+        );
+        let g = OVERWORLD.generation(seed, abi::stage::POST_PROCESS);
+        let skip = |n: &str| {
+            n.ends_with(":air")
+                || n.contains("leaves")
+                || n.contains("log")
+                || n.contains("grass") && !n.contains("grass_block")
+                || n.contains("flower")
+                || n.contains("fern")
+                || n.contains("bush")
+                || n.contains("snow[")
+                || n.ends_with(":snow")
+        };
+        let mut first = "";
+        let (mut gy, mut ground) = (i32::MIN, "");
+        for y in (c.height - 16..=c.height + 64).rev() {
+            let n = block_name(g.read([x, y, z]));
+            if first.is_empty() && !n.ends_with(":air") {
+                first = n;
+            }
+            if !skip(n) {
+                (gy, ground) = (y, n);
+                break;
+            }
+        }
+        let line = format!("{x} {z} {} {biome} | terrain {terrain} | ground {ground} at {gy} | first {first}", c.height);
+        weft_sdk::info!("tk surf {line}");
+        Ok(line)
+    }),
     ("get", "<pos:pos>", |w, cmd, _, _| Ok(block_name(w.block(pos(cmd, "pos")?)).to_string())),
     // The highest block of column (x, z) that isn't air, and the three under it: "x z y top under under under"
     // (Far view, 11-05: which surface the cubes at the view's edge have, against those further in).
@@ -1180,6 +1223,38 @@ const OPS: &[(&str, &str, Run)] = &[
         }
         let list: Vec<String> = biomes.iter().map(|(n, k)| format!("{n}={k}")).collect();
         Ok(format!("{} | crystals {in_cave} {elsewhere}", list.join(" ")))
+    }),
+    ("ground", "<r:int>", |w, cmd, _, me| {
+        // chiacraft (forest-floor, 12-07): the ground block of every column within `r` of the
+        // player (the first solid block down from 100 over the player to 150 under it, under plants, leaves and
+        // logs), counted by name, and the biomes of those blocks: a forest floor's share in real
+        // chunks, against far terrain's (`decor::far_floor`, the "far forest floor" log line).
+        let r: i32 = int(cmd, "r")?;
+        let (leaves, logs): (Tag, Tag) = (Tag::named("leaves"), Tag::named("logs"));
+        let mut blocks: std::collections::BTreeMap<&str, u32> = Default::default();
+        let mut biomes: std::collections::BTreeMap<&str, u32> = Default::default();
+        for z in me[2] - r..me[2] + r {
+            for x in me[0] - r..me[0] + r {
+                for y in (me[1] - 150..=me[1] + 100).rev() {
+                    let s = w.block([x, y, z]);
+                    if s == 0 || leaves.on_block(s) || logs.on_block(s) || !block_info(s).is_some_and(|i| i.solid()) {
+                        continue;
+                    }
+                    *blocks.entry(block_name(s)).or_default() += 1;
+                    *biomes
+                        .entry(name_of(ek::BIOME, w.biome([x, y, z])))
+                        .or_default() += 1;
+                    break;
+                }
+            }
+        }
+        let list = |m: &std::collections::BTreeMap<&str, u32>| {
+            m.iter()
+                .map(|(n, k)| format!("{n}={k}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        Ok(format!("{} | {}", list(&blocks), list(&biomes)))
     }),
     ("turn", "<r:float> <yaw:float>", |w, cmd, player, me| {
         // Every creature within `r` of the player faces `yaw` degrees (0 faces -z, 90 -x): side-on

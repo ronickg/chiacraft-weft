@@ -684,6 +684,8 @@ impl App {
             log::error!("{e}; this run plays without an account, keyed by name");
         }
         crate::config::load(&self.opts.run_dir);
+        // chiacraft (gate-cache-probe): before the first warm.
+        weft_render::crumb::set_cache_probe(crate::settings::compile_cache_probe());
         if self.opts.no_vsync {
             crate::config::override_for_run("core:vsync", "false");
         }
@@ -742,6 +744,10 @@ impl App {
         }
         let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
         let size = window.inner_size();
+        // chiacraft (host-alloc, 12-07): mimalloc's purge delay 0 for the run (`core:alloc_purge`).
+        if crate::settings::alloc_purge() {
+            crate::diag::purge_at_once_always();
+        }
         let desc = BackendDesc {
             window: &*window,
             width: size.width,
@@ -756,6 +762,7 @@ impl App {
             cache: Some(&self.opts.cache_dir),
             anisotropy: crate::settings::anisotropy(),
             mip_levels: crate::settings::mip_levels(),
+            host_alloc_report: crate::settings::vk_host_alloc(),
         };
         // The chosen renderer, and the others if it can't start on this machine.
         let mut chosen = crate::settings::renderer();
@@ -3575,6 +3582,12 @@ impl Running {
     fn apply_settings(&mut self) {
         use crate::settings as s;
         let fps_limit = s::fps_limit();
+        // chiacraft (lod-flight, 12-07, review #19): the display's refresh for the loading budgets.
+        crate::client::set_refresh(
+            self.window
+                .current_monitor()
+                .and_then(|m| m.refresh_rate_millihertz()),
+        );
         let mut now = Applied {
             vsync: s::vsync(),
             frame_interval: (fps_limit > 0).then(|| Duration::from_secs_f64(1.0 / f64::from(fps_limit))),
@@ -4183,6 +4196,8 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     // NVIDIA Reflex: the frame starts here (it may sleep first, so input is read as late as it
     // can be), in the mode the settings say; the backend marks its submit and present itself.
     r.gpu.set_low_latency(crate::settings::reflex());
+    // chiacraft (gate-cache-probe): live, for the warms behind.
+    weft_render::crumb::set_cache_probe(crate::settings::compile_cache_probe());
     r.gpu
         .latency_mark(weft_render::LatencyMark::SimulationStart);
     report_latency(r);
@@ -5296,6 +5311,10 @@ fn read_avatar(run_dir: &std::path::Path) -> Option<crate::net::AvatarData> {
 
 /// `info` is the screen's frame, `world` the size the 3D world is drawn at (`world_frame`).
 fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &weft_render::FrameInfo, scale: f32) {
+    // chiacraft (prehelp, 12-08): the frame thread above the global pool's meshing (`core:frame_thread_highest`).
+    crate::frame_thread_priority(crate::config::try_by_name("core:frame_thread_highest").is_none_or(|id| crate::config::get(id) != 0.0));
+    // chiacraft (noboost, 12-08): no wake boosts lifting the pools to the frame's priority (`core:priority_boost_off`).
+    crate::priority_boost(crate::config::try_by_name("core:priority_boost_off").is_none_or(|id| crate::config::get(id) != 0.0));
     r.list.clear();
     if r.previews.is_empty() {
         r.menu_preview_failed = false;
@@ -5422,10 +5441,13 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
     };
     if let Some(g) = &mut r.game {
         let s = crate::diag::span("terrain gpu");
+        // chiacraft (lodall, 12-07): in parts (`terrain gpu/ready`, `/cubes`, `/tiles`), as sbX1's cold 20x had one 30 ms frame here.
+        let part = crate::diag::span("terrain gpu/ready");
         // chiacraft (first-compile-5): its computes compiled after the join: up now.
         if let Some(shader) = g.client.gpu_terrain.ready_now(&mut *r.gpu, &r.assets) {
             g.client.lod.set_shader(shader);
         }
+        drop(part);
         g.client
             .gpu_terrain
             .frame(&mut *r.gpu, &mut r.list, info.slot);
@@ -5443,7 +5465,11 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         // changed: the world shader composed again, tracing or not, with the ground map or not,
         // compiled behind while the one in use draws, and put in before this frame's draws once
         // compiled (`finish_reload`).
-        if g.client.rt_switch(&mut *r.gpu) || g.client.render.ground_switch() || g.client.render.bake_switch() {
+        if g.client.rt_switch(&mut *r.gpu)
+            || g.client.render.ground_switch()
+            || g.client.render.bake_switch()
+            || g.client.render.prepass_switch()
+        {
             g.client
                 .render
                 .reload_shaders_behind(&mut *r.gpu, &r.textures, &r.assets);
@@ -5725,7 +5751,7 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
         if b.done() {
             let extra = match &r.game {
                 Some(g) => format!(
-                    "pos {:.1} {:.1} {:.1}, cubes {}, draws {}, faces {}k, lod {} tiles {}k quads {}k drawn ({}; ground in mask {}k open {}k end {}k; Hi-Z gives up on mask {}k open {}k end {}k{}), entities {}, regions {}",
+                    "pos {:.1} {:.1} {:.1}, cubes {}, draws {}, faces {}k, lod {} tiles {}k quads {}k drawn ({}; ground in mask {}k open {}k end {}k; Hi-Z gives up on mask {}k open {}k end {}k{}; horizon hides {}k, {}), entities {}, regions {}",
                     g.client.player.pos.x,
                     g.client.player.pos.y,
                     g.client.player.pos.z,
@@ -5759,7 +5785,22 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
                             .filter(|&l| r.lod_mask_level[l] > 0)
                             .map(|l| format!("L{l} {}k/{}k", r.lod_coverable_level[l] / 1000, r.lod_mask_level[l] / 1000))
                             .collect();
-                        if v.is_empty() { String::new() } else { format!("; mask ground held by cubes {}", v.join(" ")) }
+                        let table = if r.lod_table_tiles > 0 {
+                            format!(" (CPU tiles only: {} drawn from the GPU far table)", r.lod_table_tiles)
+                        } else {
+                            String::new()
+                        };
+                        if v.is_empty() { table } else { format!("{table}; mask ground held by cubes {}", v.join(" ")) }
+                    },
+                    g.client.render.lod_horizon_quads / 1000,
+                    {
+                        let (ms, worker_ms, runs, frames, uncut) = g.client.render.lod_horizon_time.take();
+                        let per = f64::from(frames.max(1));
+                        format!(
+                            "{:.3} ms a frame on the render thread, {:.3} on its own in {runs} runs over {frames} frames, {uncut} uncut",
+                            ms / per,
+                            worker_ms / per
+                        )
                     },
                     g.client.entities.len(),
                     g.server.as_ref().map_or(0, |s| s.regions())

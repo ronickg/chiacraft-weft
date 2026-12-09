@@ -797,6 +797,8 @@ fn send_cubes(p: &mut Player, dim: &DimSet, def: &crate::content::DimensionDef, 
         .unsent
         .iter()
         .copied()
+        // chiacraft (headers-async): none within a cube of a region whose header is still read.
+        .filter(|&pos| !super::load::near_headers_wait(&p.headers_wait, pos))
         .filter(|&pos| {
             crate::world::DIRS.iter().all(|d| {
                 let n = pos + *d;
@@ -902,6 +904,8 @@ pub(super) fn gizmos_for(p: &Player, dim: &DimSet, tick: u64, me: DVec3) -> Vec<
 impl Player {
     /// What has power in a cube this player just got.
     pub(super) fn send_terrain_cube(&mut self, dim: &DimSet, pos: IVec3, cube: Arc<Cube>) {
+        // chiacraft (import-guards): a formula cube of an imported world sent (`import_probe`).
+        super::import_probe::sent(self.dim, pos);
         let space = dim
             .region_index(pos * 16)
             .map(|index| &*dim.regions[index].space);

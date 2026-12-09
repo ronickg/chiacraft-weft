@@ -424,6 +424,18 @@ pub fn swapchain_images() -> u32 {
     number("core:swapchain_images").clamp(0.0, 5.0) as u32
 }
 
+/// chiacraft (host-alloc, 12-07): count the Vulkan driver's CPU memory (`core:vk_host_alloc`, a
+/// diagnostic, off; read when the renderer starts).
+pub fn vk_host_alloc() -> bool {
+    number("core:vk_host_alloc") > 0.5
+}
+
+/// chiacraft (host-alloc, 12-07): mimalloc's purge delay 0 for the run (`core:alloc_purge`,
+/// Windows only, off; read at start).
+pub fn alloc_purge() -> bool {
+    number("core:alloc_purge") > 0.5
+}
+
 /// The world's opaque depth prepass while it traces (`core:depth_prepass`), live.
 pub fn depth_prepass() -> bool {
     number("core:depth_prepass") > 0.5
@@ -433,6 +445,12 @@ pub fn depth_prepass() -> bool {
 /// 0 off, 1 on, 2 on while it is the faster.
 pub fn lod_prepass() -> u8 {
     number("core:lod_prepass").round().clamp(0.0, 2.0) as u8
+}
+
+/// chiacraft (far-ground-draw, 12-07): the near cubes' depth in the prepass while rastered too
+/// (`core:prepass_cubes`), live: 0 off (no pipelines), 1 laid, 2 pipelines made, not laid.
+pub fn prepass_cubes() -> u8 {
+    crate::config::try_by_name("core:prepass_cubes").map_or(0, |id| crate::config::get(id).round().clamp(0.0, 2.0) as u8)
 }
 
 /// chiacraft (cavecost): which far ground kinds the far depth prepass lays (`core:lod_prepass_kinds`), live:
@@ -445,6 +463,24 @@ pub fn lod_prepass_kinds() -> u8 {
 /// `lod_prepass_kinds`.
 pub fn lod_skip_kinds() -> u8 {
     crate::config::try_by_name("core:lod_skip_kinds").map_or(0, |id| crate::config::get(id).round().clamp(0.0, 7.0) as u8)
+}
+
+/// chiacraft (prepass-warm, 12-07): the rastered cube prepass's pipelines warmed behind (with a
+/// reload's batch, or after the world opens), the cubes drawn without it until they are in; 0 made
+/// on the main thread as before. Read at a world's opening and each reload.
+pub fn prepass_warm() -> bool {
+    crate::config::try_by_name("core:prepass_warm").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (gate-cache-probe, 12-07): pipelines found in the driver's cache skip the compile gate.
+pub fn compile_cache_probe() -> bool {
+    crate::config::try_by_name("core:compile_cache_probe").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (horizon cull, 12-06): far tiles nearer far land hides (`world_render::horizon`): 0 drawn,
+/// 1 left out, 2 drawn but counted (`lod_horizon_quads`), live.
+pub fn lod_horizon() -> u8 {
+    crate::config::try_by_name("core:lod_horizon").map_or(1, |id| crate::config::get(id).round().clamp(0.0, 2.0) as u8)
 }
 
 /// chiacraft (far ground cull, 12-06): leave out the in-mask far ground every pixel of which the cubes

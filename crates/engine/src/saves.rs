@@ -23,12 +23,90 @@ use crate::ui::{Kind, Style, Ui};
 use crate::world::Cube;
 
 const REGION: i32 = 8;
+/// chiacraft (headers-ahead): a region's side in cubes, for the server's read-ahead order.
+pub const REGION_CUBES: i32 = REGION;
 const ENTRIES: usize = (REGION * REGION * REGION) as usize;
-/// chiacraft (joinwelcome): region files kept open (`Storage::keep_region`).
+/// chiacraft (joinwelcome): region files kept open (`Storage::keep_region`). chiacraft
+/// (region-lru, 12-09): with `core:region_lru` it is `regions_open()` instead.
 const REGIONS_OPEN: usize = 128;
+
+/// chiacraft (region-lru, 12-09, `core:region_lru`, on): the open regions are let go least
+/// recently used first, up to `regions_open()`; 0: the oldest opened first, at most 128, as
+/// before (R1 opened about 400 regions in a 20 s leg, regions still in view opened again).
+fn region_lru() -> bool {
+    crate::config::try_by_name("core:region_lru").is_none_or(|id| crate::config::get(id) > 0.5)
+}
+
+/// chiacraft (region-lru): how many region files stay open with `core:region_lru`: 1024 (256 on
+/// Android, where a process often has 1024 files in all), fewer if the file limit is low. A
+/// region open to read holds one handle, one opened for saves three. On Unix the soft limit of
+/// open files is raised to the hard one first (macOS: at most 10240; its default soft limit is
+/// 256, too few for 128 writable regions already).
+fn regions_open() -> usize {
+    static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        let want = if cfg!(target_os = "android") { 256 } else { 1024 };
+        #[cfg(unix)]
+        let want = {
+            // SAFETY: plain calls on a struct we own.
+            let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } == 0 {
+                let mut to = lim.rlim_max;
+                if cfg!(target_os = "macos") {
+                    to = to.min(10240);
+                }
+                if to > lim.rlim_cur {
+                    let raised = libc::rlimit { rlim_cur: to, rlim_max: lim.rlim_max };
+                    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0 {
+                        lim.rlim_cur = to;
+                    }
+                }
+                // Room for everything else (512), and two handles a region on average.
+                #[allow(clippy::unnecessary_cast)] // rlim_t is not u64 on every target
+                let fit = (lim.rlim_cur as u64).saturating_sub(512) / 2;
+                (fit as usize).clamp(REGIONS_OPEN, want)
+            } else {
+                REGIONS_OPEN
+            }
+        };
+        log::info!("region files kept open: at most {want}");
+        want
+    })
+}
+
+/// chiacraft (region-lru, 12-09): region files opened since the last `far readers` line, by kind:
+/// for a header alone (`REGION_OPEN_HEADER`), to read, to write; and of all, those opened again
+/// after being let go (`REGION_OPEN_REOPEN`).
+pub static REGION_OPEN_KINDS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+pub const REGION_OPEN_HEADER: usize = 0;
+pub const REGION_OPEN_READ: usize = 1;
+pub const REGION_OPEN_WRITE: usize = 2;
+pub const REGION_OPEN_REOPEN: usize = 3;
+
+fn count_open(kind: usize) {
+    REGION_OPEN_KINDS[kind].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// chiacraft (region-lru, 12-09, `core:region_header_handover`, on): the header threads open a
+/// region to read its header as a reader would (`OpenedRegion::open_for_header`) and, if it has
+/// saved cubes, put it in, so the far readers don't open it again; 0: the header read through a
+/// handle of its own, closed after, as before.
+pub fn region_header_handover() -> bool {
+    crate::config::try_by_name("core:region_header_handover").is_none_or(|id| crate::config::get(id) > 0.5)
+}
 
 /// Save layout version: worlds of another one are not opened (no conversions before release).
 pub const SAVE_FORMAT: u32 = 3;
+
+/// chiacraft (cubesave): `world.txt` of the world in `dir` written whole (`WorldMeta::write_text`):
+/// a crash in the middle must not leave half of it.
+fn write_world_text(dir: &Path, s: String) {
+    let _ = std::fs::create_dir_all(dir);
+    let tmp = dir.join("world.new");
+    if let Err(e) = std::fs::write(&tmp, s).and_then(|_| std::fs::rename(&tmp, dir.join("world.txt"))) {
+        log::error!("saving world info: {e}");
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct WorldMeta {
@@ -170,6 +248,12 @@ impl WorldMeta {
     }
 
     pub fn save(&self) {
+        self.write_text(self.text());
+    }
+
+    /// chiacraft (cubesave, 12-08): `world.txt` as `save` writes it (`write_text`), made under the
+    /// storage lock and written without it (`flush_shared`).
+    pub fn text(&self) -> String {
         let mut s = format!(
             "format = {}\nname = {}\nseed = {}\nlast_played = {}\nnext_entity = {}\n",
             self.format, self.name, self.seed, self.last_played, self.next_entity
@@ -212,12 +296,12 @@ impl WorldMeta {
             s.push_str(&format!("package.{id} = {h}\n"));
         }
         s.push_str(&format!("game_mode = {}\ncheats = {}\n", self.game_mode.name(), self.cheats));
-        let _ = std::fs::create_dir_all(&self.dir);
-        // Whole or not at all: a crash in the middle must not leave half of it.
-        let tmp = self.dir.join("world.new");
-        if let Err(e) = std::fs::write(&tmp, s).and_then(|_| std::fs::rename(&tmp, self.dir.join("world.txt"))) {
-            log::error!("saving world info: {e}");
-        }
+        s
+    }
+
+    /// `world.txt` written whole: a crash in the middle must not leave half of it.
+    pub fn write_text(&self, s: String) {
+        write_world_text(&self.dir, s);
     }
 
     /// Code mods the world was played with that are not loaded now, as "id version". Its data
@@ -400,10 +484,14 @@ impl IdTable {
     }
 
     pub fn save(&mut self, dir: &Path) {
-        if self.dirty {
-            let _ = std::fs::write(dir.join("ids.txt"), self.names.join("\n"));
-            self.dirty = false;
+        if let Some((path, text)) = self.take_dirty(dir) {
+            let _ = std::fs::write(path, text);
         }
+    }
+
+    /// chiacraft (cubesave): `ids.txt` to write, if it changed, marked written.
+    fn take_dirty(&mut self, dir: &Path) -> Option<(PathBuf, String)> {
+        std::mem::take(&mut self.dirty).then(|| (dir.join("ids.txt"), self.names.join("\n")))
     }
 }
 
@@ -477,21 +565,35 @@ impl BiomeIds {
     }
 
     pub fn save(&mut self, dir: &Path) {
-        if self.dirty {
-            let _ = std::fs::write(dir.join("biomes.txt"), self.names.join("\n"));
-            self.dirty = false;
+        if let Some((path, text)) = self.take_dirty(dir) {
+            let _ = std::fs::write(path, text);
         }
+    }
+
+    /// chiacraft (cubesave): `biomes.txt` to write, if it changed, marked written.
+    fn take_dirty(&mut self, dir: &Path) -> Option<(PathBuf, String)> {
+        std::mem::take(&mut self.dirty).then(|| (dir.join("biomes.txt"), self.names.join("\n")))
     }
 }
 
 // ---------------------------------------------------------------- region files
 
 struct Region {
-    file: File,
+    /// chiacraft (region-ro, 12-08, `core:region_read_only`): None while the region is open only
+    /// to read (`Region::open_read`); opened, with `writer`, at its first save (`writable`).
+    file: Option<File>,
     /// chiacraft (joinwelcome, 12-05): a handle of its own for reads made without the storage
     /// lock (`PendingRead`), positional, so the writes' file position is never moved by them.
     reader: std::sync::Arc<File>,
     header: Vec<(u32, u32)>,
+    /// chiacraft (cubesave, 12-08): a handle for writes made without the storage lock
+    /// (`PendingWrite`), positional. None while open only to read (`file`).
+    writer: Option<std::sync::Arc<File>>,
+    /// chiacraft (cubesave): where the next cube goes: the file's end, and past it the places
+    /// given to writes still being made.
+    end: u64,
+    /// chiacraft (region-lru): when it was last used (`Storage::region_tick`).
+    used: u64,
 }
 
 /// chiacraft (joinwelcome, 12-05): a region file opened without the storage lock
@@ -502,25 +604,76 @@ pub struct OpenedRegion {
     path: PathBuf,
 }
 
+/// chiacraft (region-ro, 12-08): the steps of opening a region file, for the far readers' timing:
+/// its folder made, the file opened to read and write, its header read, the handle for reads
+/// without the lock, the one for writes without it; or, open only to read, its one handle.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OpenStep {
+    Dir,
+    OpenRw,
+    Header,
+    Reader,
+    Writer,
+    OpenRo,
+}
+
+/// chiacraft (region-ro, 12-08, `core:region_read_only`, on): a region opened to read a cube
+/// (far readers, cube loads) opens one handle, read only: no folder made, no write access asked.
+/// Its write handles open at its first save (`Storage::save_open_plan`, `install_region`). On
+/// Windows every open with write access, and every close after one, is scanned by Defender: two
+/// games opening hundreds of regions three handles each (two writable) waited seconds per open
+/// with the disk idle (pair R, 12-08). 0: three handles, two writable, as before.
+fn region_read_only() -> bool {
+    crate::config::try_by_name("core:region_read_only").is_none_or(|id| crate::config::get(id) > 0.5)
+}
+
 impl OpenedRegion {
+    /// Open to read and write, for a save.
     pub fn open(path: PathBuf) -> std::io::Result<OpenedRegion> {
-        let (region, len) = Region::open_plain(&path)?;
+        count_open(REGION_OPEN_WRITE);
+        let (region, len) = Region::open_plain(&path, &mut |_| {})?;
         Ok(OpenedRegion { region, len, path })
+    }
+
+    /// Open to read a cube: read only with `core:region_read_only`, else as `open`. `step`: each
+    /// step as it begins (`OpenStep`).
+    pub fn open_to_read(path: PathBuf, step: &mut dyn FnMut(OpenStep)) -> std::io::Result<OpenedRegion> {
+        count_open(REGION_OPEN_READ);
+        Self::open_reading(path, step)
+    }
+
+    /// chiacraft (region-lru, `core:region_header_handover`): `open_to_read` for a header thread,
+    /// which hands the region over (`Storage::install_region`) when it has saved cubes.
+    pub fn open_for_header(path: PathBuf) -> std::io::Result<OpenedRegion> {
+        count_open(REGION_OPEN_HEADER);
+        Self::open_reading(path, &mut |_| {})
+    }
+
+    fn open_reading(path: PathBuf, step: &mut dyn FnMut(OpenStep)) -> std::io::Result<OpenedRegion> {
+        let (region, len) = if region_read_only() { Region::open_read(&path, step)? } else { Region::open_plain(&path, step)? };
+        Ok(OpenedRegion { region, len, path })
+    }
+
+    /// chiacraft (region-lru): its saved cubes, one bit each, from its header.
+    pub fn mask(&self) -> SavedMask {
+        mask_of(self.region.header.iter().map(|h| h.1))
     }
 }
 
 impl Region {
     fn open(path: &Path) -> std::io::Result<Region> {
-        let (mut region, len) = Self::open_plain(path)?;
+        let (mut region, len) = Self::open_plain(path, &mut |_| {})?;
         region.compact(path, len)?;
         Ok(region)
     }
 
     /// `open` but for its compaction (which writes, so only under the storage lock).
-    fn open_plain(path: &Path) -> std::io::Result<(Region, u64)> {
+    fn open_plain(path: &Path, step: &mut dyn FnMut(OpenStep)) -> std::io::Result<(Region, u64)> {
+        step(OpenStep::Dir);
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
+        step(OpenStep::OpenRw);
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -528,25 +681,67 @@ impl Region {
             .truncate(false)
             .open(path)?;
         let len = file.metadata()?.len();
-        let mut header = vec![(0u32, 0u32); ENTRIES];
-        if len >= (ENTRIES * 8) as u64 {
-            let mut raw = vec![0u8; ENTRIES * 8];
-            file.read_exact(&mut raw)?;
-            for (i, h) in header.iter_mut().enumerate() {
-                let o = u32::from_le_bytes(raw[i * 8..i * 8 + 4].try_into().unwrap());
-                let l = u32::from_le_bytes(raw[i * 8 + 4..i * 8 + 8].try_into().unwrap());
-                *h = (o, l);
-            }
+        step(OpenStep::Header);
+        let header = if len >= (ENTRIES * 8) as u64 {
+            read_entries(&mut file)?
         } else {
             file.write_all(&vec![0u8; ENTRIES * 8])?;
-        }
+            vec![(0u32, 0u32); ENTRIES]
+        };
+        step(OpenStep::Reader);
         let reader = std::sync::Arc::new(File::open(path)?);
-        Ok((Region { file, reader, header }, len))
+        step(OpenStep::Writer);
+        let writer = Some(std::sync::Arc::new(OpenOptions::new().write(true).open(path)?));
+        let end = file.metadata()?.len();
+        Ok((Region { file: Some(file), reader, header, writer, end, used: 0 }, len))
+    }
+
+    /// chiacraft (region-ro, 12-08): open only to read (`region_read_only`): one handle, read only,
+    /// its header read through it; no folder made, no write access. A file shorter than its
+    /// header has none saved (`writable` writes it).
+    fn open_read(path: &Path, step: &mut dyn FnMut(OpenStep)) -> std::io::Result<(Region, u64)> {
+        step(OpenStep::OpenRo);
+        let mut file = File::open(path)?;
+        let len = file.metadata()?.len();
+        step(OpenStep::Header);
+        let header = if len >= (ENTRIES * 8) as u64 { read_entries(&mut file)? } else { vec![(0u32, 0u32); ENTRIES] };
+        let reader = std::sync::Arc::new(file);
+        Ok((Region { file: None, reader, header, writer: None, end: len, used: 0 }, len))
+    }
+
+    /// chiacraft (region-ro): open only to read?
+    fn read_only(&self) -> bool {
+        self.file.is_none()
+    }
+
+    /// chiacraft (region-ro): a region open only to read given its write handles (`path`, its
+    /// file), under the storage lock: when its off-the-lock open for a save (`install_region`)
+    /// kept failing, or saves without `core:save_io_off_lock`. Nothing written since it was
+    /// opened (it couldn't be), so its header stands.
+    fn writable(&mut self, path: &Path) -> std::io::Result<()> {
+        if !self.read_only() {
+            return Ok(());
+        }
+        count_open(REGION_OPEN_WRITE);
+        let mut file = OpenOptions::new().read(true).write(true).truncate(false).open(path)?;
+        if file.metadata()?.len() < (ENTRIES * 8) as u64 {
+            file.write_all(&vec![0u8; ENTRIES * 8])?;
+        }
+        let writer = std::sync::Arc::new(OpenOptions::new().write(true).open(path)?);
+        self.end = file.metadata()?.len();
+        self.file = Some(file);
+        self.writer = Some(writer);
+        Ok(())
     }
 
     /// New versions of a cube go at the end, so old ones pile up: once more than half of a file
     /// is that, it is written again with what is in use. Whole or not at all.
     fn compact(&mut self, path: &Path, len: u64) -> std::io::Result<()> {
+        // chiacraft (region-ro): open only to read, it asks no write access: compacted when
+        // opened for a save.
+        if self.read_only() {
+            return Ok(());
+        }
         let head = (ENTRIES * 8) as u64;
         let used: u64 = self.header.iter().map(|h| h.1 as u64).sum();
         if len <= (used + head) * 2 + (1 << 20) {
@@ -572,18 +767,21 @@ impl Region {
         drop(out);
         // Windows won't replace an open file: this one is reopened for it.
         let placeholder = File::open(&tmp)?;
-        self.file = placeholder;
+        self.file = Some(placeholder);
         self.reader = std::sync::Arc::new(File::open(&tmp)?);
         if let Err(e) = std::fs::rename(&tmp, path) {
             // chiacraft (joinwelcome): still open somewhere (a read without the lock): the file
             // stays as it was, and so do the handles.
-            self.file = OpenOptions::new().read(true).write(true).open(path)?;
+            self.file = Some(OpenOptions::new().read(true).write(true).open(path)?);
             self.reader = std::sync::Arc::new(File::open(path)?);
+            self.writer = Some(std::sync::Arc::new(OpenOptions::new().write(true).open(path)?));
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
-        self.file = OpenOptions::new().read(true).write(true).open(path)?;
+        self.file = Some(OpenOptions::new().read(true).write(true).open(path)?);
         self.reader = std::sync::Arc::new(File::open(path)?);
+        self.writer = Some(std::sync::Arc::new(OpenOptions::new().write(true).open(path)?));
+        self.end = at as u64;
         self.header = header;
         log::info!("{}: {} KB of old versions dropped", path.display(), (len - at as u64) / 1024);
         Ok(())
@@ -595,20 +793,27 @@ impl Region {
             return None;
         }
         let mut buf = vec![0u8; l as usize];
-        self.file.seek(SeekFrom::Start(o as u64)).ok()?;
-        self.file.read_exact(&mut buf).ok()?;
+        // chiacraft (region-ro): through the read handle, positional (a region open only to read
+        // has no other).
+        read_at(&self.reader, &mut buf, o as u64).ok()?;
         Some(buf)
     }
 
     fn write(&mut self, i: usize, data: &[u8]) -> std::io::Result<()> {
-        let end = self.file.seek(SeekFrom::End(0))?;
+        // chiacraft (cubesave): at `end`, past any place given to a write still being made.
+        let end = self.end;
         if end + data.len() as u64 > u32::MAX as u64 {
             return Err(std::io::Error::other("region file over 4 GB until it is reopened and compacted"));
         }
-        self.file.write_all(data)?;
-        self.file.seek(SeekFrom::Start((i * 8) as u64))?;
-        self.file.write_all(&(end as u32).to_le_bytes())?;
-        self.file.write_all(&(data.len() as u32).to_le_bytes())?;
+        let Some(file) = self.file.as_mut() else {
+            return Err(std::io::Error::other("region opened to read only"));
+        };
+        file.seek(SeekFrom::Start(end))?;
+        file.write_all(data)?;
+        self.end = end + data.len() as u64;
+        file.seek(SeekFrom::Start((i * 8) as u64))?;
+        file.write_all(&(end as u32).to_le_bytes())?;
+        file.write_all(&(data.len() as u32).to_le_bytes())?;
         self.header[i] = (end as u32, data.len() as u32);
         Ok(())
     }
@@ -636,6 +841,13 @@ pub struct Storage {
     /// on the 5090 at 22,844 region files (lc9), and every 10 ticks `send_far` walked all
     /// 8.7 million of them for the few in view. One bit per cube of the region (`region_of`).
     saved: FxHashMap<(u32, IVec3), [u64; ENTRIES / 64]>,
+    /// chiacraft (headers-async, 12-07): regions whose headers are being read off the lock
+    /// (`saved_in_known`, put in with `header_read`).
+    headers_pending: FxHashSet<(u32, IVec3)>,
+    /// chiacraft (headers-ahead, 12-09): dimensions whose region headers are all known or being
+    /// read (`headers_ahead` found none left): not looked through again (files made later are made
+    /// by a save, which knows them).
+    ahead_done: FxHashSet<u32>,
     /// Blocks of missing mods or packages in loaded cubes: (dimension, cube) to (block index,
     /// world id), so saving the cube writes their real names back while they are untouched.
     unknown: FxHashMap<(u32, IVec3), Vec<(usize, u32)>>,
@@ -653,6 +865,19 @@ pub struct Storage {
     /// afresh when loaded, until saved again. Kept in each dimension's `light_stale.bin`.
     light_stale: FxHashSet<(u32, IVec3)>,
     light_stale_dirty: bool,
+    /// chiacraft (cubesave, 12-08): cubes whose bytes are being written without the lock
+    /// (`PendingWrite`): what loads read meanwhile; and how many each region has (not let go).
+    in_flight: FxHashMap<(u32, IVec3), std::sync::Arc<Vec<u8>>>,
+    in_flight_regions: FxHashMap<(u32, IVec3), u32>,
+    /// chiacraft (cubesave): regions to let go once their writes in flight are done (`drop_region`).
+    drop_later: FxHashSet<(u32, IVec3)>,
+    /// chiacraft (region-flight, 12-09): regions being opened without the lock by one reader
+    /// (`plan_open`), the others waiting on them.
+    opening: FxHashMap<(u32, IVec3), std::sync::Arc<OpeningRegion>>,
+    /// chiacraft (region-lru, 12-09): the clock of regions' last use (`Region::used`), and the
+    /// regions let go, to count those opened again (`REGION_OPEN_REOPEN`).
+    region_tick: u64,
+    evicted: FxHashSet<(u32, IVec3)>,
 }
 
 /// chiacraft (light-load): a dimension's `light_stale.bin`: a count, then x, y, z of each cube.
@@ -711,18 +936,95 @@ pub struct RawCube {
     tables: std::sync::Arc<DecodeTables>,
 }
 
+/// chiacraft (import-guards, 12-09): the dimensions of the open world that are an imported
+/// world's (`far.bin` read, `Storage::imported`), one bit each.
+static IMPORTED_DIMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (import-guards): `Storage::imported` without the lock.
+pub fn imported_dim(dim: u32) -> bool {
+    dim < 64 && IMPORTED_DIMS.load(std::sync::atomic::Ordering::Relaxed) & (1 << dim) != 0
+}
+
+/// chiacraft (import-guards, 12-09): why a cube was not loaded (`Storage::miss_kind`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Miss {
+    /// Its region has no file.
+    NoFile,
+    /// Its region's header has no entry for it.
+    NotInHeader,
+    /// Saved, but its region could not be opened or its bytes read.
+    Unreadable,
+}
+
 /// chiacraft (joinwelcome): what `Storage::plan_read` leaves to do without the lock.
 pub enum ReadPlan {
     /// Not saved: generated.
     None,
     Read(PendingRead),
+    /// chiacraft (cubesave): its bytes are being written (`Storage::in_flight`): these.
+    Ready(RawCube),
     /// Its region is to be opened first (`OpenedRegion::open`, `Storage::install_region`).
+    /// chiacraft (region-flight, 12-09): by this reader alone, the region marked opening till it
+    /// is put in (`install_region`) or given up (`open_failed`).
     Open {
         dim: u32,
         r: IVec3,
         path: PathBuf,
         writes: u64,
     },
+    /// chiacraft (region-flight, 12-09, `core:region_single_flight`): its region is being opened
+    /// by another reader: wait for it (`OpeningRegion::wait`), then plan again.
+    Wait(std::sync::Arc<OpeningRegion>),
+}
+
+/// chiacraft (region-lru, 12-09): what a header thread does (`Storage::plan_open_header`).
+pub enum HeaderPlan {
+    /// Open already (or no file): its saved cubes.
+    Known(SavedMask),
+    /// To open as a reader would (`OpenedRegion::open_for_header`), marked opening: its path and
+    /// writes (`Storage::install_region`).
+    Open(PathBuf, u64),
+    /// Being opened by another: the header read alone (`read_header`).
+    Alone,
+}
+
+/// chiacraft (region-flight, 12-09): a region being opened without the lock by one reader
+/// (`Storage::opening`); the others needing it wait here instead of opening it too. In the shared
+/// pairs every reader whose cube was in a region not open opened the file itself, and one
+/// install won (opens 4-12 ms each there, up to 3.8 s).
+pub struct OpeningRegion {
+    done: parking_lot::Mutex<bool>,
+    cv: parking_lot::Condvar,
+    since: std::time::Instant,
+}
+
+/// An opening region older than this is taken as given up (its reader gone): opened again.
+const OPENING_STALE: std::time::Duration = std::time::Duration::from_secs(15);
+
+impl OpeningRegion {
+    fn new() -> OpeningRegion {
+        OpeningRegion { done: parking_lot::Mutex::new(false), cv: parking_lot::Condvar::new(), since: std::time::Instant::now() }
+    }
+
+    /// Until its open is put in or given up, or till it is stale (`OPENING_STALE`).
+    pub fn wait(&self) {
+        let mut done = self.done.lock();
+        let until = self.since + OPENING_STALE;
+        while !*done && std::time::Instant::now() < until {
+            self.cv.wait_until(&mut done, until);
+        }
+    }
+
+    fn finish(&self) {
+        *self.done.lock() = true;
+        self.cv.notify_all();
+    }
+}
+
+/// chiacraft (region-flight, 12-09, `core:region_single_flight`, on): a region not open is opened
+/// by one reader, the others waiting on it (`ReadPlan::Wait`). 0: each opens it, as before.
+fn region_single_flight() -> bool {
+    crate::config::try_by_name("core:region_single_flight").is_none_or(|id| crate::config::get(id) > 0.5)
 }
 
 /// A stored cube's place in its region file, read without the storage lock.
@@ -766,6 +1068,53 @@ fn read_at(f: &File, buf: &mut [u8], at: u64) -> std::io::Result<()> {
             }
         }
         Ok(())
+    }
+}
+
+/// chiacraft (cubesave): all of `buf` at `at`, without moving the file's position (Windows: its
+/// own handle's only).
+fn write_at(f: &File, buf: &[u8], at: u64) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        f.write_all_at(buf, at)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        let mut done = 0;
+        while done < buf.len() {
+            match f.seek_write(&buf[done..], at + done as u64) {
+                Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+                Ok(n) => done += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// chiacraft (cubesave, 12-08): a saved cube's bytes given their place in its region under the
+/// storage lock (`Storage::save_begin`) and written without it (`write`), its header entry
+/// after them; the region's header in memory then points at them (`Storage::save_end`). Till
+/// then a load reads them from `Storage::in_flight`.
+pub struct PendingWrite {
+    dim: u32,
+    pos: IVec3,
+    i: usize,
+    at: u64,
+    bytes: std::sync::Arc<Vec<u8>>,
+    writer: std::sync::Arc<File>,
+}
+
+impl PendingWrite {
+    pub fn write(&self) -> std::io::Result<()> {
+        write_at(&self.writer, &self.bytes, self.at)?;
+        let mut entry = [0u8; 8];
+        entry[..4].copy_from_slice(&(self.at as u32).to_le_bytes());
+        entry[4..].copy_from_slice(&(self.bytes.len() as u32).to_le_bytes());
+        write_at(&self.writer, &entry, (self.i * 8) as u64)
     }
 }
 
@@ -929,7 +1278,252 @@ pub fn save_shared(
     let ids = lock(storage, Site::CubeSave).save_ids(c, dim, pos, &prep);
     let Some(done) = prep.encode(&ids, entities) else { return };
     unshare_runs(storage, dim);
-    lock(storage, Site::CubeSave).save_write(c, dim, pos, done, Some(around));
+    if !save_io_off_lock() {
+        let mut s = lock(storage, Site::CubeSave);
+        let t = std::time::Instant::now();
+        let mut parts = SaveParts::default();
+        s.save_write_parts(c, dim, pos, done, Some(around), &mut parts);
+        drop(s);
+        parts.report(pos, t.elapsed(), "as before");
+        return;
+    }
+    // chiacraft (cubesave, 12-08, `core:save_io_off_lock`): the cube's far runs worked out, its
+    // run region read and its region file opened without the lock, each put in under it.
+    let col = IVec2::new(pos.x, pos.z);
+    let tops = crate::server::lod_tops::save_tops(c, &done.cube, around);
+    for _ in 0..3 {
+        let Some(plan) = lock(storage, Site::CubeSave).lod[dim as usize].runs_read_plan(col) else { break };
+        let read = plan.read();
+        if lock(storage, Site::CubeSave).lod[dim as usize].put_runs_read(plan, read) {
+            break;
+        }
+    }
+    for _ in 0..3 {
+        let Some((r, path, writes)) = lock(storage, Site::CubeSave).save_open_plan(dim, pos) else { break };
+        match OpenedRegion::open(path) {
+            Ok(opened) => {
+                lock(storage, Site::RegionOpen).install_region(dim, r, opened, writes);
+            }
+            Err(e) => {
+                log::error!("opening the region of cube {pos} to save it: {e}");
+                break;
+            }
+        }
+    }
+    // Its bytes given their place under the lock and written without it; a save of the same
+    // cube still being written goes after it.
+    let (mut done, mut tops) = (done, Some(tops));
+    let write = loop {
+        let mut s = lock(storage, Site::CubeSave);
+        let t = std::time::Instant::now();
+        let mut parts = SaveParts::default();
+        match s.save_begin(dim, pos, done, tops, &mut parts) {
+            Ok(w) => {
+                drop(s);
+                parts.report(pos, t.elapsed(), "off the lock");
+                break w;
+            }
+            Err(back) => {
+                drop(s);
+                (done, tops) = *back;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    };
+    let Some(write) = write else { return };
+    let t = std::time::Instant::now();
+    let result = write.write();
+    let took = t.elapsed();
+    if took >= std::time::Duration::from_millis(100) {
+        log::debug!(target: "load", "cube save: {pos} written without the storage lock in {:.0} ms", took.as_secs_f64() * 1000.0);
+    }
+    lock(storage, Site::CubeSave).save_end(write, result);
+}
+
+/// chiacraft (cubesave, 12-08): `core:save_io_off_lock`, on unless set off: a saved cube's region
+/// write, its run region's read and its region file's opening made without the storage lock
+/// (`save_shared`), and the world's small files written without it (`flush_shared`).
+fn save_io_off_lock() -> bool {
+    crate::config::try_by_name("core:save_io_off_lock").is_none_or(|id| crate::config::get(id) > 0.5)
+}
+
+/// chiacraft (cubesave, 12-08): what a cube save's hold of the storage lock went on, ms.
+#[derive(Default)]
+struct SaveParts {
+    open: f64,
+    write: f64,
+    runs_read: f64,
+    runs: f64,
+    /// The far runs were shared (a rebuild's snapshot): `runs` copied them all.
+    copied: bool,
+}
+
+impl SaveParts {
+    fn time<R>(at: &mut f64, f: impl FnOnce() -> R) -> R {
+        let t = std::time::Instant::now();
+        let r = f();
+        *at += t.elapsed().as_secs_f64() * 1000.0;
+        r
+    }
+
+    /// A hold of 20 ms or more, at debug (`load`), by part.
+    fn report(&self, pos: IVec3, held: std::time::Duration, how: &str) {
+        let ms = held.as_secs_f64() * 1000.0;
+        if ms < 20.0 {
+            return;
+        }
+        log::debug!(
+            target: "load",
+            "cube save held the storage lock {ms:.1} ms ({how}, {pos}): region open {:.1}, write {:.1}, runs read {:.1}, runs {:.1}{}, other {:.1}",
+            self.open,
+            self.write,
+            self.runs_read,
+            self.runs,
+            if self.copied { " (copied, shared)" } else { "" },
+            ms - self.open - self.write - self.runs_read - self.runs
+        );
+    }
+}
+
+/// chiacraft (asyncsave, 12-08, `core:flush_off_lock`): `Storage::flush` with the far files (the
+/// saved runs and index under `lod/`) built one region a hold of the storage lock, and packed and
+/// written without it. Held for all of them, an autosave held every cube load, far read and the
+/// tick's own look at the storage 160-310 ms on the 5090's imported world (lodall ahd: `world save`
+/// max 309 ms; one index region's 262,144 columns built, packed and written in 130-180 ms). As
+/// Minecraft's IO worker and Paper's region file IO thread: the data copied out by its owner, the
+/// packing and the file elsewhere. A region being written stays in memory (`DimTops::writing`).
+/// A whole index write (after a rebuild) and the index-fail test go at once, as before.
+pub fn flush_shared(storage: &parking_lot::Mutex<Storage>) {
+    use crate::server::lod_tops::{HOLD_BUDGET, REGION, REGION_BLOCKS, run_body_start, write_index_file, write_run_file};
+    use crate::server::storage_lock::{Site, lock};
+    let c = crate::content::content();
+    let t = std::time::Instant::now();
+    let (mut holds, mut held, mut longest, mut longest_at) = (0u32, 0.0f64, 0.0f64, "");
+    // `at`: which part, named in the log line with the longest hold.
+    let mut hold = |at: &'static str, f: &mut dyn FnMut(&mut Storage)| {
+        let mut s = lock(storage, Site::WorldSave);
+        let h = std::time::Instant::now();
+        f(&mut s);
+        let ms = h.elapsed().as_secs_f64() * 1000.0;
+        (holds, held) = (holds + 1, held + ms);
+        if ms > longest {
+            (longest, longest_at) = (ms, at);
+        }
+    };
+    let mut dims = 0;
+    hold("light", &mut |s| {
+        s.flush_light_stale();
+        dims = s.lod.len();
+    });
+    let at_once = std::env::var_os("WEFT_TEST_INDEX_FAIL").is_some();
+    for dim in 0..dims {
+        let (mut dir, mut runs) = (PathBuf::new(), Vec::new());
+        hold("runs to write", &mut |s| {
+            dir = s.dim_dirs[dim].clone();
+            runs = s.lod[dim].runs_to_write(&dir);
+            s.lod[dim].writing.extend(runs.iter().copied());
+        });
+        let lod = dir.join("lod");
+        for r in runs {
+            // A chunk column at a time till `HOLD_BUDGET` a hold: the near cube loads wait on none for long.
+            let mut body = run_body_start();
+            let mut i = 0;
+            while i < REGION * REGION {
+                hold("run rows", &mut |s| {
+                    let Storage { lod, ids, .. } = s;
+                    let t = std::time::Instant::now();
+                    loop {
+                        lod[dim].run_body_cols(r, i..i + 1, &mut body, &mut |x| ids.world_id(c, x));
+                        i += 1;
+                        if i >= REGION * REGION || t.elapsed() >= HOLD_BUDGET {
+                            break;
+                        }
+                    }
+                });
+            }
+            let mut w = Some(write_run_file(&lod, r, std::mem::take(&mut body)));
+            hold("run written", &mut |s| {
+                if let Some(w) = w.take() {
+                    s.lod[dim].run_written(r, w);
+                }
+            });
+        }
+        // The index key (171 ms for one dimension on the 5090, as2B) is worked out off the lock:
+        // it needs only the content and the seed.
+        let mut seed = None;
+        hold("index key wanted", &mut |s| seed = s.lod[dim].key_wanted().then_some(s.meta.seed));
+        let key = seed.map(|seed| crate::server::lod_tops::index_key(c, dim as u32, seed));
+        let mut plan = None;
+        hold("index begin", &mut |s| {
+            let Storage { lod, ids, .. } = s;
+            let tops = &mut lod[dim];
+            if let Some(key) = key.filter(|_| tops.key_wanted()) {
+                tops.index_key = key;
+                tops.index_key_pending = false;
+            }
+            plan = tops.index_begin(&dir);
+            if plan.as_ref().is_some_and(|p| p.all || at_once) {
+                let p = plan.take().unwrap();
+                tops.index_write_at_once(&dir, p, &mut |x| ids.world_id(c, x));
+            }
+            // Kept in memory from now till each is written (`index_rows`, `index_region_written`).
+            if let Some(p) = &plan {
+                tops.index_writing.extend(p.dirty.iter().copied());
+            }
+        });
+        let Some(mut plan) = plan else { continue };
+        let regions: Vec<IVec2> = plan.dirty.iter().copied().collect();
+        for r in regions {
+            // A row (512 columns) at a time till `HOLD_BUDGET` a hold, as the runs.
+            let (mut cols, mut n, mut z) = (Vec::new(), 0, 0);
+            while z < REGION_BLOCKS {
+                hold("index rows", &mut |s| {
+                    let Storage { lod, ids, .. } = s;
+                    let t = std::time::Instant::now();
+                    loop {
+                        n += lod[dim].index_rows(r, z..z + 1, &mut cols, &mut |x| ids.world_id(c, x));
+                        z += 1;
+                        if z >= REGION_BLOCKS || t.elapsed() >= HOLD_BUDGET {
+                            break;
+                        }
+                    }
+                });
+            }
+            let mut built = None;
+            hold("index finish", &mut |s| built = s.lod[dim].index_region_finish(&dir, &mut plan, r, &cols, n));
+            drop(cols);
+            if let Some((path, b)) = built {
+                let ok = write_index_file(&path, &b);
+                drop(b);
+                hold("index written", &mut |s| s.lod[dim].index_region_written(&mut plan, r, ok));
+            }
+        }
+        let mut plan = Some(plan);
+        hold("index end", &mut |s| {
+            if let Some(p) = plan.take() {
+                s.lod[dim].index_end(&dir, p);
+            }
+        });
+    }
+    // chiacraft (cubesave, `core:save_io_off_lock`): the world's small files made under the lock
+    // and written without it; on the 5090's loaded slot this hold was 118 ms (tfallfade0).
+    if save_io_off_lock() {
+        let mut files = None;
+        hold("rest", &mut |s| files = Some(s.rest_files()));
+        if let Some((list, dir, text)) = files {
+            for (path, text) in list {
+                let _ = std::fs::write(path, text);
+            }
+            write_world_text(&dir, text);
+        }
+    } else {
+        hold("rest", &mut |s| s.flush_rest());
+    }
+    log::debug!(
+        target: "load",
+        "world flush off the lock: {holds} holds, longest {longest:.1} ms ({longest_at}), {held:.1} ms held in {:.1} ms",
+        t.elapsed().as_secs_f64() * 1000.0
+    );
 }
 
 /// chiacraft (server-load, 12-07, `core:save_unshare`, on): while a LOD rebuild's snapshot shares
@@ -1058,7 +1652,50 @@ fn mask_of(lengths: impl Iterator<Item = u32>) -> [u64; ENTRIES / 64] {
 }
 
 /// The saved-cube bits of the region file at `path`, from its header (none if it can't be read).
+/// chiacraft (headers-async): which cubes of a region were saved, one bit each (`region_of`).
+pub type SavedMask = [u64; ENTRIES / 64];
+
+/// chiacraft (headers-async): the region holding cube `cube`.
+pub fn region_at(cube: IVec3) -> IVec3 {
+    cube.div_euclid(IVec3::splat(REGION))
+}
+
+/// chiacraft (headers-async): a region file's saved bits from its header, read without the
+/// storage lock (`Storage::saved_in_known`); none if it cannot be read.
+pub fn read_header(path: &Path) -> SavedMask {
+    read_region_mask(path)
+}
+
+/// The cubes of region `r` set in `mask`, inside `lo..=hi` and kept by `keep`, onto `out`.
+fn saved_of(r: IVec3, mask: &SavedMask, lo: IVec3, hi: IVec3, keep: &mut impl FnMut(IVec3) -> bool, out: &mut Vec<IVec3>) {
+    for (w, &bits) in mask.iter().enumerate() {
+        let mut bits = bits;
+        while bits != 0 {
+            let i = w * 64 + bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let q = cube_in_region(r, i);
+            if q.cmpge(lo).all() && q.cmple(hi).all() && keep(q) {
+                out.push(q);
+            }
+        }
+    }
+}
+
+/// A region file's header: each cube's place and length (the file at its start).
+fn read_entries(file: &mut File) -> std::io::Result<Vec<(u32, u32)>> {
+    let mut raw = vec![0u8; ENTRIES * 8];
+    file.read_exact(&mut raw)?;
+    Ok((0..ENTRIES)
+        .map(|i| {
+            let o = u32::from_le_bytes(raw[i * 8..i * 8 + 4].try_into().unwrap());
+            let l = u32::from_le_bytes(raw[i * 8 + 4..i * 8 + 8].try_into().unwrap());
+            (o, l)
+        })
+        .collect())
+}
+
 fn read_region_mask(path: &Path) -> [u64; ENTRIES / 64] {
+    count_open(REGION_OPEN_HEADER);
     let mut raw = vec![0u8; ENTRIES * 8];
     if File::open(path)
         .and_then(|mut f| f.read_exact(&mut raw))
@@ -1166,7 +1803,14 @@ impl Storage {
                     .ok()
                     .map(std::sync::Arc::new)
             })
-            .collect();
+            .collect::<Vec<Option<std::sync::Arc<Vec<u8>>>>>();
+        // chiacraft (import-guards): known to the cube loads without the lock (`imported_dim`).
+        let bits = far
+            .iter()
+            .enumerate()
+            .filter(|(d, f)| *d < 64 && f.as_ref().is_some_and(|f| !f.is_empty()))
+            .fold(0u64, |b, (d, _)| b | 1 << d);
+        IMPORTED_DIMS.store(bits, std::sync::atomic::Ordering::Relaxed);
         crate::chiacraft::join_timeline::mark("storage: far.bin read (imported worlds)");
         let mut light_stale = FxHashSet::default();
         for (dim, dir) in dim_dirs.iter().enumerate() {
@@ -1182,6 +1826,8 @@ impl Storage {
             dim_dirs,
             on_disk,
             saved: FxHashMap::default(),
+            headers_pending: FxHashSet::default(),
+            ahead_done: FxHashSet::default(),
             unknown: FxHashMap::default(),
             last_written: FxHashMap::default(),
             lod,
@@ -1189,6 +1835,12 @@ impl Storage {
             tables: None,
             light_stale,
             light_stale_dirty: false,
+            in_flight: FxHashMap::default(),
+            in_flight_regions: FxHashMap::default(),
+            drop_later: FxHashSet::default(),
+            opening: FxHashMap::default(),
+            region_tick: 0,
+            evicted: FxHashSet::default(),
         }
     }
 
@@ -1212,10 +1864,20 @@ impl Storage {
         &self.dim_dirs[dim as usize]
     }
 
-    fn region(&mut self, dim: u32, r: IVec3) -> Option<&mut Region> {
+    /// Region `r`, opened if it isn't. `write`: to save into (chiacraft, region-ro: a region open
+    /// only to read is given its write handles; to read, one not open yet opens read only with
+    /// `core:region_read_only`).
+    fn region(&mut self, dim: u32, r: IVec3, write: bool) -> Option<&mut Region> {
         if !self.regions.contains_key(&(dim, r)) {
-            let path = self.dim_dirs[dim as usize].join(format!("r.{}.{}.{}.bin", r.x, r.y, r.z));
-            match Region::open(&path) {
+            let path = self.region_path(dim, r);
+            let opened = if write || !region_read_only() {
+                count_open(if write { REGION_OPEN_WRITE } else { REGION_OPEN_READ });
+                Region::open(&path)
+            } else {
+                count_open(REGION_OPEN_READ);
+                Region::open_read(&path, &mut |_| {}).map(|o| o.0)
+            };
+            match opened {
                 Ok(reg) => self.keep_region((dim, r), reg),
                 Err(e) => {
                     log::error!("opening {}: {e}", path.display());
@@ -1223,14 +1885,64 @@ impl Storage {
                 }
             }
         }
-        self.regions.get_mut(&(dim, r))
+        if write && self.regions.get(&(dim, r)).is_some_and(Region::read_only) {
+            let path = self.region_path(dim, r);
+            let reg = self.regions.get_mut(&(dim, r))?;
+            if let Err(e) = reg.writable(&path) {
+                log::error!("opening {} to write: {e}", path.display());
+                return None;
+            }
+        }
+        let tick = self.next_tick();
+        let reg = self.regions.get_mut(&(dim, r))?;
+        reg.used = tick;
+        Some(reg)
+    }
+
+    /// chiacraft (region-lru): the clock regions' last use is told by.
+    fn next_tick(&mut self) -> u64 {
+        self.region_tick += 1;
+        self.region_tick
     }
 
     /// chiacraft (joinwelcome): an open region kept, the oldest let go past `REGIONS_OPEN`.
-    fn keep_region(&mut self, key: (u32, IVec3), reg: Region) {
-        while self.regions.len() >= REGIONS_OPEN {
+    /// chiacraft (region-lru): with `core:region_lru`, the least recently used past
+    /// `regions_open()`; one let go is noted, to count it when opened again.
+    fn keep_region(&mut self, key: (u32, IVec3), mut reg: Region) {
+        if self.evicted.remove(&key) {
+            count_open(REGION_OPEN_REOPEN);
+        }
+        if region_lru() {
+            let cap = regions_open();
+            while self.regions.len() >= cap {
+                // chiacraft (cubesave): a region with writes in flight stays.
+                let oldest = self
+                    .regions
+                    .iter()
+                    .filter(|(k, _)| !self.in_flight_regions.contains_key(*k))
+                    .min_by_key(|(_, r)| r.used)
+                    .map(|(k, _)| *k);
+                let Some(old) = oldest else { break };
+                self.regions.remove(&old);
+                self.evicted.insert(old);
+            }
+            reg.used = self.next_tick();
+            self.regions.insert(key, reg);
+            self.on_disk.insert(key);
+            return;
+        }
+        // chiacraft (cubesave): a region with writes in flight stays (its handles and `end`).
+        let mut kept = 0;
+        while self.regions.len() >= REGIONS_OPEN && kept < self.region_order.len() {
             let Some(old) = self.region_order.pop_front() else { break };
-            self.regions.remove(&old);
+            if self.in_flight_regions.contains_key(&old) {
+                self.region_order.push_back(old);
+                kept += 1;
+                continue;
+            }
+            if self.regions.remove(&old).is_some() {
+                self.evicted.insert(old);
+            }
         }
         self.regions.insert(key, reg);
         self.region_order.push_back(key);
@@ -1242,19 +1954,24 @@ impl Storage {
     /// (`OpenedRegion::open`, then `install_region`). The 5090's join waited 6.2 s for its
     /// welcome with the spawn's loads in a queue on this lock (jc_h5).
     pub fn plan_read(&mut self, dim: u32, pos: IVec3) -> ReadPlan {
+        if let Some(raw) = self.in_flight_raw(dim, pos) {
+            return ReadPlan::Ready(raw);
+        }
         let (r, i) = region_of(pos);
         if !self.region_exists(dim, r) {
             return ReadPlan::None;
         }
         if !self.regions.contains_key(&(dim, r)) && !self.saved.contains_key(&(dim, r)) {
-            return ReadPlan::Open { dim, r, path: self.region_path(dim, r), writes: self.writes_of(dim, r) };
+            return self.plan_open(dim, r);
         }
         if self.saved_mask(dim, r)[i / 64] & (1 << (i % 64)) == 0 {
             return ReadPlan::None;
         }
-        let Some(reg) = self.regions.get(&(dim, r)) else {
-            return ReadPlan::Open { dim, r, path: self.region_path(dim, r), writes: self.writes_of(dim, r) };
+        let tick = self.next_tick();
+        let Some(reg) = self.regions.get_mut(&(dim, r)) else {
+            return self.plan_open(dim, r);
         };
+        reg.used = tick;
         let (at, len) = reg.header[i];
         if len == 0 {
             return ReadPlan::None;
@@ -1264,25 +1981,147 @@ impl Storage {
         ReadPlan::Read(PendingRead { dim, pos, reader, at: at as u64, len: len as usize, light_stale, tables: self.decode_tables() })
     }
 
+    /// chiacraft (region-flight): region `r` (not open) to open without the lock: by this reader,
+    /// marked opening; or, with another opening it, to wait for (`region_single_flight`).
+    fn plan_open(&mut self, dim: u32, r: IVec3) -> ReadPlan {
+        if region_single_flight() {
+            if let Some(o) = self.opening.get(&(dim, r))
+                && o.since.elapsed() < OPENING_STALE
+            {
+                return ReadPlan::Wait(o.clone());
+            }
+            if let Some(old) = self.opening.insert((dim, r), std::sync::Arc::new(OpeningRegion::new())) {
+                old.finish();
+            }
+        }
+        ReadPlan::Open { dim, r, path: self.region_path(dim, r), writes: self.writes_of(dim, r) }
+    }
+
+    /// chiacraft (region-flight, 12-09): region `r` to open ahead of the reads that need it
+    /// (`server::load::open_region_ahead`): its path and writes, marked opening; none when it is
+    /// open, opening, or has no file.
+    pub fn plan_open_ahead(&mut self, dim: u32, r: IVec3) -> Option<(PathBuf, u64)> {
+        if self.regions.contains_key(&(dim, r)) || !self.region_exists(dim, r) {
+            return None;
+        }
+        if self.opening.get(&(dim, r)).is_some_and(|o| o.since.elapsed() < OPENING_STALE) {
+            return None;
+        }
+        match self.plan_open(dim, r) {
+            ReadPlan::Open { path, writes, .. } => Some((path, writes)),
+            _ => None,
+        }
+    }
+
+    /// chiacraft (region-lru, `core:region_header_handover`): what a header thread does for region
+    /// `r`: its mask when it is open (or has no file); to open it, marked opening, as a reader
+    /// would; or, with another opening it, to read the header alone as before.
+    pub fn plan_open_header(&mut self, dim: u32, r: IVec3) -> HeaderPlan {
+        if let Some(reg) = self.regions.get(&(dim, r)) {
+            return HeaderPlan::Known(mask_of(reg.header.iter().map(|h| h.1)));
+        }
+        if !self.region_exists(dim, r) {
+            return HeaderPlan::Known([0; ENTRIES / 64]);
+        }
+        if self.opening.get(&(dim, r)).is_some_and(|o| o.since.elapsed() < OPENING_STALE) {
+            return HeaderPlan::Alone;
+        }
+        match self.plan_open(dim, r) {
+            ReadPlan::Open { path, writes, .. } => HeaderPlan::Open(path, writes),
+            _ => HeaderPlan::Alone,
+        }
+    }
+
+    /// chiacraft (region-flight): region `r`'s open done or given up: its waiters plan again.
+    fn open_finished(&mut self, dim: u32, r: IVec3) {
+        if let Some(o) = self.opening.remove(&(dim, r)) {
+            o.finish();
+        }
+    }
+
+    /// chiacraft (region-flight): a region's open without the lock failed (`ReadPlan::Open`).
+    pub fn open_failed(&mut self, dim: u32, r: IVec3) {
+        self.open_finished(dim, r);
+    }
+
     fn writes_of(&self, dim: u32, r: IVec3) -> u64 {
         self.region_writes.get(&(dim, r)).copied().unwrap_or(0)
     }
 
     /// A region opened without the lock (`plan_read`), put in unless it is open already or a save
     /// wrote to it since it was asked for (`writes`): then it is dropped and asked again.
-    pub fn install_region(&mut self, dim: u32, r: IVec3, opened: OpenedRegion, writes: u64) {
-        if self.regions.contains_key(&(dim, r)) || self.writes_of(dim, r) != writes {
-            return;
+    /// chiacraft (region-ro): one open only to read is replaced by one opened to write (a save's
+    /// `save_open_plan`); nothing was written to it meanwhile (`writes`), so their headers agree.
+    /// True when it was put in. chiacraft (region-flight): those waiting on its open plan again.
+    pub fn install_region(&mut self, dim: u32, r: IVec3, opened: OpenedRegion, writes: u64) -> bool {
+        self.open_finished(dim, r);
+        if self.writes_of(dim, r) != writes {
+            return false;
         }
+        let upgrade = match self.regions.get(&(dim, r)) {
+            None => false,
+            Some(old) if old.read_only() && !opened.region.read_only() => true,
+            Some(_) => return false,
+        };
         let OpenedRegion { mut region, len, path } = opened;
         if let Err(e) = region.compact(&path, len) {
             log::warn!("compacting {}: {e} (later)", path.display());
         }
-        self.keep_region((dim, r), region);
+        if upgrade {
+            region.used = self.next_tick();
+            self.regions.insert((dim, r), region);
+        } else {
+            self.keep_region((dim, r), region);
+        }
+        true
     }
 
     fn region_exists(&self, dim: u32, r: IVec3) -> bool {
         self.on_disk.contains(&(dim, r))
+    }
+
+    /// chiacraft (import-guards, 12-09): whether dimension `dim` is an imported world's (its
+    /// `far.bin` was read), as the clients are told (`ToClient::LodFar`).
+    pub fn imported(&self, dim: u32) -> bool {
+        self.far.get(dim as usize).is_some_and(|f| f.as_ref().is_some_and(|f| !f.is_empty()))
+    }
+
+    /// chiacraft (import-guards, 12-09): why cube `pos` came back from no load
+    /// (`server::load::load_unlocked`): its region has no file, the region's header says it was
+    /// never saved, or it was saved and could not be read. Reads the header if it isn't known.
+    pub fn miss_kind(&mut self, dim: u32, pos: IVec3) -> Miss {
+        let (r, i) = region_of(pos);
+        if !self.region_exists(dim, r) {
+            return Miss::NoFile;
+        }
+        if self.saved_mask(dim, r)[i / 64] & (1 << (i % 64)) == 0 {
+            return Miss::NotInHeader;
+        }
+        if self.regions.get(&(dim, r)).is_some_and(|reg| reg.header[i].1 == 0) {
+            return Miss::NotInHeader;
+        }
+        Miss::Unreadable
+    }
+
+    /// chiacraft (import-guards, 12-09): whether the chunk column of cube `pos` has any cube saved
+    /// in the region files at its x and z (the region's own and up to four above and below): an
+    /// imported chunk, whose every section was saved (`chiacraft::mc_import` `chunk_cubes` writes
+    /// air for the ones Minecraft left out), so one of its cubes missing is air there. None
+    /// saved: past the import's edge, where the formula's land is right.
+    pub fn column_imported(&mut self, dim: u32, pos: IVec3) -> bool {
+        let r = region_at(pos);
+        let l = pos - r * REGION;
+        (r.y - 4..=r.y + 4).any(|ry| {
+            let q = IVec3::new(r.x, ry, r.z);
+            if !self.region_exists(dim, q) {
+                return false;
+            }
+            let mask = *self.saved_mask(dim, q);
+            (0..REGION).any(|ly| {
+                let i = ((ly * REGION + l.z) * REGION + l.x) as usize;
+                mask[i / 64] & (1 << (i % 64)) != 0
+            })
+        })
     }
 
     /// Which cubes of region `r` of dimension `dim` were saved, one bit each (`region_of`): read
@@ -1338,19 +2177,99 @@ impl Storage {
         let mut out = Vec::new();
         for r in regions {
             let mask = *self.saved_mask(dim, r);
-            for (w, &bits) in mask.iter().enumerate() {
-                let mut bits = bits;
-                while bits != 0 {
-                    let i = w * 64 + bits.trailing_zeros() as usize;
-                    bits &= bits - 1;
-                    let q = cube_in_region(r, i);
-                    if q.cmpge(lo).all() && q.cmple(hi).all() && keep(q) {
-                        out.push(q);
+            saved_of(r, &mask, lo, hi, &mut keep, &mut out);
+        }
+        out
+    }
+
+    /// chiacraft (headers-async, 12-07): `saved_in` that reads no header under the lock. The
+    /// saved cubes of the regions whose headers are known; the regions of the box whose headers
+    /// are not (`waiting`); and of those, the ones nobody reads yet, nearest `near` first, to be
+    /// read off the lock (`read_header`) and put in (`header_read`). A cold disk cache made one
+    /// `saved_in` hold the lock 5.3 s on the 5090's imported world (slA2) with the spawn's loads
+    /// and the server's tick behind it.
+    pub fn saved_in_known(
+        &mut self,
+        dim: u32,
+        lo: IVec3,
+        hi: IVec3,
+        near: IVec3,
+        mut keep: impl FnMut(IVec3) -> bool,
+    ) -> (Vec<IVec3>, Vec<IVec3>, Vec<(IVec3, PathBuf)>) {
+        let (rlo, rhi) = (region_at(lo), region_at(hi));
+        let (mut out, mut waiting, mut to_read) = (Vec::new(), Vec::new(), Vec::new());
+        for y in rlo.y..=rhi.y {
+            for z in rlo.z..=rhi.z {
+                for x in rlo.x..=rhi.x {
+                    let r = IVec3::new(x, y, z);
+                    let key = (dim, r);
+                    if !self.saved.contains_key(&key) && !self.regions.contains_key(&key) && self.region_exists(dim, r) {
+                        waiting.push(r);
+                        if self.headers_pending.insert(key) {
+                            to_read.push((r, self.region_path(dim, r)));
+                        }
+                        continue;
                     }
+                    let mask = *self.saved_mask(dim, r);
+                    saved_of(r, &mask, lo, hi, &mut keep, &mut out);
                 }
             }
         }
-        out
+        let nr = region_at(near);
+        to_read.sort_by_key(|(r, _)| (*r - nr).length_squared());
+        (out, waiting, to_read)
+    }
+
+    /// chiacraft (headers-ahead, 12-09, `core:headers_ahead`): up to `n` of dimension `dim`'s region
+    /// files whose header is not known, open nor being read, smallest `key` first (none: too far
+    /// for now, looked at again as the player moves), marked as being
+    /// read (`headers_pending`, put in by `header_read`), to be read off the lock. One look through
+    /// the dimension's files (`on_disk`) a call, none once all are known.
+    pub fn headers_ahead(&mut self, dim: u32, n: usize, key: impl Fn(IVec3) -> Option<i64>) -> Vec<(IVec3, PathBuf)> {
+        if n == 0 || self.ahead_done.contains(&dim) {
+            return Vec::new();
+        }
+        let mut beyond = false;
+        let mut left: Vec<(i64, IVec3)> = self
+            .on_disk
+            .iter()
+            .filter(|&&(d, r)| {
+                d == dim
+                    && !self.saved.contains_key(&(d, r))
+                    && !self.regions.contains_key(&(d, r))
+                    && !self.headers_pending.contains(&(d, r))
+            })
+            .filter_map(|&(_, r)| {
+                let k = key(r);
+                beyond |= k.is_none();
+                Some((k?, r))
+            })
+            .collect();
+        if left.is_empty() {
+            if !beyond && !self.headers_pending.iter().any(|&(d, _)| d == dim) {
+                self.ahead_done.insert(dim);
+                log::info!(target: "load", "region headers ahead: all of dimension {dim} known");
+            }
+            return Vec::new();
+        }
+        if left.len() > n {
+            left.select_nth_unstable_by_key(n, |e| e.0);
+            left.truncate(n);
+        }
+        left.sort_unstable_by_key(|e| e.0);
+        left.into_iter()
+            .map(|(_, r)| {
+                self.headers_pending.insert((dim, r));
+                (r, self.region_path(dim, r))
+            })
+            .collect()
+    }
+
+    /// chiacraft (headers-async): a header read off the lock (`saved_in_known`) put in, unless
+    /// something read it under the lock meanwhile (a save: its bits are newer).
+    pub fn header_read(&mut self, dim: u32, r: IVec3, mask: SavedMask) {
+        self.headers_pending.remove(&(dim, r));
+        self.saved.entry((dim, r)).or_insert(mask);
     }
 
     /// chiacraft: keeps only the saved far runs near `centers` (chunk columns and view radius)
@@ -1385,6 +2304,9 @@ impl Storage {
     /// the rest. Whole under the server's storage lock, the spawn's 3,307 saved cubes waited on
     /// each other's decompressing and reading (742 us each, all in turn; lc9).
     pub fn load_raw(&mut self, dim: u32, pos: IVec3) -> Option<RawCube> {
+        if let Some(raw) = self.in_flight_raw(dim, pos) {
+            return Some(raw);
+        }
         let (r, i) = region_of(pos);
         if !self.region_exists(dim, r) {
             return None;
@@ -1393,7 +2315,7 @@ impl Storage {
         if self.saved_mask(dim, r)[i / 64] & (1 << (i % 64)) == 0 {
             return None;
         }
-        let raw = self.region(dim, r)?.read(i)?;
+        let raw = self.region(dim, r, false)?.read(i)?;
         let light_stale = self.light_stale.contains(&(dim, pos));
         Some(RawCube { dim, pos, light_stale, raw, tables: self.decode_tables() })
     }
@@ -1506,8 +2428,8 @@ impl Storage {
         let per = 32 / REGION;
         self.regions.retain(|&(d, q), f| {
             let gone = d == dim && q.x >= r.x * per && q.x < (r.x + 1) * per && q.z >= r.y * per && q.z < (r.y + 1) * per;
-            if gone {
-                let _ = f.file.flush();
+            if gone && let Some(f) = f.file.as_mut() {
+                let _ = f.flush();
             }
             !gone
         });
@@ -1553,6 +2475,11 @@ impl Storage {
 
     /// chiacraft (joinwelcome): a cube's encoded bytes into its region, its far columns after.
     fn save_write(&mut self, c: &Content, dim: u32, pos: IVec3, done: SaveDone, around: Option<&crate::server::lod_tops::Around>) {
+        self.save_write_parts(c, dim, pos, done, around, &mut SaveParts::default());
+    }
+
+    /// `save_write`, its parts timed (`SaveParts`).
+    fn save_write_parts(&mut self, c: &Content, dim: u32, pos: IVec3, done: SaveDone, around: Option<&crate::server::lod_tops::Around>, parts: &mut SaveParts) {
         let SaveDone { hash, packed, cube, cells } = done;
         if let Some(cells) = cells {
             self.unknown.insert((dim, pos), cells);
@@ -1562,10 +2489,10 @@ impl Storage {
             return;
         }
         let (r, i) = region_of(pos);
-        let Some(reg) = self.region(dim, r) else { return };
-        if let Err(e) = reg.write(i, &packed) {
+        let Some(reg) = SaveParts::time(&mut parts.open, || self.region(dim, r, true)) else { return };
+        if let Err(e) = SaveParts::time(&mut parts.write, || reg.write(i, &packed)) {
             log::error!("saving cube {pos}: {e}");
-            self.regions.remove(&(dim, r));
+            self.drop_region(dim, r);
             return;
         }
         *self.region_writes.entry((dim, r)).or_default() += 1;
@@ -1576,13 +2503,141 @@ impl Storage {
             let seed = self.meta.seed;
             // chiacraft: its run region read first, when only part of the dimension's is in memory.
             let ids = &self.ids;
-            self.lod[dim as usize].ensure(IVec2::new(pos.x, pos.z), &|w| ids.runtime_id(w));
-            self.lod[dim as usize].saved(c, dim, seed, pos, &cube, around);
+            let lod = &mut self.lod[dim as usize];
+            SaveParts::time(&mut parts.runs_read, || lod.ensure(IVec2::new(pos.x, pos.z), &|w| ids.runtime_id(w)));
+            parts.copied = lod.shared_runs().is_some();
+            SaveParts::time(&mut parts.runs, || lod.saved(c, dim, seed, pos, &cube, around));
         }
+    }
+
+    /// chiacraft (cubesave, 12-08): `save_write` with the cube's bytes given their place in its
+    /// region and left to be written without the lock (`PendingWrite`, then `save_end`); its far
+    /// runs worked out already (`tops`). None when there is nothing to write; given back when the
+    /// same cube is still being written (it goes after).
+    fn save_begin(
+        &mut self,
+        dim: u32,
+        pos: IVec3,
+        done: SaveDone,
+        tops: Option<crate::server::lod_tops::SaveTops>,
+        parts: &mut SaveParts,
+    ) -> Result<Option<PendingWrite>, Box<(SaveDone, Option<crate::server::lod_tops::SaveTops>)>> {
+        if self.in_flight.contains_key(&(dim, pos)) {
+            return Err(Box::new((done, tops)));
+        }
+        let SaveDone { hash, packed, cube: _, cells } = done;
+        if let Some(cells) = cells {
+            self.unknown.insert((dim, pos), cells);
+        }
+        if self.last_written.get(&(dim, pos)) == Some(&hash) {
+            SAVES_SKIPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Ok(None);
+        }
+        let (r, i) = region_of(pos);
+        let Some(reg) = SaveParts::time(&mut parts.open, || self.region(dim, r, true)) else { return Ok(None) };
+        let at = reg.end;
+        if at + packed.len() as u64 > u32::MAX as u64 {
+            log::error!("saving cube {pos}: region file over 4 GB until it is reopened and compacted");
+            self.drop_region(dim, r);
+            return Ok(None);
+        }
+        let Some(writer) = reg.writer.clone() else {
+            log::error!("saving cube {pos}: its region has no write handle");
+            return Ok(None);
+        };
+        reg.end = at + packed.len() as u64;
+        let bytes = std::sync::Arc::new(packed);
+        self.in_flight.insert((dim, pos), bytes.clone());
+        *self.in_flight_regions.entry((dim, r)).or_default() += 1;
+        *self.region_writes.entry((dim, r)).or_default() += 1;
+        SAVES_WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.last_written.insert((dim, pos), hash);
+        self.saved_mask(dim, r)[i / 64] |= 1 << (i % 64);
+        if let Some(tops) = tops {
+            let seed = self.meta.seed;
+            // Read without the lock already (`save_shared`); here only if that kept failing.
+            let ids = &self.ids;
+            let lod = &mut self.lod[dim as usize];
+            SaveParts::time(&mut parts.runs_read, || lod.ensure(IVec2::new(pos.x, pos.z), &|w| ids.runtime_id(w)));
+            parts.copied = lod.shared_runs().is_some();
+            SaveParts::time(&mut parts.runs, || lod.saved_tops(dim, seed, pos, tops));
+        }
+        Ok(Some(PendingWrite { dim, pos, i, at, bytes, writer }))
+    }
+
+    /// chiacraft (cubesave): a write made without the lock (`save_begin`) done: the region's
+    /// header in memory points at it; failed, it is said so and the cube is saved again next time.
+    fn save_end(&mut self, w: PendingWrite, result: std::io::Result<()>) {
+        let (r, i) = region_of(w.pos);
+        self.in_flight.remove(&(w.dim, w.pos));
+        if let Some(n) = self.in_flight_regions.get_mut(&(w.dim, r)) {
+            *n -= 1;
+            if *n == 0 {
+                self.in_flight_regions.remove(&(w.dim, r));
+                if self.drop_later.remove(&(w.dim, r)) {
+                    self.regions.remove(&(w.dim, r));
+                }
+            }
+        }
+        match result {
+            Ok(()) => {
+                if let Some(reg) = self.regions.get_mut(&(w.dim, r)) {
+                    reg.header[i] = (w.at as u32, w.bytes.len() as u32);
+                }
+            }
+            Err(e) => {
+                log::error!("saving cube {}: {e}", w.pos);
+                self.last_written.remove(&(w.dim, w.pos));
+                self.drop_region(w.dim, r);
+            }
+        }
+    }
+
+    /// chiacraft (cubesave): an open region let go after a write to it failed; with writes to it
+    /// still in flight, once they are done (`save_end`): opened again meanwhile, it could be
+    /// compacted, and they would land in the old file, renamed away, with `last_written` saying
+    /// they were saved.
+    fn drop_region(&mut self, dim: u32, r: IVec3) {
+        if self.in_flight_regions.contains_key(&(dim, r)) {
+            self.drop_later.insert((dim, r));
+        } else {
+            self.regions.remove(&(dim, r));
+        }
+    }
+
+    /// chiacraft (cubesave): cube `pos` as a load reads it while its bytes are being written.
+    fn in_flight_raw(&mut self, dim: u32, pos: IVec3) -> Option<RawCube> {
+        let bytes = self.in_flight.get(&(dim, pos))?.clone();
+        let light_stale = self.light_stale.contains(&(dim, pos));
+        Some(RawCube { dim, pos, light_stale, raw: (*bytes).clone(), tables: self.decode_tables() })
+    }
+
+    /// chiacraft (cubesave): cube `pos`'s region file to open without the lock before it is saved
+    /// (`OpenedRegion::open`, `install_region`): none when it is open or has no file.
+    /// chiacraft (region-ro): also when it is open only to read, for its write handles.
+    fn save_open_plan(&self, dim: u32, pos: IVec3) -> Option<(IVec3, PathBuf, u64)> {
+        let (r, _) = region_of(pos);
+        let open = self.regions.get(&(dim, r)).is_some_and(|reg| !reg.read_only());
+        (!open && self.region_exists(dim, r)).then(|| (r, self.region_path(dim, r), self.writes_of(dim, r)))
     }
 
     pub fn flush(&mut self) {
         let c = crate::content::content();
+        self.flush_light_stale();
+        for (dim, tops) in self.lod.iter_mut().enumerate() {
+            let ids = &mut self.ids;
+            tops.write(&self.dim_dirs[dim], &mut |s| ids.world_id(c, s));
+            if tops.key_wanted() {
+                tops.index_key = crate::server::lod_tops::index_key(c, dim as u32, self.meta.seed);
+                tops.index_key_pending = false;
+            }
+            tops.write_index(&self.dim_dirs[dim], &mut |s| ids.world_id(c, s));
+        }
+        self.flush_rest();
+    }
+
+    /// chiacraft (asyncsave): `flush`'s first part: which saved light is stale.
+    fn flush_light_stale(&mut self) {
         if std::mem::take(&mut self.light_stale_dirty) {
             // Only saved cubes have saved light to doubt.
             let mut stale = std::mem::take(&mut self.light_stale);
@@ -1595,21 +2650,28 @@ impl Storage {
                 write_light_stale(dim as u32, &self.dim_dirs[dim], &self.light_stale);
             }
         }
-        for (dim, tops) in self.lod.iter_mut().enumerate() {
-            let ids = &mut self.ids;
-            tops.write(&self.dim_dirs[dim], &mut |s| ids.world_id(c, s));
-            if tops.key_wanted() {
-                tops.index_key = crate::server::lod_tops::index_key(c, dim as u32, self.meta.seed);
-                tops.index_key_pending = false;
-            }
-            tops.write_index(&self.dim_dirs[dim], &mut |s| ids.world_id(c, s));
-        }
+    }
+
+    /// chiacraft (asyncsave): `flush`'s last part: the ids, biomes, world meta and region files.
+    /// chiacraft (cubesave): `flush_rest`'s files, to write without the lock: `ids.txt` and
+    /// `biomes.txt` if they changed, and `world.txt` (the world's folder and its text).
+    fn rest_files(&mut self) -> (Vec<(PathBuf, String)>, PathBuf, String) {
+        let dir = self.meta.dir.clone();
+        let list = self.ids.take_dirty(&dir).into_iter().chain(self.biomes.take_dirty(&dir)).collect();
+        self.meta.last_played = now_secs();
+        let text = self.meta.text();
+        (list, dir, text)
+    }
+
+    fn flush_rest(&mut self) {
         self.ids.save(&self.meta.dir);
         self.biomes.save(&self.meta.dir);
         self.meta.last_played = now_secs();
         self.meta.save();
         for r in self.regions.values_mut() {
-            let _ = r.file.flush();
+            if let Some(f) = r.file.as_mut() {
+                let _ = f.flush();
+            }
         }
     }
 
@@ -2180,6 +3242,30 @@ mod tests {
         assert_eq!(set, vec![0, 63, 64, 300, ENTRIES - 1]);
         assert_eq!(read_region_mask(&dir.join("r.9.9.9.bin")), [0; ENTRIES / 64]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// chiacraft (headers-async): a header read off the lock names the same cubes `saved_in`'s
+    /// scan does, and one a save read meanwhile is not replaced by it.
+    #[test]
+    fn a_header_read_off_the_lock_names_the_saved_cubes() {
+        assert_eq!(region_at(IVec3::new(-1, 7, 8)), IVec3::new(-1, 0, 1));
+        let r = IVec3::new(-1, 0, 2);
+        let mut mask: SavedMask = [0; ENTRIES / 64];
+        for i in [0, 65, ENTRIES - 1] {
+            mask[i / 64] |= 1 << (i % 64);
+        }
+        let (lo, hi) = (r * REGION, r * REGION + IVec3::splat(REGION - 1));
+        let mut all = Vec::new();
+        saved_of(r, &mask, lo, hi, &mut |_| true, &mut all);
+        let want: Vec<IVec3> = [0, 65, ENTRIES - 1]
+            .iter()
+            .map(|&i| cube_in_region(r, i))
+            .collect();
+        assert_eq!(all, want);
+        // A box that leaves the last cube out, and a `keep` that drops the first.
+        let mut some = Vec::new();
+        saved_of(r, &mask, lo, hi - IVec3::ONE, &mut |q| q != want[0], &mut some);
+        assert_eq!(some, vec![want[1]]);
     }
 
     #[test]
