@@ -525,3 +525,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - Warm pack hit rate 97 % (14420 hits / 464 misses): corner 99 %, leg 95 %. K1w had 23 %.
   - Qw: frame p95 3.28 ms, queue wait max 33 ms.
   - Routed to Far bookkeeping: after Qw the pack file grew from 552 to 1105 MB with only 495 MB in use, even though the warm pass mostly hit. Hits seem to rewrite tiles (dead space) without compacting.
+- BUILD OK alleeb c471e821e1 (farscrub plus the water guard) at 06:12:20, after waiting 300 s for the alone run. head_fs to be rewritten.
