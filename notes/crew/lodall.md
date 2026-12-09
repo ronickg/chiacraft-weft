@@ -608,3 +608,6 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - BUILD OK allff d711df9dc (firstfog) at 10:20:33; the A/B of first_frame_fogged 1 vs 0 goes before farahead.
 
 12-09 — firstfog merged: 6caba031e (d711df9dc + its ENGINE_CHANGES proof line) into lodall as f56480d89. `core:lod_first_frame_fogged` on by default: a glitch fix (one-frame towns over the horizon, Ronald's priority 1), not a look change. Proof: FF A-B-B-A, 5090 alone, warm, horizon cull off. With it off, towns flash in FF0a and FF0b; with it on, none in FF1a, FF1b or the cold fill. The engine clippy (all targets) is clean on the new lines.
+
+12-09 — far-job-priority merged: affedccbbb4 (claude/far-job-priority, Manager's L3) into lodall as 94c9a3e21. `core:lod_job_priority` is on by default. The ENGINE_CHANGES conflict was kept both sides. Proof: fjpA1/X1/A2, alone cold on hv8full. Median ahead 2292 / 4096 / 2260. Seconds below ring 7 / 6 / 8; the off arms' coarse seconds are gone with it on. Worst mesh-wait p95 1011 / 90 / 1184 ms. The workspace all-targets check is clean, and the engine clippy shows no warnings on the new lines.
+12-09 — holeprobe: 24517d7ad (Horizon gap, on bdad9dec4; `core:lod_hole_probe` and `core:lod_first_fade_dither`, both off) pinned as lodall-hp and deploying to a new tree, allhp.
