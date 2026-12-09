@@ -586,3 +586,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - The index rebuild is a real job, sent to Far bookkeeping: keep the index across builds when its format is the same, or don't make far loading wait for it.
 - Films: DH makes a master whose index the film's own build has made, so the cold film shows our real cold start.
 - BUILD OK allfw 610e42505 (farwalls) at 08:52:11 (new tree, 5m23s). A/B: canopy_level 0 against 2.
+- BUILD OK allpk 2f67ef559 (lodall-c, lodall head) at 08:53:24 for tfallC1 (cold, shared, indexwait). If it passes, it's the film build.
