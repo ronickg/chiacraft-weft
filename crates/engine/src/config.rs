@@ -1293,6 +1293,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (region-flight, 12-09): a region not open is opened by one reader, the others
         // needing it waiting on that open (`saves::region_single_flight`). 0: each opens it, as before.
         number("core:region_single_flight", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (region-lru, 12-09): open region files let go least recently used first, up to
+        // 1024 (256 on Android; `saves::regions_open`). 0: the oldest opened first, at most 128, as before.
+        number("core:region_lru", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (region-lru, 12-09): the header threads open a region as a reader would and hand
+        // it over when it has saved cubes (`saves::region_header_handover`). 0: a header-only open, as before.
+        number("core:region_header_handover", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // How long a far tile fades into its finer or coarser level, and far tiles thin out over
         // a column the cubes just took (`client::lod` `fade_len`; 0: switched at once), live.
         number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),
