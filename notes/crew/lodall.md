@@ -541,3 +541,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - PF (tree all, lodall-q 69b594ad003, shared cold pair; tfallPF1 / tfallPF0): partfade proven, so `core:lod_partial_refine_fade` stays on.
   - Fade off: a pale ridge band at frame 910 and dark slivers floating above the horizon at 930. Fade on: clean (pf_horizon_910_930.png, checked full size).
   - Direction only (shared pair): below the ring 3 vs 5 s, ahead median 2600 vs 1788.
+- Horizon gap READY on partfade with the PF proof (71 frames full size, popdetect 9/232 vs 24/686). Already merged and on; proof added to its ENGINE_CHANGES row.
