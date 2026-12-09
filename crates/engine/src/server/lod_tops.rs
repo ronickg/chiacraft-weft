@@ -1917,7 +1917,6 @@ impl DimTops {
         }
     }
 
-    // index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
     /// chiacraft: which run regions the dimension has on disk (`lod/r.<x>.<z>.bin`); none is
     /// read yet. With a whole index (`read_index`) they are read as needed near players
     /// (`ensure`, `keep_near`); without one, all of them, to work it out.
@@ -1991,6 +1990,7 @@ impl DimTops {
         n
     }
 
+    // index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
     /// chiacraft (cubesave): `resident` gains `r`, counted when it is new (`resident_changes`).
     fn resident_insert(&mut self, r: IVec2) {
         if self.resident.insert(r) {
@@ -1998,6 +1998,7 @@ impl DimTops {
         }
     }
 
+    // index-key: end skip
     /// chiacraft (cubesave, 12-08): what reading the run region of chunk column `col` before a
     /// save takes (`ensure`), done without the storage lock; none when it is in memory or has no
     /// file. Put in with `put_runs_read`.
@@ -2037,6 +2038,7 @@ impl DimTops {
         }
     }
 
+    // index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
     /// chiacraft (lodstall, 12-05): takes the columns of the regions let go (`letting_go`) out of
     /// `columns` for up to `budget`, and frees them on a thread of their own.
     fn let_go_some(&mut self, budget: std::time::Duration) {
@@ -2243,6 +2245,7 @@ impl DimTops {
         );
     }
 
+    // index-key: end skip
     /// chiacraft (lodstall): starts reading the run and index regions of `wanted` not in memory
     /// on a thread (`near_reads`), unless one still reads; regions with no index file are in
     /// memory at once (nothing to read).
@@ -2309,6 +2312,7 @@ impl DimTops {
         }
     }
 
+    // index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
     /// chiacraft (lodstall): what `read_near`'s thread read, put in memory for up to `budget`
     /// (a region at least), each as `load` and `load_index` would have. A region read in by
     /// other means since is left as it is.
@@ -2351,6 +2355,7 @@ impl DimTops {
         }
     }
 
+    // index-key: end skip
     /// `apply_near_reads`' work; true when the budget ran out with more waiting.
     fn near_reads_some(&mut self, budget: std::time::Duration) -> bool {
         self.let_go_some(budget / 2);
@@ -2466,6 +2471,7 @@ impl DimTops {
         rx
     }
 
+    // index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
     /// chiacraft (lodstall): index region `r` is on disk and not in memory.
     pub fn on_file_only(&self, r: IVec2) -> bool {
         !self.index_resident.contains(&r) && self.index_files.contains(&r)
@@ -2482,6 +2488,7 @@ impl DimTops {
         self.index_read_at.get(&r).is_some_and(|&k| k > n)
     }
 
+    // index-key: end skip
     /// chiacraft: reads the index regions of `regions` on disk and not in memory yet into
     /// `columns` and `edited_scatter`. One that cannot be read is said so and the index is
     /// worked out whole at the next load (`index.bin` removed). The columns read.
@@ -2669,7 +2676,6 @@ impl DimTops {
         list.into_iter().map(|(_, cols)| cols).collect()
     }
 
-    // index-key: end skip
     /// chiacraft: what the runs on disk are: every region file's length and time together.
     fn runs_hash(&self) -> u64 {
         use std::hash::Hasher;
