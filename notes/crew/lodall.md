@@ -410,3 +410,6 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - Suspect: CPU priority under two uncapped games. The head's frame thread and frame_par helpers run at HIGHEST with boosts off. H1's worker wait per cube load rose 29 -> 118 ms.
   - Q4 asked: a pair with both arms at the head and the 4 X keys at 0.
   - Shore posts: shown again on H1 at about 252, old2 clean (shore_check/crop_old2_H1.png). Far tree cover's fix branch is coming.
+- 12-08 Q2 (shared; tfallsio0 = head with save_io_off_lock=0, tfallH2 = head defaults): save_io_off_lock stays ON.
+  - With it on, there were no cube save holds over 20 ms (off: 7, max 121 ms, almost all runs read). At 44 s, cube save max 10.1 vs 97.8 ms, region open waited 208 vs 2073 ms, and cube load waited 139 vs 562 ms.
+  - Ring and ahead are the same as Q1 (ahead 0 both): the far readers' starvation is unchanged, and Q4 tests it.
