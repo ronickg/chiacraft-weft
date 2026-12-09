@@ -6021,7 +6021,18 @@ impl Lod {
             if !in_cone(mid) && !in_cone(closest) {
                 continue;
             }
-            if let Some(kind) = fails(mid, mid.distance(cam).clamp(ring + 1.0, reach.max(ring + 1.0))) {
+            // chiacraft (holeprobe, 12-09): test the tile's point toward its centre that lies between the
+            // ring and the reach. Its centre itself, with the distance clamped, counted a tile straddling the
+            // reach as a hole (nothing is drawn past the reach, by design) and one over the camera as one (the
+            // cubes cover it): 261 of 261 "holes" in HP0a's 20x flight were those.
+            let to_mid = mid - cam;
+            let along = to_mid.length().clamp(ring + 16.0, (reach - 16.0).max(ring + 16.0));
+            let p = (cam + to_mid.try_normalize().unwrap_or(dir) * along).clamp(lo, lo + k.size() as f64);
+            let d = p.distance(cam);
+            if d <= ring || d > reach {
+                continue;
+            }
+            if let Some(kind) = fails(p, d) {
                 note(near.max(ring), kind);
                 if probe && kind == "hole" {
                     holes.push((near, k));
