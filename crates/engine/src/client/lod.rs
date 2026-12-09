@@ -1113,9 +1113,14 @@ impl TileTerrain {
         let ctm = super::ctm::current();
         let mut hash = DefaultHasher::new();
         (shader, &description).hash(&mut hash);
+        // chiacraft (pack-parts, 12-09): the signature's running value after each part, logged below,
+        // so two runs' lines show which part changed between them (Q: the warm run took 101 of 14416
+        // tiles from the cache, and its cached heights none).
+        let mut steps = [hash.finish(); 5];
         for m in &c.mods {
             (&m.id, &m.version, m.revision).hash(&mut hash);
         }
+        steps[1] = hash.finish();
         let mut faces = Vec::with_capacity(c.states.len());
         for (id, state) in c.states.iter().enumerate() {
             let id = id as u32;
@@ -1141,9 +1146,22 @@ impl TileTerrain {
             }
         }
         let t_faces = t0.elapsed();
+        steps[2] = hash.finish();
         let (forest, atlases) = forest::Forest::new(c, dim, seed, &faces, textures, tints, shapes, &mut hash);
         let t_forest = t0.elapsed();
+        steps[3] = hash.finish();
         let mut cover = cover::Cover::new(c, dim, &faces, textures, &mut hash);
+        steps[4] = hash.finish();
+        log::info!(
+            target: "load",
+            "distant terrain signature of dimension {dim}: {:016x} (shader {shader:016x}; after the description {:016x}, mods {:016x}, states {:016x}, forest {:016x}, cover {:016x})",
+            steps[4],
+            steps[0],
+            steps[1],
+            steps[2],
+            steps[3],
+            steps[4]
+        );
         // chiacraft (forest-floor, 12-07): the floor hooks weight what lies thicker under crowns
         // by each biome's tree cover, the same the coarse tiles' canopy draws.
         if let Some(cover) = cover.as_mut() {

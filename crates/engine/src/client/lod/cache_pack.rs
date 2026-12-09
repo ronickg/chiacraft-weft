@@ -33,7 +33,9 @@ const FAST: f64 = 40.0;
 const SETTLE: Duration = Duration::from_secs(1);
 /// The index is written at most this often while tiles are being added (and at `flush`).
 const INDEX_EVERY: Duration = Duration::from_secs(15);
-const INDEX_MAGIC: [u8; 8] = *b"WLTPACK1";
+// chiacraft (pack-parts, 12-09): 2: each tile's signature parts stored beside it (`cache::Entry`);
+// a pack of 1 is ignored.
+const INDEX_MAGIC: [u8; 8] = *b"WLTPACK2";
 
 /// chiacraft (tile-pack): `core:lod_cache_pack`, on; 0: a file a tile, as before.
 pub(super) fn on() -> bool {
@@ -75,11 +77,25 @@ struct State {
     shared: bool,
 }
 
+const STATS: usize = 11;
+
+/// chiacraft (pack-parts, 12-09): what a look in the pack found, as `cache::Entry` judged it.
+pub(super) enum Outcome {
+    /// Its tile, decoded.
+    Hit,
+    /// None, or bytes that didn't decode.
+    Miss,
+    /// A tile stored under another signature: which of its parts (build, terrain, columns, flags) differ.
+    Stale([bool; 4]),
+}
+
 pub(super) struct Pack {
     state: Mutex<State>,
     wake: Condvar,
-    /// Since the last log line: tiles written, their bytes, batches, hits, misses, ms held back.
-    stats: [AtomicU64; 6],
+    /// Since the last log line: tiles written, their bytes, batches, hits, misses, ms held back;
+    /// then (pack-parts) tiles found stale (stored with another signature), and of those, the
+    /// ones whose build, terrain, columns or flags part differed (`note`).
+    stats: [AtomicU64; STATS],
 }
 
 /// The pack of cache folder `dir`, opened (and its writer started) the first time; None when
@@ -175,7 +191,7 @@ impl Pack {
                 shared: false,
             }),
             wake: Condvar::new(),
-            stats: [const { AtomicU64::new(0) }; 6],
+            stats: [const { AtomicU64::new(0) }; STATS],
         });
         let writer = pack.clone();
         std::thread::Builder::new()
@@ -224,7 +240,7 @@ impl Pack {
                 shared: true,
             }),
             wake: Condvar::new(),
-            stats: [const { AtomicU64::new(0) }; 6],
+            stats: [const { AtomicU64::new(0) }; STATS],
         }))
     }
 
@@ -235,31 +251,35 @@ impl Pack {
             if let Some(bytes) = s.pending.get(&address) {
                 let bytes = bytes.clone();
                 drop(s);
-                self.stats[3].fetch_add(1, Ordering::Relaxed);
                 return Some((*bytes).clone());
             }
             s.tick += 1;
             let tick = s.tick;
-            let Some(spot) = s.index.get_mut(&address) else {
-                drop(s);
-                self.stats[4].fetch_add(1, Ordering::Relaxed);
-                return None;
-            };
+            let spot = s.index.get_mut(&address)?;
             spot.used = tick;
             let spot = *spot;
             (s.file.clone(), spot)
         };
         let mut buf = vec![0; spot.len as usize];
-        match read_at(&file, &mut buf, spot.at) {
-            Ok(()) => {
-                self.stats[3].fetch_add(1, Ordering::Relaxed);
-                Some(buf)
+        read_at(&file, &mut buf, spot.at).ok().map(|()| buf)
+    }
+
+    /// chiacraft (pack-parts): counts what a look found, for the 10 s line. Until 12-09 a tile found
+    /// by its address counted as a hit even when its signature then failed (Q: 97% "hits", 101 tiles
+    /// from the cache).
+    pub(super) fn note(&self, outcome: Outcome) {
+        match outcome {
+            Outcome::Hit => self.stats[3].fetch_add(1, Ordering::Relaxed),
+            Outcome::Miss => self.stats[4].fetch_add(1, Ordering::Relaxed),
+            Outcome::Stale(parts) => {
+                for (i, differs) in parts.into_iter().enumerate() {
+                    if differs {
+                        self.stats[7 + i].fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                self.stats[6].fetch_add(1, Ordering::Relaxed)
             }
-            Err(_) => {
-                self.stats[4].fetch_add(1, Ordering::Relaxed);
-                None
-            }
-        }
+        };
     }
 
     /// Tile `address`'s bytes to write behind; loads see them at once.
@@ -293,8 +313,8 @@ impl Pack {
         let mut slow_since: Option<Instant> = None;
         let mut held_since: Option<Instant> = None;
         let mut logged = Instant::now();
-        // Hits and misses over the run, for the line's running hit rate.
-        let mut run = [0u64; 2];
+        // Hits, misses and stale tiles over the run, for the line's running hit rate.
+        let mut run = [0u64; 3];
         loop {
             let mut s = self.state.lock();
             if !s.flush {
@@ -380,19 +400,26 @@ impl Pack {
                 if st.iter().any(|&n| n > 0) {
                     run[0] += st[3];
                     run[1] += st[4];
+                    run[2] += st[6];
                     let rate = |h: u64, m: u64| if h + m == 0 { 0.0 } else { 100.0 * h as f64 / (h + m) as f64 };
                     log::info!(
                         target: "load",
-                        "far tile cache pack: {} tiles written in {} batches ({:.1} MB), {} hits, {} misses ({:.0}% from the cache; run {} hits, {} misses, {:.0}%), held {:.1} s while moving; {} waiting ({} MB); {} tiles in a {} MB pack ({} MB in use)",
+                        "far tile cache pack: {} tiles written in {} batches ({:.1} MB), {} hits, {} misses, {} stale (build {}, terrain {}, columns {}, flags {}) ({:.0}% from the cache; run {} hits, {} misses, {} stale, {:.0}%), held {:.1} s while moving; {} waiting ({} MB); {} tiles in a {} MB pack ({} MB in use)",
                         st[0],
                         st[2],
                         st[1] as f64 / 1048576.0,
                         st[3],
                         st[4],
-                        rate(st[3], st[4]),
+                        st[6],
+                        st[7],
+                        st[8],
+                        st[9],
+                        st[10],
+                        rate(st[3], st[4] + st[6]),
                         run[0],
                         run[1],
-                        rate(run[0], run[1]),
+                        run[2],
+                        rate(run[0], run[1] + run[2]),
                         st[5] as f64 / 1000.0,
                         waiting.0,
                         waiting.1,
