@@ -568,3 +568,7 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - BUILD OK alleeb e54f408a644 (lodall-pk) at 08:03:55; PK running. (lodall-h bebb340b76b was built at 08:01:34 as a step in between, no BUILD OK sent.)
 - mc-match ad0c23547 (Far tree cover) is READY: pack-off look takes Minecraft biome colours plus vanilla 1.21.1's lightmap (engine), and merges dev 680a8ace1. Proof: brightness within 1-3 % of vanilla. Held: the claimed Ronald approval 'at 09:15' can't be verified (it was 08:14), so I asked Manager. Also asked whether the route stills head includes it.
 - Merged claude/mc-match ad0c23547 as c891cdaf4 (Ronald approved; Manager relayed it ~08:00, the '09:15' was a clock slip). Pack-off look: MC biome colours plus vanilla 1.21.1 lightmap; dev 680a8ace1 in. ENGINE_CHANGES: both sides kept, and M2's proof filled into the headers_ahead row. The route stills and scorecard films use the head with mc-match.
+- PK (alleeb lodall-pk e54f408a644, shared, done 08:25): packform NOT merged.
+  - Warm wins: 92 % real hits, 235 stale with 0 flags-stale, +18 MB pack.
+  - Cold fails in flight: ahead median 144 and 11 s below the ring, against PEc's 3084 and 1 s. On the 20x leg the near view is giant coarse slabs and dark walls (pk_f240_c_w.jpg, checked full size), and the pack writes 189 MB in one 10 s line at the start of the leg. Back to Far bookkeeping.
+- Route head: lodall-h moved to b82301107 (lodall plus mc-match c891cdaf4, without packform); deploying to alleeb.
