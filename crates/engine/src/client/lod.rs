@@ -1793,6 +1793,15 @@ fn mesh(
                 }
                 let mut planted = false;
                 for &(offset, sampled, xs, zs) in &spots[..count] {
+                    // chiacraft (far-tree-cover, 12-09): no record over water. The cell's own corner
+                    // is dry (`over` above), but the ground mesh dips to the sea at a wet corner
+                    // beside it, and a record reaching that corner's half stood on the water (ftc46
+                    // probe: magenta dots over the sea by the islets at d2).
+                    let near_x: &[i32] = match (xs[0] < 8, xs[1] > 8) { (true, true) => &[0, 1], (true, false) => &[0], _ => &[1] };
+                    let near_z: &[i32] = match (zs[0] < 8, zs[1] > 8) { (true, true) => &[0, 1], (true, false) => &[0], _ => &[1] };
+                    if near_x.iter().any(|&dx| near_z.iter().any(|&dz| over(i + dx, j + dz).1 != 0)) {
+                        continue;
+                    }
                     let at_pos = corner_at + offset;
                     // A saved plant (an imported world's grass or flower), or a saved none, first. A
                     // saved plant stands on its column's top as drawn (`LodColumn::top_y`), which may be
