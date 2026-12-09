@@ -60,6 +60,18 @@ const BORDER: i32 = lod_gpu::BORDER as i32;
 /// plant a cell, 2 and 4 blocks across): past level 0 the far hill stood as pale as bare ground
 /// beside Bliss + DH (hv1202 r62: lit-grass px 62681 against 44138).
 const FAR_PLANT_LEVELS: u32 = 2;
+
+/// chiacraft (far-tree-cover, 12-08): the far levels that get plant records at this
+/// `core:lod_detail`: `FAR_PLANT_LEVELS` at 4, and as many more as a lower detail moves the same
+/// distance up the levels (`dist_rule`: its unit is `detail / 4` of 4's), so the plants reach as far
+/// as at 4 in cells as coarse as the tile's. At detail 2 and 1 a savanna bank 400-1500 blocks off
+/// stood bare where 4 had its plants (ftc25own1 hill_v3d4 against v3d2, v3d1).
+fn far_plant_levels() -> u32 {
+    // Read from `dist_rule`, so a pinned `core:lod_unit` (which no detail moves) adds none.
+    let ((at_4, base, _), (here, ..)) = (dist_rule(0.0, 4.0), dist_rule(0.0, lod_detail()));
+    let up = (at_4 / here).ln() / base.ln();
+    FAR_PLANT_LEVELS + (up - 1e-6).ceil().max(0.0) as u32
+}
 const GRID: usize = (CELLS + 2) as usize;
 /// Words per sample and per tile coming back from the GPU.
 const WORDS: usize = lod_gpu::WORDS as usize;
@@ -1697,15 +1709,16 @@ fn mesh(
     // chiacraft (forest-floor, 12-07): with `core:far_forest_floor`, up to `FAR_FLOOR_LEVELS` the
     // same samples also give the cells' floor colour, the tops' (`cover`), from the hooks' floor.
     let floor = far_forest_floor_on() && key.level <= FAR_FLOOR_LEVELS;
+    let plant_levels = far_plant_levels();
     let mut plant_states = None;
     let mut cover: Option<cover::Colors> = None;
     if let Some(hooks) = terrain
         .cover
         .as_ref()
-        .filter(|_| key.level <= FAR_PLANT_LEVELS || floor)
+        .filter(|_| key.level <= plant_levels || floor)
     {
         let mut states = [[0u32; GRID]; GRID];
-        let want_states = key.level <= FAR_PLANT_LEVELS;
+        let want_states = key.level <= plant_levels;
         let colors = hooks.colors(c, snapshot.seed, key, words, columns, want_states.then_some(&mut states), floor);
         if want_states {
             plant_states = Some(states);
@@ -1728,7 +1741,7 @@ fn mesh(
     // pack lays as a darker square on its ground past where the tufts stop (`vs_lod`'s cover). Up
     // to `FAR_PLANT_LEVELS`, the plant from the cover hooks (one sample a cell, `Cover::colors`);
     // at level 0 without hooks, read from its cube (`Detail::plant_at`, a whole cube generated).
-    if key.level <= FAR_PLANT_LEVELS && (plant_states.is_some() || detail.is_some()) {
+    if key.level <= plant_levels && (plant_states.is_some() || detail.is_some()) {
         for j in 0..CELLS {
             for i in 0..CELLS {
                 let mut no_cell = None;
@@ -3636,7 +3649,7 @@ pub struct Lod {
     /// they changed, so a tile made from older ones keeps nothing stale.
     merged: Arc<merge::Merged>,
     /// chiacraft (lod-ab step 2): `core:lod_merge` and `core:lod_crowns` as tiles were last made.
-    mesh_form: Option<(bool, bool, bool, bool, bool, bool, bool, bool)>,
+    mesh_form: Option<(bool, bool, bool, bool, bool, bool, bool, bool, u32)>,
     columns_version: u64,
     /// chiacraft: the cubes' reach (camera column, half width in blocks): merged cells are drawn
     /// only in tiles wholly past it (`wants_cells`), and the tiles made with or without them.
@@ -4326,12 +4339,13 @@ impl Lod {
             cells_l1(),
             far_tree_cover_on(),
             far_forest_floor_on(),
+            far_plant_levels(),
         );
         if self.mesh_form.is_some_and(|f| f != form) {
             // chiacraft (far-tree-cover): the GPU-made tiles' cover table is in their description.
             render.far_lod.invalidate_description(gpu);
             log::info!(
-                "lod: far tiles' settings changed (merge, crowns, leaf table, box runs, cull filled, cells at level 1, far tree cover, forest floor) {form:?}: every tile made again"
+                "lod: far tiles' settings changed (merge, crowns, leaf table, box runs, cull filled, cells at level 1, far tree cover, forest floor, plant levels) {form:?}: every tile made again"
             );
             self.merged.clear();
             self.stale.extend(self.ready.keys().copied());
@@ -7203,7 +7217,7 @@ impl Lod {
                     terrain.signature,
                     edits_hash,
                     cells,
-                    (crowns, leaf_table(), cull_filled(), pre, far_forest_floor_on()),
+                    (crowns, leaf_table(), cull_filled(), pre, far_forest_floor_on(), key.level <= far_plant_levels()),
                 );
                 let loaded = cache.load(key);
                 timing::stamp(key, timing::Stage::Cached);
