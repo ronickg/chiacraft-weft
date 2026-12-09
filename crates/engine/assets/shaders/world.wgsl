@@ -319,6 +319,17 @@ fn shade_unfogged(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
     return shade_unclipped(in, albedo);
 }
 
+// chiacraft (mc-match, 12-09): the world's lightmap, near and far alike: Minecraft 1.21.1's own
+// (`lightmap_121`) under `--mc-121`, the Minecraft look or no shader pack (bit 4, `Client::scene`:
+// Weft's soft knee took full daylight to 0.93, the plain look ~4-7% darker than vanilla, mc1), else
+// Weft's. The far tiles read it too, so far land is lit as the near cubes are.
+fn world_lightmap(light: vec4<f32>) -> vec3<f32> {
+    if (u32(scene.behind.w) & 4u) != 0u {
+        return lightmap_121(light, scene.params.z, scene.light.y, scene.light.w);
+    }
+    return lightmap(light, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+}
+
 // chiacraft (fast-leaves, 12-05): `shade` with no clip test, for cube faces (`clip_cube` comes from
 // `vs_quad` only): no discard in `fs_opaque_face`.
 fn shade_solid(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
@@ -327,11 +338,7 @@ fn shade_solid(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
 }
 
 fn shade_unclipped(in: VOut, albedo: vec4<f32>) -> vec4<f32> {
-    var lit_color = lightmap(in.light, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
-    // chiacraft, test only: `--mc-121`, Minecraft 1.21.1's own lightmap (bit 4, `Client::scene`).
-    if (u32(scene.behind.w) & 4u) != 0u {
-        lit_color = lightmap_121(in.light, scene.params.z, scene.light.y, scene.light.w);
-    }
+    let lit_color = world_lightmap(in.light);
     var light = in.color * min(vec3(1.0), lit_color + lightning_ground(scene, in.rel, in.light.x));
     // Glowing texels are lifted towards full brightness by their mask: lit = albedo * max(light,
     // emission), so they stay their own (tinted, unshaded) color in the dark.
@@ -681,8 +688,8 @@ fn far_bed_behind(clip: vec2<f32>, rel: vec3<f32>, lit_wet: bool) -> vec4<f32> {
     let h = scene.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
     let bed = h.xyz / h.w;
     let deep = clamp(rel.y - bed.y, 0.0, 15.0);
-    let full = lightmap(vec4(1.0, 0.0, 0.0, 0.0), scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
-    let left = lightmap(vec4((15.0 - deep) / 15.0, 0.0, 0.0, 0.0), scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+    let full = world_lightmap(vec4(1.0, 0.0, 0.0, 0.0));
+    let left = world_lightmap(vec4((15.0 - deep) / 15.0, 0.0, 0.0, 0.0));
     let under = to_gamma(textureLoad(textures[u32(scene.behind.x)], px, 0).rgb);
     if lit_wet && (u32(scene.behind.w) & 32u) != 0u {
         return vec4(under, 1.0);
@@ -787,7 +794,7 @@ fn far_water(in: VOut, albedo: vec4<f32>) -> vec3<f32> {
     let depth = in.backed >> 8u;
     if depth > 0u {
         let left = vec4(max(15.0 - f32(depth), 0.0) / 15.0, 0.0, 0.0, 0.0);
-        bed = FAR_BED_ALBEDO * lightmap(left, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+        bed = FAR_BED_ALBEDO * world_lightmap(left);
     }
     let water = pow(mix(bed, to_gamma(lit), albedo.a), vec3(2.2));
     return fogged(water, plain_fog(eye_dist(in), in.rel));
@@ -1419,7 +1426,7 @@ fn fs_lod_surface(v: LodOut) -> @location(0) vec4<f32> {
     if depth != 0u {
         let lit = shade_unfogged(in, vec4(albedo.rgb, 1.0)).rgb;
         let left = vec4(f32(15u - min(depth, 15u)) / 15.0, 0.0, 0.0, 0.0);
-        var bed = FAR_BED_ALBEDO * lightmap(left, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+        var bed = FAR_BED_ALBEDO * world_lightmap(left);
         var water = pow(mix(bed, to_gamma(lit), albedo.a), vec3(2.2));
         var c = vec4(fogged(water, plain_fog(eye_dist(in), in.rel)), 1.0);
         // chiacraft (far-water-match): over the far ground drawn under it, as near water.
@@ -1488,7 +1495,7 @@ fn far_vertex(vi: u32) -> FarOut {
 fn far_lit(in: FarOut) -> vec4<f32> {
     // chiacraft: lit as `shade_unfogged` lights a block (vanilla's sRGB product, no sun shadow
     // map here) and fogged as `shade` fogs it.
-    let sky_light = lightmap(vec4(1.0, 0.0, 0.0, 0.0), scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+    let sky_light = world_lightmap(vec4(1.0, 0.0, 0.0, 0.0));
     let light = min(vec3(1.0), sky_light + lightning_ground(scene, in.rel, 1.0)) * SHADE[in.dir];
     // Its colour is linear (`TileTerrain::far_description`): in sRGB values times the light.
     let lit = srgb_decode(srgb_encode(in.color.rgb) * light);
@@ -1521,11 +1528,11 @@ fn fs_lod_far_water(in: FarOut) -> @location(0) vec4<f32> {
     }
     // chiacraft (farwater-depth, 12-06): over its bed lit as the water above leaves it, mixed in
     // gamma, as `fs_lod_surface` and near water (`translucent_color`): one flat blue before.
-    let sky_light = lightmap(vec4(1.0, 0.0, 0.0, 0.0), scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+    let sky_light = world_lightmap(vec4(1.0, 0.0, 0.0, 0.0));
     let light = min(vec3(1.0), sky_light + lightning_ground(scene, in.rel, 1.0)) * SHADE[in.dir];
     let lit = srgb_decode(srgb_encode(in.color.rgb) * light);
     let left = vec4(f32(15u - min(in.depth, 15u)) / 15.0, 0.0, 0.0, 0.0);
-    let bed = FAR_BED_ALBEDO * lightmap(left, scene.params.z, scene.light.x, scene.light.y, scene.light.w, scene.environment.x);
+    let bed = FAR_BED_ALBEDO * world_lightmap(left);
     let water = pow(mix(bed, to_gamma(lit), in.color.a), vec3(2.2));
     var c = vec4(fogged(water, plain_fog(length(in.rel), in.rel)), 1.0);
     // chiacraft (far-water-match): over the far ground drawn under it, as near water.
