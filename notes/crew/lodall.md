@@ -562,3 +562,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - packearly 28711ff9f (only a notes commit on top of c03ca76b3) is not merged: lodall already has c03ca76b3 and the PE proof in ENGINE_CHANGES (d0b93ff4a).
 - PEwa dropped (Far bookkeeping): 88 % makes Q's alone-vs-shared question moot.
 - Later job, not needed now: the stale tiles left are real data changes. Level 6-7 merged columns change while the far index rebuild fills in at the corner, and near-camera merged-cell tiles stand against column-wide ones on the leg. Options: key places by form, or don't store a coarse tile while its index is rebuilding.
+- Manager: the route stills come from the lodall head, not farscrub. lodall-h is pinned at bebb340b76b (with packearly); it deploys to alleeb right after the farscrub deploy already compiling there. PEwa removed from DH's queue.
