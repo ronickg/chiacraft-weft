@@ -233,7 +233,7 @@ pub fn priority_boost(off: bool) {
         }
         // SAFETY: the current process's pseudo handle.
         let ok = unsafe { SetProcessPriorityBoost(GetCurrentProcess(), off as i32) } != 0;
-        log::info!(target: "load", "priority boosts {} for the process ({})", if off { "off" } else { "on" }, if ok { "set" } else { "refused" });
+        ::log::info!(target: "load", "priority boosts {} for the process ({})", if off { "off" } else { "on" }, if ok { "set" } else { "refused" });
     }
     #[cfg(not(windows))]
     SET.store(want, std::sync::atomic::Ordering::Relaxed);
