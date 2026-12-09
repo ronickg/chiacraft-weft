@@ -488,3 +488,10 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - Defender mean 24.6 %.
   - Pack stays the default. Committed: write_rate default 64, as the pack-off fallback.
   - Open: K1's lower ahead median; DH checks it in the warm runs.
+- M2 (alleeb lodall-hdr 153aff16c5, alone cold, A X A; runs tfallM2a1/M2x/M2a2): all exit 0, 0 stall s, shores clean.
+  - Ahead on (a1/a2): 498/584 headers ahead, 55/61 regions opened ahead; 3/4 s below ring; 5025/5235 reads/s; ahead min 136/48.
+  - Off (x, headers_ahead=0): 0 ahead; 8 s below ring; 4561 reads/s; ahead min 0.
+  - Ahead median within noise (2296/2140/2284). p95 2.7/2.2/2.9 ms; queue wait max 952/376/655 ms.
+  - Decision: `core:headers_ahead` 1536 stays on (below ring halved, ~10 % more reads/s, min-ahead 0 gone). Target "under 3 s" nearly met (3-4 s).
+  - Still open: the slowest single header read is ~5 s in every arm (long region opens), and no arm logged "all of dimension N known".
+- groundvote deploy to alleeb fired at 03:23 (hv8m2 done).
