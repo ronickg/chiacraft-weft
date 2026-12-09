@@ -29,6 +29,7 @@ use crate::gpu_layout::{CORNERS, face, lod_box, lod_face, lod_record};
 use crate::server::lod_tops::{LodColumn, Span, shows};
 
 mod cache;
+mod cache_pack;
 mod cover;
 mod detail;
 mod forest;
@@ -3789,6 +3790,14 @@ impl<'a> FineIndex<'a> {
 
 /// Columns the mask reaches past the view radius (cubes are kept that far).
 const MASK_MARGIN: i32 = 3;
+
+/// chiacraft (tile-pack, 12-09): the far tile cache's waiting tiles written when the far terrain
+/// is let go (leaving the world, or another dimension).
+impl Drop for Lod {
+    fn drop(&mut self) {
+        cache::flush(&self.cache_dir);
+    }
+}
 
 impl Lod {
     /// chiacraft (first-compile-5): the distant tiles' shader once the GPU terrain is up after

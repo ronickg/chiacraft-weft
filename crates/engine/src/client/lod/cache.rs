@@ -22,6 +22,9 @@ pub(super) struct Entry {
     path: PathBuf,
     alternate: PathBuf,
     signature: u64,
+    /// chiacraft (tile-pack, 12-09): the tile's place in the pack (`cache_pack`, with
+    /// `core:lod_cache_pack`): its (dim, seed, key) hash; None: slot files, as before.
+    pack: Option<(std::sync::Arc<super::cache_pack::Pack>, u64)>,
 }
 
 impl Entry {
@@ -50,10 +53,14 @@ impl Entry {
         // `core:lod_prefilter` at the tile's level (`super::prefilter`); and (forest-floor)
         // `core:far_forest_floor`, the floor patches' colour on the tops.
         (VERSION, MESHER, terrain, columns, cells, super::imported(dim), form).hash(&mut hash);
-        Self { path: dir.join(format!("{slot:03x}")), alternate: dir.join(format!("{other:03x}")), signature: hash.finish() }
+        let pack = super::cache_pack::get(dir).map(|p| (p, address));
+        Self { path: dir.join(format!("{slot:03x}")), alternate: dir.join(format!("{other:03x}")), signature: hash.finish(), pack }
     }
 
     pub(super) fn load(&mut self, key: TileKey) -> Option<LodMesh> {
+        if let Some((pack, address)) = &self.pack {
+            return self.decode(key, &pack.load(*address)?);
+        }
         let mut first_occupied = false;
         let mut write_alternate = false;
         for (i, path) in [&self.path, &self.alternate].into_iter().enumerate() {
@@ -122,6 +129,15 @@ impl Entry {
         if data.len() + 16 > MAX_FILE {
             return;
         }
+        if let Some((pack, address)) = &self.pack {
+            let mut bytes = Vec::with_capacity(16 + data.len());
+            bytes.extend_from_slice(&self.signature.to_le_bytes());
+            bytes.extend_from_slice(&checksum(&data).to_le_bytes());
+            bytes.extend_from_slice(&data);
+            pack.store(*address, bytes);
+            return;
+        }
+        // The write limiter's queue (below) is for slot files; the pack writes behind itself.
         if write_rate().is_some() {
             later(self.path.clone(), self.signature, data);
             return;
@@ -269,6 +285,12 @@ pub(super) fn write_heights(dir: &Path, dim: u32, seed: u64, terrain: u64, tiles
     });
 }
 
+/// chiacraft (tile-pack, 12-09): the pack's waiting tiles written and its index saved (the far
+/// terrain let go), waiting at most two seconds.
+pub(super) fn flush(dir: &Path) {
+    super::cache_pack::flush(dir, std::time::Duration::from_secs(2));
+}
+
 /// chiacraft (far-readers, 12-08, `core:lod_cache_no_write`): a test of whether this cache's file
 /// writes (one new file per tile) stall other file work: tiles still read from it, none written.
 fn no_write() -> bool {
@@ -295,7 +317,7 @@ fn replace(path: &Path, write: impl FnOnce(&mut File) -> std::io::Result<()>) {
     }
 }
 
-fn checksum(data: &[u8]) -> u64 {
+pub(super) fn checksum(data: &[u8]) -> u64 {
     let mut hash = DefaultHasher::new();
     hash.write(data);
     hash.finish()

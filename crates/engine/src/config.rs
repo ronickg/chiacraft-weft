@@ -1283,6 +1283,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // dropped (made again on a later visit): M1b found the thousands of new tile files a flight
         // writes starve the server's region opens. 0 = each written at once, as before.
         number("core:lod_cache_write_rate", ck::INT, 0.0, 0.0, 4096.0, 16.0),
+        // chiacraft (tile-pack, 12-09): the far tile cache in one pack file written behind in batches,
+        // held while the camera moves fast (`client::lod::cache_pack`). 0: a new file a tile, as before.
+        number("core:lod_cache_pack", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-readers, 12-08): far reader threads above normal priority, as the pools beside
         // them (`server::load::far_readers_above`); at normal, Windows runs a thread under busy
         // above-normal ones only on its starvation boost (about every 4 s). 0 = normal, as before.
