@@ -509,3 +509,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - Cause of K1w's low warm hit rate: one cold tfall run writes about 500 MB, so the old 512 MB cap compacted every run and kept only its newest tiles. The cold run dropped the corner; the warm run dropped the leg.
   - Stores and keys are fine: the warm run opened with the cold run's 6791 tiles, and after compaction 2218 of 4895 lookups hit.
   - Below 512 MB it behaves exactly as before; the only cost is disk space. Merged on the diagnosis. Proof (a fresh cold run, then its warm rerun, with most of the corner and leg hitting) runs on the next lodall deploy, together with import-guards.
+- Plan change (DH): the lodall-p build never deployed. Q, then P, then PF all run on lodall-q 69b594ad003 on tree all, deployed on the next hv8kp done (after Ka). alleeb is on groundvote until about 05:40.
