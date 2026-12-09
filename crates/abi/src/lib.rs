@@ -6495,6 +6495,9 @@ pub mod client_flags {
     /// chiacraft: a shader pack is chosen and in use: not held back while it compiles behind, no
     /// reload for it waiting (`until pack_ready` in testkit scripts).
     pub const PACK_READY: u32 = 16384;
+    /// chiacraft (index-wait): no saved LOD (far index) rebuild is running on the local server
+    /// (`until lod_index_built` in testkit scripts). A rebuild deferred and not begun doesn't count.
+    pub const LOD_INDEX_BUILT: u32 = 32768;
 }
 
 /// What a client callback can see of the local client, filled by `Host::client_state`.

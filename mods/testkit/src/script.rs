@@ -494,6 +494,8 @@ impl Cond {
             "dead" => Cond::Flag("dead", cf::DEAD, true),
             "alive" => Cond::Flag("alive", cf::DEAD, false),
             "pack_ready" => Cond::Flag("pack ready", cf::PACK_READY, true),
+            // chiacraft (index-wait, 12-09): no saved LOD (far index) rebuild running; give `within`.
+            "lod_index_built" => Cond::Flag("lod index built", cf::LOD_INDEX_BUILT, true),
             "warmed" => Cond::Warmed,
             // `compiling 0` or `compiling < 2`.
             "compiling" => match (w.get(1).and_then(|v| v.parse().ok()), cmp()) {
@@ -579,6 +581,7 @@ impl Cond {
     fn default_within(&self) -> f32 {
         match self {
             Cond::Warmed => 600.0,
+            Cond::Flag(_, cf::LOD_INDEX_BUILT, _) => 600.0,
             _ => 30.0,
         }
     }
@@ -1191,6 +1194,7 @@ async fn run_lines(t: T, src: String) -> R {
                     if !now {
                         since = None;
                     }
+                    let index = matches!(cond, Cond::Flag(_, cf::LOD_INDEX_BUILT, _));
                     if ok {
                         weft_sdk::info!(
                             "script: line {} until {text}: met after {:.1} s ({:.1} s into the script; {seen})",
@@ -1198,9 +1202,20 @@ async fn run_lines(t: T, src: String) -> R {
                             (crate::runner::script_clock() - waited).as_secs_f32(),
                             started.elapsed().as_secs_f32()
                         );
+                        // chiacraft (index-wait): one line to grep, so a slow rebuild shows in the run.
+                        if index {
+                            weft_sdk::info!(
+                                "script: lod index built at {:.1} s (waited {:.1} s)",
+                                started.elapsed().as_secs_f32(),
+                                (crate::runner::script_clock() - waited).as_secs_f32()
+                            );
+                        }
                         break;
                     }
                     if crate::runner::script_clock() > deadline {
+                        if index {
+                            return Err(format!("lod index NOT built within {secs} s: the saved LOD rebuild is still running; the run stops here ({seen})"));
+                        }
                         return Err(format!("until {text}: not within {secs} s ({seen})"));
                     }
                     t.secs(0.25).await?;
