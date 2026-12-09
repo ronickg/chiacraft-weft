@@ -600,3 +600,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - Far readers 10840/s with 118 dropped; client to_mesh median 564 (max 1203). The CPU and disk were saturated.
   - Decision: no revert yet. LVa1 (alone, same build and tree, iw script, next after fjp) is the clean verdict. If LVa1 fails like PEc didn't, revert 8550ea9db. No film or film master on this build until LVa1 passes.
 - Manager: packform's verdict is a same-exe alone pair. LVf0 (form_place=0) is added to LV after LVa1, giving LVa1, LVf0, LVx, LVa2. Packform stays only if LVa1 >= LVf0 on below-ring and ahead median.
+- farahead 305d5b4da (Horizon gap): the far pick by distance measures from where the camera will be (`core:lod_pick_ahead`, on). Pinned as lodall-fa, building on the new tree E:\lodllfa. It's the 'already there' kind, so its 20x pair goes ahead of farwalls.
