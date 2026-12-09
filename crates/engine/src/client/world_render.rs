@@ -683,7 +683,7 @@ fn fades_settled(mask: &[u32], half: i32, first: IVec2, last: IVec2) -> bool {
     })
 }
 
-fn fade_band() -> u32 {
+pub(crate) fn fade_band() -> u32 {
     crate::config::by_name("core:cube_fade_band")
         .map_or(32, |id| crate::config::get(id).max(0.0) as u32)
         .min(255)
@@ -4507,15 +4507,19 @@ impl WorldRenderer {
             let t_check = at.elapsed();
             let spawned = !near && self.lod_job.is_none();
             if spawned {
+                // chiacraft (lod-redesign, 12-09, part F `core:ho_fades`): a tile mid-fade (dithered, see-through)
+                // hides nothing: it may be hidden but is no occluder, or the sky showed through its dither
+                // where the land behind it was left out.
+                let fades = super::lod::ho_fades();
                 let boxes: Vec<_> = self
                     .lod_draw
                     .iter()
-                    .map(|&(key, _)| {
+                    .map(|&(key, fade)| {
                         let (y1, spill) = self.lod.get(&key).map_or((i32::MAX, 0), |e| (e.2.1, e.3));
                         let o = key.origin().as_dvec2();
                         let reach = f64::from(spill) + 1.0;
                         let tile = horizon::TileBox { lo: o - reach, hi: o + f64::from(key.size()) + reach, top: f64::from(y1) };
-                        (key, tile, self.lod_occ.get(&key).cloned())
+                        (key, tile, self.lod_occ.get(&key).filter(|_| !fades || fade > 1.0).cloned())
                     })
                     .collect();
                 let eye = cam.pos;
@@ -4757,7 +4761,11 @@ impl WorldRenderer {
                     let c = glam::DVec2::new(cam.pos.x, cam.pos.z);
                     (c.clamp(lo, hi) - c).length() >= end + 1.0
                 });
-            let ground_kind = if in_mask && !past_cubes || !open {
+            // chiacraft (lod-redesign, 12-09, part F `core:ho_fades`): a tile mid-fade (a level change,
+            // a first fade) goes to `fs_lod`, which dithers it; `fs_lod_open` and `fs_lod_end` draw it
+            // whole, so parent and children both stood whole for the fade, then one went in a frame.
+            let fading = fade <= 1.0 && super::lod::ho_fades();
+            let ground_kind = if in_mask && !past_cubes || !open || fading {
                 3
             } else if end && far > end_from {
                 7

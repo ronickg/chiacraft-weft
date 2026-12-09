@@ -758,6 +758,25 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // left every face above the ground unshaded: a facade flat and light until its cubes came).
         // Far tiles made after a change (it is in the far cache's key); 0: as before.
         number("core:far_span_ao", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign, 12-09, reports/lod-handover-redesign-1209.md): the far tile to cube
+        // handover redesign, one key a part so test arms switch any part off. Part L, far faces lit like
+        // cubes: a master switch over `core:lod_import_float`, `core:far_span_ao`, `core:lod_canopy_level`
+        // and far-glass-cut (0: all of them off at once, their own keys untouched; far tiles made after a
+        // change, as each is in the far cache's key).
+        number("core:ho_look", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // Part R, the handover ring: where cubes give way to far tiles (`lod_fade`, its 32-block dither
+        // band `core:cube_fade_band`) is pulled in with speed, as Distant Horizons' near clip: the whole
+        // reach at 10 blocks a second or less, this share of it at 100 or more (1: always the whole
+        // reach, as before). Live.
+        number("core:ho_ring", ck::FLOAT, 0.35, 0.1, 1.0, 0.05),
+        // How fast the ring moves, blocks a second: in (the camera speeding up) and out (slowing down),
+        // so the band sweeps and no column switches in one frame. Live.
+        number("core:ho_ring_in", ck::INT, 160.0, 10.0, 2000.0, 10.0),
+        number("core:ho_ring_out", ck::INT, 60.0, 10.0, 2000.0, 10.0),
+        // Part F, one fade rule: every far path dithers a fading tile alike (`fs_lod_open` too), the
+        // horizon cull takes only tiles done fading as occluders, and the far draw list is remade while
+        // first fades run so they finish. 0: as before. Live.
+        number("core:ho_fades", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (ringbudget, 12-03): the share of the far-tile memory the selection fills, in quads,
         // before the block ring (`core:lod_block_ring`) splits no further (`client::lod::ring_share`).
         number("core:lod_ring_share", ck::FLOAT, 0.75, 0.3, 1.0, 0.05),

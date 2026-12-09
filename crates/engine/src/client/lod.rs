@@ -121,7 +121,23 @@ pub(crate) fn water_blend() -> bool {
 /// chiacraft (far-relief, 12-09): `core:far_span_ao`, a level-0 structure's far faces shaded at their
 /// corners by the spans beside them, not the ground grid alone (on by default; in the far cache's key).
 pub(crate) fn span_ao() -> bool {
-    config::try_by_name("core:far_span_ao").is_none_or(|id| config::get(id) != 0.0)
+    config::try_by_name("core:far_span_ao").is_none_or(|id| config::get(id) != 0.0) && ho_look()
+}
+
+/// chiacraft (lod-redesign, 12-09): `core:ho_fades`, part F, one fade rule (on).
+pub(crate) fn ho_fades() -> bool {
+    config::try_by_name("core:ho_fades").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (lod-redesign, 12-09): `core:ho_look`, part L's master switch (`server::lod_tops::ho_look`).
+pub(crate) fn ho_look() -> bool {
+    crate::server::lod_tops::ho_look()
+}
+
+/// chiacraft (lod-redesign, 12-09): far-glass-cut's mix on cut-out cells (`world.wgsl` `lod_face_color`,
+/// `scene.behind.w` bit 2048): `core:far_glass_dark` and part L (`core:ho_look`).
+pub(crate) fn glass_cut() -> bool {
+    glass_dark() && ho_look()
 }
 
 /// chiacraft (far-glass, 12-09): `core:far_glass_dark`, far windows mixed toward the dim room behind
@@ -3352,6 +3368,9 @@ fn far_tree_cover_on() -> bool {
 /// before (Near LOD smooth FW 12-09: badland terraces at level 0-1 read 4-5 luma lighter without it and
 /// met the cubes with a jump, f337-338).
 fn canopy_level() -> u32 {
+    if !ho_look() {
+        return 0;
+    }
     config::try_by_name("core:lod_canopy_level").map_or(2, |id| config::get(id).max(0.0) as u32)
 }
 
@@ -3873,6 +3892,11 @@ pub struct Lod {
     /// chiacraft (lod-ab 11-29): whether the cubes show the ground in the disc `hide` leaves to them
     /// (`update_mask`). After a fast flight they don't, and the tiles there come back meanwhile.
     hide_covered: bool,
+    /// chiacraft (lod-redesign, 12-09, part R, `core:ho_ring`): where the cubes end now (`lod_fade`),
+    /// blocks across from the camera, and when it was last moved (`ring_radius`).
+    ring: Option<(f32, Instant)>,
+    /// The ring last logged (`ring_radius`, `--log load=debug`): radius and when.
+    ring_logged: (u32, Option<Instant>),
     /// chiacraft (lod-ab 11-30): blocks from the camera's column to the nearest column in that disc
     /// the cubes don't show yet (`update_mask`): `hide` reaches no further, so no tile is left out
     /// where a cube is missing.
@@ -4123,6 +4147,8 @@ impl Lod {
             mask_changed: false,
             mask_logged: None,
             hide_covered: true,
+            ring: None,
+            ring_logged: (0, None),
             covered_reach: 0,
             hide_held: 0,
             hide_probe: [0; 6],
@@ -4790,6 +4816,9 @@ impl Lod {
             // c20 8.4 s, pale squares with the cubes' sand sides as a rim; dev's 20x sky max 12.6%).
             (view / 2 * 16)
                 .min(if hide_reach() { self.covered_reach } else { i32::MAX })
+                // chiacraft (lod-redesign, part R): never past where the cubes start to give way (the
+                // ring less its band), so tiles stand wherever cubes aren't drawn.
+                .min(self.ring_hide_cap())
                 .saturating_sub(spill)
                 .max(0)
         };
@@ -5276,7 +5305,15 @@ impl Lod {
                     .extend(self.frontier.iter().map(|&tile| (tile, 1.0)));
             }
         }
-        if changed || !self.transitions.is_empty() || self.hidden != hidden {
+        // chiacraft (lod-redesign, 12-09, part F `core:ho_fades`): the draw list is remade while first fades
+        // run (and once more as the last ends), or with nothing else changing a first-shown tile kept the
+        // fade value it was last drawn with: part-dithered, see-through, till the next pick.
+        let first_running = ho_fades() && !self.first_shown.is_empty() && {
+            let first = first_fade_len();
+            self.first_shown.retain(|_, t| now - *t < first);
+            true
+        };
+        if changed || !self.transitions.is_empty() || self.hidden != hidden || first_running {
             self.hidden = hidden;
             if self
                 .transitions
@@ -6476,6 +6513,51 @@ impl Lod {
         }
     }
 
+    /// chiacraft (lod-redesign, 12-09, part R, `core:ho_ring`; reports/lod-handover-redesign-1209.md):
+    /// where the cubes end this frame (`lod_fade`). Distant Horizons pulls its LOD's near edge in with
+    /// speed (`getNearClipPlaneInBlocks`, 0.2x at 100 b/s); so do we: the whole reach (`view * 16 - 8`)
+    /// at 10 b/s or less, `core:ho_ring` of it at 100 b/s or more, linear between. The radius follows
+    /// that target at most `core:ho_ring_in`/`_out` blocks a second, so the cubes' dither band
+    /// (`core:cube_fade_band`) sweeps over the land and no column switches in one frame; cubes that
+    /// arrive past it wait loaded, undrawn, until the band reaches them (the cold 20x late batches at
+    /// 192-256 b). 1: the whole reach always, as before.
+    fn ring_radius(&mut self, view: i32) -> u32 {
+        let reach = (view * 16 - 8).max(0) as f32;
+        let floor = config::try_by_name("core:ho_ring").map_or(1.0, |id| config::get(id).clamp(0.05, 1.0));
+        let now = Instant::now();
+        if floor >= 1.0 {
+            self.ring = Some((reach, now));
+            return reach as u32;
+        }
+        let speed = ahead::speed() as f32;
+        let k = ((speed - 10.0) / 90.0).clamp(0.0, 1.0);
+        let target = reach * (1.0 - k * (1.0 - floor));
+        let (was, at) = self.ring.unwrap_or((target, now));
+        let dt = (now - at).as_secs_f32().min(0.25);
+        let rate = |key: &str, default: f32| config::try_by_name(key).map_or(default, |id| config::get(id).max(1.0));
+        let r = if target < was {
+            (was - rate("core:ho_ring_in", 160.0) * dt).max(target)
+        } else {
+            (was + rate("core:ho_ring_out", 60.0) * dt).min(target)
+        }
+        .min(reach);
+        self.ring = Some((r, now));
+        // Once a second at most, and only when it moved: the ring, its target and the speed it was set by.
+        if (r as u32).abs_diff(self.ring_logged.0) >= 4 && self.ring_logged.1.is_none_or(|t| now - t >= Duration::from_secs(1)) {
+            self.ring_logged = (r as u32, Some(now));
+            log::debug!(target: "load", "ho ring: {:.0} blocks (target {:.0}, reach {:.0}, {:.0} b/s)", r, target, reach, speed);
+        }
+        r as u32
+    }
+
+    /// chiacraft (lod-redesign, part R): how far `hide` may reach: where the ring's band begins.
+    fn ring_hide_cap(&self) -> i32 {
+        match self.ring {
+            Some((r, _)) => (r as i32 - super::world_render::fade_band() as i32).max(0),
+            None => i32::MAX,
+        }
+    }
+
     fn update_mask(
         &mut self,
         gpu: &mut dyn weft_render::Backend,
@@ -6880,7 +6962,7 @@ impl Lod {
         // (`world_render::fade_band`), so the switch from tile to cube is a dither, not a snap (Ronald:
         // "all of a sudden becomes like cubes"). Ours from 11-04 (dac38cd8d), lost when distant terrain
         // went back to upstream's code (1d6aa7c0e).
-        render.lod_fade = (view * 16 - 8).max(0) as u32;
+        render.lod_fade = self.ring_radius(view);
         // chiacraft (lod-ab 11-29): the share of columns in `hide`'s disc (view / 2 cubes) whose ground
         // the cubes show; below 60% the tiles come back there, at 90% they go again. pqdevA's 20x stop
         // had 1 of 1521 columns shown and a sky hole under the camera for seconds.

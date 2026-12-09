@@ -564,7 +564,14 @@ pub(crate) fn trunk(c: &Content, s: u32) -> bool {
 
 /// chiacraft (far-float, 12-09): `core:lod_import_float`, on unless set off.
 fn import_float() -> bool {
-    crate::config::try_by_name("core:lod_import_float").is_none_or(|id| crate::config::get(id) != 0.0)
+    crate::config::try_by_name("core:lod_import_float").is_none_or(|id| crate::config::get(id) != 0.0) && ho_look()
+}
+
+/// chiacraft (lod-redesign, 12-09): `core:ho_look`, the handover redesign's part L master switch: 0
+/// turns off every "far faces lit like cubes" fix at once (`core:lod_import_float`, `core:far_span_ao`,
+/// `core:lod_canopy_level`, far-glass-cut) without touching their own keys, for the "L off" test arm.
+pub(crate) fn ho_look() -> bool {
+    crate::config::try_by_name("core:ho_look").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 /// chiacraft (far-float, 12-09): the most blocks a stack over air can be thick and still be taken
