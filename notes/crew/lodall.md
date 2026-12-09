@@ -576,3 +576,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - New 5090 tree E:\lodllpk (lodall's, made 12-09 08:3x) for PKc2 (lodall-pk e54f408a644, on vs form_place=0 cold pair, shared). allx is left alone (the near-smooth laptop scripts use it).
 - DH: PKc2 runs on allpk (it replaces the tree-all plan). Each arm gets its own emptied cache. BUILD OK pending (allpk is building).
 - BUILD OK alleeb b823011071d (route head: lodall plus mc-match plus packearly, no packform) at 08:29:03, for the route stills and then the scorecard films.
+- BUILD OK allpk e54f408a6 (lodall-pk) at 08:33:15 (fresh tree, 4m57s). The PKc2 / PKc0 concurrent cold pair starts.
