@@ -646,7 +646,7 @@ impl Server {
 /// `timer`: a far reader's, timing each part (`FarTimer`); None elsewhere.
 fn load_unlocked(storage: &Arc<Mutex<Storage>>, dim: u32, pos: IVec3, timer: Option<&mut FarTimer>) -> Option<(Cube, Vec<u8>, bool)> {
     use super::storage_lock::{Site, lock};
-    use crate::saves::{OpenedRegion, ReadPlan};
+    use crate::saves::{OpenStep, OpenedRegion, ReadPlan};
     let mut timer = timer;
     let mut step = |part: FarPart| {
         if let Some(t) = timer.as_deref_mut() {
@@ -672,8 +672,18 @@ fn load_unlocked(storage: &Arc<Mutex<Storage>>, dim: u32, pos: IVec3, timer: Opt
                 break;
             }
             ReadPlan::Open { dim, r, path, writes } => {
-                step(FarPart::Open);
-                let opened = OpenedRegion::open(path);
+                // chiacraft (region-ro, 12-08): each step of the open timed (pair R: every slow far
+                // read was all open, the disk at 15%).
+                let opened = OpenedRegion::open_to_read(path, &mut |s| {
+                    step(match s {
+                        OpenStep::Dir => FarPart::Dir,
+                        OpenStep::OpenRw => FarPart::OpenRw,
+                        OpenStep::Header => FarPart::Header,
+                        OpenStep::Reader => FarPart::ReaderOpen,
+                        OpenStep::Writer => FarPart::WriterOpen,
+                        OpenStep::OpenRo => FarPart::OpenRo,
+                    })
+                });
                 match opened {
                     Ok(opened) => {
                         step(FarPart::Install);
@@ -1080,7 +1090,15 @@ static FAR_READS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic
 enum FarPart {
     Idle,
     Plan,
-    Open,
+    /// chiacraft (region-ro, 12-08): the region file's open, step by step (`OpenStep`): its
+    /// folder, the read-write handle, the header, the reader, the writer; or the one read-only
+    /// handle (`core:region_read_only`).
+    Dir,
+    OpenRw,
+    Header,
+    ReaderOpen,
+    WriterOpen,
+    OpenRo,
     Install,
     Read,
     Decode,
@@ -1090,8 +1108,11 @@ enum FarPart {
     Woken,
 }
 
-const FAR_N: usize = 10;
-const FAR_PARTS: [&str; FAR_N] = ["recv", "plan", "open", "install", "read", "decode", "unknown", "restore", "send", "woken"];
+const FAR_N: usize = 15;
+const FAR_PARTS: [&str; FAR_N] = [
+    "recv", "plan", "dir", "open rw", "header", "reader open", "writer open", "open ro", "install", "read", "decode", "unknown",
+    "restore", "send", "woken",
+];
 /// Per part since the last `far readers` line: µs in all, and the slowest µs.
 static FAR_PART_US: [std::sync::atomic::AtomicU64; FAR_N] = [const { std::sync::atomic::AtomicU64::new(0) }; FAR_N];
 static FAR_PART_MAX: [std::sync::atomic::AtomicU64; FAR_N] = [const { std::sync::atomic::AtomicU64::new(0) }; FAR_N];

@@ -511,14 +511,16 @@ impl BiomeIds {
 // ---------------------------------------------------------------- region files
 
 struct Region {
-    file: File,
+    /// chiacraft (region-ro, 12-08, `core:region_read_only`): None while the region is open only
+    /// to read (`Region::open_read`); opened, with `writer`, at its first save (`writable`).
+    file: Option<File>,
     /// chiacraft (joinwelcome, 12-05): a handle of its own for reads made without the storage
     /// lock (`PendingRead`), positional, so the writes' file position is never moved by them.
     reader: std::sync::Arc<File>,
     header: Vec<(u32, u32)>,
     /// chiacraft (cubesave, 12-08): a handle for writes made without the storage lock
-    /// (`PendingWrite`), positional.
-    writer: std::sync::Arc<File>,
+    /// (`PendingWrite`), positional. None while open only to read (`file`).
+    writer: Option<std::sync::Arc<File>>,
     /// chiacraft (cubesave): where the next cube goes: the file's end, and past it the places
     /// given to writes still being made.
     end: u64,
@@ -532,25 +534,58 @@ pub struct OpenedRegion {
     path: PathBuf,
 }
 
+/// chiacraft (region-ro, 12-08): the steps of opening a region file, for the far readers' timing:
+/// its folder made, the file opened to read and write, its header read, the handle for reads
+/// without the lock, the one for writes without it; or, open only to read, its one handle.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OpenStep {
+    Dir,
+    OpenRw,
+    Header,
+    Reader,
+    Writer,
+    OpenRo,
+}
+
+/// chiacraft (region-ro, 12-08, `core:region_read_only`, on): a region opened to read a cube
+/// (far readers, cube loads) opens one handle, read only: no folder made, no write access asked.
+/// Its write handles open at its first save (`Storage::save_open_plan`, `install_region`). On
+/// Windows every open with write access, and every close after one, is scanned by Defender: two
+/// games opening hundreds of regions three handles each (two writable) waited seconds per open
+/// with the disk idle (pair R, 12-08). 0: three handles, two writable, as before.
+fn region_read_only() -> bool {
+    crate::config::try_by_name("core:region_read_only").is_none_or(|id| crate::config::get(id) > 0.5)
+}
+
 impl OpenedRegion {
+    /// Open to read and write, for a save.
     pub fn open(path: PathBuf) -> std::io::Result<OpenedRegion> {
-        let (region, len) = Region::open_plain(&path)?;
+        let (region, len) = Region::open_plain(&path, &mut |_| {})?;
+        Ok(OpenedRegion { region, len, path })
+    }
+
+    /// Open to read a cube: read only with `core:region_read_only`, else as `open`. `step`: each
+    /// step as it begins (`OpenStep`).
+    pub fn open_to_read(path: PathBuf, step: &mut dyn FnMut(OpenStep)) -> std::io::Result<OpenedRegion> {
+        let (region, len) = if region_read_only() { Region::open_read(&path, step)? } else { Region::open_plain(&path, step)? };
         Ok(OpenedRegion { region, len, path })
     }
 }
 
 impl Region {
     fn open(path: &Path) -> std::io::Result<Region> {
-        let (mut region, len) = Self::open_plain(path)?;
+        let (mut region, len) = Self::open_plain(path, &mut |_| {})?;
         region.compact(path, len)?;
         Ok(region)
     }
 
     /// `open` but for its compaction (which writes, so only under the storage lock).
-    fn open_plain(path: &Path) -> std::io::Result<(Region, u64)> {
+    fn open_plain(path: &Path, step: &mut dyn FnMut(OpenStep)) -> std::io::Result<(Region, u64)> {
+        step(OpenStep::Dir);
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
+        step(OpenStep::OpenRw);
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -558,27 +593,66 @@ impl Region {
             .truncate(false)
             .open(path)?;
         let len = file.metadata()?.len();
-        let mut header = vec![(0u32, 0u32); ENTRIES];
-        if len >= (ENTRIES * 8) as u64 {
-            let mut raw = vec![0u8; ENTRIES * 8];
-            file.read_exact(&mut raw)?;
-            for (i, h) in header.iter_mut().enumerate() {
-                let o = u32::from_le_bytes(raw[i * 8..i * 8 + 4].try_into().unwrap());
-                let l = u32::from_le_bytes(raw[i * 8 + 4..i * 8 + 8].try_into().unwrap());
-                *h = (o, l);
-            }
+        step(OpenStep::Header);
+        let header = if len >= (ENTRIES * 8) as u64 {
+            read_entries(&mut file)?
         } else {
             file.write_all(&vec![0u8; ENTRIES * 8])?;
-        }
+            vec![(0u32, 0u32); ENTRIES]
+        };
+        step(OpenStep::Reader);
         let reader = std::sync::Arc::new(File::open(path)?);
-        let writer = std::sync::Arc::new(OpenOptions::new().write(true).open(path)?);
+        step(OpenStep::Writer);
+        let writer = Some(std::sync::Arc::new(OpenOptions::new().write(true).open(path)?));
         let end = file.metadata()?.len();
-        Ok((Region { file, reader, header, writer, end }, len))
+        Ok((Region { file: Some(file), reader, header, writer, end }, len))
+    }
+
+    /// chiacraft (region-ro, 12-08): open only to read (`region_read_only`): one handle, read only,
+    /// its header read through it; no folder made, no write access. A file shorter than its
+    /// header has none saved (`writable` writes it).
+    fn open_read(path: &Path, step: &mut dyn FnMut(OpenStep)) -> std::io::Result<(Region, u64)> {
+        step(OpenStep::OpenRo);
+        let mut file = File::open(path)?;
+        let len = file.metadata()?.len();
+        step(OpenStep::Header);
+        let header = if len >= (ENTRIES * 8) as u64 { read_entries(&mut file)? } else { vec![(0u32, 0u32); ENTRIES] };
+        let reader = std::sync::Arc::new(file);
+        Ok((Region { file: None, reader, header, writer: None, end: len }, len))
+    }
+
+    /// chiacraft (region-ro): open only to read?
+    fn read_only(&self) -> bool {
+        self.file.is_none()
+    }
+
+    /// chiacraft (region-ro): a region open only to read given its write handles (`path`, its
+    /// file), under the storage lock: when its off-the-lock open for a save (`install_region`)
+    /// kept failing, or saves without `core:save_io_off_lock`. Nothing written since it was
+    /// opened (it couldn't be), so its header stands.
+    fn writable(&mut self, path: &Path) -> std::io::Result<()> {
+        if !self.read_only() {
+            return Ok(());
+        }
+        let mut file = OpenOptions::new().read(true).write(true).truncate(false).open(path)?;
+        if file.metadata()?.len() < (ENTRIES * 8) as u64 {
+            file.write_all(&vec![0u8; ENTRIES * 8])?;
+        }
+        let writer = std::sync::Arc::new(OpenOptions::new().write(true).open(path)?);
+        self.end = file.metadata()?.len();
+        self.file = Some(file);
+        self.writer = Some(writer);
+        Ok(())
     }
 
     /// New versions of a cube go at the end, so old ones pile up: once more than half of a file
     /// is that, it is written again with what is in use. Whole or not at all.
     fn compact(&mut self, path: &Path, len: u64) -> std::io::Result<()> {
+        // chiacraft (region-ro): open only to read, it asks no write access: compacted when
+        // opened for a save.
+        if self.read_only() {
+            return Ok(());
+        }
         let head = (ENTRIES * 8) as u64;
         let used: u64 = self.header.iter().map(|h| h.1 as u64).sum();
         if len <= (used + head) * 2 + (1 << 20) {
@@ -604,20 +678,20 @@ impl Region {
         drop(out);
         // Windows won't replace an open file: this one is reopened for it.
         let placeholder = File::open(&tmp)?;
-        self.file = placeholder;
+        self.file = Some(placeholder);
         self.reader = std::sync::Arc::new(File::open(&tmp)?);
         if let Err(e) = std::fs::rename(&tmp, path) {
             // chiacraft (joinwelcome): still open somewhere (a read without the lock): the file
             // stays as it was, and so do the handles.
-            self.file = OpenOptions::new().read(true).write(true).open(path)?;
+            self.file = Some(OpenOptions::new().read(true).write(true).open(path)?);
             self.reader = std::sync::Arc::new(File::open(path)?);
-            self.writer = std::sync::Arc::new(OpenOptions::new().write(true).open(path)?);
+            self.writer = Some(std::sync::Arc::new(OpenOptions::new().write(true).open(path)?));
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
-        self.file = OpenOptions::new().read(true).write(true).open(path)?;
+        self.file = Some(OpenOptions::new().read(true).write(true).open(path)?);
         self.reader = std::sync::Arc::new(File::open(path)?);
-        self.writer = std::sync::Arc::new(OpenOptions::new().write(true).open(path)?);
+        self.writer = Some(std::sync::Arc::new(OpenOptions::new().write(true).open(path)?));
         self.end = at as u64;
         self.header = header;
         log::info!("{}: {} KB of old versions dropped", path.display(), (len - at as u64) / 1024);
@@ -630,8 +704,9 @@ impl Region {
             return None;
         }
         let mut buf = vec![0u8; l as usize];
-        self.file.seek(SeekFrom::Start(o as u64)).ok()?;
-        self.file.read_exact(&mut buf).ok()?;
+        // chiacraft (region-ro): through the read handle, positional (a region open only to read
+        // has no other).
+        read_at(&self.reader, &mut buf, o as u64).ok()?;
         Some(buf)
     }
 
@@ -641,12 +716,15 @@ impl Region {
         if end + data.len() as u64 > u32::MAX as u64 {
             return Err(std::io::Error::other("region file over 4 GB until it is reopened and compacted"));
         }
-        self.file.seek(SeekFrom::Start(end))?;
-        self.file.write_all(data)?;
+        let Some(file) = self.file.as_mut() else {
+            return Err(std::io::Error::other("region opened to read only"));
+        };
+        file.seek(SeekFrom::Start(end))?;
+        file.write_all(data)?;
         self.end = end + data.len() as u64;
-        self.file.seek(SeekFrom::Start((i * 8) as u64))?;
-        self.file.write_all(&(end as u32).to_le_bytes())?;
-        self.file.write_all(&(data.len() as u32).to_le_bytes())?;
+        file.seek(SeekFrom::Start((i * 8) as u64))?;
+        file.write_all(&(end as u32).to_le_bytes())?;
+        file.write_all(&(data.len() as u32).to_le_bytes())?;
         self.header[i] = (end as u32, data.len() as u32);
         Ok(())
     }
@@ -1426,6 +1504,19 @@ fn saved_of(r: IVec3, mask: &SavedMask, lo: IVec3, hi: IVec3, keep: &mut impl Fn
     }
 }
 
+/// A region file's header: each cube's place and length (the file at its start).
+fn read_entries(file: &mut File) -> std::io::Result<Vec<(u32, u32)>> {
+    let mut raw = vec![0u8; ENTRIES * 8];
+    file.read_exact(&mut raw)?;
+    Ok((0..ENTRIES)
+        .map(|i| {
+            let o = u32::from_le_bytes(raw[i * 8..i * 8 + 4].try_into().unwrap());
+            let l = u32::from_le_bytes(raw[i * 8 + 4..i * 8 + 8].try_into().unwrap());
+            (o, l)
+        })
+        .collect())
+}
+
 fn read_region_mask(path: &Path) -> [u64; ENTRIES / 64] {
     let mut raw = vec![0u8; ENTRIES * 8];
     if File::open(path)
@@ -1584,15 +1675,27 @@ impl Storage {
         &self.dim_dirs[dim as usize]
     }
 
-    fn region(&mut self, dim: u32, r: IVec3) -> Option<&mut Region> {
+    /// Region `r`, opened if it isn't. `write`: to save into (chiacraft, region-ro: a region open
+    /// only to read is given its write handles; to read, one not open yet opens read only with
+    /// `core:region_read_only`).
+    fn region(&mut self, dim: u32, r: IVec3, write: bool) -> Option<&mut Region> {
         if !self.regions.contains_key(&(dim, r)) {
-            let path = self.dim_dirs[dim as usize].join(format!("r.{}.{}.{}.bin", r.x, r.y, r.z));
-            match Region::open(&path) {
+            let path = self.region_path(dim, r);
+            let opened = if write || !region_read_only() { Region::open(&path) } else { Region::open_read(&path, &mut |_| {}).map(|o| o.0) };
+            match opened {
                 Ok(reg) => self.keep_region((dim, r), reg),
                 Err(e) => {
                     log::error!("opening {}: {e}", path.display());
                     return None;
                 }
+            }
+        }
+        if write && self.regions.get(&(dim, r)).is_some_and(Region::read_only) {
+            let path = self.region_path(dim, r);
+            let reg = self.regions.get_mut(&(dim, r))?;
+            if let Err(e) = reg.writable(&path) {
+                log::error!("opening {} to write: {e}", path.display());
+                return None;
             }
         }
         self.regions.get_mut(&(dim, r))
@@ -1652,15 +1755,26 @@ impl Storage {
 
     /// A region opened without the lock (`plan_read`), put in unless it is open already or a save
     /// wrote to it since it was asked for (`writes`): then it is dropped and asked again.
+    /// chiacraft (region-ro): one open only to read is replaced by one opened to write (a save's
+    /// `save_open_plan`); nothing was written to it meanwhile (`writes`), so their headers agree.
     pub fn install_region(&mut self, dim: u32, r: IVec3, opened: OpenedRegion, writes: u64) {
-        if self.regions.contains_key(&(dim, r)) || self.writes_of(dim, r) != writes {
+        if self.writes_of(dim, r) != writes {
             return;
         }
+        let upgrade = match self.regions.get(&(dim, r)) {
+            None => false,
+            Some(old) if old.read_only() && !opened.region.read_only() => true,
+            Some(_) => return,
+        };
         let OpenedRegion { mut region, len, path } = opened;
         if let Err(e) = region.compact(&path, len) {
             log::warn!("compacting {}: {e} (later)", path.display());
         }
-        self.keep_region((dim, r), region);
+        if upgrade {
+            self.regions.insert((dim, r), region);
+        } else {
+            self.keep_region((dim, r), region);
+        }
     }
 
     fn region_exists(&self, dim: u32, r: IVec3) -> bool {
@@ -1813,7 +1927,7 @@ impl Storage {
         if self.saved_mask(dim, r)[i / 64] & (1 << (i % 64)) == 0 {
             return None;
         }
-        let raw = self.region(dim, r)?.read(i)?;
+        let raw = self.region(dim, r, false)?.read(i)?;
         let light_stale = self.light_stale.contains(&(dim, pos));
         Some(RawCube { dim, pos, light_stale, raw, tables: self.decode_tables() })
     }
@@ -1926,8 +2040,8 @@ impl Storage {
         let per = 32 / REGION;
         self.regions.retain(|&(d, q), f| {
             let gone = d == dim && q.x >= r.x * per && q.x < (r.x + 1) * per && q.z >= r.y * per && q.z < (r.y + 1) * per;
-            if gone {
-                let _ = f.file.flush();
+            if gone && let Some(f) = f.file.as_mut() {
+                let _ = f.flush();
             }
             !gone
         });
@@ -1987,7 +2101,7 @@ impl Storage {
             return;
         }
         let (r, i) = region_of(pos);
-        let Some(reg) = SaveParts::time(&mut parts.open, || self.region(dim, r)) else { return };
+        let Some(reg) = SaveParts::time(&mut parts.open, || self.region(dim, r, true)) else { return };
         if let Err(e) = SaveParts::time(&mut parts.write, || reg.write(i, &packed)) {
             log::error!("saving cube {pos}: {e}");
             self.drop_region(dim, r);
@@ -2032,15 +2146,18 @@ impl Storage {
             return Ok(None);
         }
         let (r, i) = region_of(pos);
-        let Some(reg) = SaveParts::time(&mut parts.open, || self.region(dim, r)) else { return Ok(None) };
+        let Some(reg) = SaveParts::time(&mut parts.open, || self.region(dim, r, true)) else { return Ok(None) };
         let at = reg.end;
         if at + packed.len() as u64 > u32::MAX as u64 {
             log::error!("saving cube {pos}: region file over 4 GB until it is reopened and compacted");
             self.drop_region(dim, r);
             return Ok(None);
         }
+        let Some(writer) = reg.writer.clone() else {
+            log::error!("saving cube {pos}: its region has no write handle");
+            return Ok(None);
+        };
         reg.end = at + packed.len() as u64;
-        let writer = reg.writer.clone();
         let bytes = std::sync::Arc::new(packed);
         self.in_flight.insert((dim, pos), bytes.clone());
         *self.in_flight_regions.entry((dim, r)).or_default() += 1;
@@ -2109,9 +2226,11 @@ impl Storage {
 
     /// chiacraft (cubesave): cube `pos`'s region file to open without the lock before it is saved
     /// (`OpenedRegion::open`, `install_region`): none when it is open or has no file.
+    /// chiacraft (region-ro): also when it is open only to read, for its write handles.
     fn save_open_plan(&self, dim: u32, pos: IVec3) -> Option<(IVec3, PathBuf, u64)> {
         let (r, _) = region_of(pos);
-        (!self.regions.contains_key(&(dim, r)) && self.region_exists(dim, r)).then(|| (r, self.region_path(dim, r), self.writes_of(dim, r)))
+        let open = self.regions.get(&(dim, r)).is_some_and(|reg| !reg.read_only());
+        (!open && self.region_exists(dim, r)).then(|| (r, self.region_path(dim, r), self.writes_of(dim, r)))
     }
 
     pub fn flush(&mut self) {
@@ -2162,7 +2281,9 @@ impl Storage {
         self.meta.last_played = now_secs();
         self.meta.save();
         for r in self.regions.values_mut() {
-            let _ = r.file.flush();
+            if let Some(f) = r.file.as_mut() {
+                let _ = f.flush();
+            }
         }
     }
 

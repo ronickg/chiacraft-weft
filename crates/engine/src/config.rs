@@ -1286,6 +1286,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // 0 below normal, as before; 1 normal; 2 above normal, as the pools beside them. A test for
         // the pairs' generation stalls (0 cubes a second while the far readers stalled).
         number("core:load_pool_priority", ck::INT, 0.0, 0.0, 2.0, 1.0),
+        // chiacraft (region-ro, 12-08): a region file opened to read a cube (far readers, cube loads)
+        // opens one read-only handle, its write handles at its first save (`saves::region_read_only`);
+        // Defender scans every open with write access. 0: three handles, two writable, as before.
+        number("core:region_read_only", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // How long a far tile fades into its finer or coarser level, and far tiles thin out over
         // a column the cubes just took (`client::lod` `fade_len`; 0: switched at once), live.
         number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),
