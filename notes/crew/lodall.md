@@ -505,3 +505,7 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - K1w (pack): 5928 reads/s, p95 3.4 ms. K0w: 5496 reads/s, p95 3.3 ms. Queue wait max 55 vs 47 ms.
   - K1's lower cold median was spread in the shared pair (its queue wait was also lower). Closed.
   - Open, routed to Far bookkeeping: warm K1w had only 3289 pack hits against 11087 misses, and the pack grew from 6791 to 11453 tiles. Also, no "from the cache" count line is logged.
+- Merged claude/packsize 69b594ad0 (Far bookkeeping), fast-forward. `core:lod_cache_pack_mb` defaults to 2048 MB (512 on Android, which is the old cap); compaction keeps half. The 10 s pack line now also gives the hit percentage.
+  - Cause of K1w's low warm hit rate: one cold tfall run writes about 500 MB, so the old 512 MB cap compacted every run and kept only its newest tiles. The cold run dropped the corner; the warm run dropped the leg.
+  - Stores and keys are fine: the warm run opened with the cold run's 6791 tiles, and after compaction 2218 of 4895 lookups hit.
+  - Below 512 MB it behaves exactly as before; the only cost is disk space. Merged on the diagnosis. Proof (a fresh cold run, then its warm rerun, with most of the corner and leg hitting) runs on the next lodall deploy, together with import-guards.
