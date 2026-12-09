@@ -548,3 +548,7 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - The stale tiles share one value, d1fba762150c532c, apparently a placeholder for columns not yet loaded. Fix goes to Far bookkeeping.
 - FS on alleeb finished 07:13 (sheets with Horizon gap). Tree all and alleeb are both free.
 - Manager: tree all gets an alone timing pair (AB+BA, warm), lodall-q defaults vs the three region switches off, for P's p95 question; queued behind fjp. lodall-q 69b594ad003 is redeploying to tree all. alleeb: mountain pregen and route stills (shared) if not done; route stills go to Manager before filming. Then the columns-hash pair.
+- packearly c03ca76b3 (Far bookkeeping, on lodall f5b4de338, includes packparts d21783d6f) is pinned as lodall-pe c03ca76b39d. It adds `core:lod_cache_early` (on): an imported-world tile asked before its columns came is never stored and shows its place's last tile until they come.
+  - Cause found by PP: stale tiles differ only in the columns hash, mostly d1fba762150c532c (the hash of no columns); early tiles overwrote whole ones.
+  - Proof pair PE: cold, warm, and warm with early=0. Tree waits on DH. Not merged before proof.
+  - Q's cold and warm launch commands are identical apart from the time limit, so Q's 101 hits have a code cause, not a flag; question with Far bookkeeping.
