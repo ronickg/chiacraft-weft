@@ -129,6 +129,9 @@ plus far mesh time and cube arrival frames at the rose window, badlands and gras
   each, `core:lod_first_fade_ms=150` in every arm, Manager 12-09). The stills: `ho1s_chain.sh` with
   `tester-tools/ho/ho_still.txt` (cathedral f121, grass hill f260, badlands f330 at ~150 b; view 16 against view 8
   with `ho_look` 1 and 0).
+- After ho1's build: far-float e3e4e916a (natural ground never floats; 51f9859ce alone turned real overhangs into
+  floating slabs) merged as 029532eee, all-targets check clean. Not in the ho1 exe: ho1's (d) verdict covers the old
+  rule only; Near LOD smooth's garden + overhang proof covers the new one.
 - The ring logs `ho ring: R blocks (target, reach, speed)` under `--log load=debug`.
 
 ## Stills: do L0 far tiles pass for cubes at ~150 b? (ho1s, 12-09)
