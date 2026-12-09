@@ -1806,7 +1806,8 @@ fn mesh(
                     // around it, so the tufts stood in open water (ftc47 near_d2: a clump on a
                     // sandbar out in the bay, pack on and off).
                     let top = column(&h, i, j);
-                    if (-1..=1).any(|dz| (-1..=1).any(|dx| matches!(over(i + dx, j + dz), (sea, s) if s != 0 && top <= sea))) {
+                    let wet_guard = far_plant_wet_guard();
+                    if wet_guard && (-1..=1).any(|dz| (-1..=1).any(|dx| matches!(over(i + dx, j + dz), (sea, s) if s != 0 && top <= sea))) {
                         continue;
                     }
                     let at_pos = corner_at + offset;
@@ -1819,6 +1820,12 @@ fn mesh(
                         Some(col) if saved != 0 && saved != crate::server::lod_tops::NO_PLANT => col.top_y() + 1,
                         _ => column(&h, i, j) + 1,
                     };
+                    // chiacraft (far-tree-cover, 12-09, `core:far_plant_wet_guard`): never under water: no record
+                    // whose base is at or below the water's surface in its cell or one beside it, at any
+                    // level, saved plants too (Ronald 12-09: "check if the plants are underwater").
+                    if wet_guard && (-1..=1).any(|dz| (-1..=1).any(|dx| matches!(over(i + dx, j + dz), (sea, s) if s != 0 && y <= sea))) {
+                        continue;
+                    }
                     if saved == 0 && col.is_some_and(|col| col.spans.iter().any(|s| s.bottom <= y && s.top >= y)) {
                         continue;
                     }
@@ -3206,7 +3213,13 @@ fn far_import_scatter() -> bool {
 /// chiacraft (far-tree-cover, 12-09): `core:far_plant_tint` in twentieths, for the cache key and the
 /// mesh form (`cover::Cover::plant_floor` reads the setting itself).
 fn far_plant_tint() -> u8 {
-    (config::try_by_name("core:far_plant_tint").map_or(0.0, config::get).clamp(0.0, 1.0) * 20.0).round() as u8
+    (config::try_by_name("core:far_plant_tint").map_or(0.0, config::get).clamp(0.0, 1.0) * 20.0).round() as u8 + 128 * !far_plant_wet_guard() as u8
+}
+
+/// chiacraft (far-tree-cover, 12-09): `core:far_plant_wet_guard`, no far plant record at or under the
+/// water beside it (on by default; off only for the probes that show where they were).
+fn far_plant_wet_guard() -> bool {
+    config::try_by_name("core:far_plant_wet_guard").is_none_or(|id| config::get(id) != 0.0)
 }
 
 fn far_plant_samples() -> usize {

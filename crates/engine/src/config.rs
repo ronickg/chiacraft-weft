@@ -1523,6 +1523,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // (`client::lod` `far_plant_samples`): a coarse cell's single plant halved the ground's cover
         // at each level (ftc43: d2 and d1 banks bare). 1 = one at the cell's middle, as before.
         number("core:far_plant_samples", ck::INT, 1.0, 1.0, 4.0, 1.0),
+        // chiacraft (far-tree-cover, 12-09): no far plant record at or under the water beside it
+        // (`client::lod` `far_plant_wet_guard`); off only to show where they were.
+        number("core:far_plant_wet_guard", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-tree-cover, 12-09): how much the cover hooks' plants tint the far ground as
         // floor (`client::lod::cover` `plant_floor`), so cover past the tufts' levels reads as grass
         // and scrub (ftc47: records past level 2 are under a pixel). 0 = off, the default for now.
