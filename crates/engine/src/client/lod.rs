@@ -1717,7 +1717,7 @@ fn mesh(
         .as_ref()
         .filter(|_| key.level <= plant_levels || floor)
     {
-        let mut states = [[0u32; GRID]; GRID];
+        let mut states = [[[(0, u8::MAX, u8::MAX); 4]; GRID]; GRID];
         let want_states = key.level <= plant_levels;
         let colors = hooks.colors(c, snapshot.seed, key, words, columns, want_states.then_some(&mut states), floor);
         if want_states {
@@ -1745,6 +1745,15 @@ fn mesh(
     // to `FAR_PLANT_LEVELS`, the plant from the cover hooks (one sample a cell, `Cover::colors`);
     // at level 0 without hooks, read from its cube (`Detail::plant_at`, a whole cube generated).
     if key.level <= plant_levels && (plant_states.is_some() || detail.is_some()) {
+        // chiacraft (far-tree-cover, 12-09, `core:far_plant_samples`): a coarse cell (level 1 and up)
+        // with the hooks' samples carries a record at each sample with a plant, at that sample's
+        // block, as wide as a sample's share of the cell: one at its middle halved the ground's cover
+        // at each level (ftc43: d2 and d1 banks bare where d4 had a thin carpet), and stood on the
+        // water beside a cell's land (ftc43 near_d2: tufts over the sea by the islet). Up to four, so
+        // its tufts stay a block tall and come no closer than the samples do.
+        let spread = key.level >= 1 && far_plant_samples() > 1 && plant_states.is_some();
+        let side = s.min(2);
+        let unit = 16 / s.min(16);
         for j in 0..CELLS {
             for i in 0..CELLS {
                 let mut no_cell = None;
@@ -1752,44 +1761,76 @@ fn mesh(
                     Some(cells) => &mut cells[(i + 1) as usize][(j + 1) as usize],
                     None => &mut no_cell,
                 };
-                let at_pos = origin + IVec2::new(i * s + s / 2, j * s + s / 2);
                 if over(i, j) != (0, 0) {
                     continue;
                 }
-                // A saved plant (an imported world's grass or flower), or a saved none, first. A
-                // saved plant stands on its column's top as drawn (`LodColumn::top_y`), which may be
-                // spans over the cell's ground (an imported hill over the terrain formula's).
-                let col = columns.get(&at_pos);
-                let saved = col.map_or(0, |col| col.plant);
-                let y = match col {
-                    Some(col) if saved != 0 && saved != crate::server::lod_tops::NO_PLANT => col.top_y() + 1,
-                    _ => column(&h, i, j) + 1,
-                };
-                if saved == 0 && col.is_some_and(|col| col.spans.iter().any(|s| s.bottom <= y && s.top >= y)) {
-                    continue;
-                }
-                let (_, biome, _, light) = at(i, j);
-                let p = IVec3::new(at_pos.x, y, at_pos.y);
-                let state = match (saved, &plant_states, &mut detail) {
-                    (crate::server::lod_tops::NO_PLANT, ..) => 0,
-                    (s, ..) if s != 0 => s,
-                    (_, plant_states, detail) => match (plant_states, detail) {
-                        (Some(states), _) => states[(i + 1) as usize][(j + 1) as usize],
-                        (None, Some(detail)) => detail.plant_at(p),
-                        (None, None) => 0,
-                    },
-                };
-                let color = terrain
-                    .cover
-                    .as_ref()
-                    .and_then(|cv| cv.plant_color(c, state, biome as u16));
-                let top = detail::plant_record(c, IVec2::new(i, j), y, state, biome, ground_light(i, j, y, light), color, &mut plant_mesh);
-                if top > y {
-                    hi = hi.max(top);
-                    // The floor's colour stays under a plant (forest-floor).
-                    if !floor {
-                        *cell = None;
+                let corner_at = origin + IVec2::new(i * s, j * s);
+                // Each spot: its block's offset in the cell, the hooks' plant there, and its record's
+                // x and z edges (sixteenths of the cell).
+                let mut spots = [(IVec2::ZERO, None, [0u32, 16], [0u32, 16]); 4];
+                let mut count = 1;
+                if spread {
+                    let states = plant_states.as_ref().unwrap();
+                    let stride = (s / side) as u32;
+                    count = 0;
+                    for &(plant, x, z) in states[(i + 1) as usize][(j + 1) as usize].iter().take(far_plant_samples()) {
+                        if x == u8::MAX {
+                            continue;
+                        }
+                        let (x, z) = (x as u32, z as u32);
+                        // The sample's block, a sample's share wide around it, kept in the cell.
+                        let span = |o: u32| {
+                            let mid = o * unit as u32 + unit as u32 / 2;
+                            let half = stride * unit as u32 / 2;
+                            let lo = mid.saturating_sub(half).min(16 - 2 * half);
+                            [lo, lo + 2 * half]
+                        };
+                        spots[count] = (IVec2::new(x as i32, z as i32), Some(plant), span(x), span(z));
+                        count += 1;
                     }
+                } else {
+                    spots[0].0 = IVec2::splat(s / 2);
+                }
+                let mut planted = false;
+                for &(offset, sampled, xs, zs) in &spots[..count] {
+                    let at_pos = corner_at + offset;
+                    // A saved plant (an imported world's grass or flower), or a saved none, first. A
+                    // saved plant stands on its column's top as drawn (`LodColumn::top_y`), which may be
+                    // spans over the cell's ground (an imported hill over the terrain formula's).
+                    let col = columns.get(&at_pos);
+                    let saved = col.map_or(0, |col| col.plant);
+                    let y = match col {
+                        Some(col) if saved != 0 && saved != crate::server::lod_tops::NO_PLANT => col.top_y() + 1,
+                        _ => column(&h, i, j) + 1,
+                    };
+                    if saved == 0 && col.is_some_and(|col| col.spans.iter().any(|s| s.bottom <= y && s.top >= y)) {
+                        continue;
+                    }
+                    let (_, biome, _, light) = at(i, j);
+                    let p = IVec3::new(at_pos.x, y, at_pos.y);
+                    let state = match (saved, sampled, &plant_states, &mut detail) {
+                        (crate::server::lod_tops::NO_PLANT, ..) => 0,
+                        (s, ..) if s != 0 => s,
+                        (_, Some(sampled), ..) => sampled,
+                        (_, None, plant_states, detail) => match (plant_states, detail) {
+                            (Some(states), _) => states[(i + 1) as usize][(j + 1) as usize][0].0,
+                            (None, Some(detail)) => detail.plant_at(p),
+                            (None, None) => 0,
+                        },
+                    };
+                    let color = terrain
+                        .cover
+                        .as_ref()
+                        .and_then(|cv| cv.plant_color(c, state, biome as u16));
+                    let top = detail::plant_record(c, IVec2::new(i, j), y, state, biome, ground_light(i, j, y, light), color, (xs, zs), &mut plant_mesh);
+                    if top > y {
+                        hi = hi.max(top);
+                        planted = true;
+                    }
+                }
+                // The floor's colour stays under a plant (forest-floor).
+                if planted && !floor {
+                    *cell = None;
                 }
             }
         }
@@ -3144,6 +3185,12 @@ fn far_import_scatter() -> bool {
     config::try_by_name("core:far_import_scatter").is_some_and(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (far-tree-cover, 12-09): `core:far_plant_samples`, the far plant records a coarse cell
+/// may carry (1 = one at its middle, as before).
+fn far_plant_samples() -> usize {
+    config::try_by_name("core:far_plant_samples").map_or(4.0, config::get).clamp(1.0, 4.0) as usize
+}
+
 /// chiacraft (import-hold, 12-08): `core:far_import_hold_ms`, the longest a tile waits for its
 /// imported index region (`Lod::request`); 0 = none, as before.
 fn import_hold_ms() -> u64 {
@@ -3703,7 +3750,7 @@ pub struct Lod {
     /// they changed, so a tile made from older ones keeps nothing stale.
     merged: Arc<merge::Merged>,
     /// chiacraft (lod-ab step 2): `core:lod_merge` and `core:lod_crowns` as tiles were last made.
-    mesh_form: Option<(bool, bool, bool, bool, bool, bool, bool, bool, u32)>,
+    mesh_form: Option<(bool, bool, bool, bool, bool, bool, bool, bool, u32, usize)>,
     columns_version: u64,
     /// chiacraft: the cubes' reach (camera column, half width in blocks): merged cells are drawn
     /// only in tiles wholly past it (`wants_cells`), and the tiles made with or without them.
@@ -4471,12 +4518,13 @@ impl Lod {
             far_tree_cover_on(),
             far_forest_floor_on(),
             far_plant_levels(),
+            far_plant_samples(),
         );
         if self.mesh_form.is_some_and(|f| f != form) {
             // chiacraft (far-tree-cover): the GPU-made tiles' cover table is in their description.
             render.far_lod.invalidate_description(gpu);
             log::info!(
-                "lod: far tiles' settings changed (merge, crowns, leaf table, box runs, cull filled, cells at level 1, far tree cover, forest floor, plant levels) {form:?}: every tile made again"
+                "lod: far tiles' settings changed (merge, crowns, leaf table, box runs, cull filled, cells at level 1, far tree cover, forest floor, plant levels, plant samples) {form:?}: every tile made again"
             );
             self.merged.clear();
             self.stale.extend(self.ready.keys().copied());
@@ -7394,7 +7442,7 @@ impl Lod {
                     terrain.signature,
                     edits_hash,
                     cells,
-                    (crowns, leaf_table(), cull_filled(), pre, far_forest_floor_on(), key.level <= far_plant_levels()),
+                    (crowns, leaf_table(), cull_filled(), pre, far_forest_floor_on(), if key.level <= far_plant_levels() { far_plant_samples() as u8 } else { 0 }),
                 );
                 let loaded = cache.load(key);
                 timing::stamp(key, timing::Stage::Cached);

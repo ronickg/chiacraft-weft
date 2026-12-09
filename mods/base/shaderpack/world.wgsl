@@ -3128,14 +3128,19 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
         // ground could only darken their own cell: at a slant Bliss's tufts hide the lit ground
         // behind them (hv66: a third more of the far hill in shade with 5 % of its cells planted).
         let cell = lod_pos(w0, w2);
-        let spot = far_cover_corner(cell, vec2(0.5));
+        // chiacraft (far-tree-cover, 12-09, the engine's `core:far_plant_samples`): a coarse cell's
+        // record may hold one of its samples (its x and z edges, sixteenths of the cell, round the
+        // sample's block): stood there, as wide as its share of the cell. A whole-cell record as before.
+        let edge = vec4<f32>(vec4<u32>(w3, w3 >> 5u, w3 >> 10u, w3 >> 15u) & vec4(31u)) / 16.0;
+        let share = max(edge.y - edge.x, 1.0 / 16.0);
+        let spot = select(0.5 * (edge.xz + edge.yw), far_cover_corner(cell, vec2(0.5)), share >= 1.0);
         let foot = (cell + vec3(spot.x, 0.0, spot.y)) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
         let eye = finish(foot, vec4<i32>(origin.xyz, 0)).xyz;
         // Turned so the top face's corners (x across, z up) keep their winding toward the eye.
         let side = normalize(vec2(eye.z, -eye.x) + vec2(1e-4, 0.0));
         let up = corner.z;
         let tall = lod_corner(w0, w2, w3, vec3(0.0, 1.0, 0.0)).y * FAR_TUFT_HEIGHT;
-        let half = 0.5 * FAR_TUFT_WIDTH * pow(scale, FAR_TUFT_SPREAD) * mix(1.0, FAR_TUFT_TAPER, up) * (corner.x * 2.0 - 1.0);
+        let half = 0.5 * FAR_TUFT_WIDTH * pow(scale * share, FAR_TUFT_SPREAD) * mix(1.0, FAR_TUFT_TAPER, up) * (corner.x * 2.0 - 1.0);
         local = foot + vec3(side.x * half, up * tall, side.y * half);
         // Lit as an upright blade facing the eye, tipped a little up (`FAR_TUFT_TIP`): a high sun
         // barely reaches it, so at noon it stands dark against its lit ground as Bliss's do (hv69:

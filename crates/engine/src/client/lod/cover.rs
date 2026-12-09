@@ -12,6 +12,9 @@ use crate::content::Content;
 use crate::gpu_layout::lod_color_gain;
 
 pub(super) type Colors = [[Option<Cell>; GRID]; GRID];
+/// chiacraft (far-tree-cover, 12-09): a far cell's sampled plants (`Cover::colors`), each its state
+/// (0 none) and its block's x and z offset in the cell.
+pub(super) type PlantSamples = [(u32, u8, u8); 4];
 
 #[derive(Clone, Copy)]
 pub(super) struct Cell {
@@ -161,6 +164,8 @@ impl Cover {
 
     /// chiacraft (far-cover, 12-04): with `states` (a level-0 tile, one sample a cell) also each
     /// cell's plant state, so the tile's far plants are read without generating its cubes.
+    /// (far-tree-cover, 12-09) Coarser cells give each of their samples' plants (up to four) and its
+    /// block's offset in the cell; the slots past a cell's samples stay none.
     /// chiacraft (forest-floor, 12-07): each biome's floor for the GPU-made tiles (`far_description`):
     /// the hooks asked over a grid of columns on the biome's top ground, the mean colour of the
     /// floor they lay (its tint in the biome) and the share of the ground it covers. None where
@@ -225,7 +230,7 @@ impl Cover {
         key: TileKey,
         words: &[u32],
         columns: &Columns,
-        mut states: Option<&mut [[u32; GRID]; GRID]>,
+        mut states: Option<&mut [[PlantSamples; GRID]; GRID]>,
         floor: bool,
     ) -> Colors {
         let mut colors = [[None; GRID]; GRID];
@@ -298,7 +303,13 @@ impl Cover {
             .zip(own.chunks_exact(n))
         {
             if let Some(states) = states.as_deref_mut() {
-                states[(i + 1) as usize][(j + 1) as usize] = samples[0].plant;
+                // chiacraft (far-tree-cover, 12-09): every sample's plant, at its block in the cell
+                // (`far_plant_samples`), the first as before.
+                let corner = origin + IVec2::new(i * s, j * s);
+                let cell = &mut states[(i + 1) as usize][(j + 1) as usize];
+                for (slot, sample) in cell.iter_mut().zip(samples) {
+                    *slot = (sample.plant, (sample.surface.x - corner.x) as u8, (sample.surface.z - corner.y) as u8);
+                }
             }
             if floor {
                 // The floor's own colour (untinted by the ground's biome: the shader tints the
