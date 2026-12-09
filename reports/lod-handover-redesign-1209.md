@@ -156,3 +156,6 @@ the cubes show tracery (the missing pane models, above). So part L does its job:
 ## Results
 
 (filled in when the batch lands)
+
+Rule for the table (Manager 12-09): ho1's A, R0 and F0 arms carry far-float 51f9859ce (L on). A new hole or slab family seen
+only in those arms, not in L0 or B, is counted as that rule's overhang bug (fixed by e3e4e916a), not as part L.
