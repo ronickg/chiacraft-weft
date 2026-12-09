@@ -79,6 +79,14 @@ ground fix:
 - `core:ho_look` is a master switch: 0 turns all of them off at once for the "L off" arm, without touching
   their own keys.
 
+Found after the design (Near LOD smooth's fgc stills, 12-09): the far rose window is pale because it is
+**missing**, not because its glass is bright. The far tile shows no tracery: a light disc (the cathedral's
+inside wall lit at sky 15) with only the solid coloured blocks. `lod_tops.rs` `drawn()` keeps only
+`BlockModel::Boxes` blocks and liquids, so pane-model blocks (stained glass panes, likely bars and similar thin
+models too) never reach the far data. far-glass-cut changes the rose by under 1 luma (83.2 vs 83.9; cubes 67-69),
+span AO took it 83 to 76. So the rose needs two inputs the far data lacks: thin models as faces, and sky light
+from the spans in front of a face.
+
 Not in this round (named so nobody thinks they are done): sky light per corner for far faces under lips and
 in window reveals (needs 4 corner lights in the far record, a format change), riser texture per row below
 the top block. They're the remaining step towards Voxy's "same faces", and need the ring's result first: if
