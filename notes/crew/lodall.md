@@ -501,3 +501,7 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - Proof G3 (forced 4 s stall, AB and BA): fixes off gave 41/39 handover lines and checker patches over shore water (g3_f225.jpg, right side); defaults gave 0/0 and clean film.
   - G2 (no stall): p95 2.7 vs 2.6 ms. Cost under the stall: less near land ahead, because the far tile stands in.
   - Clippy is clean. lodall-p stays pinned at 4293b12804f for P/PF; the next deploy of lodall carries import-guards.
+- K warm runs (alone, cache kept; tfallK1w, tfallK0w): both load the full 4096 ahead and spend 0 s below the ring.
+  - K1w (pack): 5928 reads/s, p95 3.4 ms. K0w: 5496 reads/s, p95 3.3 ms. Queue wait max 55 vs 47 ms.
+  - K1's lower cold median was spread in the shared pair (its queue wait was also lower). Closed.
+  - Open, routed to Far bookkeeping: warm K1w had only 3289 pack hits against 11087 misses, and the pack grew from 6791 to 11453 tiles. Also, no "from the cache" count line is logged.
