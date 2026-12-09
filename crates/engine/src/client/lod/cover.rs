@@ -157,6 +157,25 @@ impl Cover {
         Some(Self { hooks, ground, plants, floors, crowns: Vec::new() })
     }
 
+    /// chiacraft (far-tree-cover, 12-09, `core:far_plant_tint`): `samples`' plants as floor: their
+    /// colour times the share of the ground they cover (a crossed plant's, as the tint below), scaled
+    /// by the setting; zero with it at 0, the default.
+    fn plant_floor<'a>(&self, c: &Content, samples: impl Iterator<Item = &'a SurfaceCoverSample>) -> (Vec3, f32) {
+        let strength = crate::config::try_by_name("core:far_plant_tint").map_or(0.0, crate::config::get).clamp(0.0, 1.0) as f32;
+        let (mut rgb, mut share) = (Vec3::ZERO, 0.0);
+        if strength <= 0.0 {
+            return (rgb, share);
+        }
+        for sample in samples {
+            if let Some(plant) = self.plants.get(sample.plant as usize).copied().flatten() {
+                let w = (plant.opacity * 1.6).min(0.8) * strength;
+                rgb += plant.color(c, sample.biome as u16) * w;
+                share += w;
+            }
+        }
+        (rgb, share)
+    }
+
     /// chiacraft (forest-floor, 12-07): each biome's tree cover (`forest::Forest::cover`'s share).
     pub(super) fn set_crowns(&mut self, crowns: Vec<f32>) {
         self.crowns = crowns;
@@ -205,6 +224,10 @@ impl Cover {
                         share += w;
                     }
                 }
+                // chiacraft (far-tree-cover, 12-09): and its plants, as `colors`' floor does.
+                let (prgb, pshare) = self.plant_floor(c, samples.iter());
+                rgb += prgb;
+                share += pshare;
                 let mean = share / samples.len() as f32;
                 if share > 0.0 {
                     log::info!(
@@ -330,6 +353,13 @@ impl Cover {
                     rgb += f.color(c, sample.biome as u16) * w;
                     share += w;
                 }
+                // chiacraft (far-tree-cover, 12-09, `core:far_plant_tint`): the samples' plants on the
+                // ground beside the floor, as much as they cover it, so cover past the tufts' levels
+                // reads as grass and scrub darkening the ground, not bare (ftc47: records past level 2
+                // are under a pixel tall).
+                let (prgb, pshare) = self.plant_floor(c, samples.iter().zip(own).filter(|&(_, &own)| own).map(|(s, _)| s));
+                rgb += prgb;
+                share += pshare;
                 if share > 0.0 {
                     let gain = rgb / share / material.rgb.max(Vec3::splat(1.0 / 255.0));
                     colors[(i + 1) as usize][(j + 1) as usize] = Some(Cell {
