@@ -476,3 +476,5 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - a17fb4134: `core:far_import_hold_holes` off by default. O's probe held about 1100 tiles after the corner /tp (L2 without it: 5), 12 past the limit, longest 12.2 s.
 - O1 only: the far horizon band is gone at x20cold frames ~901-922 (back leg after the turn), back by 929. Not the import hold (all regions were in at 232 s). Routed to Manager for an owner (turn-back / lod hide at ~545-556 s).
 - K deploy (lodall-k 1915b10aa) fired at 01:34 on hv8k8 done and is waiting on the bench window.
+- Manager: region_read_only stays on (re-judged in P); hold_holes off; O1's horizon gap went to Horizon gap (local_8148fd76, formerly Far draw records).
+- Horizon bars (x20cold 880-950, both O arms, every frame): a saturated red band, white and pink strips, and brown slabs at the horizon. DH at the same spot (tfmcfull9 film_2fps row 7) shows low, hazy, muted hills. So ours draws the coarsest far tiles as flat full-colour tops with hard edges. Sent to Horizon gap with crops.
