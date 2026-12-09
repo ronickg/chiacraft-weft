@@ -284,6 +284,8 @@ impl LiquidSampler<'_> {
 struct Column {
     biomes: Option<crate::world::cube::Biomes>,
     cubes: u32,
+    /// chiacraft (lod-redesign part G, `core:ho_column`): its cubes not drawn yet (`Slot::shown`).
+    unshown: u32,
 }
 
 /// Biome colors are averaged over (2 BLEND + 1)^2 blocks.
@@ -560,6 +562,9 @@ impl ClientWorld {
         if let Some(s) = self.cubes.get_mut(&pos).filter(|s| !s.shown) {
             s.shown = true;
             super::cube_times::shown(pos);
+            if let Some(c) = self.columns.get_mut(&IVec2::new(pos.x, pos.z)) {
+                c.unshown = c.unshown.saturating_sub(1);
+            }
             self.changed_columns.insert(IVec2::new(pos.x, pos.z));
         }
     }
@@ -826,6 +831,12 @@ impl ClientWorld {
         self.columns.get(&col).map_or(0, |c| c.cubes)
     }
 
+    /// chiacraft (lod-redesign part G, `core:ho_column`): how many of column `col`'s cubes here have
+    /// not been drawn yet.
+    pub fn column_unshown(&self, col: IVec2) -> u32 {
+        self.columns.get(&col).map_or(0, |c| c.unshown)
+    }
+
     /// Whether every cube around `p` is present or never coming.
     fn neighbors_known(&self, p: IVec3) -> bool {
         if self.bounded {
@@ -1085,7 +1096,7 @@ impl ClientWorld {
         let mut fresh = false;
         let column = self.columns.entry(col).or_insert_with(|| {
             fresh = true;
-            Column { biomes: None, cubes: 0 }
+            Column { biomes: None, cubes: 0, unshown: 0 }
         });
         if fresh && tints_cleared() {
             self.tints_new.push(col);
@@ -1109,7 +1120,9 @@ impl ClientWorld {
                 if let Some(b) = &mut self.open {
                     b.fresh.push(pos);
                 }
-                self.columns.get_mut(&col).unwrap().cubes += 1;
+                let c = self.columns.get_mut(&col).unwrap();
+                c.cubes += 1;
+                c.unshown += 1;
                 cause(1, || self.touch(pos, ALL_AROUND));
             }
             std::collections::hash_map::Entry::Occupied(mut e) => {
@@ -1192,10 +1205,12 @@ impl ClientWorld {
         self.held.remove(&pos);
         if let Some(slot) = self.cubes.remove(&pos) {
             self.next_rev += 1;
+            let was_shown = slot.shown;
             self.unloaded.push(slot);
             let col = IVec2::new(pos.x, pos.z);
             if let Some(c) = self.columns.get_mut(&col) {
                 c.cubes -= 1;
+                c.unshown = c.unshown.saturating_sub(u32::from(!was_shown));
                 if c.cubes == 0 {
                     self.columns.remove(&col);
                 }
@@ -2621,6 +2636,12 @@ impl Ord for MeshQueued {
 static MESH_QUEUE: std::sync::Mutex<std::collections::BinaryHeap<MeshQueued>> = std::sync::Mutex::new(std::collections::BinaryHeap::new());
 static MESH_SCORED: std::sync::Mutex<Option<super::terrain_gpu::Stretch>> = std::sync::Mutex::new(None);
 static MESH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (lod-redesign part G, 12-09): `core:ho_column`, read live: a column's first meshes are
+/// uploaded together, once every cube of it here has one (`Running::column_uploads`).
+pub(super) fn ho_column() -> bool {
+    crate::config::try_by_name("core:ho_column").is_some_and(|id| crate::config::get(id) != 0.0)
+}
 
 /// chiacraft (near-order, review #3): `core:mesh_lead_order`, on unless set off, read once.
 pub(super) fn mesh_lead_order() -> bool {

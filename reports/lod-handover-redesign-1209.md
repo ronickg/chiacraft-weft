@@ -94,7 +94,7 @@ in window reveals (needs 4 corner lights in the far record, a format change), ri
 the top block. They're the remaining step towards Voxy's "same faces", and need the ring's result first: if
 the step is invisible inside an 87-block band at speed, they drop in priority.
 
-Next clean step for (f), not built: part G, a column shown whole (`core:ho_column`). A column's first-time meshes wait
+Part G, a column shown whole (`core:ho_column`, built 12-09 on the Manager's go, off by default until measured; see Built). A column's first-time meshes wait
 until every non-air section of it in view, and those of its side neighbours that a crown crosses into, has meshed;
 then they upload in one frame past the budget (as `URGENT` already does), and its mask bits set together. Where:
 `ClientWorld::take_meshes` (`client/world.rs`) and the upload loop in `client/mod.rs`. Cost to judge: one frame's upload
@@ -140,6 +140,10 @@ plus far mesh time and cube arrival frames at the rose window, badlands and gras
 - After ho1's build: far-float e3e4e916a (natural ground never floats; 51f9859ce alone turned real overhangs into
   floating slabs) merged as 029532eee, all-targets check clean. Not in the ho1 exe: ho1's (d) verdict covers the old
   rule only; Near LOD smooth's garden + overhang proof covers the new one.
+- Part G (12-09, after ho1's build, not in hored): `core:ho_column` (off), `core:ho_column_ms` 250, `core:ho_column_cap` 0.
+  Counts each column's cubes not drawn yet (`Column::unshown`); first meshes wait by column and upload whole past the budget.
+  Logs `ho column:` once a second (columns whole / by time, wait avg and max = the cube delay it adds, past-budget
+  upload ms and the worst frame's). Tested A vs A+G on its own 5090 tree, not hored.
 - The ring logs `ho ring: R blocks (target, reach, speed)` under `--log load=debug`.
 
 ## Stills: do L0 far tiles pass for cubes at ~150 b? (ho1s, 12-09)

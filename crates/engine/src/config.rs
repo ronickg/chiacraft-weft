@@ -777,6 +777,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // horizon cull takes only tiles done fading as occluders, and the far draw list is remade while
         // first fades run so they finish. 0: as before. Live.
         number("core:ho_fades", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign part G, 12-09): a column's first meshes are uploaded together, past
+        // the upload budget, once every cube of it here has one (`Running::column_uploads`), not one
+        // cube at a time (trees near the camera built up over frames). Off by default until measured.
+        number("core:ho_column", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (part G): the longest a column's first meshes wait for the rest of it (ms).
+        number("core:ho_column_ms", ck::INT, 250.0, 0.0, 2000.0, 50.0),
+        // chiacraft (part G): at most this many whole columns uploaded a frame (0: all that are ready).
+        number("core:ho_column_cap", ck::INT, 0.0, 0.0, 4096.0, 1.0),
         // chiacraft (ringbudget, 12-03): the share of the far-tile memory the selection fills, in quads,
         // before the block ring (`core:lod_block_ring`) splits no further (`client::lod::ring_share`).
         number("core:lod_ring_share", ck::FLOAT, 0.75, 0.3, 1.0, 0.05),
