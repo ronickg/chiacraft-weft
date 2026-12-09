@@ -1282,6 +1282,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // them (`server::load::far_readers_above`); at normal, Windows runs a thread under busy
         // above-normal ones only on its starvation boost (about every 4 s). 0 = normal, as before.
         number("core:far_readers_above", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-readers, 12-08): the `core:load_pool` threads' priority (`server::load::load_pool`):
+        // 0 below normal, as before; 1 normal; 2 above normal, as the pools beside them. A test for
+        // the pairs' generation stalls (0 cubes a second while the far readers stalled).
+        number("core:load_pool_priority", ck::INT, 0.0, 0.0, 2.0, 1.0),
         // How long a far tile fades into its finer or coarser level, and far tiles thin out over
         // a column the cubes just took (`client::lod` `fade_len`; 0: switched at once), live.
         number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),

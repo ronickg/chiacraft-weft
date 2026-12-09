@@ -1424,7 +1424,23 @@ fn load_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: crate::Pool = crate::Pool::new();
     let n =
         *N.get_or_init(|| crate::config::try_by_name("core:load_pool").map_or(2, |id| crate::config::get(id).clamp(0.0, 16.0) as usize));
-    (n > 0).then(|| crate::pool(&POOL, "server load", n, true))
+    // chiacraft (far-readers, 12-08, `core:load_pool_priority`): its threads below normal (0, as
+    // before), normal (1) or above normal (2), as the far readers: in the 5090's pairs generation
+    // stopped (0 a second) in the same seconds the far readers did, and both this pool and
+    // `background` sit below normal under the above-normal pools.
+    (n > 0).then(|| {
+        POOL.get_or_init(|| {
+            let level = crate::config::try_by_name("core:load_pool_priority").map_or(0.0, crate::config::get).round().clamp(0.0, 2.0) as i32;
+            let (priority, name) = [(-1, "below normal"), (0, "normal"), (crate::PRIORITY_ABOVE_NORMAL, "above normal")][level as usize];
+            log::info!(target: "load", "server load: {n} threads, {name} priority");
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(n)
+                .thread_name(|i| format!("server load {i}"))
+                .start_handler(move |_| crate::set_priority(priority))
+                .build()
+                .expect("server load")
+        })
+    })
 }
 
 #[cfg(test)]
