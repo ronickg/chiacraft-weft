@@ -778,6 +778,9 @@ pub struct Storage {
     in_flight_regions: FxHashMap<(u32, IVec3), u32>,
     /// chiacraft (cubesave): regions to let go once their writes in flight are done (`drop_region`).
     drop_later: FxHashSet<(u32, IVec3)>,
+    /// chiacraft (region-flight, 12-09): regions being opened without the lock by one reader
+    /// (`plan_open`), the others waiting on them.
+    opening: FxHashMap<(u32, IVec3), std::sync::Arc<OpeningRegion>>,
 }
 
 /// chiacraft (light-load): a dimension's `light_stale.bin`: a count, then x, y, z of each cube.
@@ -844,12 +847,56 @@ pub enum ReadPlan {
     /// chiacraft (cubesave): its bytes are being written (`Storage::in_flight`): these.
     Ready(RawCube),
     /// Its region is to be opened first (`OpenedRegion::open`, `Storage::install_region`).
+    /// chiacraft (region-flight, 12-09): by this reader alone, the region marked opening till it
+    /// is put in (`install_region`) or given up (`open_failed`).
     Open {
         dim: u32,
         r: IVec3,
         path: PathBuf,
         writes: u64,
     },
+    /// chiacraft (region-flight, 12-09, `core:region_single_flight`): its region is being opened
+    /// by another reader: wait for it (`OpeningRegion::wait`), then plan again.
+    Wait(std::sync::Arc<OpeningRegion>),
+}
+
+/// chiacraft (region-flight, 12-09): a region being opened without the lock by one reader
+/// (`Storage::opening`); the others needing it wait here instead of opening it too. In the shared
+/// pairs every reader whose cube was in a region not open opened the file itself, and one
+/// install won (opens 4-12 ms each there, up to 3.8 s).
+pub struct OpeningRegion {
+    done: parking_lot::Mutex<bool>,
+    cv: parking_lot::Condvar,
+    since: std::time::Instant,
+}
+
+/// An opening region older than this is taken as given up (its reader gone): opened again.
+const OPENING_STALE: std::time::Duration = std::time::Duration::from_secs(15);
+
+impl OpeningRegion {
+    fn new() -> OpeningRegion {
+        OpeningRegion { done: parking_lot::Mutex::new(false), cv: parking_lot::Condvar::new(), since: std::time::Instant::now() }
+    }
+
+    /// Until its open is put in or given up, or till it is stale (`OPENING_STALE`).
+    pub fn wait(&self) {
+        let mut done = self.done.lock();
+        let until = self.since + OPENING_STALE;
+        while !*done && std::time::Instant::now() < until {
+            self.cv.wait_until(&mut done, until);
+        }
+    }
+
+    fn finish(&self) {
+        *self.done.lock() = true;
+        self.cv.notify_all();
+    }
+}
+
+/// chiacraft (region-flight, 12-09, `core:region_single_flight`, on): a region not open is opened
+/// by one reader, the others waiting on it (`ReadPlan::Wait`). 0: each opens it, as before.
+fn region_single_flight() -> bool {
+    crate::config::try_by_name("core:region_single_flight").is_none_or(|id| crate::config::get(id) > 0.5)
 }
 
 /// A stored cube's place in its region file, read without the storage lock.
@@ -1126,7 +1173,9 @@ pub fn save_shared(
     for _ in 0..3 {
         let Some((r, path, writes)) = lock(storage, Site::CubeSave).save_open_plan(dim, pos) else { break };
         match OpenedRegion::open(path) {
-            Ok(opened) => lock(storage, Site::RegionOpen).install_region(dim, r, opened, writes),
+            Ok(opened) => {
+                lock(storage, Site::RegionOpen).install_region(dim, r, opened, writes);
+            }
             Err(e) => {
                 log::error!("opening the region of cube {pos} to save it: {e}");
                 break;
@@ -1652,6 +1701,7 @@ impl Storage {
             in_flight: FxHashMap::default(),
             in_flight_regions: FxHashMap::default(),
             drop_later: FxHashSet::default(),
+            opening: FxHashMap::default(),
         }
     }
 
@@ -1732,13 +1782,13 @@ impl Storage {
             return ReadPlan::None;
         }
         if !self.regions.contains_key(&(dim, r)) && !self.saved.contains_key(&(dim, r)) {
-            return ReadPlan::Open { dim, r, path: self.region_path(dim, r), writes: self.writes_of(dim, r) };
+            return self.plan_open(dim, r);
         }
         if self.saved_mask(dim, r)[i / 64] & (1 << (i % 64)) == 0 {
             return ReadPlan::None;
         }
         let Some(reg) = self.regions.get(&(dim, r)) else {
-            return ReadPlan::Open { dim, r, path: self.region_path(dim, r), writes: self.writes_of(dim, r) };
+            return self.plan_open(dim, r);
         };
         let (at, len) = reg.header[i];
         if len == 0 {
@@ -1749,6 +1799,50 @@ impl Storage {
         ReadPlan::Read(PendingRead { dim, pos, reader, at: at as u64, len: len as usize, light_stale, tables: self.decode_tables() })
     }
 
+    /// chiacraft (region-flight): region `r` (not open) to open without the lock: by this reader,
+    /// marked opening; or, with another opening it, to wait for (`region_single_flight`).
+    fn plan_open(&mut self, dim: u32, r: IVec3) -> ReadPlan {
+        if region_single_flight() {
+            if let Some(o) = self.opening.get(&(dim, r))
+                && o.since.elapsed() < OPENING_STALE
+            {
+                return ReadPlan::Wait(o.clone());
+            }
+            if let Some(old) = self.opening.insert((dim, r), std::sync::Arc::new(OpeningRegion::new())) {
+                old.finish();
+            }
+        }
+        ReadPlan::Open { dim, r, path: self.region_path(dim, r), writes: self.writes_of(dim, r) }
+    }
+
+    /// chiacraft (region-flight, 12-09): region `r` to open ahead of the reads that need it
+    /// (`server::load::open_region_ahead`): its path and writes, marked opening; none when it is
+    /// open, opening, or has no file.
+    pub fn plan_open_ahead(&mut self, dim: u32, r: IVec3) -> Option<(PathBuf, u64)> {
+        if self.regions.contains_key(&(dim, r)) || !self.region_exists(dim, r) {
+            return None;
+        }
+        if self.opening.get(&(dim, r)).is_some_and(|o| o.since.elapsed() < OPENING_STALE) {
+            return None;
+        }
+        match self.plan_open(dim, r) {
+            ReadPlan::Open { path, writes, .. } => Some((path, writes)),
+            _ => None,
+        }
+    }
+
+    /// chiacraft (region-flight): region `r`'s open done or given up: its waiters plan again.
+    fn open_finished(&mut self, dim: u32, r: IVec3) {
+        if let Some(o) = self.opening.remove(&(dim, r)) {
+            o.finish();
+        }
+    }
+
+    /// chiacraft (region-flight): a region's open without the lock failed (`ReadPlan::Open`).
+    pub fn open_failed(&mut self, dim: u32, r: IVec3) {
+        self.open_finished(dim, r);
+    }
+
     fn writes_of(&self, dim: u32, r: IVec3) -> u64 {
         self.region_writes.get(&(dim, r)).copied().unwrap_or(0)
     }
@@ -1757,14 +1851,16 @@ impl Storage {
     /// wrote to it since it was asked for (`writes`): then it is dropped and asked again.
     /// chiacraft (region-ro): one open only to read is replaced by one opened to write (a save's
     /// `save_open_plan`); nothing was written to it meanwhile (`writes`), so their headers agree.
-    pub fn install_region(&mut self, dim: u32, r: IVec3, opened: OpenedRegion, writes: u64) {
+    /// True when it was put in. chiacraft (region-flight): those waiting on its open plan again.
+    pub fn install_region(&mut self, dim: u32, r: IVec3, opened: OpenedRegion, writes: u64) -> bool {
+        self.open_finished(dim, r);
         if self.writes_of(dim, r) != writes {
-            return;
+            return false;
         }
         let upgrade = match self.regions.get(&(dim, r)) {
             None => false,
             Some(old) if old.read_only() && !opened.region.read_only() => true,
-            Some(_) => return,
+            Some(_) => return false,
         };
         let OpenedRegion { mut region, len, path } = opened;
         if let Err(e) = region.compact(&path, len) {
@@ -1775,6 +1871,7 @@ impl Storage {
         } else {
             self.keep_region((dim, r), region);
         }
+        true
     }
 
     fn region_exists(&self, dim: u32, r: IVec3) -> bool {

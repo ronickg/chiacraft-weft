@@ -1290,6 +1290,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // opens one read-only handle, its write handles at its first save (`saves::region_read_only`);
         // Defender scans every open with write access. 0: three handles, two writable, as before.
         number("core:region_read_only", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (region-flight, 12-09): a region not open is opened by one reader, the others
+        // needing it waiting on that open (`saves::region_single_flight`). 0: each opens it, as before.
+        number("core:region_single_flight", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // How long a far tile fades into its finer or coarser level, and far tiles thin out over
         // a column the cubes just took (`client::lod` `fade_len`; 0: switched at once), live.
         number("core:lod_fade_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),
