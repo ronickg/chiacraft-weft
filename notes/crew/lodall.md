@@ -532,3 +532,9 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - packparts 06d8b9c0f already prints values: the setup line gives the signature hash after each step, and stale tiles give stored and current build/terrain/columns hashes plus the flags as bits. The pin stays. If the first differing step is forest or cover, the fix commit prints that step's raw inputs. PP deploys to tree all on hv8pf done.
 - PP moved to alleeb (DH): lodall-pp 06d8b9c0fca deploying now, both arms shared, not waiting for PF. A waiter puts farscrub lodall-ps c471e821e1e back on alleeb after hv8pp done, for FS. Tree all keeps P and PF.
 - Correction: PP stays on tree all after hv8pf done (DH settled it; messages crossed). The alleeb probe deploy was stopped before its checkout: alleeb is still at c471e821e1 (farscrub, exe 06:12:20). The tree-all waiter is re-armed.
+- P (tree all, lodall-q 69b594ad003, shared cold pair; tfallP1 / tfallP0): the region switches stay on. Both arms clean (0 stall s, no tile-file fallback).
+  - P1 defaults vs P0 with region_lru, header_handover and read_only = 0:
+    - below the ring 2 vs 6 s; queue wait max 219 ms (start-up) vs 592 ms (on the leg); reads/s 5563 vs 5247;
+    - open wait per job 1 µs (worst 18 ms) vs 78 µs (worst 182 ms).
+  - Ahead median 3176 vs 3840 and frame p95 4.87 vs 4.21 ms are read as shared-pair spread (not a timing test). The p95 gap is noted; check it in the next alone timing run.
+  - Decision: region_lru, region_header_handover and region_read_only stay on (read_only judged as part of the three).
