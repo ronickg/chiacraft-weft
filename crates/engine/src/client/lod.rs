@@ -1802,6 +1802,13 @@ fn mesh(
                     if near_x.iter().any(|&dx| near_z.iter().any(|&dz| over(i + dx, j + dz).1 != 0)) {
                         continue;
                     }
+                    // Nor on a bar at the sea's own level beside water: its top is flush with the sea
+                    // around it, so the tufts stood in open water (ftc47 near_d2: a clump on a
+                    // sandbar out in the bay, pack on and off).
+                    let top = column(&h, i, j);
+                    if (-1..=1).any(|dz| (-1..=1).any(|dx| matches!(over(i + dx, j + dz), (sea, s) if s != 0 && top <= sea))) {
+                        continue;
+                    }
                     let at_pos = corner_at + offset;
                     // A saved plant (an imported world's grass or flower), or a saved none, first. A
                     // saved plant stands on its column's top as drawn (`LodColumn::top_y`), which may be
