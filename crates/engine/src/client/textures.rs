@@ -102,6 +102,16 @@ const MAX_LOOKS: usize = 4096;
 /// Generations count up across reloads, so a table built from an older set never looks current.
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// chiacraft (pack-reload, 12-10): how many times the textures were built again for other assets
+/// (`GameTextures::reload`: a resource pack turned on or off). The far terrain's description reads
+/// the textures' colours, so it is made again when this moves (`client::lod`, `core:lod_pack_reload`).
+static RELOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (pack-reload, 12-10): `RELOADS`.
+pub(crate) fn reloads() -> u64 {
+    RELOADS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn next_generation() -> u64 {
     GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
@@ -606,6 +616,7 @@ impl GameTextures {
         gpu.destroy_texture(blank);
         self.load_requested(gpu);
         self.flush_glow(gpu);
+        RELOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         log::info!("textures reloaded: {redo} changed, {kept} kept");
     }
 }

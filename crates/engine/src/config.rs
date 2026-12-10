@@ -1379,6 +1379,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // came is not stored and may show its place's last tile meanwhile (`client::lod` `cache_early`);
         // PP: such tiles overwrote the whole ones. 0: stored and looked up as any other, as before.
         number("core:lod_cache_early", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (pack-reload, 12-10): textures built again (a resource pack on or off) make the
+        // far terrain again (`client::lod` `pack_reload`); tfall: a pack that came after it was
+        // described left the far land in the old colours all run, and split the tile cache's key.
+        // 0: made once a world, as before.
+        number("core:lod_pack_reload", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (pack-form, 12-09): a far tile made in merged cells has its own place in the tile
         // pack, beside the same tile made a column wide (`client::lod::cache::form_place`); PE: the two
         // replaced each other near the camera on the leg. 0: one place a tile, as before.
