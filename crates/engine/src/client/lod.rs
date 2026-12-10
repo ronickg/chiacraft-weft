@@ -3331,6 +3331,12 @@ fn import_hold_ms() -> u64 {
     config::try_by_name("core:far_import_hold_ms").map_or(8000.0, config::get).max(0.0) as u64
 }
 
+/// chiacraft (pack-reload, 12-10): `core:lod_pack_reload` (on): the far terrain made again when the
+/// textures are (`Lod::update`). 0: made once a world, as before.
+fn pack_reload() -> bool {
+    config::try_by_name("core:lod_pack_reload").is_none_or(|id| config::get(id) > 0.5)
+}
+
 /// chiacraft (pack-early, 12-09): `core:lod_cache_early`, on; 0: a tile made before its imported
 /// columns came is stored and looked up like any other, as before.
 fn cache_early() -> bool {
@@ -3779,6 +3785,9 @@ pub struct Lod {
     alive_new: u64,
     dim: u32,
     seed: u64,
+    /// chiacraft (pack-reload, 12-10): `textures::reloads()` when the far terrain was last described
+    /// (`pack_reload`).
+    textures_seen: u64,
     shader: Option<u64>,
     cache_dir: PathBuf,
     terrain: Option<Arc<TileTerrain>>,
@@ -4066,6 +4075,7 @@ impl Lod {
             import_probe: ImportHoldProbe::default(),
             dim: u32::MAX,
             seed: 0,
+            textures_seen: 0,
             shader,
             cache_dir,
             terrain: None,
@@ -4578,7 +4588,18 @@ impl Lod {
             }
         }
         let _slow = Slow(std::time::Instant::now());
-        let world_changed = (dim, seed) != (self.dim, self.seed);
+        // chiacraft (pack-reload, 12-10, `core:lod_pack_reload`): textures built again (a resource pack
+        // on or off) make the far terrain again as a new world would: its description, forests and
+        // cover read their colours, and its signature (the tile cache's key) their pixels. Before,
+        // a pack that came after the far terrain was described (tfall: about half the runs, the pack
+        // 0.4-5 s after the signature) left the far land in the old textures' colours all run, and
+        // runs of one exe split between two signatures, so a warm run missed every cached tile.
+        let textures_now = if pack_reload() { super::textures::reloads() } else { self.textures_seen };
+        let world_changed = (dim, seed) != (self.dim, self.seed) || textures_now != self.textures_seen;
+        if textures_now != self.textures_seen && self.dim != u32::MAX {
+            log::info!(target: "load", "distant terrain: textures built again (a resource pack changed), the far land made again");
+        }
+        self.textures_seen = textures_now;
         if (reach != 0 && world_changed) || (reach == 0 && self.terrain.is_some()) {
             self.save_view();
             self.cached_heights.clear();
