@@ -786,4 +786,4 @@ On DH's runner, `weft_run.sh`'s per-arm clear deleted `<tree>\run\cache` because
 - **The arms in runB dirs did keep their copies and were warm:** CF0b, CF1a, FA0a2, FA1b, FW2w. So these pairs were warm against cold:
   - **CF (cube fade-in) stands, more strongly.** CF1b2 (fade 1, cold) beat CF0b (fade 0, warm): 57/366/0 big against 169/1310/6, though the cold arm had the harder start. The AB order (CF1a warm against CF0a cold) is the confounded one, so the BA order carries the verdict.
   - **FA (farahead) stays dropped, more strongly.** FA1b (pick_ahead 1, warm) was still worse than FA0b3 (0, cold): ring 149/908 against 98/578.
-- The laptop arms (tl*) run on Near LOD smooth's runner, not DH's; I have asked whether its warm arms kept their cache.
+- **The laptop's warm arms were warm** (Near LOD smooth: `lap_run_ho.sh` clears only for cold runs). tlHOAaw, tlHOR0aw and tlHCCaw each kept 2509 cache files (about 563 MB), and served 93-94% of the far tiles shown in the 20x leg from the cache. The cold arms served 16-21%, filled during the wait before the flight. So "laptop warm M1 clean" (tlHCCaw) stands.
