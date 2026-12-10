@@ -707,3 +707,6 @@ Leg 1 starts at 532.16 s (capture 531.12), so the rose arrival at f120-146 is 53
   - A terracotta cap over a mushroom block at 41 -89 goes from 89 to the grass at 74.
   - Tests are added for the striped cap, a badlands slope and the buried room. They compile; not run.
 - **Next.** Run 6 goes on hocol at b27e00c7b, and Glitch finder checks N1b in its frames. The ring pair stays on hored 1e0a9ddbb.
+- **hoq on screen (Glitch finder).** The 5 s of coarse at 87-104 b (t 534-540, about f173-593) do not show. hoq has 28 events against hoz2's 33 in those frames, and the full-frame sheet matches frame for frame. The ring metric matches over the whole run: hoq 55/455/3 big, hoz2 56/462/2, hoy 57/575/3.
+  - On the 5090, a far tile one level coarser in the band reads like the finer one. The laptop's slabs and sky came from tiles missing or much coarser.
+  - The RS pair on the 5090 therefore weighs mainly what `ho_ring_shown` costs: a bigger ring and frame time.
