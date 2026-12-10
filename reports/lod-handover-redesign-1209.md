@@ -714,3 +714,14 @@ Leg 1 starts at 532.16 s (capture 531.12), so the rose arrival at f120-146 is 53
   - events 103 against 108; ring metric 53/519/2 big against 66/616/3; arrival the same, with no step.
   - It adds no event type. Its only change is the concrete tower's stored ground.
   - The N1b box is in both arms: it is the striped cap, which rule 7 (b27e00c7b) is for. Run 6 on hocol b27e00c7b is its first look on screen.
+
+## Ring floor on the 5090 (12-10, RS0c vs RS1c, hored 1e0a9ddbb, cold, alone, Run 6's setup)
+
+| | visible s | ahead min / median | fast p50 / p99 / max (ms) | slow-leg max | memory |
+|---|---|---|---|---|---|
+| RS0c `ho_ring_shown` 0 | 0 | 512 coarse / 4096 | 2.95 / 5.16 / 17.0 | 69.3 | 8.27 GB |
+| RS1c `ho_ring_shown` 1 | 0 | none / 4096 | 2.91 / 5.52 / 16.7 | 56.5 | 9.12 GB |
+
+- The ring moves the same in both: 87 b at speed. The floor acted once, as the camera slowed (151 at 528.5 s); otherwise it reads 0.
+- On the 5090 the far tiles keep up, so the floor costs nothing measurable. The memory gap comes with the same ring, so I read it as spread.
+- Run 6 takes `ho_ring_shown` 1, the guard for slower machines. The laptop pair (tlRF0ac/1ac) decides it for Medium.
