@@ -646,3 +646,5 @@ The rose window's place is traced the same way next.
   - A crust over a buried room should also stay ground.
   - Here the run under the gap is a build.
 - **Candidate (stage 2, own key, not built until agreed).** A thin natural stack over known air whose next run below is neither natural nor a liquid floats whatever the gap. The ground is then found under it: here stone 97 on the concrete. The buried-room crust from hox must still hold, so check whether that room's floor run is natural before choosing.
+
+- **12-10, laptop warm (tlHCCaw, same build), M1 f1096-1116 clean.** The slabs and sky hole show only in the cold run, where far tiles are still loading. That fits the cause: part R's band has no far tile drawn yet. The ring-fix pair (`core:ho_ring_shown` 0/1, cold) is next on the laptop.
