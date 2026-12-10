@@ -757,6 +757,13 @@ Leg 1 starts at 532.16 s (capture 531.12), so the rose arrival at f120-146 is 53
 - **The narrowed-floor laptop pair (`ho_ring_shown` 0 / 1, 10x both arms, cold) passes when:**
   1. **Floor not pinning:** the ring is wider than 120 b for no more than 10% of the fast-leg seconds in arm 1. The ring is read from the `ho ring` lines, which now log every floor move. Arm 1 of tlRF pinned at 248 for 100%.
   2. **Keeping up:** at most 2 fast-leg seconds below ring+margin in either arm, none of them `hole` (`lod ahead`). The 20x arms had 3 / 17, and A had 9. At half the speed the laptop should keep up, and a miss is coarse at the band, as on the 5090.
-  3. **No stand-in artefacts on screen:** no floating slab, black underside or sky hole at any frame (Glitch finder's M1 and N1b scan on both arms). No arrival step above 5 luma at the rose, grass or badlands boxes.
+  3. **No stand-in artefacts on screen:** no floating slab, black underside or sky hole at any frame, and no coarse pole field in mid-view (RF0's garden and jungle island, below). Glitch finder's M1, N5 and N1b scan on both arms against B. No arrival step above 5 luma at the rose, grass or badlands boxes.
   4. **Frames:** fast p50 at most 16.7 ms (60 fps, Medium's bar) and p99 at most 33 ms in both arms, each arm started at 70 C or cooler, with its start temperature logged.
   5. **Arm 1 against arm 0:** p50 within 1 ms, and arm 1 no worse on 2 and 3. Then the floor ships on. If arm 1 only adds ring width, the floor stays off on the laptop and the 87 b ring holds.
+
+## Laptop ring-fix pair on screen (12-10, Glitch finder, tlRF0ac / tlRF1ac against B tlHOBac, cold 20x)
+
+- **Arm 1 (floor all round, ring pinned at 248) is the same as B frame for frame at M1 (f1096-1124).** No ghost slabs, no sky hole, no white dither, no holes. Events in f1090-1135: 44 / 412 (tlHCCac 35 / 1613).
+- **Arm 0 (ring 87) has no slabs or sky hole either. But the whole garden approach, f1096-1124, is a field of grey poles and coarse columns.** I opened `images/glitch/2026-12-10/lap_ho/lapRF_M1_zoom.jpg` full size: the mid-view is coarse merged cells, with tree trunks and no crowns, where B and arm 1 show the garden's real trees and mushrooms. It is the same at N5 (f1042-1063): the jungle island is one swap of s742. Events in f1090-1135: 64 / 685.
+- **So on the laptop at 20x the ring at 87 is visible, not hidden at the band.** Its coarse stand-ins fill the view where the level-0 tiles are late. That is the case the floor is for. The narrowed floor (eff7d4e39) holds the ring out only for level-0 tiles not shown yet ahead, so it should keep arm 1's picture without pinning at 248 elsewhere. Pass line 3 now names the pole field.
+- Whole run: arm 0 254 events / 5328, arm 1 252 / 3580. Arrival steps are under 5 luma in both. Both clips miss frames (193 / 256 repeats, the M1 window among them), so the counts are rough. The sheets are clear.
