@@ -936,3 +936,13 @@ Sheet: `images/act-cost/2026-12-10/prssheet/olive_refs_bowl.png` (tfall s1_450_n
 - **But** the prefilter arms add a new artefact (dark blocks at the water line), so they don't beat w0 as a picture. `core:lod_prefilter_wet` stays off until those blocks are traced.
 - **My guess, not yet proved:** a kept-wet cell at sea level exposes a neighbour's wall below the water surface, drawn dark through the water. The shore-2 walls use the top block, so the dark faces are not those walls; they may be the wet cell's own sides or the ground under the water.
 - **Next:** a probe line (`core:lod_tile_probe`) at the dark blocks' columns in w1. It should show which face is dark: a wall under the water, or a sea-level water top over a cell whose ground stands higher.
+
+### The beach, checked by eye (12-10, `wet3sheet/shore_block_zoom_5arms.png`)
+
+Zoom rows from the top: w0, w1, w1b, w1w, the view-64 ref.
+- **The ref:** a thin, unbroken sand line at the foot of the bank along the whole stretch, from left to the snow.
+- **w0:** a sand line along the same stretch.
+- **w1, w1b, w1w:** the sand is lost along the middle third, the part under the steepest bank. There the dirt walls go straight into the water, and the two grey (stone) faces with a black foot stand in that gap. Left of the middle, sand remains.
+- **So** the beach loss is real, not within the ref. The dark foot sits exactly where the beach went missing, which makes one cause more likely: the beach columns are drawn at bank height with the bank's surface, and their foot meets the kept-wet cells.
+- The cyan band on the snowy beach (right) is in every arm, w1 included. The ref draws white snow down to the water there. That band is a separate fault, outside this follow-up.
+- **The probe** (DH: disc 2 at 1118,-4460 r40, Horizon gap's recomputed spot) will confirm which faces these are.
