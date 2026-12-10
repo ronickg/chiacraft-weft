@@ -742,3 +742,10 @@ Leg 1 starts at 532.16 s (capture 531.12), so the rose arrival at f120-146 is 53
 - Its p50 also ran hot (69 C against 58 C), worth 3-4 ms by the laptop rule. Not read as cost.
 - **On the 5090 (RS pair)** the floor acted once, so there it costs nothing. On the laptop it turns part R off.
 - **Glitch finder's M1 scan decides what comes next:** whether "off on slow hardware" is the right trade, or the floor should count only the band ahead, in view.
+
+## Run 6 cold: N1b fixed (12-10, R6c, hocol b27e00c7b, `ho_column` 1 + `ho_ring_shown` 1, alone)
+
+- **N1b f84-106:** grey stone trunk under the cap, as in B. No red-brown box in any frame. HK0c and HK1c both still had it at f84-92. Rule 7 (only soil or rock makes land) fixes N1b.
+- **t 532,** the ring check's one coarse second (87 b): f176-236 match HK1c on screen, with no coarse cubes and no holes. Invisible, like hoq's 5 s.
+- **Fast frames:** 2.79 / 5.87 / 24.2 ms, alone; 0 slow frames in the 20x leg; memory 8.79 GB.
+- **Still to come:** Glitch finder's full scan (arrival, ring counts) and the warm run.
