@@ -857,3 +857,11 @@ In about half the 5090 runs mcvanilla loaded after the far terrain was described
 - **Valid pair.** Neither run hit the pack race (the same signature, a144c965), and the warm run took 93% of its far tiles from the cache. So the fallback on 00bbe7d84 did not run. Ronald's two Run 6 clips are recut from this pair.
 - **Cold:** 0 s visible, ahead min 512 at t 539. Fast frames 2.86 / 5.19 / 20.0 ms.
 - **Warm:** 1 s visible, one coarse spot at 87 b, the ring's edge, at t 528 and 218 b/s, in the leg's first second. The server sent everything it was asked for, and no reader dropped any. Fast frames 2.85 / 4.09 / 21.2 ms. The spot is like R6c's t 532 and R6w's t 530-531, which were the same on screen as the clean frames. Glitch finder's scan of t 528 decides whether it shows.
+- **Glitch finder's scan: warm ≈ cold, both clean, the reference pair from now on.**
+  - Ring metric: R6c2 50/534/3, R6w2 60/506/3 (R6c 62/527/2).
+  - Near band: 25/168 and 36/161. Far band: 1/2 and none.
+  - Arrival: +1.3/-0.8/-0.7 and +1.6/+0.7/-0.8, so no step; 0 repeats.
+  - Families: only N2's swap at f189 and a small M1; nothing new.
+  - **t 528 (f470) is not on screen.** I opened `R6w2_t528.jpg` full size: the cold and warm rows at f60-530 are the same land, with no coarse tiles.
+  - N1b as B (`R62_N1b.jpg`).
+  - **Run 6 is done on the 5090, cold and warm.**
