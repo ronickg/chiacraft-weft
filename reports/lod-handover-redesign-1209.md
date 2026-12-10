@@ -584,3 +584,17 @@ each block's real boxes (`add_structures`, `model_boxes`); the many-box change m
   stained glass blocks, level 0 would already draw them thin; a probe on the window settles which.
 - The pale end-rod column is likely right in shape (end rods are two boxes, under 6), but drawn opaque and pale
   where B shows the lit rod. A look item, not a thin one.
+
+### Where the leftovers are (rays through the stored columns, 12-10)
+
+From the frame poses (leg 1: x 90, y 200, facing +z, pitch -25; leg 2 facing -z; vertical FOV about 79° from the
+horizon's place on screen, with the speed FOV effect) the pixels were traced to world columns:
+- N1b's tower (f92): about x 15-34, z 83-121, cap at about y 120-130.
+- The red-and-white walled caps at the left of the "garden" frames (f1118-1130, pixels x 480-690, y 590-700):
+  about x -18..36, z 83-117, the **same site as N1b**, not the garden square (x 26-154, z -114..14). In B these caps
+  have nothing under them.
+- The thin pink lines (f1120 pixels about 600, 540): about x -2..25, z 59-102, the same site.
+- So hoy's and hoz's probe squares (garden 90 -50, then 110 104) both missed it. The tall thin spans in the garden
+  square are end rods, at (38-45, -64..-61), y 134-146, which B also shows as pale columns.
+The site gets a probe at 15 100 r64 (DH), to name per column the tile level and path (ground, span, or neither).
+The rose window's place is traced the same way next.
