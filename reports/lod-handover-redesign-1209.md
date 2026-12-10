@@ -539,3 +539,9 @@ build.
   garden square's 206 mushroom columns, by its probe, all hold thin caps (1-2-block `red_mushroom_block` spans, ground
   under them): no wall in the far data there. An offline run of the merge's span limit (8 a cell, smallest gap closed)
   over those columns makes no mushroom wall either. hoz probes the site itself (110 104).
+FA cold pair, Glitch finder's scan: no gain from pick ahead. Events outside the stills (count/score):
+- FA0c: ring 194/1918, near 45/222, mid 34/208, far 13/60.
+- FA1c: ring 225/1896, near 39/224, mid 34/230, far 19/94.
+FA1c also has a GR cluster at f268 that FA0c lacks, and its ahead.txt shows one waiting spot within 128 in the cone.
+The fewer coarse-ahead lines (2 vs 4) don't show as fewer events. Leaning drop. The warm AB+BA decides; a drop
+needs only that the coarse count doesn't move there.
