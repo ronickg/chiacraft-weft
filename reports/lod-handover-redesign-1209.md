@@ -429,3 +429,7 @@ x20 leg ms p50 / p99 / max; slow p99; memory peak; seconds behind; start tempera
 - Memory: L0 peaks about 1.4 GB under A (8.39 vs 9.84 GB), about where B is (8.32). Part L's far look (more spans
   from the float rule, span AO) looks like it costs memory on an imported world. Not proven with one run per arm;
   worth a pair before READY, and a reason to keep L's parts measured on their own.
+- Arrival steps on the laptop (rose / grass / badlands; Glitch finder): A cold +2.5 / -0.7 / +3.1, warm -2.2 / -1.0 /
+  +2.8; R0 cold -10.2 / -0.9 / +3.5, warm -7.6 / -4.2 / +2.2; F0 cold +2.7 / -0.6 / +2.7, warm -1.5 / +1.1 / +1.4;
+  L0 cold +4.8 / +0.5 / +3.8; B cold -12.4 / -0.8 / +2.6. The rose step is only in R0 and B: R removes it on both
+  machines, F and L don't bring it back. Badlands +2 to +4 in every arm is the scene, not the handover.
