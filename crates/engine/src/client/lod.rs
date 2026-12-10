@@ -421,6 +421,29 @@ static FRAME_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 
 /// chiacraft (lod-coarsen, 12-07): `core:lod_coarsen_fade`.
 /// chiacraft (lod-redesign, 12-10): `core:ho_ring_shown`, part R's ring held out past far tiles not shown.
+/// chiacraft (lod-redesign, 12-10, `core:ho_cells_past_ring`): with part R's ring on (`core:ho_ring` under 1),
+/// how far from the camera's cube column the cubes are counted as standing in front of the far tiles: the
+/// ring's least radius (the reach times `core:ho_ring`) plus the cubes' band, in blocks. None: the whole load
+/// reach, as before. Past it a tile is made in whole cells (`wants_cells`) and no column counts as covered
+/// (`cubes_cover`): the one-column tiles there, structures a box a column, showed as the laptop's grey
+/// pole field (tlRG1ac M1/N5) once the ring came in from where the cubes had covered them.
+fn cells_reach(view: i32) -> Option<i32> {
+    if !cells_past_ring() {
+        return None;
+    }
+    let ring = config::try_by_name("core:ho_ring").map_or(1.0, |id| config::get(id).clamp(0.05, 1.0) as f32);
+    if ring >= 1.0 {
+        return None;
+    }
+    let reach = (view * 16 - 8).max(0) as f32;
+    Some((reach * ring) as i32 + super::world_render::fade_band() as i32)
+}
+
+fn cells_past_ring() -> bool {
+    config::try_by_name("core:ho_cells_past_ring").is_some_and(|id| config::get(id) != 0.0)
+        && config::try_by_name("core:ho_ring").is_some_and(|id| config::get(id) < 1.0)
+}
+
 /// 0 off; 1 every level-0 tile ahead not shown; 2 only one whose level-1 parent is not shown either.
 fn ring_shown() -> u32 {
     config::try_by_name("core:ho_ring_shown").map_or(0, |id| config::get(id).clamp(0.0, 2.0) as u32)
@@ -3552,7 +3575,9 @@ fn tile_columns_timed(cells: bool, took: Duration) {
 /// stand in front of them: lu17-lu20). As Distant Horizons, whose LOD begins past the render
 /// distance.
 fn wants_cells(key: TileKey, near: (IVec2, i32)) -> bool {
-    if key.level < 1 || key.level < 2 && !cells_l1() || !merge_on() {
+    // chiacraft (lod-redesign, `core:ho_cells_past_ring`): level 1 past the ring in cells too; its one-column
+    // form (a 2-block cell's structures a block wide) was the denser half of the pole field.
+    if key.level < 1 || key.level < 2 && !cells_l1() && !cells_past_ring() || !merge_on() {
         return false;
     }
     let (lo, size) = (key.origin(), key.size());
@@ -4242,6 +4267,8 @@ pub struct Lod {
     cut_lines: u32,
     cut_logged: Option<Instant>,
     frontier: FxHashSet<TileKey>,
+    /// chiacraft (lod-redesign, `core:ho_cells_past_ring`): `cells_reach` this frame.
+    cells_reach: Option<i32>,
     /// chiacraft (lod-detail-band, 12-08): the last all-around pick by distance (`select_by_distance`'s
     /// tree) and the rule it was made with (`dist_rule`): a shown tile keeps the band only if that pick
     /// chose it under the rule in force now.
@@ -4447,6 +4474,7 @@ impl Lod {
             grounds_kept: 0,
             solid: Vec::new(),
             frontier: FxHashSet::default(),
+            cells_reach: None,
             band: FxHashSet::default(),
             band_rule: None,
             drop_cover: [0; 2],
@@ -5024,7 +5052,12 @@ impl Lod {
         }
         self.mesh_form = Some(form);
         // chiacraft: a tile is remade when it crosses the cubes' reach (whole cells past it only).
-        let near = (IVec2::new((cam.x / 16.0).floor() as i32, (cam.z / 16.0).floor() as i32) * 16 + 8, (view + MASK_MARGIN + 1) * 16);
+        let mut near = (IVec2::new((cam.x / 16.0).floor() as i32, (cam.z / 16.0).floor() as i32) * 16 + 8, (view + MASK_MARGIN + 1) * 16);
+        // chiacraft (lod-redesign, `core:ho_cells_past_ring`): with the ring, the cubes stand in front only inside it.
+        if let Some(r) = cells_reach(view) {
+            near.1 = near.1.min(r);
+        }
+        self.cells_reach = cells_reach(view);
         if near != self.near {
             self.near = near;
             let wrong: Vec<TileKey> = self
@@ -6355,7 +6388,9 @@ impl Lod {
         let (o, s) = (key.origin(), key.size());
         let (a, b) =
             (IVec2::new(o.x.div_euclid(16), o.y.div_euclid(16)), IVec2::new((o.x + s - 1).div_euclid(16), (o.y + s - 1).div_euclid(16)));
-        (a.y..=b.y).all(|z| (a.x..=b.x).all(|x| self.column_ground_shown(IVec2::new(x, z))))
+        // chiacraft (lod-redesign, `core:ho_cells_past_ring`): past the ring's least radius no cubes are drawn.
+        let inside = |col: IVec2| self.cells_reach.is_none_or(|r| ((col - self.center).abs().max_element() * 16 + 8) <= r);
+        (a.y..=b.y).all(|z| (a.x..=b.x).all(|x| inside(IVec2::new(x, z)) && self.column_ground_shown(IVec2::new(x, z))))
     }
 
     fn column_ground_shown(&self, col: IVec2) -> bool {
