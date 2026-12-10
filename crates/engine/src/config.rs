@@ -1080,6 +1080,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (import-edge-guess, 12-10): in an imported world the client still makes the
         // columns outside every saved index region (past the edge); 0 = none, as before.
         number("core:import_edge_guess", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-trees-past-import, 12-10): in an imported world our far trees stand past the
+        // import's edge (outside its saved index regions), as the cubes' there do; 0 = none, as before.
+        number("core:far_trees_past_import", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (fast-flight-server): flying faster than this (blocks a second) in creative or
         // spectator, the server simulates only the cubes right round the player; 0: never (A/B).
         number("core:fast_flight_speed", ck::INT, 40.0, 0.0, 1000.0, 1.0),
