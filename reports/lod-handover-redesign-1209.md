@@ -202,6 +202,11 @@ Glitch finder (notes/crew/glitches.md; compare_HOBac_HOAac.tsv, compare_HOBaw_HO
   That is loading speed, not the handover. **But at f878-884 the stand-ins are wrong:** flat slabs with black undersides,
   floating, with a sky hole under them (A and R0 alike, the 5090 clean). Whether lodall does this too: a laptop B cold run
   (allr4b) is added next (Manager 12-09).
+- R0 cold on the laptop is worse than A cold: 17 fast s behind (A 9), near meshing median 217 / max 1515 (A 150 / 745),
+  20 frames dropped by the recorder (A 0), x20 p50 19.0 ms (A 15.4). At f880 (t 838) R0 draws far tiles 144-163 b out,
+  inside its 248 ring, where the cubes are late, with 16 bare columns at 192 b: the black slabs and the sky hole. A at the
+  same spot shows coarse tiles, no hole. So on a slower machine the ring does what DH's shrinking near clip does: it keeps
+  the late-cube zone behind the band, and it lightens the near load.
 
 A vs B complete (all 4 A, 4 B runs; DH scorecard): fast x20 p50 A 2.85 / B 2.94 ms avg, p99 A 5.14 / B 5.45, max A 16.8-42.9 /
 B 15.5-29.3; slow p99 ~12.5 both; memory 9.4-10.4 GB both; ring-aware visible seconds A 0 in all four. The one high spike,
