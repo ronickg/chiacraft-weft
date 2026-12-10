@@ -349,3 +349,12 @@ How the batch runs (12-09 evening, Manager): two complete sets, never compared a
   are in the far data, not the load order. N1b is clean. Detector scores run higher than in the hog warm runs (N2 s118
   at f202, N4 s65 at f1071, M1 s69). Watch whether N0 (rule off) brings them back down: the extra spans the rule makes
   may be the cause. The probe run hox (1787c4f1a, probe at 90 -50 r 64) runs after hoc.
+
+### The hitch is old (HCBaw, 12-10)
+
+B hitches too. HCBaw (B warm, allr4b) had a 34.8 ms frame at t 557.3, all record: `world/draw` 33.79 ms with its named
+parts under 0.1 ms, the same shape as HCCac's. Tally of frames of 30 ms or more: redesign 6 in 17 runs, B 1 in 6.
+At these counts the two rates can't be told apart (35% vs 17%). So, per the Manager's rule, the hitch is logged as
+old, not the redesign's. The two `world/draw` cases still fit the translucent sort, and e9451c7fc (frame-thread sort,
+own span) stays in the branch as a cheap fix. The thread-CPU and page-fault fields come with the hox build, for
+whoever takes the remaining CPU-update cases.
