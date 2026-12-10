@@ -473,3 +473,17 @@ rose window's grey disc. Built after the stage 1 look, so each is judged alone.
 
 **Check (garden and rose window together, one run):** the garden's end-rod columns thin rods, not pale pillars; the
 rose window's panes a thin wall, not solid cells; nothing gone (`core:far_thin` 0 vs 1 shots at the same spots).
+
+### N1b: the mushroom tower's rim box (Glitch finder, MT_tower_arms.jpg, 12-10)
+
+A (HOAac) draws the tower's cap rim as solid red walls down to the ground round the stone trunk. Every G/C arm (HGGac,
+HCN0ac, HCCaw, HXCxc) draws the same walls faded, which is far data seen through the handover fade. B has none: it
+never shows that far tile there. Since N0 (natural ground off) has the box too, it isn't natural ground's split.
+- Ruled out: an unknown cube under the rim (Near LOD smooth's theory). The importer saves every section lo..hi, air
+  included (`chunk_cubes`), and the runs file writes them all.
+- Ruled out: the crown fill. Mushroom blocks aren't leaves (`merge::kinds`).
+- The cap is `mc:red_mushroom_block`, not natural. With split on, a non-natural stack floats over known air however
+  thick, so the rim should float. Not proven: what the far data holds for the rim columns. The tower (site z 96-111)
+  is outside the hox probe square, which held only thin small mushrooms.
+- Next: the thin run (hocol c5acc196f) probes 110 104 r64. Its probe lines name the path per rim column; no change
+  before that.
