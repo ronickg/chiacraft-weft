@@ -787,3 +787,24 @@ On DH's runner, `weft_run.sh`'s per-arm clear deleted `<tree>\run\cache` because
   - **CF (cube fade-in) stands, more strongly.** CF1b2 (fade 1, cold) beat CF0b (fade 0, warm): 57/366/0 big against 169/1310/6, though the cold arm had the harder start. The AB order (CF1a warm against CF0a cold) is the confounded one, so the BA order carries the verdict.
   - **FA (farahead) stays dropped, more strongly.** FA1b (pick_ahead 1, warm) was still worse than FA0b3 (0, cold): ring 149/908 against 98/578.
 - **The laptop's warm arms were warm** (Near LOD smooth: `lap_run_ho.sh` clears only for cold runs). tlHOAaw, tlHOR0aw and tlHCCaw each kept 2509 cache files (about 563 MB), and served 93-94% of the far tiles shown in the 20x leg from the cache. The cold arms served 16-21%, filled during the wait before the flight. So "laptop warm M1 clean" (tlHCCaw) stands.
+
+## Pack race: which verdicts hold (12-10, Far bookkeeping's table, notes `pack-race-1210-runs.md`)
+
+In about half the 5090 runs mcvanilla loaded after the far terrain was described (LATE). That arm's far cover and forest colours stayed ours all run, while the cubes were MC, and its terrain signature differed, so a warm run of one exe could miss the other's cache. runB arms (NONE) had no MC pack at all, near or far. Block textures (the rose's glass, stone, terracotta) are not in the race; the far cover and canopy colours are.
+
+| Verdict | Arms | Depends on far colour or cache key? | Holds? |
+|---|---|---|---|
+| hox: garden pillars are terracotta caps, end rods | HXCxc (LATE) | No: server probe lines, stored columns | Yes |
+| hoy: pillars gone (67800cf95), arrival no step, timing | HYCyc (LATE) vs B | Geometry and block textures; frame times | Yes. Its "113 events against B's 263" had the LATE arm as the low one, so if anything it is understated |
+| hoz: thin rule no change at 3 spots | HZCzc (early) | Geometry, explained by the level distances in the code | Yes |
+| hoz2: N1b named, end rods' spans | HZ2Czc (LATE) | No: server probe | Yes |
+| HK: N1b box persists with `ho_column` 1 | HK0c early / HK1c LATE | Geometry (the box's shape and place) | Yes. Using HK1c's ring metric as a baseline is colour-confounded: informative only |
+| RS: the ring floor costs nothing on the 5090 | RS0c LATE / RS1c early | No: the `ho ring` lines show the floor acted once, before the capture; frame times | Yes. The ring-metric counts beside it are informative only |
+| Run 6: N1b fixed, no arrival step, clean | R6c LATE / R6w early | N1b is geometry; arrival boxes are block textures | Yes. R6w was cold anyway (runner clear) |
+| CF: cube fade-in on | CF1b2 LATE / CF0b NONE (BA); CF0a LATE / CF1a NONE (AB) | Pop-in and bright counts see colour | Yes, from BA: the fade-1 arm had the mismatched colours and the cold cache and still won 57/366/0 against 169/1310/6. AB is confounded (fade 1 had the matched colours) |
+| FA: farahead dropped | FA1b NONE / FA0b3 LATE; cold FA1c early / FA0c NONE | Ring counts see colour | Yes: FA1b had the matched textures and the warm cache and was still worse. Never merged, so nothing to undo |
+| glass stills | glass_* | All one signature | Unaffected |
+
+**Reruns needed for verdicts: none.** The one open item is a real warm Run 6, which needs the pack race and the runner's cache clear both fixed. That is the Manager's R6c2/R6w2.
+
+**The fix is taken:** `core:lod_pack_reload` (a35b10f10, LOD all-in's claude/packreload) is cherry-picked alone as 5af90effe. lodall's other commits are not taken, so the redesign arms stay comparable. Every build from now on has it on.
