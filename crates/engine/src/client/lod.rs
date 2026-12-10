@@ -4218,17 +4218,19 @@ impl Lod {
     /// (`ToClient::LodRegions`): `pending` on their way (a whole list begun), `done` sent with no
     /// columns (their columns, when they have some, say so themselves: `set_columns`).
     pub fn set_regions(&mut self, dim: u32, pending: &[(i32, i32)], done: &[(i32, i32)]) {
+        // chiacraft (import-edge-guess): the whole list kept, for the terrain thread. The server
+        // names a region `done` only after listing it `pending` (one sweep's list, mod.rs), but
+        // both are kept: a region the client heard of only as done is the import's too.
+        if !pending.is_empty() || !done.is_empty() {
+            let mut g = IMPORT_REGIONS.lock().unwrap_or_else(|e| e.into_inner());
+            let mut set = g
+                .as_ref()
+                .filter(|(d, _)| *d == dim)
+                .map_or_else(FxHashSet::default, |(_, r)| (**r).clone());
+            set.extend(pending.iter().chain(done).map(|&(x, z)| IVec2::new(x, z)));
+            *g = Some((dim, std::sync::Arc::new(set)));
+        }
         if !pending.is_empty() {
-            // chiacraft (import-edge-guess): the whole list kept, for the terrain thread.
-            {
-                let mut g = IMPORT_REGIONS.lock().unwrap_or_else(|e| e.into_inner());
-                let mut set = g
-                    .as_ref()
-                    .filter(|(d, _)| *d == dim)
-                    .map_or_else(FxHashSet::default, |(_, r)| (**r).clone());
-                set.extend(pending.iter().map(|&(x, z)| IVec2::new(x, z)));
-                *g = Some((dim, std::sync::Arc::new(set)));
-            }
             if dim != self.import_pending_dim {
                 self.import_pending.clear();
                 self.import_pending_dim = dim;
