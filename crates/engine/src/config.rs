@@ -1296,6 +1296,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // stands on that ground as spans in its own blocks' colours, not as ground of its top block's
         // colour down to its neighbours' (the garden's pillars at 20x). With `core:lod_import_float`.
         number("core:lod_natural_ground", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign, 12-10, N1b): a thin terracotta (sandstone, ore) stack over known air with a build
+        // right under it floats whatever the gap, not only over 8 (a concrete tower's mushroom cap stood as the
+        // ground, a box in its colour to the land). Soil or rock over a build stays. In the saved far index's key.
+        number("core:far_cap_float", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-redesign, 12-10; far-float's probe keys, no page, for runs): every imported column within
         // `core:lod_float_probe_r` blocks of x, z logged twice, its ground choice with all its runs and the column as
         // stored (`server::lod_tops` `float_probe`); r 0 off.

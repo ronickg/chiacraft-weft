@@ -568,8 +568,8 @@ fn import_float() -> bool {
 }
 
 /// chiacraft (lod-redesign): the natural-ground rules' version, in the saved LOD index key: 2 (12-10) land from the
-/// foot up, natural caps on trunks float, spans fit by closing gaps; 3 (hox, 12-10) land from the foot up taken out; 4 thin natural stacks float over `NATURAL_GAP`; 5 that gap 8, never a liquid's stack.
-const NATURAL_GROUND_RULES: u32 = 5;
+/// foot up, natural caps on trunks float, spans fit by closing gaps; 3 (hox, 12-10) land from the foot up taken out; 4 thin natural stacks float over `NATURAL_GAP`; 5 that gap 8, never a liquid's stack; 6 (12-10, N1b) a thin terracotta stack over a build floats (`core:far_cap_float`).
+const NATURAL_GROUND_RULES: u32 = 6;
 
 /// chiacraft (lod-redesign, 12-09, PIL): `core:lod_natural_ground`, on unless set off, and only with
 /// `import_float`: a stack with natural ground in it stands on that ground's top (`float_ground`).
@@ -613,6 +613,28 @@ fn natural(c: &Content, s: u32) -> bool {
     tagged
         || NATURAL.contains(&path)
         || ["_ore", "terracotta", "sandstone"].iter().any(|end| path.ends_with(end))
+}
+
+/// chiacraft (lod-redesign, 12-10, N1b): natural only by its name's ending (terracotta, sandstone, an
+/// ore): the colours a build is made of too, not soil or rock (`float_ground`'s cap rule).
+fn named_natural(c: &Content, s: u32) -> bool {
+    if c.states.get(s as usize).is_some_and(|st| st.liquid.is_some()) {
+        return false;
+    }
+    let tagged = ["plant_soil", "sand", "stone_ore_replaceables"].iter().any(|t| {
+        c.components
+            .id(t)
+            .is_some_and(|tag| c.components.has(crate::components::BLOCK, s, tag))
+    });
+    let name = c.block_of(s).name.as_str();
+    let path = name.rsplit(':').next().unwrap_or(name);
+    !tagged && !NATURAL.contains(&path) && ["_ore", "terracotta", "sandstone"].iter().any(|end| path.ends_with(end))
+}
+
+/// chiacraft (lod-redesign, 12-10, N1b): `core:far_cap_float`, on unless set off, with `natural_ground`:
+/// a thin terracotta (or sandstone, ore) stack over a build floats whatever the gap (`float_ground`).
+fn cap_float() -> bool {
+    natural_ground() && crate::config::try_by_name("core:far_cap_float").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 /// chiacraft (far-float): Minecraft's natural ground blocks by name (`natural`).
@@ -672,7 +694,17 @@ fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize, a
                 .any(|r| cy * 16 + r.bottom <= hi && cy * 16 + r.top >= lo && c.states.get(r.block as usize).is_some_and(|st| st.liquid.is_some()))
         })
     };
-    let y = float_ground(&ground, known, trunk_at, liquid_in, natural_ground());
+    // chiacraft (lod-redesign, 12-10, `core:far_cap_float`): whether the run at `y` is natural by its name alone.
+    let named_at = |y: i32| {
+        cap_float() && {
+            let cy = y.div_euclid(16);
+            list.get(&cy).is_some_and(|tops| {
+                let at = y - cy * 16;
+                tops.column(i).iter().any(|r| r.bottom <= at && at <= r.top && shows(c, r.block) && named_natural(c, r.block))
+            })
+        }
+    };
+    let y = float_ground(&ground, known, trunk_at, liquid_in, named_at, natural_ground());
     // chiacraft (lod-redesign, 12-10, probe): every column near `core:lod_float_probe_*`, whatever the rule did:
     // all its saved runs (shown, trunk, natural) and the ground chosen, to say which path drew the garden's pillars.
     if float_probe(at, true) {
@@ -800,6 +832,7 @@ fn float_ground(
     known: impl Fn(i32) -> bool,
     trunk_at: impl Fn(i32) -> bool,
     liquid_in: impl Fn(i32, i32) -> bool,
+    named_at: impl Fn(i32) -> bool,
     split: bool,
 ) -> Option<i32> {
     let mut k = 0;
@@ -835,6 +868,21 @@ fn float_ground(
                     k = c;
                     continue;
                 }
+            }
+            // lod-redesign (12-10, N1b, `core:far_cap_float`): a thin stack natural by its name alone (terracotta,
+            // sandstone, ore: `named_at`), over known air with a build right under it (no natural run, no liquid),
+            // floats whatever the gap: the cap of a concrete tower (terracotta 134 over a mushroom block at 126)
+            // stood as the ground, a box in its colour to the land. Soil or rock over a build (a buried room) stays.
+            if land
+                && (k..j).all(|r| ground[r].2 && named_at(ground[r].1))
+                && thin
+                && j < ground.len()
+                && !ground[j].2
+                && known(bottom - 1)
+                && !liquid_in(bottom, top)
+            {
+                k = j;
+                continue;
             }
             // A stack whose top isn't natural stands on its highest natural run (a head on a stem on the grass).
             // lod-redesign (hox, 12-10): not "land from the foot up": 18% of the garden's columns are natural ground
@@ -3807,7 +3855,7 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
     // columns out (`WEFT_LOD_INDEX`, hashed at build time), the settings it reads, and the
     // terrain's formula at sample columns: a column is kept only where the saved cubes differ from
     // the formula's, and an imported one stands on the lower of the two grounds.
-    let source = part(&mut |h| (env!("WEFT_LOD_INDEX"), import_ground(), import_float(), natural_ground(), NATURAL_GROUND_RULES).hash(h));
+    let source = part(&mut |h| (env!("WEFT_LOD_INDEX"), import_ground(), import_float(), natural_ground(), NATURAL_GROUND_RULES, cap_float()).hash(h));
     // chiacraft (lodjoin, 12-05): the 64 samples side by side. One by one they took 2.5 s of the
     // join on the laptop (lj_a: about 40 ms a column, far out and past the caches); hashed in
     // order, so the key is the same.
@@ -3896,51 +3944,56 @@ mod tests {
     fn a_floating_stack_is_not_the_ground() {
         let all = |_: i32| true;
         // A flower head (two runs, 3 blocks) over air, the grass at 70.
-        assert_eq!(float_ground(&[(80, 81, false), (79, 79, false), (68, 70, true)], all, |_| false, |_, _| false, false), Some(70));
+        assert_eq!(float_ground(&[(80, 81, false), (79, 79, false), (68, 70, true)], all, |_| false, |_, _| false, |_| false, false), Some(70));
         // A cap on a stem (the stem a trunk, not in `ground`): the cap floats.
-        assert_eq!(float_ground(&[(75, 76, false), (60, 70, true)], all, |_| false, |_, _| false, false), Some(70));
+        assert_eq!(float_ground(&[(75, 76, false), (60, 70, true)], all, |_| false, |_, _| false, |_| false, false), Some(70));
         // Two floating stacks over the ground.
-        assert_eq!(float_ground(&[(90, 90, false), (80, 82, false), (60, 70, true)], all, |_| false, |_, _| false, false), Some(70));
+        assert_eq!(float_ground(&[(90, 90, false), (80, 82, false), (60, 70, true)], all, |_| false, |_, _| false, |_| false, false), Some(70));
         // Land over a cave, thicker than FLOAT_MAX: the ground.
-        assert_eq!(float_ground(&[(60, 70, true), (40, 50, true)], all, |_| false, |_, _| false, false), Some(70));
+        assert_eq!(float_ground(&[(60, 70, true), (40, 50, true)], all, |_| false, |_, _| false, |_| false, false), Some(70));
         // ffl (12-09): an overhang, grass on 3 dirt over a 2-block gap: natural, so the ground.
-        assert_eq!(float_ground(&[(80, 80, true), (77, 79, true), (60, 74, true)], all, |_| false, |_, _| false, false), Some(80));
+        assert_eq!(float_ground(&[(80, 80, true), (77, 79, true), (60, 74, true)], all, |_| false, |_, _| false, |_| false, false), Some(80));
         // A thin built roof on a natural ledge is one stack with land in it: the ground.
-        assert_eq!(float_ground(&[(82, 82, false), (80, 81, true), (60, 70, true)], all, |_| false, |_, _| false, false), Some(82));
+        assert_eq!(float_ground(&[(82, 82, false), (80, 81, true), (60, 70, true)], all, |_| false, |_, _| false, |_| false, false), Some(82));
         // Under the stack isn't saved: taken as standing on it.
-        assert_eq!(float_ground(&[(80, 81, false), (68, 70, true)], |y| y != 79, |_| false, |_, _| false, false), Some(81));
+        assert_eq!(float_ground(&[(80, 81, false), (68, 70, true)], |y| y != 79, |_| false, |_, _| false, |_| false, false), Some(81));
         // Nothing lower: the stack is the ground.
-        assert_eq!(float_ground(&[(80, 81, false)], all, |_| false, |_, _| false, false), Some(81));
-        assert_eq!(float_ground(&[], all, |_| false, |_, _| false, false), None);
+        assert_eq!(float_ground(&[(80, 81, false)], all, |_| false, |_, _| false, |_| false, false), Some(81));
+        assert_eq!(float_ground(&[], all, |_| false, |_, _| false, |_| false, false), None);
         // lod-redesign (12-09, PIL), `split`: a head on a stem that isn't a trunk, on the grass at 70:
         // the grass is the ground, head and stem stand on it.
-        assert_eq!(float_ground(&[(84, 86, false), (71, 83, false), (60, 70, true)], all, |_| false, |_, _| false, true), Some(70));
+        assert_eq!(float_ground(&[(84, 86, false), (71, 83, false), (60, 70, true)], all, |_| false, |_, _| false, |_| false, true), Some(70));
         // The roof on the ledge: the ledge is the ground, the roof on it.
-        assert_eq!(float_ground(&[(82, 82, false), (80, 81, true), (60, 70, true)], all, |_| false, |_, _| false, true), Some(81));
+        assert_eq!(float_ground(&[(82, 82, false), (80, 81, true), (60, 70, true)], all, |_| false, |_, _| false, |_| false, true), Some(81));
         // Natural on top stays as it was; a floating head still floats.
-        assert_eq!(float_ground(&[(80, 80, true), (77, 79, true), (60, 74, true)], all, |_| false, |_, _| false, true), Some(80));
-        assert_eq!(float_ground(&[(80, 81, false), (79, 79, false), (68, 70, true)], all, |_| false, |_, _| false, true), Some(70));
+        assert_eq!(float_ground(&[(80, 80, true), (77, 79, true), (60, 74, true)], all, |_| false, |_, _| false, |_| false, true), Some(80));
+        assert_eq!(float_ground(&[(80, 81, false), (79, 79, false), (68, 70, true)], all, |_| false, |_, _| false, |_| false, true), Some(70));
         // No natural anywhere: as before.
-        assert_eq!(float_ground(&[(80, 81, false)], all, |_| false, |_, _| false, true), Some(81));
+        assert_eq!(float_ground(&[(80, 81, false)], all, |_| false, |_, _| false, |_| false, true), Some(81));
         // A steep cap's rim, 12 blocks of cap over air, the grass at 70: floats with `split` only.
-        assert_eq!(float_ground(&[(71, 82, false), (60, 70, true)], all, |_| false, |_, _| false, false), Some(82));
-        assert_eq!(float_ground(&[(72, 83, false), (60, 70, true)], all, |_| false, |_, _| false, true), Some(70));
+        assert_eq!(float_ground(&[(71, 82, false), (60, 70, true)], all, |_| false, |_, _| false, |_| false, false), Some(82));
+        assert_eq!(float_ground(&[(72, 83, false), (60, 70, true)], all, |_| false, |_, _| false, |_| false, true), Some(70));
         // Blossom over a cut-off cube (not known under it): thin floats with `split`, thick stays.
-        assert_eq!(float_ground(&[(80, 81, false), (68, 70, true)], |y| y != 79, |_| false, |_, _| false, true), Some(70));
-        assert_eq!(float_ground(&[(70, 81, false), (50, 60, true)], |y| y != 69, |_| false, |_, _| false, true), Some(81));
+        assert_eq!(float_ground(&[(80, 81, false), (68, 70, true)], |y| y != 79, |_| false, |_, _| false, |_| false, true), Some(70));
+        assert_eq!(float_ground(&[(70, 81, false), (50, 60, true)], |y| y != 69, |_| false, |_, _| false, |_| false, true), Some(81));
         // lod-redesign (hox, 12-10), `split`: natural ground over a buried build is the ground at its top.
-        assert_eq!(float_ground(&[(82, 102, true), (63, 81, false), (40, 62, true)], all, |_| false, |_, _| false, true), Some(102));
+        assert_eq!(float_ground(&[(82, 102, true), (63, 81, false), (40, 62, true)], all, |_| false, |_, _| false, |_| false, true), Some(102));
         // A natural cap on a trunk floats while thin; the same over a small gap is an overhang and stays.
-        assert_eq!(float_ground(&[(75, 76, true), (60, 70, true)], all, |y| y == 74, |_, _| false, true), Some(70));
-        assert_eq!(float_ground(&[(75, 76, true), (60, 70, true)], all, |_| false, |_, _| false, true), Some(76));
+        assert_eq!(float_ground(&[(75, 76, true), (60, 70, true)], all, |y| y == 74, |_, _| false, |_| false, true), Some(70));
+        assert_eq!(float_ground(&[(75, 76, true), (60, 70, true)], all, |_| false, |_, _| false, |_| false, true), Some(76));
+        // lod-redesign (12-10, N1b): a terracotta cap 7 over a mushroom block on a concrete tower floats; the tower's
+        // stone top is the ground. Soil over the same build (a buried room) stays.
+        let tower = [(134, 134, true), (126, 126, false), (98, 98, false), (72, 97, true), (65, 71, true)];
+        assert_eq!(float_ground(&tower, all, |_| false, |_, _| false, |y| y == 134, true), Some(97));
+        assert_eq!(float_ground(&tower, all, |_| false, |_, _| false, |_| false, true), Some(134));
         // hox (12-10): terracotta caps (natural by name) high over the grass float; split ones go together.
-        assert_eq!(float_ground(&[(124, 125, true), (120, 123, true), (119, 119, true), (105, 105, true), (60, 104, true)], all, |_| false, |_, _| false, true), Some(105));
-        assert_eq!(float_ground(&[(92, 93, true), (90, 90, true), (72, 74, true)], all, |_| false, |_, _| false, true), Some(74));
+        assert_eq!(float_ground(&[(124, 125, true), (120, 123, true), (119, 119, true), (105, 105, true), (60, 104, true)], all, |_| false, |_, _| false, |_| false, true), Some(105));
+        assert_eq!(float_ground(&[(92, 93, true), (90, 90, true), (72, 74, true)], all, |_| false, |_, _| false, |_| false, true), Some(74));
         // A lake over a cave never floats; a thin crust 6 over a buried room stays.
-        assert_eq!(float_ground(&[(57, 62, true), (44, 47, true)], all, |_| false, |lo, hi| lo <= 62 && hi >= 62, true), Some(62));
-        assert_eq!(float_ground(&[(102, 105, true), (63, 95, false), (40, 62, true)], all, |_| false, |_, _| false, true), Some(105));
+        assert_eq!(float_ground(&[(57, 62, true), (44, 47, true)], all, |_| false, |lo, hi| lo <= 62 && hi >= 62, |_| false, true), Some(62));
+        assert_eq!(float_ground(&[(102, 105, true), (63, 95, false), (40, 62, true)], all, |_| false, |_, _| false, |_| false, true), Some(105));
         // Not split: as before, natural is the ground.
-        assert_eq!(float_ground(&[(124, 125, true), (105, 105, true)], all, |_| false, |_, _| false, false), Some(125));
+        assert_eq!(float_ground(&[(124, 125, true), (105, 105, true)], all, |_| false, |_, _| false, |_| false, false), Some(125));
     }
 
     /// The biome in a saved light word goes through the save's biome table both ways (lod-ab,
