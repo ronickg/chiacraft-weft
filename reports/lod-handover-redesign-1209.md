@@ -672,3 +672,21 @@ The rose window's place is traced the same way next.
 - With the cold pair (ring 225 vs 194), the far-band difference flips with the run order: noise. Near the camera pick_ahead 1 is a little worse (271 vs 163).
 - By the rule set before the runs (join only if it beats 0 in both orders), farahead (305d5b4da) is dropped. It was never merged into this branch, so nothing is removed.
 - FA1a2 and FA0a2 lost frames and are left out.
+
+## The two-disc probe names the rose and the end rods (12-10, tfallHQCqc, hocol a72a92f10, cold, shared)
+
+Leg 1 starts at 532.16 s (capture 531.12), so the rose arrival at f120-146 is 533.1-533.6 s, with the camera about 217 b from the rose. The garden at f1118 is about 549.8 s, about 190 b out.
+
+- **(a) A rose-window cell.**
+  - The glass is stored as full stained-glass blocks: spans 152-167 at x 200-240, z 267-310, red, yellow, orange, magenta, blue, white (server probe column 203 267 and its neighbours).
+  - Level-0 tiles 6 8, 6 9 and 7 9 hold these spans. They were made at 527.98-528.18 s, before the camera arrived; coarser tiles of the same place were made at 526.9-527.2 s.
+  - So the arrival shows level 0, drawn by `add_structures`. That path has no see-through layer: a translucent block is drawn as opaque far faces in its texture's colour. B's cubes draw the same blocks as tinted glass over the dark inside.
+  - Stage 2 belongs there: far translucent spans drawn through the surface path, not in the opaque record. Not a level or handover matter.
+- **(b) The end rods (the garden's thin pink line).**
+  - Level-0 tiles 0 1, -1 1, -1 2, 0 2, 1 2 and 2 2 hold `mc:end_rod` spans 5-17 tall (for example -16 62 104-117, -25 84 112-122). They were made at 527.1-527.2 s, long before the garden came into view.
+  - Level 0 draws them by `model_boxes`: the rod's own 2x15x2 box and its base. That is a thin pole, as the cubes have.
+  - So there is no full pale column at level 0. The line Glitch finder sees is the rods themselves. Whether it differs from B is their colour (the far face colour of the rod's laid-out texture) or the cubes' light. Not built until a crop against B shows a difference.
+- **The ring check's "FAIL" in this run comes from the metric, not a regression.**
+  - From 7b58f7832, `lod ahead` checks from part R's ring (87 b at speed), not 248. So hoq is the first run where the band from 87 to 248 b is checked at all.
+  - It shows far tiles in that band coarser than wanted for 5 s at the ring's edge (87-104 b), on the 5090 too, cold. The median "ahead" of 480 (hoz2 3344) is the same change.
+  - This is what `core:ho_ring_shown` targets; the laptop pair tests it.
