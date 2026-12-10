@@ -749,3 +749,13 @@ Leg 1 starts at 532.16 s (capture 531.12), so the rose arrival at f120-146 is 53
 - **t 532,** the ring check's one coarse second (87 b): f176-236 match HK1c on screen, with no coarse cubes and no holes. Invisible, like hoq's 5 s.
 - **Fast frames:** 2.79 / 5.87 / 24.2 ms, alone; 0 slow frames in the 20x leg; memory 8.79 GB.
 - **Still to come:** Glitch finder's full scan (arrival, ring counts) and the warm run.
+
+## Laptop pass lines at 10x (12-10, Ronald via the Manager: laptop flights 10x max, Medium judged at 10x)
+
+- **Where the ring sits at 10x.** 20x flies at 218 b/s (log, f1104), so 10x is about 109 b/s. Part R's target is full reach at 10 b/s or less, down to 0.35 × reach at 100 b/s or more. 109 b/s is past 100, so the target stays **87 b**, the same as 20x. The ring sits wider only where the smoothed speed dips under 100 (at 90 b/s, 104 b), or where the narrowed floor holds it out for a level-0 tile ahead that is not shown yet. So the lines below keep 87 + band as the margin. The floor's widening is a line of its own, not a looser margin.
+- **The narrowed-floor laptop pair (`ho_ring_shown` 0 / 1, 10x both arms, cold) passes when:**
+  1. **Floor not pinning:** the ring is wider than 120 b for no more than 10% of the fast-leg seconds in arm 1. The ring is read from the `ho ring` lines, which now log every floor move. Arm 1 of tlRF pinned at 248 for 100%.
+  2. **Keeping up:** at most 2 fast-leg seconds below ring+margin in either arm, none of them `hole` (`lod ahead`). The 20x arms had 3 / 17, and A had 9. At half the speed the laptop should keep up, and a miss is coarse at the band, as on the 5090.
+  3. **No stand-in artefacts on screen:** no floating slab, black underside or sky hole at any frame (Glitch finder's M1 and N1b scan on both arms). No arrival step above 5 luma at the rose, grass or badlands boxes.
+  4. **Frames:** fast p50 at most 16.7 ms (60 fps, Medium's bar) and p99 at most 33 ms in both arms, each arm started at 70 C or cooler, with its start temperature logged.
+  5. **Arm 1 against arm 0:** p50 within 1 ms, and arm 1 no worse on 2 and 3. Then the floor ships on. If arm 1 only adds ring width, the floor stays off on the laptop and the 87 b ring holds.
