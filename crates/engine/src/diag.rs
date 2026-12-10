@@ -419,6 +419,7 @@ pub fn memory() -> u64 {
     }
     let mut c = Counters { cb: size_of::<Counters>() as u32, ..Default::default() };
     if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } != 0 {
+        PAGE_FAULTS.store(c.page_faults as u64, Ordering::Relaxed);
         PEAK.fetch_max(c.peak_working_set as u64, Ordering::Relaxed);
         COMMIT_PEAK.fetch_max(c.peak_pagefile as u64, Ordering::Relaxed);
         COMMIT_NOW.store(c.pagefile as u64, Ordering::Relaxed);
@@ -465,6 +466,61 @@ static COMMIT_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 
 #[cfg(not(windows))]
 pub fn commit_now() -> u64 {
+    0
+}
+
+/// chiacraft (cover-batch, 12-10): the process's page faults so far (Windows' `PageFaultCount`, soft
+/// and hard); 0 where unknown. A join's long step logs its share (R7: the far cover's 29-34 s, 1.6M).
+#[cfg(windows)]
+pub fn page_faults() -> u64 {
+    memory();
+    PAGE_FAULTS.load(Ordering::Relaxed)
+}
+
+#[cfg(windows)]
+static PAGE_FAULTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(not(windows))]
+pub fn page_faults() -> u64 {
+    0
+}
+
+/// chiacraft (cover-batch, 12-10): physical memory free for the process now (Windows'
+/// `ullAvailPhys`), in bytes; 0 where unknown.
+#[cfg(windows)]
+pub fn free_ram() -> u64 {
+    #[repr(C)]
+    struct Status {
+        length: u32,
+        load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(status: *mut Status) -> i32;
+    }
+    let mut st = Status {
+        length: size_of::<Status>() as u32,
+        load: 0,
+        total_phys: 0,
+        avail_phys: 0,
+        total_page_file: 0,
+        avail_page_file: 0,
+        total_virtual: 0,
+        avail_virtual: 0,
+        avail_extended_virtual: 0,
+    };
+    // SAFETY: a plain query into a struct of the size it is told.
+    if unsafe { GlobalMemoryStatusEx(&mut st) } != 0 { st.avail_phys } else { 0 }
+}
+
+#[cfg(not(windows))]
+pub fn free_ram() -> u64 {
     0
 }
 
