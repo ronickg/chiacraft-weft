@@ -500,5 +500,5 @@ flashes 83→1). How it fits F: the same fade, not another one. Part F makes eve
 complement, each on its own. Without it a fading column's cubes fade only all together, and a cube joining a column
 already shown (a tower's upper cubes, a shoreline) pops whole. The two don't stack on one surface: one fade value,
 two sides of it.
-Folded (2ce…, see git): `cube_fade_in()` is on with `core:ho_fades`, so `ho_fades=0` turns both off and the
+Folded (be138327a): `cube_fade_in()` is on with `core:ho_fades`, so `ho_fades=0` turns both off and the
 old key still turns it on alone. It goes in the build after the BA confirm pair, since it changes arm C.
