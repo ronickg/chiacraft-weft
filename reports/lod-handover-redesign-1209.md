@@ -545,3 +545,9 @@ FA cold pair, Glitch finder's scan: no gain from pick ahead. Events outside the 
 FA1c also has a GR cluster at f268 that FA0c lacks, and its ahead.txt shows one waiting spot within 128 in the cone.
 The fewer coarse-ahead lines (2 vs 4) don't show as fewer events. Leaning drop. The warm AB+BA decides; a drop
 needs only that the coarse count doesn't move there.
+hoy, Glitch finder's scan: the cleanest run so far, 113 events (B HCBac 263, hox 253). No near families, no horizon
+bands. Arrival: rose +1.5, grass +1.0, badlands -0.8, so no step. Portal PASS.
+**Garden: the terracotta pillars are gone (67800cf95 proven).** The middle shows grey glass, as B does. Leftovers at
+f1118-1120: a thin pale-pink column, far left (end rods, for hoz's thin rule), and a faint rainbow strip low in the
+centre (stained glass, stage 2). N1b's box is still there, faded (hoz's probe). N4 at f1071 is the same in B, so not a
+glitch.
