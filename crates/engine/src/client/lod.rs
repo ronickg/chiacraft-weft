@@ -8221,8 +8221,11 @@ fn cube_ground() -> bool {
 /// chiacraft (cube-fade-in, 12-08): `core:lod_cube_fade_in`, read live: cubes new to a column dither in
 /// as the far tile's complement while it fades, each joining cube on its own (`update_mask`'s new bits,
 /// `world.wgsl`'s `cube_fading_in`; `CubeTable`'s `FADE_IN` sends them to the fade pipelines).
+/// chiacraft (lod-redesign, 12-10): part of part F's one fade rule: on with `core:ho_fades`, the cubes'
+/// half of the same fade (the far tile fades out by the column's fade byte, its new cubes fade in as
+/// its complement); `core:ho_fades=0` turns both off, `core:lod_cube_fade_in=1` still turns it on alone.
 pub(crate) fn cube_fade_in() -> bool {
-    crate::config::try_by_name("core:lod_cube_fade_in").is_some_and(|id| crate::config::get(id) != 0.0)
+    ho_fades() || crate::config::try_by_name("core:lod_cube_fade_in").is_some_and(|id| crate::config::get(id) != 0.0)
 }
 
 /// chiacraft (cube-fade-in, 12-08): what a copy of the mask (`WorldRenderer::lod_mask_cpu`, centred on

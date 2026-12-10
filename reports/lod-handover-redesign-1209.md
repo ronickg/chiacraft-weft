@@ -491,3 +491,14 @@ never shows that far tile there. Since N0 (natural ground off) has the box too, 
 **Merge note:** claude/far-float's bbc84178a registers the same probe keys (`core:lod_float_probe_x/_z/_r`) and its
 own `float_probe`/`FLOAT_PROBE`. If far-float is merged with this branch, keep this branch's probe and drop bbc84178a's,
 or the keys are registered twice.
+
+### `core:lod_cube_fade_in` and part F (12-10)
+
+Glitch finder's CF AB pair: near-ring pop-ins about 3x fewer with no ghosting (ring events 182→57, pop-ins 36→8, bright
+flashes 83→1). How it fits F: the same fade, not another one. Part F makes every far path obey the column's fade byte
+(the far tile fading out). Cube fade-in is the other half: cubes new to a column dither in as that fade's exact
+complement, each on its own. Without it a fading column's cubes fade only all together, and a cube joining a column
+already shown (a tower's upper cubes, a shoreline) pops whole. The two don't stack on one surface: one fade value,
+two sides of it.
+Folded (2ce…, see git): `cube_fade_in()` is on with `core:ho_fades`, so `ho_fades=0` turns both off and the
+old key still turns it on alone. It goes in the build after the BA confirm pair, since it changes arm C.
