@@ -660,6 +660,33 @@ fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize, a
         })
     };
     let y = float_ground(&ground, known, trunk_at, natural_ground());
+    // chiacraft (lod-redesign, 12-10, probe): every column near `core:lod_float_probe_*`, whatever the rule did:
+    // all its saved runs (shown, trunk, natural) and the ground chosen, to say which path drew the garden's pillars.
+    if float_probe(at, true) {
+        let runs: Vec<String> = list
+            .iter()
+            .rev()
+            .flat_map(|(&cy, tops)| tops.column(i).iter().rev().map(move |r| (cy * 16 + r.bottom, cy * 16 + r.top, r.block)))
+            .map(|(b, t, block)| {
+                let flags = format!(
+                    "{}{}{}",
+                    if shows(c, block) { "" } else { " hidden" },
+                    if trunk(c, block) { " trunk" } else { "" },
+                    if natural(c, block) { " natural" } else { "" }
+                );
+                format!("{b}-{t} {}{flags}", c.block_of(block).name)
+            })
+            .collect();
+        log::info!(
+            "far probe ground {} {}: {:?} (first run top {:?}, formula {formula}, split {}), runs [{}]",
+            at.x,
+            at.y,
+            y,
+            ground.first().map(|r| r.1),
+            natural_ground(),
+            runs.join(", ")
+        );
+    }
     // chiacraft (far-float): the first `FLOAT_LOG` columns it moves logged, with what floats, so a
     // run says where the rule acted (a garden's flowers, or a natural overhang it must leave be).
     if let (Some(&(_, old, _)), Some(new)) = (ground.first(), y)
@@ -707,6 +734,21 @@ fn fit_spans(spans: &mut Vec<Span>) {
 /// used up around the spawn in 11 s, and the garden and the cathedral never showed.
 const FLOAT_LOG: u32 = 20000;
 const FLOAT_LOG_AREA: u32 = 24;
+
+/// chiacraft (lod-redesign, 12-10; same keys as far-float's probe): whether `at` is within `core:lod_float_probe_r`
+/// blocks of `core:lod_float_probe_x`, `_z` (r 0: off), while the run has room: 3000 lines of each kind (`ground`:
+/// `imported_ground`'s choice; else the column as stored).
+fn float_probe(at: IVec2, ground: bool) -> bool {
+    static PROBED: [std::sync::atomic::AtomicU32; 2] = [std::sync::atomic::AtomicU32::new(0), std::sync::atomic::AtomicU32::new(0)];
+    let key = |n: &str| crate::config::try_by_name(n).map_or(0.0, crate::config::get);
+    let r = key("core:lod_float_probe_r");
+    if r <= 0.0 {
+        return false;
+    }
+    let dx = f64::from(at.x) - key("core:lod_float_probe_x");
+    let dz = f64::from(at.y) - key("core:lod_float_probe_z");
+    dx * dx + dz * dz <= r * r && PROBED[ground as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3000
+}
 
 /// chiacraft (lod-redesign, 12-10): whether a moved column at `at` is still under its square's `FLOAT_LOG_AREA`.
 fn float_log_area(at: IVec2) -> bool {
@@ -1970,6 +2012,17 @@ impl DimTops {
                 }
                 None => None,
             };
+            // chiacraft (lod-redesign, 12-10): the probe's columns (`float_probe`) as stored: ground and spans.
+            if self.imported && float_probe(p, false) {
+                let spans: Vec<String> = now.iter().flat_map(|n| &n.spans).map(|s| format!("{}-{} {}", s.bottom, s.top, c.block_of(s.block).name)).collect();
+                log::info!(
+                    "far probe column {} {}: stored {}, spans [{}]",
+                    p.x,
+                    p.y,
+                    now.as_ref().map_or("none (terrain)".to_string(), |n| format!("ground {} top {}", n.y, c.block_of(n.top).name)),
+                    spans.join(", ")
+                );
+            }
             out.push((p, now));
         }
         out

@@ -1284,6 +1284,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // stands on that ground as spans in its own blocks' colours, not as ground of its top block's
         // colour down to its neighbours' (the garden's pillars at 20x). With `core:lod_import_float`.
         number("core:lod_natural_ground", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign, 12-10; far-float's probe keys, no page, for runs): every imported column within
+        // `core:lod_float_probe_r` blocks of x, z logged twice, its ground choice with all its runs and the column as
+        // stored (`server::lod_tops` `float_probe`); r 0 off.
+        number("core:lod_float_probe_x", ck::INT, 0.0, -30000000.0, 30000000.0, 1.0),
+        number("core:lod_float_probe_z", ck::INT, 0.0, -30000000.0, 30000000.0, 1.0),
+        number("core:lod_float_probe_r", ck::INT, 0.0, 0.0, 2048.0, 1.0),
         // Near cubes made nearest the view's centre now first, and jobs for places left behind
         // dropped on the way (`client::terrain` `left_behind`), live.
         number("core:cube_queue_near", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
