@@ -750,6 +750,7 @@ Leg 1 starts at 532.16 s (capture 531.12), so the rose arrival at f120-146 is 53
 - **Fast frames:** 2.79 / 5.87 / 24.2 ms, alone; 0 slow frames in the 20x leg; memory 8.79 GB.
 - **Glitch finder's full scan (12-10): the cleanest cold run so far.** 105 events, no new family. Ring metric 62 / 527 / 2 big (HK1c 53/519/2, RS1c 62/541/4); near band 33/167, mid 4/16, far 2/8. Arrival rose/grass/badlands +1.3/+0.7/-0.8: no step, 0 repeated frames. N1b as B. The biggest are known families: D1 swap s95 f146 (RS1c's f144 cap), N2 swap s74 f201, the N4 fast pan f1070-1082. Table `images/glitch/2026-12-09/compare_R6.tsv`.
 - **Run 6 warm (tfallR6w, alone, the same build and cache):** exit 0, 0 frames dropped. The ring check found 2 s at t 530-531, both coarse at 87-90 b, the ring's edge (R6c: 1 s at t 532). Ahead min 504 (coarse), median 4096. Fast frames 2.97 / 6.34 / 38.6 ms (R6c 2.79 / 5.87 / 24.2); the 38.6 ms max is one spike, to read in the scan. Still to come: Glitch finder's scan of R6w.
+- **Ronald's jungle flag (R6 f504-522), not the handover:** the far jungle band's trunk stripes are the same in B (HCBac f512), where DH (pack off) draws closed flat green. It is far-tile canopy thinning, passed to Far tree cover (sheet `images/glitch/2026-12-10/R6_jungle_B_DH_crop.jpg`).
 
 ## Laptop pass lines at 10x (12-10, Ronald via the Manager: laptop flights 10x max, Medium judged at 10x)
 
