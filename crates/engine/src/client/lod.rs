@@ -6232,16 +6232,28 @@ impl Lod {
         {
             let planes = super::world_render::projection_planes(view.projection);
             let p = glam::DVec2::new(view.pos.x, view.pos.z);
+            // chiacraft (memsoft, 12-10, tlTIPac's near collapses): a tile goes only if its parent's whole box
+            // is off screen too. A parent counts as covered only by all four children (`hole`, the frontier),
+            // so freeing one child behind the camera put the coarse parent over its siblings on screen: the
+            // near view fell to flat coarse tiles for 0.7-1.7 s after each failure. Nor within the cubes' load
+            // reach, where a coarse stand-in shows in front of the camera.
+            let reach = f64::from((self.half + 1) * 16);
+            let off_screen = |o: IVec2, size: i32, y: (i32, i32)| {
+                let min = (DVec3::new(o.x as f64, y.0 as f64, o.y as f64) - view.pos).as_vec3();
+                let max = (DVec3::new((o.x + size) as f64, y.1 as f64, (o.y + size) as f64) - view.pos).as_vec3();
+                view.area(min, max, &planes) <= 0.0
+            };
             let mut off: Vec<(std::cmp::Reverse<u64>, TileKey)> = self
                 .ready
                 .iter()
                 .filter(|(k, _)| **k != key && !fading.contains(k))
                 .filter_map(|(&k, tile)| {
-                    let origin = k.origin();
-                    let min = (DVec3::new(origin.x as f64, tile.y.0 as f64, origin.y as f64) - view.pos).as_vec3();
-                    let max = (DVec3::new(origin.x as f64 + k.size() as f64, tile.y.1 as f64, origin.y as f64 + k.size() as f64) - view.pos)
-                        .as_vec3();
-                    (view.area(min, max, &planes) <= 0.0).then(|| (std::cmp::Reverse(k.distance(p).0.to_bits()), k))
+                    let d = k.distance(p).0;
+                    let parent = k.parent();
+                    (d >= reach
+                        && off_screen(k.origin(), k.size(), tile.y)
+                        && (k.level >= self.max_level || off_screen(parent.origin(), parent.size(), tile.y)))
+                    .then(|| (std::cmp::Reverse(d.to_bits()), k))
                 })
                 .collect();
             off.sort_unstable();
