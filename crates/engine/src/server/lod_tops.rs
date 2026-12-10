@@ -638,6 +638,28 @@ fn cap_float() -> bool {
     natural_ground() && crate::config::try_by_name("core:far_cap_float").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
+/// chiacraft (lod-redesign, 12-10, the rose's span budget): `core:far_max_spans`, the spans a stored column keeps
+/// (8, as `MAX_SPANS`, up to 32). The cathedral's rose crosses more than 8 touching runs a column, and
+/// `fit_spans` joined its panes and tracery into one bar of one colour. In the far index's key.
+pub(crate) fn max_spans() -> usize {
+    crate::config::try_by_name("core:far_max_spans").map_or(MAX_SPANS, |id| (crate::config::get(id) as usize).clamp(MAX_SPANS, 32))
+}
+
+/// chiacraft (lod-redesign, 12-10): `core:far_max_runs`, the runs a cube column keeps, the highest (6, as
+/// `MAX_RUNS`, up to 32), so a busy cube's lower runs (a window's panes under its tracery) reach the column.
+/// The runs are written with the world's cubes (the run region files), so a change acts on cubes saved or
+/// imported after it, and it must match how the world's cubes were written: `known` reads a cube column
+/// holding exactly this many runs as cut. In the far index's key.
+fn max_runs() -> usize {
+    crate::config::try_by_name("core:far_max_runs").map_or(MAX_RUNS, |id| (crate::config::get(id) as usize).clamp(MAX_RUNS, 32))
+}
+
+/// chiacraft (lod-redesign, 12-10): `core:far_span_join_same`, `fit_spans` joins neighbours of one block
+/// first (smallest gap), and a run of another block only when none are left (0: smallest gap, as before).
+fn span_join_same() -> bool {
+    crate::config::try_by_name("core:far_span_join_same").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
 /// chiacraft (far-float): Minecraft's natural ground blocks by name (`natural`).
 const NATURAL: &[&str] = &[
     "stone", "dirt", "grass", "grass_block", "coarse_dirt", "podzol", "mycelium", "rooted_dirt",
@@ -672,11 +694,12 @@ fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize, a
     }
     // Whether the saved cubes say what is at `y`: its cube saved, and `y` not under the lowest run
     // of a column that kept only its highest `MAX_RUNS`.
+    let runs_kept = max_runs();
     let known = |y: i32| {
         let cy = y.div_euclid(16);
         list.get(&cy).is_some_and(|tops| {
             let col = tops.column(i);
-            col.len() < MAX_RUNS || col.first().is_some_and(|r| y - cy * 16 >= r.bottom)
+            col.len() < runs_kept || col.first().is_some_and(|r| y - cy * 16 >= r.bottom)
         })
     };
     // chiacraft (lod-redesign, 12-10): whether `y` is in a trunk's run (a stem the ground list leaves out).
@@ -759,10 +782,17 @@ fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize, a
 /// to where they began filled the cathedral portal's arch to the floor (HCCac f120-140): a wall's pieces touch
 /// and join first, an opening stays.
 fn fit_spans(spans: &mut Vec<Span>) {
-    while spans.len() > MAX_SPANS {
-        let at = (0..spans.len() - 1)
-            .min_by_key(|&i| spans[i + 1].bottom - spans[i].top)
-            .unwrap_or(0);
+    fit_spans_to(spans, max_spans(), span_join_same());
+}
+
+/// `fit_spans` with its budget and rule given (the tests' own).
+fn fit_spans_to(spans: &mut Vec<Span>, max: usize, same_first: bool) {
+    while spans.len() > max {
+        let gap = |i: usize| spans[i + 1].bottom - spans[i].top;
+        let same = same_first
+            .then(|| (0..spans.len() - 1).filter(|&i| spans[i].block == spans[i + 1].block).min_by_key(|&i| gap(i)))
+            .flatten();
+        let at = same.unwrap_or_else(|| (0..spans.len() - 1).min_by_key(|&i| gap(i)).unwrap_or(0));
         let (a, b) = (spans[at], spans[at + 1]);
         let tall = |s: &Span| s.top - s.bottom;
         spans[at] = Span {
@@ -993,6 +1023,7 @@ impl RunsRead {
 pub struct RunsDone(Result<Vec<(IVec2, i32, CubeTops)>, String>);
 
 fn tops_of(c: &Content, cube: &Cube, around: &Around, plants: bool) -> CubeTops {
+    let keep = max_runs();
     let mut at = Box::new([0u16; 257]);
     let mut runs = Vec::new();
     for z in 0..16 {
@@ -1026,7 +1057,7 @@ fn tops_of(c: &Content, cube: &Cube, around: &Around, plants: bool) -> CubeTops 
                     light: light_by(cube, around, x, z, lo, y - 1) | biome,
                 });
             }
-            runs.extend_from_slice(&column[column.len().saturating_sub(MAX_RUNS)..]);
+            runs.extend_from_slice(&column[column.len().saturating_sub(keep)..]);
         }
     }
     at[256] = runs.len() as u16;
@@ -1778,7 +1809,7 @@ impl DimTops {
         start.lod_blocks(preview).iter().any(|&(p, state)| {
             let Some(runs) = self.saved_runs(p) else { return false };
             let y = p.y.rem_euclid(16);
-            if runs.len() == MAX_RUNS && y < runs[0].bottom {
+            if runs.len() == max_runs() && y < runs[0].bottom {
                 return false;
             }
             impostor_block(snap.c, state)
@@ -1983,7 +2014,7 @@ impl DimTops {
             if self.imported && natural_ground() {
                 fit_spans(&mut spans);
             } else {
-                let dropped = spans.len().saturating_sub(MAX_SPANS);
+                let dropped = spans.len().saturating_sub(max_spans());
                 spans.drain(..dropped);
             }
             // The ground under them: from the highest saved cube down, what shows in it; where
@@ -3847,7 +3878,7 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
     // columns out (`WEFT_LOD_INDEX`, hashed at build time), the settings it reads, and the
     // terrain's formula at sample columns: a column is kept only where the saved cubes differ from
     // the formula's, and an imported one stands on the lower of the two grounds.
-    let source = part(&mut |h| (env!("WEFT_LOD_INDEX"), import_ground(), import_float(), natural_ground(), NATURAL_GROUND_RULES, cap_float()).hash(h));
+    let source = part(&mut |h| (env!("WEFT_LOD_INDEX"), import_ground(), import_float(), natural_ground(), NATURAL_GROUND_RULES, cap_float(), max_spans(), max_runs(), span_join_same()).hash(h));
     // chiacraft (lodjoin, 12-05): the 64 samples side by side. One by one they took 2.5 s of the
     // join on the laptop (lj_a: about 40 ms a column, far out and past the caches); hashed in
     // order, so the key is the same.
@@ -3930,6 +3961,26 @@ mod tests {
         assert_eq!(spans.len(), MAX_SPANS);
         assert!(spans.windows(2).any(|w| w[0].top == 79 && w[1].bottom == 90), "the opening 80-89 stays");
         assert_eq!(spans[0].bottom, 70);
+    }
+
+    /// lod-redesign (12-10, the rose): with a bigger budget a window's panes keep their own spans, and
+    /// joining one block's neighbours first keeps a run of another block apart.
+    #[test]
+    fn span_budget_and_same_block_first() {
+        let s = |bottom, top, block| Span { bottom, top, block, light: 0 };
+        // A window 152-167: panes of four colours between stone tracery, on a wall.
+        let window: Vec<Span> = (152..168).map(|y| s(y, y, [1, 9, 2, 9, 3, 9, 4, 9][(y - 152) as usize % 8])).collect();
+        let mut spans = window.clone();
+        fit_spans_to(&mut spans, 16, false);
+        assert_eq!(spans.len(), 16, "16 runs fit a budget of 16 untouched");
+        let mut spans = window.clone();
+        spans.extend([s(170, 171, 9), s(175, 175, 9), s(180, 180, 9)]);
+        fit_spans_to(&mut spans, 16, true);
+        assert_eq!(spans.len(), 16);
+        assert!(spans[..16].iter().filter(|sp| sp.bottom >= 152 && sp.top <= 167).count() >= 13, "the panes stay apart");
+        let mut spans = window;
+        fit_spans_to(&mut spans, 8, false);
+        assert_eq!(spans.len(), 8);
     }
 
     #[test]

@@ -1305,6 +1305,16 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // right under it floats whatever the gap, not only over 8 (a concrete tower's mushroom cap stood as the
         // ground, a box in its colour to the land). Soil or rock over a build stays. In the saved far index's key.
         number("core:far_cap_float", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign, 12-10, the rose window): the spans a stored far column keeps, 8 (as before)
+        // to 32. A column through a window crosses more touching runs than 8 and its panes joined into one
+        // bar of one colour. The far index is made again after a change.
+        number("core:far_max_spans", ck::INT, 8.0, 8.0, 32.0, 8.0),
+        // chiacraft (lod-redesign, 12-10): the runs a cube column keeps in the world's run files, 6 (as before)
+        // to 32. Written when cubes are saved or imported, so set it at the import and keep it for that world.
+        number("core:far_max_runs", ck::INT, 6.0, 6.0, 32.0, 2.0),
+        // chiacraft (lod-redesign, 12-10): a far column over its span budget joins neighbours of one block
+        // first, and only then a run of another block (0: the smallest gap, as before). Far index key.
+        number("core:far_span_join_same", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-redesign, 12-10; far-float's probe keys, no page, for runs): every imported column within
         // `core:lod_float_probe_r` blocks of x, z logged twice, its ground choice with all its runs and the column as
         // stored (`server::lod_tops` `float_probe`); r 0 off.
