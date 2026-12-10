@@ -886,3 +886,29 @@ In about half the 5090 runs mcvanilla loaded after the far terrain was described
   - **Held spans:** 16.23 M (about 454 MB) at 16, 16.22 M at 24. sp8 logged no memory line before it ended, so 8 against 16 is still missing.
   - **Rebuild and mesh time:** taken on a shared 5090 that got quieter as the batch went (rebuild 514 → 177 s, mesh 3929 / 6209 / 3970 / 3054 / 2970 µs a tile), so they read as noise and decide nothing.
 - **Pick by the Manager's rule: `core:far_max_spans` 16**, if a quiet pair confirms its cost is within a few percent. That pair is sp8 against sp16, alone, AB and BA, reading the `lod memory` line and `far mesh time`. Until then the default stays 8.
+
+## The s1_450 olive hill: a look win for `ho_column` + `ho_ring_shown` (12-10, LOD all-in's sheet)
+
+Sheet: `images/act-cost/2026-12-10/prssheet/olive_refs_bowl.png` (tfall s1_450_n, six runs).
+- **Plain lodall runs** (HCBac, IKb2, FWG0, FWG2, PR1): the hill above and left of the forest is a muted, blurred olive patch with a round edge. These runs agree with each other within 0.004 bowl RMSE.
+- **R6w** (hocol b27e00c7b, `ho_column` 1 + `ho_ring_shown` 1): the same hill is crisp, terraced and bright green, about 0.016 from the others.
+- **Not from:** farwalls-grass (FWG0 = FWG2) or packreload (PR1).
+- **My read:** the round edge is the coarse ring that the narrowed floor stops drawing. Without `ho_ring_shown`, a coarse tile stands in over the hill until the finer level arrives, and at s1 it is still standing.
+- **Still open:** DH's BWd late shot will show whether lodall's patch sharpens with time (a wait) or stays (the ring is kept). Either way, the two keys are where it is fixed.
+
+## TK cone failures, warm: the server's column readers, not the cache (12-10, tfallTKb4 against tfallTKb04, LOD all-in's builds)
+
+- **Why the cache can't help:** a far tile's cache key includes the hash of its imported columns (`lod.rs` tile job, `cache.rs` `Entry::new`). A tile is only looked up once the server's far send brings those columns. The 93% hit rate counts only those lookups.
+- **The `early` stand-in** (the last run's tile while columns come) applies only before the first columns are seen or while an import region is pending, never in flight.
+- **What waited (tfallTKb4, out leg, t 544-551, 216-219 b/s):**
+  - The far readers were at their cap: 2048 in flight, 2040 queued.
+  - Queue wait per job was 154-1864 ms (1977 ms max), with region open waits of up to 32 ms each and 1.5 s at most.
+  - "Told not sent in view" held 294-818 columns at 0-64 b and 2000-3000 at 64-128 b; the near cone showed `far` waits (cone128_far 55-82).
+  - At 219 b/s the camera crosses the 248 b ring in about 1.1 s.
+- **The return leg** read about 11000 columns a second at 54-270 us each, with nothing waiting.
+- **tfallTKb04** (same build and warm cache, `core:lod_cache_code_rules=0`, 29 min later) passed the cone check: 0 s waiting within 128 b. Its reader open waits were about 0 and its queue waits 140-200 ms.
+- **Verdict:** the difference is the server's region opens and queue depth. A cold OS file cache on the first run is likely but not proved.
+- **Not a handover part.** It goes to Far job priority / LOD all-in, three ways in:
+  1. Key the cache lookup on something the client has without waiting for the columns, such as a per-region hash sent first.
+  2. Let the early stand-in apply in flight too.
+  3. Have the readers read nearest-first under the cap.
