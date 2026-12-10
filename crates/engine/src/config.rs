@@ -785,7 +785,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // (its structures a box a column, for the cubes to stand in front) only inside the ring's least
         // radius, not the cubes' whole load reach: between them the ring draws no cubes, and the one-column
         // tiles stood as a bed of nails (the laptop's grey pole field). Far tiles made after a change.
-        number("core:ho_cells_past_ring", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // On by default since 12-10 (decided); 0: as before.
+        number("core:ho_cells_past_ring", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // Part F, one fade rule: every far path dithers a fading tile alike (`fs_lod_open` too), the
         // horizon cull takes only tiles done fading as occluders, and the far draw list is remade while
         // first fades run so they finish. 0: as before. Live.
@@ -1763,8 +1764,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:lod_first_frame_fogged", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (memsoft, 12-10): a failed far-tile upload frees spares and tiles off screen and
         // lowers the pick's share, instead of raising the memory floor for the whole view
-        // (`client::lod` `memory_soft_fail`). Off: the floor, as before.
-        number("core:lod_memory_soft", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // (`client::lod` `memory_soft_fail`). On by default since 12-10 (decided). Off: the floor, as before.
+        number("core:lod_memory_soft", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (landrate, 12-10): four times a second with `load` debug, the far tiles drawn ahead
         // by distance band and level beside the level the distance rule wants (`client::lod`
         // `log_levels`, "lod levels ahead"). Off: no line.

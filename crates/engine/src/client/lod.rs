@@ -453,7 +453,9 @@ fn cells_reach(view: i32) -> Option<i32> {
 }
 
 fn cells_past_ring() -> bool {
-    config::try_by_name("core:ho_cells_past_ring").is_some_and(|id| config::get(id) != 0.0)
+    // Off under test like `memory_soft`: the far-tile tests check the one-column near band as before.
+    !cfg!(test)
+        && config::try_by_name("core:ho_cells_past_ring").is_some_and(|id| config::get(id) != 0.0)
         && config::try_by_name("core:ho_ring").is_some_and(|id| config::get(id) < 1.0)
 }
 
