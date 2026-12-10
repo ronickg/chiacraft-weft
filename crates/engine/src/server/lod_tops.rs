@@ -568,8 +568,9 @@ fn import_float() -> bool {
 }
 
 /// chiacraft (lod-redesign): the natural-ground rules' version, in the saved LOD index key: 2 (12-10) land from the
-/// foot up, natural caps on trunks float, spans fit by closing gaps; 3 (hox, 12-10) land from the foot up taken out; 4 thin natural stacks float over `NATURAL_GAP`; 5 that gap 8, never a liquid's stack; 6 (12-10, N1b) a thin terracotta stack over a build floats (`core:far_cap_float`).
-const NATURAL_GROUND_RULES: u32 = 6;
+/// foot up, natural caps on trunks float, spans fit by closing gaps; 3 (hox, 12-10) land from the foot up taken out; 4 thin natural stacks float over `NATURAL_GAP`; 5 that gap 8, never a liquid's stack; 6 (12-10, N1b) a thin terracotta stack over a build floats; 7 (12-10, N1b) in
+/// place of 6 and of 5's terracotta caps: only soil or rock makes a stack land, terracotta alone floats as a build (`core:far_cap_float`).
+const NATURAL_GROUND_RULES: u32 = 7;
 
 /// chiacraft (lod-redesign, 12-09, PIL): `core:lod_natural_ground`, on unless set off, and only with
 /// `import_float`: a stack with natural ground in it stands on that ground's top (`float_ground`).
@@ -632,7 +633,7 @@ fn named_natural(c: &Content, s: u32) -> bool {
 }
 
 /// chiacraft (lod-redesign, 12-10, N1b): `core:far_cap_float`, on unless set off, with `natural_ground`:
-/// a thin terracotta (or sandstone, ore) stack over a build floats whatever the gap (`float_ground`).
+/// terracotta (or sandstone, an ore) alone doesn't make a stack land; only soil or rock does (`float_ground`).
 fn cap_float() -> bool {
     natural_ground() && crate::config::try_by_name("core:far_cap_float").is_none_or(|id| crate::config::get(id) != 0.0)
 }
@@ -849,18 +850,24 @@ fn float_ground(
         let thin = top - bottom < FLOAT_MAX;
         if split {
             let lower = j < ground.len();
-            // No natural run: floats over known air or while thin.
-            if !land && lower && (thin || known(bottom - 1)) {
+            // lod-redesign (12-10, N1b, `core:far_cap_float`): soil or rock (`natural` but not by its name alone:
+            // `named_at`, terracotta, sandstone, an ore) is what makes a stack land. Terracotta on its own over air is
+            // a cap or a build in the land's colours, and floats as any build does; touching soil or rock (a badlands
+            // slope) it is land as before. With the key off `named_at` is never true: as before.
+            let soil = |r: usize| ground[r].2 && !named_at(ground[r].1);
+            let soil_land = (k..j).any(soil);
+            // No soil or rock in it: floats over known air or while thin.
+            if !soil_land && lower && (thin || known(bottom - 1)) {
                 k = j;
                 continue;
             }
-            // All natural and thin (lod-redesign, hox 12-10): with the natural runs just under it less than `NATURAL_GAP`
-            // apart taken with it while it stays thin, it floats over a trunk or over `NATURAL_GAP` known blocks or more
-            // (terracotta caps 119-125 over grass at 105 in the garden stood as ground: red and pink pillars to the
-            // neighbours). Over a smaller gap it is an overhang and stays (ffl's grass on dirt over 2 blocks).
-            if land && (k..j).all(|r| ground[r].2) && thin && !liquid_in(bottom, top) {
+            // All soil or rock and thin (lod-redesign, hox 12-10): with the soil runs just under it less than
+            // `NATURAL_GAP` apart taken with it while it stays thin, it floats over a trunk or over `NATURAL_GAP` known
+            // blocks or more. Over a smaller gap it is an overhang and stays (ffl's grass on dirt over 2 blocks), and so
+            // does a crust over a buried room.
+            if soil_land && (k..j).all(soil) && thin && !liquid_in(bottom, top) {
                 let (mut c, mut cb) = (j, bottom);
-                while c < ground.len() && ground[c].2 && cb - 1 - ground[c].1 < NATURAL_GAP && top - ground[c].0 < FLOAT_MAX {
+                while c < ground.len() && soil(c) && cb - 1 - ground[c].1 < NATURAL_GAP && top - ground[c].0 < FLOAT_MAX {
                     cb = ground[c].0;
                     c += 1;
                 }
@@ -868,21 +875,6 @@ fn float_ground(
                     k = c;
                     continue;
                 }
-            }
-            // lod-redesign (12-10, N1b, `core:far_cap_float`): a thin stack natural by its name alone (terracotta,
-            // sandstone, ore: `named_at`), over known air with a build right under it (no natural run, no liquid),
-            // floats whatever the gap: the cap of a concrete tower (terracotta 134 over a mushroom block at 126)
-            // stood as the ground, a box in its colour to the land. Soil or rock over a build (a buried room) stays.
-            if land
-                && (k..j).all(|r| ground[r].2 && named_at(ground[r].1))
-                && thin
-                && j < ground.len()
-                && !ground[j].2
-                && known(bottom - 1)
-                && !liquid_in(bottom, top)
-            {
-                k = j;
-                continue;
             }
             // A stack whose top isn't natural stands on its highest natural run (a head on a stem on the grass).
             // lod-redesign (hox, 12-10): not "land from the foot up": 18% of the garden's columns are natural ground
@@ -3986,6 +3978,14 @@ mod tests {
         let tower = [(134, 134, true), (126, 126, false), (98, 98, false), (72, 97, true), (65, 71, true)];
         assert_eq!(float_ground(&tower, all, |_| false, |_, _| false, |y| y == 134, true), Some(97));
         assert_eq!(float_ground(&tower, all, |_| false, |_, _| false, |_| false, true), Some(134));
+        // The garden's striped cap (12-10, N1b: HK1c kept it): 11 blocks of terracotta with a notch, on a stem (a
+        // trunk, out of the list) ringed with terracotta, over the grass at 107. All of it floats.
+        let cap = [(131, 134, true), (124, 129, true), (118, 119, true), (100, 107, true)];
+        assert_eq!(float_ground(&cap, all, |_| false, |_, _| false, |y| y >= 118, true), Some(107));
+        // A badlands slope: terracotta on the stone is land, its top the ground.
+        assert_eq!(float_ground(&[(90, 99, true), (60, 89, true)], all, |_| false, |_, _| false, |y| y >= 90, true), Some(99));
+        // Soil over a build (a buried room's crust over 6 blocks of air) stays.
+        assert_eq!(float_ground(&[(98, 101, true), (80, 91, false), (60, 79, true)], all, |_| false, |_, _| false, |_| false, true), Some(101));
         // hox (12-10): terracotta caps (natural by name) high over the grass float; split ones go together.
         assert_eq!(float_ground(&[(124, 125, true), (120, 123, true), (119, 119, true), (105, 105, true), (60, 104, true)], all, |_| false, |_, _| false, |_| false, true), Some(105));
         assert_eq!(float_ground(&[(92, 93, true), (90, 90, true), (72, 74, true)], all, |_| false, |_, _| false, |_| false, true), Some(74));
