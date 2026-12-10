@@ -851,3 +851,9 @@ In about half the 5090 runs mcvanilla loaded after the far terrain was described
 - **Batch (DH, pack off, one batch):** w0, w1, w1 + shore 1, w1 + shore 2, and a v32 real-chunk reference, at the left bay edge and the far shore. The probe discs at the clump (1302 -4124 r8) and the far shore (1119 -4515 r24) are on every arm. **Pick (Manager):** the arm closest to the reference at both spots; if none beats w0 everywhere, `prefilter_wet` stays off.
 - **The clump:** it is L2 far-plant records (ftc57/58). The per-level probe lines in this batch name its ground.
 - **Laptop strips:** Horizon gap's level log puts L6-L7 stand-ins beyond 2048 b where the rule wants L2-L3, so not a wet case; to confirm.
+
+## Run 6 rerun, real warm (12-10, tfallR6c2 / tfallR6w2, hocol b27e00c7b, alone, DH)
+
+- **Valid pair.** Neither run hit the pack race (the same signature, a144c965), and the warm run took 93% of its far tiles from the cache. So the fallback on 00bbe7d84 did not run. Ronald's two Run 6 clips are recut from this pair.
+- **Cold:** 0 s visible, ahead min 512 at t 539. Fast frames 2.86 / 5.19 / 20.0 ms.
+- **Warm:** 1 s visible, one coarse spot at 87 b, the ring's edge, at t 528 and 218 b/s, in the leg's first second. The server sent everything it was asked for, and no reader dropped any. Fast frames 2.85 / 4.09 / 21.2 ms. The spot is like R6c's t 532 and R6w's t 530-531, which were the same on screen as the clean frames. Glitch finder's scan of t 528 decides whether it shows.
