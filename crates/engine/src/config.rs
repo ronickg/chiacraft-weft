@@ -1482,6 +1482,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // block's side over dirt with its shading; only under a grass top, others keep the band at every level.
         // 0: every level (as before). Far tiles made again on a change.
         number("core:lod_canopy_level", ck::INT, 2.0, 0.0, 8.0, 1.0),
+        // chiacraft (cover-batch, 12-10): the far cover's texels for textures not yet uploaded decoded at
+        // once in parallel, only their small mips kept, and the distant terrain made after the join's
+        // texture preload (at most 20 s). 0: as before, each read and decoded whole on its own.
+        number("core:cover_texels_batch", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-tree-cover #9, 12-07): with the cover on, the coarsest far tiles also draw their
         // trees as groves (`client::lod::far_tree_layer_on`); off, only the canopy's colour. New tiles.
         number("core:far_tree_layer", ck::BOOL, 1.0, 0.0, 1.0, 0.0),

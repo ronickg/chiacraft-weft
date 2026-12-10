@@ -3399,6 +3399,10 @@ fn wants_cells(key: TileKey, near: (IVec2, i32)) -> bool {
     gap(near.0.x, lo.x).max(gap(near.0.y, lo.y)) > near.1
 }
 
+/// chiacraft (cover-batch, 12-10): the longest the distant terrain waits for the join's texture
+/// preload (`core:cover_texels_batch`); past it the far cover decodes what is missing itself.
+const PRELOAD_WAIT: Duration = Duration::from_secs(20);
+
 /// chiacraft (load-priority, 12-06): `core:lod_stand_in`, off unless set on (12-06: lp_tp_on2 still showed a pale water cell over the lake at 11 s and other land at 3-6 s). Within the cubes'
 /// reach a coarse tile is drawn one column a cell (`wants_cells`), each cell's one saved sample a
 /// block wide: right after a teleport, before the cubes show that ground, an imported hill stood
@@ -4071,6 +4075,9 @@ pub struct Lod {
     /// chiacraft (joinclient, 12-05): the far forests' sample shapes for (dim, seed), being made
     /// in the background (`forest::Shapes`); `terrain` is made when they come.
     shaping: Option<(u32, u64, Receiver<forest::Shapes>)>,
+    /// chiacraft (cover-batch, 12-10, `core:cover_texels_batch`): since when the terrain has waited
+    /// for the join's texture preload (`GameTextures::preloaded`), at most `PRELOAD_WAIT`.
+    shapes_held: Option<Instant>,
     baking: Option<Receiver<forest::Atlases>>,
     /// chiacraft (lod-ab, 11-28): the biome colours the forest atlases were last baked with, a
     /// bake again under way when they changed (the seasons' leaves, `set_biome_tints`), and its
@@ -4362,6 +4369,7 @@ impl Lod {
             cache_dir,
             terrain: None,
             shaping: None,
+            shapes_held: None,
             baking: None,
             forest_tints: None,
             rebake_moved: 0,
@@ -5005,10 +5013,21 @@ impl Lod {
                 .shader
                 .is_some()
                 .then(|| (dim, seed, forest::Shapes::start(dim, seed)));
+            self.shapes_held = None;
         }
-        if let Some((d, s, rx)) = &self.shaping
+        // chiacraft (cover-batch, 12-10, `core:cover_texels_batch`): the terrain (its forest atlases and
+        // far cover read a small image of every top and plant texture) is made once the join's preload
+        // has loaded them all, so those reads hit kept mips, not a whole read and decode each (R7: the
+        // cover step before "textures preloaded" took 29-34 s short of memory). At most `PRELOAD_WAIT`.
+        let preload_pending = self.shaping.is_some() && cover::texels_batch() && !textures.preloaded() && {
+            let held = *self.shapes_held.get_or_insert_with(Instant::now);
+            held.elapsed() < PRELOAD_WAIT
+        };
+        if !preload_pending
+            && let Some((d, s, rx)) = &self.shaping
             && let Ok(shapes) = rx.try_recv()
         {
+            self.shapes_held = None;
             let wanted = (*d, *s) == (dim, seed);
             self.shaping = None;
             if wanted {
@@ -6606,6 +6625,15 @@ impl Lod {
             q[2],
             q[3],
             q[4]
+        );
+        // chiacraft (remesh probe, 12-10): the near mesh jobs of the last second, and the first meshes
+        // still waiting in front of the flight.
+        let (w128, wring, wnear) = world.first_waiting_ahead(ring);
+        log::debug!(
+            target: "load",
+            "near mesh: speed={speed:.0} {}; first meshes waiting ahead/beside: {w128} within 128, {wring} within the ring, nearest {}",
+            super::world::mesh_probe::line(),
+            if wnear == f64::MAX { -1.0 } else { wnear.round() }
         );
     }
 
