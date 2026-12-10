@@ -183,11 +183,12 @@ Glitch finder (notes/crew/glitches.md; compare_HOBac_HOAac.tsv, compare_HOBaw_HO
 | (f) near build-up (cathedral ~f136) | present | present | same (part G's batch) |
 | View cone within 128 (as counted / ring-aware) | 0 s / 0 s | 0 s / 0 s | pass both |
 | Frame time x20 leg p50 / p99 / max (ms) | 2.87 / 5.89 / 17.2, warm 2.98 / 5.34 / 29.3 | 2.88 / 5.17 / 18.4, warm 2.82 / 4.90 / 16.8 | same or better |
-| Memory peak (GB) | 9.43 / 9.87 | 10.01 / 10.33 | +0.5 (far tiles kept nearer, hide disc capped by the ring) |
+| Memory peak (GB), all 4 runs | 9.43-10.25 (avg 9.88) | 9.87-10.42 (avg 10.16) | about the same: +0.3 GB on average, the ranges overlap (the first pass's +0.5 was one pair) |
 
 A vs B complete (all 4 A, 4 B runs; DH scorecard): fast x20 p50 A 2.85 / B 2.94 ms avg, p99 A 5.14 / B 5.45, max A 16.8-42.9 /
 B 15.5-29.3; slow p99 ~12.5 both; memory 9.4-10.4 GB both; ring-aware visible seconds A 0 in all four. The one high spike,
-HOAbw's 42.9 ms at t 551 (the stop after the return leg), is a single frame in `end batch: ready` (37 ms,
+HOAbw's 42.9 ms at t 551.04, is the same event as Glitch finder's f945-948 freeze (capture started at t 535.24; f945 =
++15.75 s = t 550.99): a single frame in `end batch: ready` (37 ms,
 `client/world.rs` `end_batch` meshing a large server batch's 26-around checks), code the redesign doesn't touch; no other
 A or B run has a slow frame in the leg. Watched in hog's A runs, not counted against the parts.
 
