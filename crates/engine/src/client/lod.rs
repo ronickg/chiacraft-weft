@@ -1158,7 +1158,14 @@ impl TileTerrain {
         // tiles from the cache, and its cached heights none).
         let mut steps = [hash.finish(); 5];
         for m in &c.mods {
-            (&m.id, &m.version, m.revision).hash(&mut hash);
+            // chiacraft (mod-rev, 12-10, `core:lod_mods_content`): the mod's revision from its content,
+            // so a mod zipped or copied again unchanged keeps every cached far tile.
+            let revision = if mods_content() {
+                crate::modloader::content_revision_of(&m.id).unwrap_or(m.revision)
+            } else {
+                m.revision
+            };
+            (&m.id, &m.version, revision).hash(&mut hash);
         }
         steps[1] = hash.finish();
         let mut faces = Vec::with_capacity(c.states.len());
@@ -3329,6 +3336,13 @@ fn far_import_scatter() -> bool {
 /// imported index region (`Lod::request`); 0 = none, as before.
 fn import_hold_ms() -> u64 {
     config::try_by_name("core:far_import_hold_ms").map_or(8000.0, config::get).max(0.0) as u64
+}
+
+/// chiacraft (mod-rev, 12-10): `core:lod_mods_content` (on): the far terrain's signature takes each
+/// mod's revision from its content (`modloader::content_revision_of`). 0: its file's size and time,
+/// as before.
+fn mods_content() -> bool {
+    config::try_by_name("core:lod_mods_content").is_none_or(|id| config::get(id) > 0.5)
 }
 
 /// chiacraft (pack-reload, 12-10): `core:lod_pack_reload` (on): the far terrain made again when the
