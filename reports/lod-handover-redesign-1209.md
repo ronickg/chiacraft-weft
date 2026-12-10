@@ -627,3 +627,22 @@ The rose window's place is traced the same way next.
   - Past about 1.2 km, cells merged before `core:far_thin` drew it as whole cells: a full pale column.
 - No stone or terracotta wall spans stand in the stored data at the site.
 - Which tile, level and path draws the pale column and the walled caps on screen is still to name. The client tile probe (`far probe tile`, in a72a92f10) at 15 100 r64 answers it in the next run.
+
+## N1b named (12-10, hoz2 server probe at 15 100)
+
+- **Columns 32-35, 95-105, and the tower's other cap columns.** The server's stored ground is 134-135, `mc:red_terracotta`, with no spans. The saved runs, from the top:
+  - the cap, 134 (terracotta: natural by name);
+  - 7 blocks of air, then `red_mushroom_block` 126 (not natural);
+  - stems 122 and 118 (trunk);
+  - spruce planks 108 and 98;
+  - stone 97, then light grey concrete 72-96;
+  - moss 65-71.
+  It is a concrete tower with a mushroom cap built on top.
+- **Path.** `float_ground`, rule 5: a thin all-natural stack floats only over a trunk, or over `NATURAL_GAP` (8) blocks or more. Under the cap are 7 air blocks, then a block that is not natural and not a trunk. So the cap stays the ground.
+- **What draws.** The far tile draws the column solid from the land to 134 in the cap's colour. That is Glitch finder's see-through red-brown box, as wide as the cap and running from the rim to the ground. It is see-through because it sits in the cubes' fade band at f84-100. B shows the grey tower.
+- **Not a level or draw-path problem.** It is the stored ground.
+- **The rule's gap of 8 was set for natural over natural.**
+  - A smaller gap means an overhang: grass over dirt.
+  - A crust over a buried room should also stay ground.
+  - Here the run under the gap is a build.
+- **Candidate (stage 2, own key, not built until agreed).** A thin natural stack over known air whose next run below is neither natural nor a liquid floats whatever the gap. The ground is then found under it: here stone 97 on the concrete. The buried-room crust from hox must still hold, so check whether that room's floor run is natural before choosing.
