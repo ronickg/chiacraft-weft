@@ -167,6 +167,24 @@ the cubes show tracery (the missing pane models, above). So part L does its job:
 
 ## Results
 
+### A vs B, first pass (5090, A:a and B:a, one run per arm per temperature; the b pass confirms)
+
+Glitch finder (notes/crew/glitches.md; compare_HOBac_HOAac.tsv, compare_HOBaw_HOAaw.tsv), frame times lvsum.py, cone cone_ring.py.
+
+| Family | B (lodall) cold / warm | A (all parts) cold / warm | Verdict |
+|---|---|---|---|
+| (b) grass handover steps GR/GRst/GRbd | 6/4/1 / 9/9/5 | 0 / 0 | **fixed** |
+| (b) cube arrival luma step, rose / badlands | -14 / -4 cold, -8 warm | -3 / -1 | **fixed** (barely shows) |
+| (b)+(a) N6 rose window, N5/N7 cathedral sections | s32 / s44 | s3 / none | **better** |
+| (c) D1 dither, G1, E1, F4 | D1 warm s98; E1, F4, G1 present | none; G1 weak or gone | **fixed** |
+| (e) N2 jungle canopy swap | present | present | same |
+| F1 far towns above the right horizon (f273-285) | trace at f287 / clean | 13 frames / clean | **worse cold** (suspect: part F's horizon cull; F0 decides) |
+| PIL caps and lantern strings as pillars | none (cubes there) | present / present | **new in A** (the ring shows far tiles at 87-248 b, where far-float misses these columns; Near LOD smooth 618acb29c) |
+| (f) near build-up (cathedral ~f136) | present | present | same (part G's batch) |
+| View cone within 128 (as counted / ring-aware) | 0 s / 0 s | 0 s / 0 s | pass both |
+| Frame time x20 leg p50 / p99 / max (ms) | 2.87 / 5.89 / 17.2, warm 2.98 / 5.34 / 29.3 | 2.88 / 5.17 / 18.4, warm 2.82 / 4.90 / 16.8 | same or better |
+| Memory peak (GB) | 9.43 / 9.87 | 10.01 / 10.33 | +0.5 (far tiles kept nearer, hide disc capped by the ring) |
+
 (filled in when the batch lands)
 
 Rule for the table (Manager 12-09): ho1's A, R0 and F0 arms carry far-float 51f9859ce (L on). A new hole or slab family seen
