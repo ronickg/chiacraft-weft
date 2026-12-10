@@ -728,3 +728,17 @@ Leg 1 starts at 532.16 s (capture 531.12), so the rose arrival at f120-146 is 53
 - **Glitch finder on RS: the same picture.** Events 89 against 105; ring metric 43/367/1 big against 62/541/4; HK1c, the same setup without the key, 53/519/2. No step at arrival, no new artefact.
   - RS1c's extra ring swaps cannot come from the floor. Its only non-zero floor is at 528.5 s, before the capture starts (about 531 s). In the film both arms ran the same ring, so the difference is cold spread.
   - That includes the s110 cap swap at f144-147: the cap is drawn the same by f146.
+
+## Laptop ring floor pair (12-10, tlRF0ac vs tlRF1ac, hocol a72a92f10, cold, laptop)
+
+| | arm 0 (`ho_ring_shown` 0) | arm 1 (`ho_ring_shown` 1) | A (tlHOAac) |
+|---|---|---|---|
+| fast p50 / p99 / max | 17.25 / 25.95 / 53.2 | 20.12 / 26.25 / 52.0 | 15.35 / 25.55 / 58.4 |
+| s below ring+margin | 3 (coarse) | 17 (coarse 13, far 4) | 9 |
+| start temperature | 58 C | 69 C | |
+
+- **Arm 0 confirms the cause.** At the slab moment (840-842 s), with the ring at 87, `lod ahead` shows the nearest failing point coarse right at the ring's edge (87 b), with no holes. Before 7b58f7832 this sat unseen.
+- **Arm 1's ring never moved off 248.** The floor takes every wanted level-0 tile within reach not shown yet, in any direction, and on the laptop one is always missing. So arm 1 ran as part R off: cubes to 248, and the lag shows as cubes instead (far 4 s, coarse at 248). The "ho ring" line prints only on a move, hence the single line.
+- Its p50 also ran hot (69 C against 58 C), worth 3-4 ms by the laptop rule. Not read as cost.
+- **On the 5090 (RS pair)** the floor acted once, so there it costs nothing. On the laptop it turns part R off.
+- **Glitch finder's M1 scan decides what comes next:** whether "off on slow hardware" is the right trade, or the floor should count only the band ahead, in view.
