@@ -1778,6 +1778,12 @@ impl ClientWorld {
 
     /// `urgent`: around the player or edits, meshed apart from the loading queue (thousands long).
     fn start_jobs(&mut self, start: Vec<IVec3>, urgent: bool) {
+        // chiacraft (remesh probe, 12-10): each job by first mesh or again, and where it lies.
+        let probe_points = super::lod::ahead::points();
+        for pos in &start {
+            let again = self.cubes.get(pos).is_some_and(|s| s.shown);
+            mesh_probe::started(again, mesh_probe::zone(*pos, probe_points));
+        }
         for pos in &start {
             self.settling.remove(pos);
             self.held.remove(pos);
@@ -1812,7 +1818,9 @@ impl ClientWorld {
             let ctm = super::ctm::current();
             let pool = if urgent { crate::meshing_urgent() } else { crate::meshing() };
             let busy = if urgent { super::cube_times::MESH_URGENT } else { super::cube_times::MESH };
+            let again = self.cubes.get(&pos).is_some_and(|s| s.shown);
             let run = move || {
+                let _timed = mesh_probe::Timed(std::time::Instant::now(), again);
                 super::cube_times::busy(busy, || {
                     super::cube_times::stamp(pos, super::cube_times::Stage::MeshStart);
                     let t = std::time::Instant::now();
@@ -1961,6 +1969,26 @@ impl ClientWorld {
     pub fn near_queues(&self) -> [usize; 5] {
         let batched = self.batches.iter().map(|b| b.members.len()).sum();
         [self.settle.len(), self.ready.len(), self.held.len(), self.in_flight.len(), batched]
+    }
+
+    /// chiacraft (remesh probe, 12-10): first meshes not started yet ahead of the flight (in `ready`,
+    /// not drawn): how many within 128 and within the ring, and the nearest; for `mesh_probe::line`.
+    pub fn first_waiting_ahead(&self, ring: f64) -> (usize, usize, f64) {
+        let pts = super::lod::ahead::points();
+        let (mut near, mut in_ring, mut nearest) = (0, 0, f64::MAX);
+        for p in &self.ready {
+            if self.cubes.get(p).is_some_and(|s| s.shown) || mesh_probe::zone(*p, pts) == 3 {
+                continue;
+            }
+            let c = glam::DVec2::new(p.x as f64 * 16.0 + 8.0, p.z as f64 * 16.0 + 8.0);
+            let d = c.distance(pts.0);
+            if d <= ring {
+                in_ring += 1;
+                near += usize::from(d <= 128.0);
+                nearest = nearest.min(d);
+            }
+        }
+        (near, in_ring, nearest)
     }
 
     /// chiacraft: `pending_meshes` in its parts (cubes waiting to mesh, meshing), with up to
@@ -2589,6 +2617,50 @@ fn blend_tints(around: &TintAround, tints: Option<&[u32]>) -> Box<ColumnTints> {
         }
     }
     out
+}
+
+/// chiacraft (remesh probe, 12-10, log only): near mesh jobs counted per second by first mesh or
+/// again (a cube already drawn) and where they lie: within 32 blocks of the camera, ahead of the
+/// flight (within 60 degrees of camera -> lead point), beside, behind; and their worker time. Printed
+/// by `lod ahead`'s caller as `near mesh:` with `--log load=debug`.
+pub(super) mod mesh_probe {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    pub const ZONES: [&str; 4] = ["near32", "ahead", "side", "behind"];
+    static STARTED: [[AtomicU64; 4]; 2] = [const { [const { AtomicU64::new(0) }; 4] }; 2];
+    static DONE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    static NS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+    pub fn zone(p: glam::IVec3, (cam, lead): (glam::DVec2, glam::DVec2)) -> usize {
+        let to = glam::DVec2::new(p.x as f64 * 16.0 + 8.0, p.z as f64 * 16.0 + 8.0) - cam;
+        if to.length() < 32.0 {
+            return 0;
+        }
+        let Some(dir) = (lead - cam).try_normalize() else { return 1 };
+        let c = to.normalize().dot(dir);
+        if c >= 0.5 { 1 } else if c >= -0.5 { 2 } else { 3 }
+    }
+    pub fn started(again: bool, zone: usize) {
+        STARTED[usize::from(again)][zone].fetch_add(1, Relaxed);
+    }
+    /// Counts one job's worker time when dropped (at the end of the job).
+    pub struct Timed(pub std::time::Instant, pub bool);
+    impl Drop for Timed {
+        fn drop(&mut self) {
+            DONE[usize::from(self.1)].fetch_add(1, Relaxed);
+            NS[usize::from(self.1)].fetch_add(self.0.elapsed().as_nanos() as u64, Relaxed);
+        }
+    }
+    /// The counts since the last call, as one line's text.
+    pub fn line() -> String {
+        let take = |a: &AtomicU64| a.swap(0, Relaxed);
+        let mut out = String::new();
+        for (i, name) in ["first", "again"].iter().enumerate() {
+            let z: Vec<String> = (0..4).map(|k| format!("{} {}", ZONES[k], take(&STARTED[i][k]))).collect();
+            let (n, ns) = (take(&DONE[i]), take(&NS[i]));
+            out += &format!("{name} started [{}], {n} done at {:.0} us each; ", z.join(" "), ns as f64 / n.max(1) as f64 / 1000.0);
+        }
+        out + &format!("mesh heap {}", super::MESH_QUEUE.lock().unwrap().len())
+    }
 }
 
 /// chiacraft (near-order, review #3): a loading-queue mesh job waiting for a meshing task, best
