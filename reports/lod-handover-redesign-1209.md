@@ -235,6 +235,14 @@ fade at 150 ms, is timing only.
   cycles). Suspect: the Vulkan backend's upload staging (`stage`), whose chunks double from 8 MB and are allocated in the
   middle of a frame's write when the frame passes the slot's peak (kept for good): it would land in whichever step writes
   (4 of the 5 blamed steps write GPU buffers). hoc logs `alloc=debug` (`upmem_520_565.txt`) to tie a chunk step to it.
+- **Staging ruled out (HCCac, 12-10).** Upload memory reached 80 MB at t 11.9 s and never grew again; all 45 lines at
+  t 520-565 are the same. The hitch (t 540.83, 41.9 ms) was all record: `world/draw` 40.77 ms with its named parts under
+  0.2 ms. The only unnamed work in that range that can wait on another thread is the translucent sort
+  (`par_sort_unstable`). Past 2000 records, rayon joins, and a join from the frame thread waits for a global-pool worker
+  while loading holds them (the same wait `SERIAL_CULL`'s comment and `frame_par` fixed for the cull). **e9451c7fc**:
+  the sort gets its own span (`world/trans sort`) and runs on the frame thread with `core:trans_sort_frame` (on).
+  Not proven yet: earlier hitches blamed CPU-update steps, so this may be one of several waits on the global pool.
+  The next build's span shows whether it was the sort.
 
 ### Garden pillar fix: what the confirm batch watches (`core:lod_natural_ground`, e2be04f0d + a8292b2d1)
 
