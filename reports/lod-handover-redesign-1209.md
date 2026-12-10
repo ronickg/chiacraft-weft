@@ -364,3 +364,6 @@ time. Per the Manager's rule this is mine to fix inside the design, not to park:
   slow-frame line to tell which. The redesign's shorter ring at 20x turns more cubes over per second (removals,
   tints, uploads), which would explain a higher rate from the same cause.
 - DH now counts only frames inside each run's capture window.
+- Laptop F0 (tlHOF0ac/aw): rose +2.7 / -1.5, grass -0.6 / +1.1, badlands +2.7 / +1.4 (cold / warm). Like laptop A,
+  no arrival step; only R0 (-10.2 / -7.6) and B (-12.4) have one. The same as on the 5090: R alone fixes the step,
+  and F's share is the E1/G1 pops. Laptop L0 is next.
