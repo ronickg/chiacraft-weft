@@ -821,3 +821,18 @@ In about half the 5090 runs mcvanilla loaded after the far terrain was described
   2. A larger span budget at level 0 only (16 or 24 spans a column). Level 0 is the ring near the camera, about 563 b wide, so the cost is bounded; measure the far index and tile memory.
   3. A window as a far face: a vertical run of see-through blocks wider than one column, stored as one face with its own small texture. That is new far data, the biggest step.
   Option 2 is the cheapest real test: one constant, the probe shows whether the rose's columns fit, and a still pair shows the picture.
+
+## The rose span budget: batch set up (12-10, e4c9feae2, branch lodred-span; Manager: stage 2 dropped, the glass film cancelled)
+
+- **Keys** (`lod_tops.rs`; all as before by default):
+  - `core:far_max_spans` (8-32): the spans a stored column keeps. It is in the far index key, so the index is rebuilt.
+  - `core:far_span_join_same`: `fit_spans` joins neighbours of one block first.
+  - `core:far_max_runs` (6-32): the runs a cube column keeps. They are written with the world's cubes at import or save, so the key is set at import and kept for that world. `known` reads a cube column holding exactly this many runs as cut.
+- **Not level 0 only.** Spans are stored per column for every level; level 2 and up merge to their own 8 a cell anyway. So the budget's cost is in the stored index and in level-0/1 drawing of dense columns. The batch measures both.
+- **Arms** (DH, one batch, n6_see_fly at view 8, probe discs at the rose 210 285 r32 and the garden 90 -50 r24):
+  - sp8: 8 spans (today)
+  - sp16 and sp24: 16 and 24 spans
+  - sp8s and sp16s: 8 and 16 spans, joining one block's neighbours first
+- **Each arm reports:** the probe's span count at the rose and the garden, rose stills, index build time and size, peak and tile memory, and far mesh µs a tile.
+- **Pick rule (Manager):** the smallest budget that draws the rose round, if its memory and time cost is within a few percent. Otherwise the trade-off goes to the Manager.
+- **If the rose's cube runs already stop at 6 in the probe,** no span budget can bring the panes back. Then a re-import arm with `far_max_runs` 16 follows.
