@@ -788,6 +788,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:ho_column_ms", ck::INT, 250.0, 0.0, 2000.0, 50.0),
         // chiacraft (part G): at most this many whole columns uploaded a frame (0: all that are ready).
         number("core:ho_column_cap", ck::INT, 0.0, 0.0, 4096.0, 1.0),
+        // chiacraft (lod-redesign, 12-10): part G's whole-column uploads stop for the frame once they took this many ms
+        // (a column started finishes); 0: no limit. One frame took 8.9 ms for 47 columns (HCCbw).
+        number("core:ho_column_frame_ms", ck::FLOAT, 2.0, 0.0, 20.0, 0.5),
         // chiacraft (ringbudget, 12-03): the share of the far-tile memory the selection fills, in quads,
         // before the block ring (`core:lod_block_ring`) splits no further (`client::lod::ring_share`).
         number("core:lod_ring_share", ck::FLOAT, 0.75, 0.3, 1.0, 0.05),

@@ -1916,7 +1916,7 @@ impl Client {
     /// chiacraft (lod-redesign part G, 12-09, `core:ho_column`): the columns whose first meshes are
     /// all here (every cube of the column this client has, `ClientWorld::column_unshown`), or that
     /// waited `core:ho_column_ms`, are uploaded whole this frame, past the upload budget, nearest
-    /// first, at most `core:ho_column_cap` columns a frame (0: all). So a tree's ground, trunk and
+    /// first, at most `core:ho_column_cap` columns and `core:ho_column_frame_ms` a frame (0: all). So a tree's ground, trunk and
     /// crown cubes appear in one frame, not one by one as the budget let them (family (f), near
     /// build-up). Off: what waits goes back to the budgeted queue.
     fn column_uploads(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, center: IVec3) {
@@ -1934,6 +1934,11 @@ impl Client {
             crate::config::try_by_name("core:ho_column_ms").map_or(250.0, |id| crate::config::get(id).max(0.0)) as u64,
         );
         let cap = crate::config::try_by_name("core:ho_column_cap").map_or(0.0, |id| crate::config::get(id).max(0.0)) as usize;
+        // chiacraft (lod-redesign, 12-10): at most this long a frame (0: no limit); a column started goes up whole, the
+        // rest wait for the next frame, nearest first still (HCCbw f429: 47 columns at once, 8.9 ms, a repeated frame).
+        let budget = std::time::Duration::from_secs_f64(
+            crate::config::try_by_name("core:ho_column_frame_ms").map_or(2.0, |id| crate::config::get(id).max(0.0)) / 1000.0,
+        );
         let now = Instant::now();
         let world = &self.world;
         let mut due: Vec<(i64, glam::IVec2, bool)> = self
@@ -1956,7 +1961,7 @@ impl Client {
         let t = Instant::now();
         let mut columns = 0usize;
         for (_, col, whole) in due {
-            if cap > 0 && columns >= cap {
+            if cap > 0 && columns >= cap || !budget.is_zero() && columns > 0 && t.elapsed() >= budget {
                 break;
             }
             let Some((since, rs)) = self.col_wait.remove(&col) else { continue };
