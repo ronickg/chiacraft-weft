@@ -52,6 +52,13 @@ impl Material {
     }
 }
 
+/// chiacraft (cover-batch, 12-10): `core:cover_texels_batch`, on unless set off: the far cover's
+/// texels for textures not yet uploaded decoded at once in parallel (`impostor_prefetch`), and the
+/// distant terrain made after the join's texture preload (`client::lod`). 0: as before.
+pub(super) fn texels_batch() -> bool {
+    crate::config::try_by_name("core:cover_texels_batch").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
 pub(super) struct Cover {
     hooks: Vec<(ModId, Callback)>,
     ground: FxHashMap<u32, Material>,
@@ -95,41 +102,24 @@ impl Cover {
         for biome in &c.biomes {
             biome.tints.hash(signature);
         }
-        let mut cache = FxHashMap::default();
-        let mut material = |(tex, tint)| {
-            let (rgb, opacity) = *cache.entry(tex).or_insert_with(|| {
-                let pixels = textures.impostor_texels(tex, 4);
-                pixels.hash(signature);
-                let mut rgb = Vec3::ZERO;
-                let mut alpha = 0.0;
-                for [r, g, b, a] in pixels {
-                    rgb += Vec3::new(r as f32, g as f32, b as f32) * a as f32;
-                    alpha += a as f32;
-                }
-                (rgb / (255.0 * alpha.max(1.0)), alpha / (16.0 * 255.0))
-            });
-            Material { texture: tex, rgb, opacity, tint: tint as u8, height: 0.0 }
-        };
-        let mut ground = FxHashMap::default();
-        for state in std::iter::once(terrain.stone).chain(
-            terrain
-                .rules
-                .iter()
-                .flat_map(|r| [r.top, r.deep_top.map(|v| v.0)].into_iter().flatten()),
-        ) {
-            ground
-                .entry(state)
-                .or_insert_with(|| material(faces[state as usize][3]));
-        }
-        let floors = c
+        // chiacraft (cover-batch, 12-10): the faces each part needs, picked before any texel is read.
+        let ground_states: Vec<u32> = std::iter::once(terrain.stone)
+            .chain(
+                terrain
+                    .rules
+                    .iter()
+                    .flat_map(|r| [r.top, r.deep_top.map(|v| v.0)].into_iter().flatten()),
+            )
+            .collect();
+        let floor_faces: Vec<Option<(u32, u32)>> = c
             .states
             .iter()
             .enumerate()
-            .map(|(id, state)| (id != 0 && state.solid() && state.layer == RenderLayer::Opaque).then(|| material(faces[id][3])))
+            .map(|(id, state)| (id != 0 && state.solid() && state.layer == RenderLayer::Opaque).then(|| faces[id][3]))
             .collect();
         let looks = looks::current();
         let projection = c.components.id(weft_abi::comp::feature::SURFACE_PROJECTION);
-        let plants = c
+        let plant_faces: Vec<Option<(f32, (u32, u32))>> = c
             .states
             .iter()
             .enumerate()
@@ -151,9 +141,68 @@ impl Cover {
                     })
                     .max_by(|a, b| a.0.total_cmp(&b.0))?;
                 let first = mesher::face_layers(c, state, tex & crate::gpu_layout::face::TEX_MASK, dir)[0];
-                Some(Material { height: height.clamp(0.0, 3.0), ..material((first.tex, first.tint as u32)) })
+                Some((height, (first.tex, first.tint as u32)))
             })
             .collect();
+        // chiacraft (cover-batch, `core:cover_texels_batch`): every texture not yet uploaded decoded
+        // at once in parallel, only its small mips kept, so the reads below all hit them.
+        let t0 = std::time::Instant::now();
+        let (hits0, misses0) = crate::client::textures::impostor_counts();
+        let faults0 = crate::diag::page_faults();
+        let commit0 = crate::diag::commit_now();
+        let prefetched = if texels_batch() {
+            textures.impostor_prefetch(
+                ground_states
+                    .iter()
+                    .map(|&st| faces[st as usize][3].0)
+                    .chain(floor_faces.iter().flatten().map(|f| f.0))
+                    .chain(plant_faces.iter().flatten().map(|p| p.1.0)),
+            )
+        } else {
+            0
+        };
+        let t_prefetch = t0.elapsed();
+        let mut cache = FxHashMap::default();
+        let mut material = |(tex, tint)| {
+            let (rgb, opacity) = *cache.entry(tex).or_insert_with(|| {
+                let pixels = textures.impostor_texels(tex, 4);
+                pixels.hash(signature);
+                let mut rgb = Vec3::ZERO;
+                let mut alpha = 0.0;
+                for [r, g, b, a] in pixels {
+                    rgb += Vec3::new(r as f32, g as f32, b as f32) * a as f32;
+                    alpha += a as f32;
+                }
+                (rgb / (255.0 * alpha.max(1.0)), alpha / (16.0 * 255.0))
+            });
+            Material { texture: tex, rgb, opacity, tint: tint as u8, height: 0.0 }
+        };
+        let mut ground = FxHashMap::default();
+        for state in ground_states {
+            ground
+                .entry(state)
+                .or_insert_with(|| material(faces[state as usize][3]));
+        }
+        let floors = floor_faces.into_iter().map(|f| f.map(&mut material)).collect();
+        let plants = plant_faces
+            .into_iter()
+            .map(|p| p.map(|(height, face)| Material { height: height.clamp(0.0, 3.0), ..material(face) }))
+            .collect();
+        let (hits, misses) = crate::client::textures::impostor_counts();
+        log::info!(
+            target: "load",
+            "far cover: {:.0} ms ({:.0} ms prefetching {prefetched} textures, core:cover_texels_batch {}); texel reads {} from kept mips, {} decoded whole; page faults {}; committed {} MB (+{} MB, peak {} MB); free RAM {} MB",
+            t0.elapsed().as_secs_f64() * 1e3,
+            t_prefetch.as_secs_f64() * 1e3,
+            texels_batch() as u8,
+            hits - hits0,
+            misses - misses0,
+            crate::diag::page_faults().saturating_sub(faults0),
+            crate::diag::commit_now() >> 20,
+            crate::diag::commit_now().saturating_sub(commit0) >> 20,
+            crate::diag::commit_peak() >> 20,
+            crate::diag::free_ram() >> 20,
+        );
         Some(Self { hooks, ground, plants, floors, crowns: Vec::new() })
     }
 
