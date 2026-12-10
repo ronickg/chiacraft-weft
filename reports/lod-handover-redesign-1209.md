@@ -185,6 +185,12 @@ Glitch finder (notes/crew/glitches.md; compare_HOBac_HOAac.tsv, compare_HOBaw_HO
 | Frame time x20 leg p50 / p99 / max (ms) | 2.87 / 5.89 / 17.2, warm 2.98 / 5.34 / 29.3 | 2.88 / 5.17 / 18.4, warm 2.82 / 4.90 / 16.8 | same or better |
 | Memory peak (GB) | 9.43 / 9.87 | 10.01 / 10.33 | +0.5 (far tiles kept nearer, hide disc capped by the ring) |
 
+A vs B complete (all 4 A, 4 B runs; DH scorecard): fast x20 p50 A 2.85 / B 2.94 ms avg, p99 A 5.14 / B 5.45, max A 16.8-42.9 /
+B 15.5-29.3; slow p99 ~12.5 both; memory 9.4-10.4 GB both; ring-aware visible seconds A 0 in all four. The one high spike,
+HOAbw's 42.9 ms at t 551 (the stop after the return leg), is a single frame in `end batch: ready` (37 ms,
+`client/world.rs` `end_batch` meshing a large server batch's 26-around checks), code the redesign doesn't touch; no other
+A or B run has a slow frame in the leg. Watched in hog's A runs, not counted against the parts.
+
 Cold second pass (HOAbc vs HOBbc, Glitch finder compare_ho1_cold.tsv): agrees with the first. Grass/cliff/badlands
 steps B 6/4/1 and 13/9/3, A 0 and 0; E1, F4, G1b gone; N5/N6/N7 B s25-38, A weak or none; rose arrival -3 (A) vs
 -13/-14 (B); N2 and N4 (s28-30) the same. **F1 is intermittent: HOAac only, HOAbc clean** (1 of 2 cold A runs; B cold
