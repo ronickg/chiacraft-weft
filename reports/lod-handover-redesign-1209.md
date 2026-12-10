@@ -946,3 +946,14 @@ Zoom rows from the top: w0, w1, w1b, w1w, the view-64 ref.
 - **So** the beach loss is real, not within the ref. The dark foot sits exactly where the beach went missing, which makes one cause more likely: the beach columns are drawn at bank height with the bank's surface, and their foot meets the kept-wet cells.
 - The cyan band on the snowy beach (right) is in every arm, w1 included. The ref draws white snow down to the water there. That band is a separate fault, outside this follow-up.
 - **The probe** (DH: disc 2 at 1118,-4460 r40, Horizon gap's recomputed spot) will confirm which faces these are.
+
+### Correction: the TK cone waits are cubes, not far tiles (12-10, LOD all-in)
+
+My "TK cone failures, warm" section above got the waiting thing wrong.
+- **What a `far` spot means.** In the cone metric, a `far` spot is a far tile drawn where saved cubes haven't come yet. So the far tiles were there, and the cubes were late.
+- **The tile cache was serving.** Over the leg it ran 99% and 85% from the cache, and there was no import hold (all 368 regions were in by 27 s). So the columns-in-the-key path I described did not hold anything up in this run. It is still true in the code, but it isn't this failure.
+- **What the queue held.** The server readers I quoted (2048 in flight, 1-2 s queue waits, slow region opens) were reading cubes, through far_async. That queue is first-in, first-out, so at 20x the cubes nearest the camera wait behind 1-2 s of cold, contended reads.
+- **Every run reads cold.** The out leg reads 20-60x slower than the return leg in every run, so "TKb04 ran warm" was not the difference. The second-long stalls in TKa4 and TKb4 overlapped the span chain's saved-LOD rebuilds on the same E: disk.
+- **TKb04 isn't a clean pass.** It had 0 s waiting within 128 b, but 7 s below ring+margin (min 144).
+- **The fix** is LOD all-in's, OK'd by the Manager: `core:far_read_nearest` (nearest-first reads) plus `core:far_read_budget_ms` (a time-budgeted in-flight cap), in server `load.rs`. Notes: `tk-cone-wait-design.md`.
+- Of my three ways in, (c) was the right one. (a) and (b) do not apply to this failure.
