@@ -865,3 +865,24 @@ In about half the 5090 runs mcvanilla loaded after the far terrain was described
   - **t 528 (f470) is not on screen.** I opened `R6w2_t528.jpg` full size: the cold and warm rows at f60-530 are the same land, with no coarse tiles.
   - N1b as B (`R62_N1b.jpg`).
   - **Run 6 is done on the 5090, cold and warm.**
+
+## The rose span batch (12-10, lodred-span e4c9feae2 on tree glass, shared, cold, pack off, view 8, DH)
+
+- **Picture** (`spansheet/rose_n_a.png`, opened full size, sp8 | sp16 | sp24 | sp8s | sp16s):
+  - sp8 (today): the rose has few panes and dark gaps.
+  - **sp16: a round rose of coloured panes in its arch, as the cubes.**
+  - sp24: the same as sp16.
+  - **sp8s: dark vertical streaks** down the rose and arch, and dark-green column walls in the trees far off (`rose_f_a`).
+  - sp16s: like sp16.
+- **Why same-block-first streaks.** It joins the two nearest runs of one block, however far apart they are, so it swallows everything between them: a stone run 20 blocks under another stone run becomes one stone wall through the window and the trees. It is dropped. Joining by gap alone, which only closes touching or near runs, is right.
+- **Probe fit at the rose disc** (3209 L0 columns, the whole cathedral front):
+  - sp8: 1659 columns at the cap of 8.
+  - sp16: 409 at its cap.
+  - sp24: 56 at its cap.
+  - At 16 a window column keeps each pane: 153-159 as orange, pink, red, pink, light blue and blue, one run each. At 8 the same column held one orange span 153-159.
+  - The cube runs (6 a cube) do not cut the panes: 44 L0 lines show the glass at sp16 and at sp24 alike. One block at a cube's foot (y 160) drops in busy cubes, which is not seen. **No re-import is needed.**
+- **Cost:**
+  - **Save:** the lod dir is 5281 MB at 8 and 5292 at 16 and 24 (+0.2%).
+  - **Held spans:** 16.23 M (about 454 MB) at 16, 16.22 M at 24. sp8 logged no memory line before it ended, so 8 against 16 is still missing.
+  - **Rebuild and mesh time:** taken on a shared 5090 that got quieter as the batch went (rebuild 514 → 177 s, mesh 3929 / 6209 / 3970 / 3054 / 2970 µs a tile), so they read as noise and decide nothing.
+- **Pick by the Manager's rule: `core:far_max_spans` 16**, if a quiet pair confirms its cost is within a few percent. That pair is sp8 against sp16, alone, AB and BA, reading the `lod memory` line and `far mesh time`. Until then the default stays 8.
