@@ -3769,6 +3769,12 @@ pub(crate) fn outside_import(regions: &FxHashSet<IVec2>, col: IVec2) -> bool {
 /// fade band dithered against bare snow (pale ghost trees, ieg_o1_v8_k1). With it, one of our far
 /// trees stands where the cubes would grow ours: on block columns with no saved column, in an index
 /// region whose columns have all come (`ImportSites`); none till the server's list has come.
+/// chiacraft (far-trees-past-import, 12-10): `core:forest_rebake_step`, the 8-bit move in any biome
+/// colour that bakes the far forests' atlases again (`Lod::forest_colors`); 0 or 1: any change.
+fn forest_rebake_step() -> u32 {
+    crate::config::try_by_name("core:forest_rebake_step").map_or(2, |id| crate::config::get(id).max(0.0) as u32)
+}
+
 pub(crate) fn far_trees_past_import() -> bool {
     crate::config::try_by_name("core:far_trees_past_import").is_none_or(|id| crate::config::get(id) != 0.0)
 }
@@ -3935,6 +3941,8 @@ pub struct Lod {
     /// bake again under way when they changed (the seasons' leaves, `set_biome_tints`), and its
     /// atlases still to write into the textures, a few a frame (`FOREST_WRITES`).
     forest_tints: Option<forest::TintTable>,
+    /// chiacraft (far-trees-past-import, 12-10): how far the colours had moved for the bake running (`forest_colors`'s log).
+    rebake_moved: u32,
     rebaking: Option<(Receiver<forest::Atlases>, Instant)>,
     refill: std::collections::VecDeque<(usize, Vec<Vec<u8>>)>,
     /// Drawn height bounds guide priorities, never conservative visibility bounds.
@@ -4221,6 +4229,7 @@ impl Lod {
             shaping: None,
             baking: None,
             forest_tints: None,
+            rebake_moved: 0,
             rebaking: None,
             refill: std::collections::VecDeque::new(),
             ready: FxHashMap::default(),
@@ -4726,7 +4735,7 @@ impl Lod {
         if let Some((rx, started)) = &self.rebaking
             && let Ok(images) = rx.try_recv()
         {
-            log::debug!(target: "load", "distant forest: {} atlases baked again in {:.0} ms", images.len(), started.elapsed().as_secs_f64() * 1e3);
+            log::debug!(target: "load", "distant forest: {} atlases baked again in {:.0} ms (colours moved {})", images.len(), started.elapsed().as_secs_f64() * 1e3, self.rebake_moved);
             self.refill = images.into_iter().enumerate().collect();
             self.rebaking = None;
         }
@@ -4739,7 +4748,13 @@ impl Lod {
             return;
         }
         let tints = forest::TintTable { table: world.biome_tints(), kinds: c.tint_kinds.len() };
-        if self.forest_tints.as_ref() != Some(&tints) {
+        // chiacraft (far-trees-past-import, 12-10, `core:forest_rebake_step`): only a visible move since
+        // the last bake, in a colour an atlas takes, bakes again; the table it is held against stays the
+        // baked one, so slow drift adds up. Before, any change rebaked every atlas: in an imported world
+        // the table is told every second (base's snow line), 506 atlases baked each time (ftr, 12-10).
+        let moved = self.forest_tints.as_ref().map_or(u32::MAX, |old| old.moved(&tints, terrain.forest.tint_kinds()));
+        if moved >= forest_rebake_step().max(1) {
+            self.rebake_moved = moved;
             self.rebaking = Some((terrain.forest.rebake(tints.clone()), Instant::now()));
             self.forest_tints = Some(tints);
         }

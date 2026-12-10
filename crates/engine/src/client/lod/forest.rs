@@ -84,6 +84,25 @@ pub(super) struct TintTable {
 }
 
 impl TintTable {
+    /// chiacraft (far-trees-past-import, 12-10): the most any 8-bit channel of `now` moved from this
+    /// (the baked table), over the tint kinds in `kinds` (bit k - 1: kind k; bit 63 also every kind
+    /// past it) only: the table carries kinds no atlas face takes (base's snow line, a packed snow
+    /// profile told every second in an imported world). `u32::MAX` when its shape changed.
+    pub(super) fn moved(&self, now: &TintTable, kinds: u64) -> u32 {
+        if self.kinds != now.kinds || self.table.len() != now.table.len() {
+            return u32::MAX;
+        }
+        let used = |i: usize| kinds >> (i % self.kinds.max(1)).min(63) & 1 != 0;
+        self.table
+            .iter()
+            .zip(&now.table)
+            .enumerate()
+            .filter(|&(i, _)| used(i))
+            .flat_map(|(_, (&a, &b))| [16, 8, 0].map(|s| ((a >> s) & 255).abs_diff((b >> s) & 255)))
+            .max()
+            .unwrap_or(0)
+    }
+
     fn get(&self, kind: u8, biome: u32) -> u32 {
         let Some(i) = (kind as usize).checked_sub(1) else { return 0xFF_FFFF };
         let row = if self.table.len() == self.kinds { 0 } else { biome as usize * self.kinds };
@@ -117,6 +136,9 @@ struct Scatter {
 pub(super) struct Forest {
     /// chiacraft: kept for `rebake`.
     input: std::sync::Arc<BakeInput>,
+    /// chiacraft (far-trees-past-import, 12-10): the tint kinds the atlases' faces take (bit k - 1:
+    /// kind k; bit 63 also every kind past it), so only their colours bake again (`TintTable::moved`).
+    kinds: u64,
     dim: u32,
     scatter: Vec<Scatter>,
     /// chiacraft (far-tree-cover): `Shapes`'s sample sites (`cover`).
@@ -425,7 +447,13 @@ impl Forest {
             }
         }
         let input = std::sync::Arc::new(BakeInput { models, raw });
-        let forest = Self { input, dim, scatter, sites, kept };
+        let kinds = input
+            .raw
+            .values()
+            .flatten()
+            .filter_map(|f| f.tint.checked_sub(1))
+            .fold(0u64, |m, k| m | 1 << k.min(63));
+        let forest = Self { input, kinds, dim, scatter, sites, kept };
         let rx = forest.rebake(tints);
         (forest, rx)
     }
@@ -568,6 +596,11 @@ impl Forest {
                 .ground
                 .is_none_or(|m| c.matchers.has(m, state))
         })
+    }
+
+    /// chiacraft (far-trees-past-import, 12-10): the tint kinds the atlases take (`TintTable::moved`).
+    pub(super) fn tint_kinds(&self) -> u64 {
+        self.kinds
     }
 
     pub(super) fn rebake(&self, tints: TintTable) -> crossbeam_channel::Receiver<Atlases> {
@@ -1213,6 +1246,19 @@ fn keep_coverage(mips: &mut [Vec<u8>], atlas: u32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tint_moves_by_channel() {
+        let t = |table: Vec<u32>| super::TintTable { table, kinds: 2 };
+        // Two biomes of two kinds; the atlases take kind 1 only (bit 0).
+        assert_eq!(t(vec![0x10_20_30, 0, 0, 0]).moved(&t(vec![0x10_20_30, 0, 0, 0]), 1), 0);
+        assert_eq!(t(vec![0x10_20_30, 0, 0, 0]).moved(&t(vec![0x11_20_30, 0, 0, 0]), 1), 1);
+        assert_eq!(t(vec![0, 0, 0x10_20_30, 0]).moved(&t(vec![0, 0, 0x10_20_33, 0]), 1), 3);
+        // Kind 2 (a packed snow profile, say) moving does not count unless taken.
+        assert_eq!(t(vec![0, 0, 0, 0]).moved(&t(vec![0, 0xff_ff_ff, 0, 0]), 1), 0);
+        assert_eq!(t(vec![0, 0, 0, 0]).moved(&t(vec![0, 0xff_ff_ff, 0, 0]), 3), 255);
+        assert_eq!(t(vec![0, 0, 0, 0]).moved(&t(vec![0, 0, 0, 0, 0, 0]), 1), u32::MAX);
+    }
+
     use super::*;
 
     /// chiacraft (far-tree-cover #9): the coarse tiles' tree layer magnifies a grove model as these
