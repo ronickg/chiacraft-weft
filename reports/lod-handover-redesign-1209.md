@@ -570,3 +570,17 @@ Laptop side note (Glitch finder, landrate pair tlLR0ac/tlLR1ac on lodall, not th
   far. What to watch in the scans: dropped far plants, or holes over thin cave roofs at coarse levels. If one shows,
   the fix belongs in the merge (a floated natural span stands for the ground in merged cells), not in another per-column
   threshold.
+**hoz scan (Glitch finder): the thin rule makes no visible difference at the three spots, and adds nothing bad**
+(103 events vs hoy 113, no new family, rose +1.5). Rose window still solid coloured cells (B: thin panes), the
+garden's pale end-rod column the same, N1b's box the same.
+Why (my miss, the levels weren't checked before building): at view 4096 the distance rule is unit 256, base 2.2
+(`dist_rule`, `dist_level`). Level 0 runs to about 563 b, level 1 to about 1239 b, and merged cells (level 2+) start
+past 1239 b, which is where stage 1 acts. All three spots are within about 300 b, in level-0 tiles that already draw
+each block's real boxes (`add_structures`, `model_boxes`); the many-box change matters only past 6 boxes. So:
+- Stage 1 stays (on). It is the far end of the rule (no pane or fence becomes a 16-64-block solid cell past 1.2 km),
+  costs nothing measurable, and adds no events. It isn't the fix for these three spots.
+- The rose window's solid cells at level 0 are see-through blocks drawn opaque, darkened to the room colour
+  (`far_glass_dark`). That is stage 2, the see-through path, which is the next build. If they are panes rather than
+  stained glass blocks, level 0 would already draw them thin; a probe on the window settles which.
+- The pale end-rod column is likely right in shape (end rods are two boxes, under 6), but drawn opaque and pale
+  where B shows the lit rod. A look item, not a thin one.
