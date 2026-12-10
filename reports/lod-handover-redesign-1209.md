@@ -454,3 +454,22 @@ The probe logged 12853 garden columns (x 26-154, z -114 to 14), each with all it
 - Other hox results (contended, shared with 3 games): G's 2 ms budget holds (worst 2.94 ms, uploads by column max
   3.1 ms against 5.2-8.9 in hoc). Under contention the budgeted upload path ("uploads (budget)", "prepare uploads")
   still takes 22-40 ms frames; to look at in an alone run.
+
+### Thin-block rule, stage 1 built (c5acc196f, `core:far_thin`, on; 12-10)
+
+Mesher only, client side; the cache key and the mesh-form tuple carry the key, so a change remakes far tiles.
+- **Merged cells (`add_cells`):** a span whose block is a thin `Boxes` model (its non-flat boxes cover under half its
+  footprint from above: panes, bars, fences, end rods, chains, walls' posts) draws its own boxes scaled into the cell,
+  each at least one unit wide (`thin_span`: a pane's 2/16 is one block of a 4-block cell, four units of a 32-unit one),
+  over the span's height, with its own face textures and the Cutout gain. No longer a whole cell, never dropped.
+- **Level 0-1 (`model_boxes`):** past 6 boxes the 6 largest stay, not one box around them all: a connected fence or
+  pane stays thin.
+- Changed from the design above: stage 1 draws thin boxes opaque in their own colour, not a cell-wide face at a cover
+  alpha. Same rule (thin cover, never solid, never nothing), no new blended path; the blended path is stage 2.
+
+**Stage 2, next (see-through):** glass, stained glass and panes' see-through texels go to `SURFACE` in their own colour
+at the texture's alpha (a non-sea branch in `fs_lod_surface`) instead of `far_glass_dark` darkening them opaque: the
+rose window's grey disc. Built after the stage 1 look, so each is judged alone.
+
+**Check (garden and rose window together, one run):** the garden's end-rod columns thin rods, not pale pillars; the
+rose window's panes a thin wall, not solid cells; nothing gone (`core:far_thin` 0 vs 1 shots at the same spots).
