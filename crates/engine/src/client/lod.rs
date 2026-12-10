@@ -4041,7 +4041,7 @@ pub struct Lod {
     /// blocks across from the camera, and when it was last moved (`ring_radius`).
     ring: Option<(f32, Instant)>,
     /// The ring last logged (`ring_radius`, `--log load=debug`): radius and when.
-    ring_logged: (u32, Option<Instant>),
+    ring_logged: (u32, Option<Instant>, u32),
     /// chiacraft (lod-ab 11-30): blocks from the camera's column to the nearest column in that disc
     /// the cubes don't show yet (`update_mask`): `hide` reaches no further, so no tile is left out
     /// where a cube is missing.
@@ -4293,7 +4293,7 @@ impl Lod {
             mask_logged: None,
             hide_covered: true,
             ring: None,
-            ring_logged: (0, None),
+            ring_logged: (0, None, 0),
             covered_reach: 0,
             hide_held: 0,
             hide_probe: [0; 6],
@@ -6696,18 +6696,26 @@ impl Lod {
         let r = r.max(floor);
         self.ring = Some((r, now));
         // Once a second at most, and only when it moved: the ring, its target and the speed it was set by.
-        if (r as u32).abs_diff(self.ring_logged.0) >= 4 && self.ring_logged.1.is_none_or(|t| now - t >= Duration::from_secs(1)) {
-            self.ring_logged = (r as u32, Some(now));
+        let moved = (r as u32).abs_diff(self.ring_logged.0) >= 4 || (floor as u32).abs_diff(self.ring_logged.2) >= 4;
+        if moved && self.ring_logged.1.is_none_or(|t| now - t >= Duration::from_secs(1)) {
+            self.ring_logged = (r as u32, Some(now), floor as u32);
             log::debug!(target: "load", "ho ring: {:.0} blocks (target {:.0}, reach {:.0}, {:.0} b/s, floor {:.0})", r, target, reach, speed, floor);
         }
         r as u32
     }
 
     /// chiacraft (12-10, `core:ho_ring_shown`): the least ring that leaves no wanted level-0 tile
-    /// without its drawing: the far edge, plus the cubes' band, of every one within `reach` not shown.
+    /// without its drawing: the far edge, plus the cubes' band, of every one within `reach` not shown
+    /// that lies ahead along the flight (within 60 degrees of it). Every one all round pinned the laptop's
+    /// ring at the whole reach (tlRF1ac: one was always missing somewhere), part R off on Medium; the
+    /// ring is pulled in only with speed, and what matters is the band the camera flies into.
     fn ring_floor(&self, cam: DVec3, reach: f32) -> f32 {
         let band = super::world_render::fade_band() as f64;
         let c = glam::DVec2::new(cam.x, cam.z);
+        let v = ahead::velocity();
+        let Some(dir) = glam::DVec2::new(v.x, v.z).try_normalize() else {
+            return 0.0;
+        };
         let mut floor = 0.0f64;
         for k in &self.wanted {
             if k.level != 0 || self.frontier.contains(k) {
@@ -6715,7 +6723,14 @@ impl Lod {
             }
             let lo = k.origin().as_dvec2();
             let hi = lo + k.size() as f64;
-            if c.clamp(lo, hi).distance(c) >= reach as f64 {
+            let near = c.clamp(lo, hi);
+            if near.distance(c) >= reach as f64 {
+                continue;
+            }
+            // Ahead: its centre or its nearest point within 60 degrees of the flight (a tile the
+            // camera is over counts).
+            let ahead = |p: glam::DVec2| (p - c).try_normalize().is_none_or(|d| d.dot(dir) >= 0.5);
+            if !ahead((lo + hi) * 0.5) && !ahead(near) {
                 continue;
             }
             floor = floor.max((c - lo).abs().max((c - hi).abs()).length() + band);
