@@ -1276,6 +1276,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (far-float, 12-09): and a thin stack over air there (a flower head, a cap, a
         // lantern) isn't that ground but stands on it (`server::lod_tops` `imported_ground`); off as before.
         number("core:lod_import_float", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign, 12-09, PIL): and a stack of built or grown things standing on natural ground
+        // (a giant flower's head on its stem on the grass, a cap on a stem not named a trunk, a house)
+        // stands on that ground as spans in its own blocks' colours, not as ground of its top block's
+        // colour down to its neighbours' (the garden's pillars at 20x). With `core:lod_import_float`.
+        number("core:lod_natural_ground", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // Near cubes made nearest the view's centre now first, and jobs for places left behind
         // dropped on the way (`client::terrain` `left_behind`), live.
         number("core:cube_queue_near", ck::BOOL, 1.0, 0.0, 1.0, 0.0),

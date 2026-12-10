@@ -567,6 +567,12 @@ fn import_float() -> bool {
     crate::config::try_by_name("core:lod_import_float").is_none_or(|id| crate::config::get(id) != 0.0) && ho_look()
 }
 
+/// chiacraft (lod-redesign, 12-09, PIL): `core:lod_natural_ground`, on unless set off, and only with
+/// `import_float`: a stack with natural ground in it stands on that ground's top (`float_ground`).
+fn natural_ground() -> bool {
+    import_float() && crate::config::try_by_name("core:lod_natural_ground").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
 /// chiacraft (lod-redesign, 12-09): `core:ho_look`, the handover redesign's part L master switch: 0
 /// turns off every "far faces lit like cubes" fix at once (`core:lod_import_float`, `core:far_span_ao`,
 /// `core:lod_canopy_level`, far-glass-cut) without touching their own keys, for the "L off" test arm.
@@ -641,7 +647,7 @@ fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize, a
             col.len() < MAX_RUNS || col.first().is_some_and(|r| y - cy * 16 >= r.bottom)
         })
     };
-    let y = float_ground(&ground, known);
+    let y = float_ground(&ground, known, natural_ground());
     // chiacraft (far-float): the first `FLOAT_LOG` columns it moves logged, with what floats, so a
     // run says where the rule acted (a garden's flowers, or a natural overhang it must leave be).
     if let (Some(&(_, old, _)), Some(new)) = (ground.first(), y)
@@ -668,8 +674,16 @@ static FLOATS_LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU3
 /// chiacraft (far-float): `imported_ground`'s choice over `ground` (the column's ground runs,
 /// highest first, as world heights `(bottom, top, natural)`); `known(y)`: whether what is at `y`
 /// is saved (where it isn't, a stack is taken as standing on something). A stack with a natural
-/// run is the ground.
-fn float_ground(ground: &[(i32, i32, bool)], known: impl Fn(i32) -> bool) -> Option<i32> {
+/// run is the ground; with `split` (`core:lod_natural_ground`) only up to its highest natural run's top,
+/// what is built or grown on that standing on it as spans.
+///
+/// chiacraft (lod-redesign, 12-09, PIL): a giant flower's head on a stem that isn't a trunk, standing
+/// on the grass, was one stack with land in it, so the whole of it was the ground: the far tile drew
+/// it as ground of the head's colour from its top down to its neighbours', a pillar a block wide under
+/// every column of the head (the garden at 20x, where the handover ring shows far tiles at 87 b; L0,
+/// without the float rule, had them under every head). By what the blocks are (natural or not), not
+/// by naming heads, caps, lanterns or stems: a house on the ground becomes spans on it too, which it is.
+fn float_ground(ground: &[(i32, i32, bool)], known: impl Fn(i32) -> bool, split: bool) -> Option<i32> {
     let mut k = 0;
     while k < ground.len() {
         let top = ground[k].1;
@@ -683,6 +697,10 @@ fn float_ground(ground: &[(i32, i32, bool)], known: impl Fn(i32) -> bool) -> Opt
         }
         let floats = !land && top - bottom < FLOAT_MAX && j < ground.len() && known(bottom - 1);
         if !floats {
+            if split && land && !ground[k].2 {
+                // The stack's highest natural run (it has one: `land`).
+                return ground[k..j].iter().find(|r| r.2).map(|r| r.1).or(Some(top));
+            }
             return Some(top);
         }
         k = j;
@@ -3628,7 +3646,7 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
     // columns out (`WEFT_LOD_INDEX`, hashed at build time), the settings it reads, and the
     // terrain's formula at sample columns: a column is kept only where the saved cubes differ from
     // the formula's, and an imported one stands on the lower of the two grounds.
-    let source = part(&mut |h| (env!("WEFT_LOD_INDEX"), import_ground(), import_float()).hash(h));
+    let source = part(&mut |h| (env!("WEFT_LOD_INDEX"), import_ground(), import_float(), natural_ground()).hash(h));
     // chiacraft (lodjoin, 12-05): the 64 samples side by side. One by one they took 2.5 s of the
     // join on the laptop (lj_a: about 40 ms a column, far out and past the caches); hashed in
     // order, so the key is the same.
@@ -3680,9 +3698,10 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
         }
     });
     log::info!(
-        "saved LOD index key of dimension {dim}: base {base:016x}, source {source:016x} (import ground {}, float {}), terrain {terrain:016x} (first {first:?}), mods {mods:016x} ({:?}), blocks {blocks:016x} ({}), features {features:016x}",
+        "saved LOD index key of dimension {dim}: base {base:016x}, source {source:016x} (import ground {}, float {}, natural ground {}), terrain {terrain:016x} (first {first:?}), mods {mods:016x} ({:?}), blocks {blocks:016x} ({}), features {features:016x}",
         import_ground(),
         import_float(),
+        natural_ground(),
         c.mods
             .iter()
             .map(|m| (&m.id, &m.version, &m.package))
@@ -3703,22 +3722,32 @@ mod tests {
     fn a_floating_stack_is_not_the_ground() {
         let all = |_: i32| true;
         // A flower head (two runs, 3 blocks) over air, the grass at 70.
-        assert_eq!(float_ground(&[(80, 81, false), (79, 79, false), (68, 70, true)], all), Some(70));
+        assert_eq!(float_ground(&[(80, 81, false), (79, 79, false), (68, 70, true)], all, false), Some(70));
         // A cap on a stem (the stem a trunk, not in `ground`): the cap floats.
-        assert_eq!(float_ground(&[(75, 76, false), (60, 70, true)], all), Some(70));
+        assert_eq!(float_ground(&[(75, 76, false), (60, 70, true)], all, false), Some(70));
         // Two floating stacks over the ground.
-        assert_eq!(float_ground(&[(90, 90, false), (80, 82, false), (60, 70, true)], all), Some(70));
+        assert_eq!(float_ground(&[(90, 90, false), (80, 82, false), (60, 70, true)], all, false), Some(70));
         // Land over a cave, thicker than FLOAT_MAX: the ground.
-        assert_eq!(float_ground(&[(60, 70, true), (40, 50, true)], all), Some(70));
+        assert_eq!(float_ground(&[(60, 70, true), (40, 50, true)], all, false), Some(70));
         // ffl (12-09): an overhang, grass on 3 dirt over a 2-block gap: natural, so the ground.
-        assert_eq!(float_ground(&[(80, 80, true), (77, 79, true), (60, 74, true)], all), Some(80));
+        assert_eq!(float_ground(&[(80, 80, true), (77, 79, true), (60, 74, true)], all, false), Some(80));
         // A thin built roof on a natural ledge is one stack with land in it: the ground.
-        assert_eq!(float_ground(&[(82, 82, false), (80, 81, true), (60, 70, true)], all), Some(82));
+        assert_eq!(float_ground(&[(82, 82, false), (80, 81, true), (60, 70, true)], all, false), Some(82));
         // Under the stack isn't saved: taken as standing on it.
-        assert_eq!(float_ground(&[(80, 81, false), (68, 70, true)], |y| y != 79), Some(81));
+        assert_eq!(float_ground(&[(80, 81, false), (68, 70, true)], |y| y != 79, false), Some(81));
         // Nothing lower: the stack is the ground.
-        assert_eq!(float_ground(&[(80, 81, false)], all), Some(81));
-        assert_eq!(float_ground(&[], all), None);
+        assert_eq!(float_ground(&[(80, 81, false)], all, false), Some(81));
+        assert_eq!(float_ground(&[], all, false), None);
+        // lod-redesign (12-09, PIL), `split`: a head on a stem that isn't a trunk, on the grass at 70:
+        // the grass is the ground, head and stem stand on it.
+        assert_eq!(float_ground(&[(84, 86, false), (71, 83, false), (60, 70, true)], all, true), Some(70));
+        // The roof on the ledge: the ledge is the ground, the roof on it.
+        assert_eq!(float_ground(&[(82, 82, false), (80, 81, true), (60, 70, true)], all, true), Some(81));
+        // Natural on top stays as it was; a floating head still floats.
+        assert_eq!(float_ground(&[(80, 80, true), (77, 79, true), (60, 74, true)], all, true), Some(80));
+        assert_eq!(float_ground(&[(80, 81, false), (79, 79, false), (68, 70, true)], all, true), Some(70));
+        // No natural anywhere: as before.
+        assert_eq!(float_ground(&[(80, 81, false)], all, true), Some(81));
     }
 
     /// The biome in a saved light word goes through the save's biome table both ways (lod-ab,

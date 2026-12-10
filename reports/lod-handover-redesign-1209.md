@@ -214,7 +214,8 @@ fade at 150 ms, is timing only.
 ### Laptop (3060, Medium check, view 16; arms compared within the laptop only)
 
 - A cold and warm: no real cube-arrival step at the rose, grass or badlands boxes (largest wobble +2.5 / -0.7 / +3.1 cold,
-  -2.2 / -1.0 / +2.8 warm). R0 cold brings back a rose step (-10.2 at f136), as on the 5090.
+  -2.2 / -1.0 / +2.8 warm). R0 cold brings back a rose step (-10.2 at f136), as on the 5090; R0 warm (tlHOR0aw) a rose step (-7.6 at f123) and a
+  grass step (-4.2 at f261), badlands +2.2 (none). The laptop agrees: the ring is what holds the arrival steps down.
 - Frames x20: A cold p50 15.4 / p99 25.6 / max 58 ms (172 recorder repeats); A warm 10.5 / 21.1 / 48.5.
 - The laptop falls behind at 20x and view 16 (tlHOAac: 9 fast s below ring+margin, 8 of them coarse; near meshing median
   150, max 745; the 5090: 0 s, median 0). So coarse tiles stand in mid-view at f386-410, f878-884, f959-962, f1025-1032.
