@@ -1307,8 +1307,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:far_cap_float", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-redesign, 12-10, the rose window): the spans a stored far column keeps, 8 (as before)
         // to 32. A column through a window crosses more touching runs than 8 and its panes joined into one
-        // bar of one colour. The far index is made again after a change.
-        number("core:far_max_spans", ck::INT, 8.0, 8.0, 32.0, 8.0),
+        // bar of one colour. The far index is made again after a change. 16 by default since 12-10 (the rose
+        // drawn round; the spc pair: memory, mesh time and frames as at 8, 3% more saved spans).
+        number("core:far_max_spans", ck::INT, 16.0, 8.0, 32.0, 8.0),
         // chiacraft (lod-redesign, 12-10): the runs a cube column keeps in the world's run files, 6 (as before)
         // to 32. Written when cubes are saved or imported, so set it at the import and keep it for that world.
         number("core:far_max_runs", ck::INT, 6.0, 6.0, 32.0, 2.0),

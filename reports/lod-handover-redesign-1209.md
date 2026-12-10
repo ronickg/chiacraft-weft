@@ -957,3 +957,20 @@ My "TK cone failures, warm" section above got the waiting thing wrong.
 - **TKb04 isn't a clean pass.** It had 0 s waiting within 128 b, but 7 s below ring+margin (min 144).
 - **The fix** is LOD all-in's, OK'd by the Manager: `core:far_read_nearest` (nearest-first reads) plus `core:far_read_budget_ms` (a time-budgeted in-flight cap), in server `load.rs`. Notes: `tk-cone-wait-design.md`.
 - Of my three ways in, (c) was the right one. (a) and (b) do not apply to this failure.
+
+## Span cost pair: 16 spans costs what 8 does, now the default (12-10, DH: tree glass e4c9feae26, 5090 alone, cold, AB+BA 8a 16a 16b 8b)
+
+| Arm | Peak commit | Index rebuild | Mesh per tile (5632 tiles) | Saved spans | Fast p50/p99 ms |
+|---|---|---|---|---|---|
+| spc8a | 11.89 GB | 172.5 s | 2946.9 us | 92,590,986 | 0.67/0.77 |
+| spc16a | 11.81 GB | 170.8 s | 2954.6 us | 95,491,585 | 0.68/0.80 |
+| spc16b | 11.81 GB | 172.0 s | 2947.1 us | 95,491,585 | 0.68/0.74 |
+| spc8b | 11.87 GB | 170.1 s | 2878.6 us | 92,590,986 | 0.67/0.78 |
+
+- Peak commit, rebuild and mesh time are the same within noise (mesh +1% averaged over the pair), and frames are the same.
+- 16 keeps 3% more saved spans, about 4 MB more on disk (~667 against ~671 MB).
+- Held tile memory (434-508 MB) and the process lines spread across both values.
+- spc8b's last `lod memory` line came at t 251 s (the 60 s period); the commit peak covers it.
+- Everything is within the Manager's 5%, so `core:far_max_spans` is 16 by default.
+- The saved far index's key changes, so each world's index is made again once on its first load (~170 s on the 5090 for the demo world).
+- `core:far_max_runs` stays 6: the rose's panes survive 6 runs per cube, so no re-import is needed.

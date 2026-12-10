@@ -639,10 +639,10 @@ fn cap_float() -> bool {
 }
 
 /// chiacraft (lod-redesign, 12-10, the rose's span budget): `core:far_max_spans`, the spans a stored column keeps
-/// (8, as `MAX_SPANS`, up to 32). The cathedral's rose crosses more than 8 touching runs a column, and
-/// `fit_spans` joined its panes and tracery into one bar of one colour. In the far index's key.
+/// (16 by default since 12-10, from 8 as `MAX_SPANS` up to 32). The cathedral's rose crosses more than 8 touching
+/// runs a column, and `fit_spans` joined its panes and tracery into one bar of one colour. In the far index's key.
 pub(crate) fn max_spans() -> usize {
-    crate::config::try_by_name("core:far_max_spans").map_or(MAX_SPANS, |id| (crate::config::get(id) as usize).clamp(MAX_SPANS, 32))
+    crate::config::try_by_name("core:far_max_spans").map_or(2 * MAX_SPANS, |id| (crate::config::get(id) as usize).clamp(MAX_SPANS, 32))
 }
 
 /// chiacraft (lod-redesign, 12-10): `core:far_max_runs`, the runs a cube column keeps, the highest (6, as
@@ -3957,7 +3957,8 @@ mod tests {
         // A wall of touching pieces 70-79, the portal's opening 80-89, an arch 90-91 and more on it.
         let mut spans: Vec<Span> = (70..80).map(|y| s(y, y, y as u32 % 2 + 1)).collect();
         spans.extend([s(90, 90, 3), s(91, 91, 4), s(95, 96, 5)]);
-        fit_spans(&mut spans);
+        // The old budget of 8 (the default is 16 since 12-10, and these 13 spans fit it).
+        fit_spans_to(&mut spans, MAX_SPANS, false);
         assert_eq!(spans.len(), MAX_SPANS);
         assert!(spans.windows(2).any(|w| w[0].top == 79 && w[1].bottom == 90), "the opening 80-89 stays");
         assert_eq!(spans[0].bottom, 70);
