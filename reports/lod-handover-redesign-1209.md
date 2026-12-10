@@ -553,3 +553,20 @@ centre (stained glass, stage 2). N1b's box is still there, faded (hoz's probe). 
 glitch.
 Laptop side note (Glitch finder, landrate pair tlLR0ac/tlLR1ac on lodall, not this branch): rose arrival -19.0 and
 -17.9 against laptop B -12.4 and this branch's ho A +2.5. Landrate doesn't touch the arrival step; part R does.
+
+### hoz (tfallHZCzc, hocol c5acc196f thin rule on, shared, cold, 12-10)
+
+- Ring-aware PASS (R min 87). Fast p50 2.87 ms. p99 5.94 ms against hoy's 4.97, but hoz ran shared and hoy alone, so
+  that isn't a timing pair. 0 slow frames in t 528-560. G worst frame 2.04 ms. Memory peak 8.52 GB vs 8.44 GB.
+- **N1b probe missed the tower.** From the camera at f92 (x 90, z about -33, pitch -25, cap about 75 b below) the tower
+  stands at about x 32, z 128, west of the square (x 46-174). A shared probe run at 40 125 is asked of DH. The caps
+  that are in the square (for example 104-108, 97-100: cap at 114 over ground at 85) are floated right: thin spans, no
+  wall in the data.
+- **Found on the way: 67800cf95 also floats thin roofs over caves.** At (107, 97) the surface (grass 105 on dirt,
+  deepslate and tuff from 98, 8 thick) stands over a 12-block cave, so the ground is the cave floor at 84 and the
+  surface is a span. In hoz's square that's 883 columns with the ground under a natural run: about 570 terracotta, the
+  rest stone, moss, grass and tuff. Open ground under the gap doesn't separate them: half the garden's caps stand over
+  andesite paths. Not changed: the surface span keeps the same top face, and hoy (with this rule) is the cleanest run so
+  far. What to watch in the scans: dropped far plants, or holes over thin cave roofs at coarse levels. If one shows,
+  the fix belongs in the merge (a floated natural span stands for the ground in merged cells), not in another per-column
+  threshold.
