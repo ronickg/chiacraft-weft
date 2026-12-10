@@ -683,6 +683,10 @@ static FLOATS_LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU3
 /// every column of the head (the garden at 20x, where the handover ring shows far tiles at 87 b; L0,
 /// without the float rule, had them under every head). By what the blocks are (natural or not), not
 /// by naming heads, caps, lanterns or stems: a house on the ground becomes spans on it too, which it is.
+/// With `split` too, a stack with no natural run in it floats over known air however thick (a steep
+/// cap's rim, one run of cap 9+ blocks tall, stood as a red wall to the ground; a cave's roof is
+/// natural, so it stays), and over what isn't known (a busy cube kept only its highest `MAX_RUNS`
+/// runs: hanging blossom and lantern strings) while it is thin, as before over known air.
 fn float_ground(ground: &[(i32, i32, bool)], known: impl Fn(i32) -> bool, split: bool) -> Option<i32> {
     let mut k = 0;
     while k < ground.len() {
@@ -695,7 +699,8 @@ fn float_ground(ground: &[(i32, i32, bool)], known: impl Fn(i32) -> bool, split:
             land |= ground[j].2;
             j += 1;
         }
-        let floats = !land && top - bottom < FLOAT_MAX && j < ground.len() && known(bottom - 1);
+        let thin = top - bottom < FLOAT_MAX;
+        let floats = !land && j < ground.len() && if split { thin || known(bottom - 1) } else { thin && known(bottom - 1) };
         if !floats {
             if split && land && !ground[k].2 {
                 // The stack's highest natural run (it has one: `land`).
@@ -1795,7 +1800,15 @@ impl DimTops {
                     }
                 });
             }
-            spans.drain(..spans.len().saturating_sub(MAX_SPANS));
+            let dropped = spans.len().saturating_sub(MAX_SPANS);
+            let lowest_dropped = (dropped > 0).then(|| spans[0].bottom);
+            spans.drain(..dropped);
+            // chiacraft (lod-redesign, 12-09, `core:lod_natural_ground`): a build standing on its natural
+            // ground as spans keeps standing on it when it has more than `MAX_SPANS`: the lowest kept
+            // reaches down to where the dropped ones began, not a gap of air under it.
+            if let (Some(low), Some(first)) = (lowest_dropped.filter(|_| self.imported && natural_ground()), spans.first_mut()) {
+                first.bottom = first.bottom.min(low);
+            }
             // The ground under them: from the highest saved cube down, what shows in it; where
             // one isn't saved above the terrain's ground, air; at or under it, the terrain.
             let limit = fy;
@@ -3748,6 +3761,12 @@ mod tests {
         assert_eq!(float_ground(&[(80, 81, false), (79, 79, false), (68, 70, true)], all, true), Some(70));
         // No natural anywhere: as before.
         assert_eq!(float_ground(&[(80, 81, false)], all, true), Some(81));
+        // A steep cap's rim, 12 blocks of cap over air, the grass at 70: floats with `split` only.
+        assert_eq!(float_ground(&[(71, 82, false), (60, 70, true)], all, false), Some(82));
+        assert_eq!(float_ground(&[(72, 83, false), (60, 70, true)], all, true), Some(70));
+        // Blossom over a cut-off cube (not known under it): thin floats with `split`, thick stays.
+        assert_eq!(float_ground(&[(80, 81, false), (68, 70, true)], |y| y != 79, true), Some(70));
+        assert_eq!(float_ground(&[(70, 81, false), (50, 60, true)], |y| y != 69, true), Some(81));
     }
 
     /// The biome in a saved light word goes through the save's biome table both ways (lod-ab,
