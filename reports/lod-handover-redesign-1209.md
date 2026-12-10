@@ -331,3 +331,17 @@ How the batch runs (12-09 evening, Manager): two complete sets, never compared a
   L0 F0 R0 A, cold then warm (16 runs, ~03:30), `tf_ours_full_cold_iw_lap.txt` = Run 4's script with `until near`
   after each /tp (the laptop's tp lands late). Runs tlHO<arm><a|b><c|w>; GPU ≤70 C before each.
 
+
+### HCCac far-data result and fix (c2c4a6a17)
+
+- N1b f88-102 is clean. The garden f1120-1128 is not: the tall red/pink pillars under the caps are unchanged from
+  HGGac, and the flower-head columns are thinner and darker but still stand. A new fault is at the cathedral portal
+  (f120-140): dark columns fill the open arch until the near data arrives at f146 (box luma 54.8 against ~78).
+- Portal: the footing fill (the lowest kept span reaching down to where the dropped spans began) filled the arch to
+  the floor. Replaced by `fit_spans`: a column over `MAX_SPANS` merges the neighbours with the smallest gap until it
+  fits. A wall's touching pieces join first, an opening stays, and the footing is never dropped.
+- Garden: the split only acted when the stack's top run wasn't natural. Now land is only what is natural from the
+  stack's foot up, so a natural-named head (terracotta) on a non-trunk stem stands on the grass. A thin, all-natural
+  stack directly on a trunk floats; over air it stays (ffl's overhang rule). Not yet known which of these the garden's
+  pillars are. The far-float log now keeps 24 lines per 256-block square, so the next run names the garden's blocks.
+- In the index key (`NATURAL_GROUND_RULES` 2). Builds after hoc's package is fetched.
