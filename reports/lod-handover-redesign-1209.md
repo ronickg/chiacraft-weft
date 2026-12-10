@@ -502,3 +502,19 @@ already shown (a tower's upper cubes, a shoreline) pops whole. The two don't sta
 two sides of it.
 Folded (be138327a): `cube_fade_in()` is on with `core:ho_fades`, so `ho_fades=0` turns both off and the
 old key still turns it on alone. It goes in the build after the BA confirm pair, since it changes arm C.
+
+### farahead (`core:lod_pick_ahead`, 305d5b4da): owned here since 12-10
+
+What it is: the far pick by distance measures each tile's level distance to the stretch the camera flies over before a
+tile asked now is shown (velocity x (ask-to-made time + fade), at most 512 b), not to the camera. Tiles ahead are asked
+finer earlier; tiles beside and behind keep their level; standing still, nothing changes.
+How it fits: alongside part R, not inside it. R moves where the cubes end (`ring_share`, `lod_fade`, `ho_ring_in/_out`),
+which is the cube-far boundary. farahead changes only which level a far tile gets (`select_by_distance`'s `distance`),
+not the hide test (`near <= reach && far >= view.hide`), so R's ring is untouched. Its own part: P (pick).
+It applies to this branch with one conflict, the ENGINE_CHANGES row.
+Decision rule for its AB+BA (DH, after hoy):
+- joins if the coarse-in-view count (`lod ahead` cone_kind=coarse, cone_ring) drops in both orders, with no new holes
+  or F1-F3 flaps, frame time p50/p99 and memory equal or better, and uploads not worse;
+- dropped if the coarse count doesn't move;
+- held for a second pair if the coarse count drops but load, memory or hitches get worse. Pick ahead asks more fine
+  tiles earlier, and could feed the hitch.
