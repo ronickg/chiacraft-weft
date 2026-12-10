@@ -1737,6 +1737,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // lowers the pick's share, instead of raising the memory floor for the whole view
         // (`client::lod` `memory_soft_fail`). Off: the floor, as before.
         number("core:lod_memory_soft", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (landrate, 12-10): four times a second with `load` debug, the far tiles drawn ahead
+        // by distance band and level beside the level the distance rule wants (`client::lod`
+        // `log_levels`, "lod levels ahead"). Off: no line.
+        number("core:lod_level_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (holeprobe, 12-09): a far tile's first fade comes in by the dither of a fade in, not
         // out of the fog colour (`client::lod` `first_fade_dither`). On (Ronald 12-09); 0: from the fog, as before.
         number("core:lod_first_fade_dither", ck::BOOL, 1.0, 0.0, 1.0, 0.0),

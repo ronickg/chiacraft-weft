@@ -5674,6 +5674,9 @@ impl Lod {
         // chiacraft (lodall, 12-07, `load` debug): how far ahead the ground is loaded, once a second.
         if crate::log::on(crate::log::Channel::Load, log::Level::Debug) {
             self.log_ahead(world, camera, aspect, view, reach);
+            if config::try_by_name("core:lod_level_log").is_some_and(|id| config::get(id) != 0.0) {
+                self.log_levels(camera, reach);
+            }
         }
         // chiacraft (lod-ab): every far tile the view wants is made and none is being remade
         // (`settled`, testkit's `lod_settled`: shots wait for it, not for luck with the load).
@@ -6599,6 +6602,57 @@ impl Lod {
     /// failing place in the view cone (horizontal, the camera's field of view), the counts within
     /// 128 blocks, and the near cubes' client queues (arrived not settled, waiting to mesh, held to
     /// settle, meshing, meshed but held in a batch); the server's queues are in its `load` line.
+    /// chiacraft (landrate, 12-10, `core:lod_level_log`, off): four times a second, the far tiles drawn
+    /// in front of the camera by distance band and level, beside the level the distance rule wants
+    /// there; `over` counts tiles drawn coarser than their distance wants (a stand-in), `unmade` those
+    /// in the frontier with no tile ready. Names the levels behind a strip seen at a film frame.
+    fn log_levels(&self, camera: &super::world_render::Camera, reach: i32) {
+        static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+        {
+            let mut last = LAST.lock().unwrap();
+            if last.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        const BANDS: [f64; 8] = [0.0, 256.0, 512.0, 1024.0, 1536.0, 2048.0, 3072.0, f64::MAX];
+        let rule = self.band_rule.unwrap_or_else(|| dist_rule(reach as f64, lod_detail()));
+        let cam = glam::DVec2::new(camera.pos.x, camera.pos.z);
+        let f = camera.forward();
+        let look = glam::DVec2::new(f.x as f64, f.z as f64).try_normalize().unwrap_or(glam::DVec2::X);
+        // Per band: tiles drawn by level, coarser than wanted, frontier tiles not ready.
+        let mut drawn = [[0u32; MAX_LEVEL as usize + 1]; BANDS.len() - 1];
+        let mut over = [0u32; BANDS.len() - 1];
+        let mut unmade = [0u32; BANDS.len() - 1];
+        for k in &self.frontier {
+            let c = k.origin().as_dvec2() + k.size() as f64 * 0.5;
+            let to = c - cam;
+            let d = to.length();
+            if to.dot(look) < 0.0 && d > k.size() as f64 {
+                continue;
+            }
+            let Some(b) = BANDS.windows(2).position(|w| d >= w[0] && d < w[1]) else { continue };
+            if !self.ready.contains_key(k) {
+                unmade[b] += 1;
+                continue;
+            }
+            drawn[b][(k.level as usize).min(MAX_LEVEL as usize)] += 1;
+            if k.level > dist_level(d, rule) {
+                over[b] += 1;
+            }
+        }
+        let bands: Vec<String> = (0..BANDS.len() - 1)
+            .filter(|&b| drawn[b].iter().any(|&n| n > 0) || unmade[b] > 0)
+            .map(|b| {
+                let levels: Vec<String> =
+                    drawn[b].iter().enumerate().filter(|(_, n)| **n > 0).map(|(l, n)| format!("L{l}:{n}")).collect();
+                let mid = if BANDS[b + 1] == f64::MAX { BANDS[b] } else { (BANDS[b] + BANDS[b + 1]) * 0.5 };
+                format!("{}-{} want L{} [{}] over {} unmade {}", BANDS[b], if BANDS[b + 1] == f64::MAX { "end".into() } else { format!("{}", BANDS[b + 1]) }, dist_level(mid, rule), levels.join(" "), over[b], unmade[b])
+            })
+            .collect();
+        log::debug!(target: "load", "lod levels ahead at {:.0} {:.0}: {}", cam.x, cam.y, bands.join(" | "));
+    }
+
     fn log_ahead(&self, world: &super::world::ClientWorld, camera: &super::world_render::Camera, aspect: f32, view: i32, reach: i32) {
         static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
         {
