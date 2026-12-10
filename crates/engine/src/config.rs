@@ -1486,6 +1486,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // once in parallel, only their small mips kept, and the distant terrain made after the join's
         // texture preload (at most 20 s). 0: as before, each read and decoded whole on its own.
         number("core:cover_texels_batch", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (join-textures, 12-10): while a world opens, textures are read and decoded off the
+        // main thread and uploaded when in; 0 = on the main thread, as before (a 3.3 s frame in kX3).
+        number("core:join_textures_async", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-tree-cover #9, 12-07): with the cover on, the coarsest far tiles also draw their
         // trees as groves (`client::lod::far_tree_layer_on`); off, only the canopy's colour. New tiles.
         number("core:far_tree_layer", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
