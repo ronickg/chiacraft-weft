@@ -421,8 +421,9 @@ static FRAME_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 
 /// chiacraft (lod-coarsen, 12-07): `core:lod_coarsen_fade`.
 /// chiacraft (lod-redesign, 12-10): `core:ho_ring_shown`, part R's ring held out past far tiles not shown.
-fn ring_shown() -> bool {
-    config::try_by_name("core:ho_ring_shown").is_some_and(|id| config::get(id) != 0.0)
+/// 0 off; 1 every level-0 tile ahead not shown; 2 only one whose level-1 parent is not shown either.
+fn ring_shown() -> u32 {
+    config::try_by_name("core:ho_ring_shown").map_or(0, |id| config::get(id).clamp(0.0, 2.0) as u32)
 }
 
 fn coarsen_fade() -> bool {
@@ -6808,7 +6809,10 @@ impl Lod {
         .min(reach);
         // chiacraft (12-10, `core:ho_ring_shown`): not inside a level-0 tile not shown yet (plus the
         // band): out at once to cover it, as it is drawn by nothing else.
-        let floor = if ring_shown() { self.ring_floor(cam, reach) } else { 0.0 };
+        let floor = match ring_shown() {
+            0 => 0.0,
+            mode => self.ring_floor(cam, reach, mode == 2),
+        };
         let r = r.max(floor);
         self.ring = Some((r, now));
         // Once a second at most, and only when it moved: the ring, its target and the speed it was set by.
@@ -6825,7 +6829,12 @@ impl Lod {
     /// that lies ahead along the flight (within 60 degrees of it). Every one all round pinned the laptop's
     /// ring at the whole reach (tlRF1ac: one was always missing somewhere), part R off on Medium; the
     /// ring is pulled in only with speed, and what matters is the band the camera flies into.
-    fn ring_floor(&self, cam: DVec3, reach: f32) -> f32 {
+    ///
+    /// `parents` (`core:ho_ring_shown` 2, 12-10): only a tile whose level-1 parent is not shown either. tlRG1ac
+    /// (10x, cold): on the way out some level-0 tile ahead was always still coming, and its far corner held
+    /// the ring at the whole reach (248) for 9 of 34 fast seconds; where its parent is shown, that half-size
+    /// tile stands in, not the coarse pole field the floor is for.
+    fn ring_floor(&self, cam: DVec3, reach: f32, parents: bool) -> f32 {
         let band = super::world_render::fade_band() as f64;
         let c = glam::DVec2::new(cam.x, cam.z);
         let v = ahead::velocity();
@@ -6834,7 +6843,7 @@ impl Lod {
         };
         let mut floor = 0.0f64;
         for k in &self.wanted {
-            if k.level != 0 || self.frontier.contains(k) {
+            if k.level != 0 || self.frontier.contains(k) || parents && self.frontier.contains(&k.parent()) {
                 continue;
             }
             let lo = k.origin().as_dvec2();

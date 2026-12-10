@@ -783,8 +783,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:ho_ring_out", ck::INT, 60.0, 10.0, 2000.0, 10.0),
         // chiacraft (lod-redesign, 12-10, part R): the ring comes in only as far as the far tiles are
         // shown at level 0: never closer than a wanted level-0 tile not shown yet, plus the band, so
-        // the cubes cover it (the laptop's 20x slabs and sky in the band, far tiles behind). Live.
-        number("core:ho_ring_shown", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // the cubes cover it (the laptop's 20x slabs and sky in the band, far tiles behind). 2: only such a
+        // tile whose level-1 parent is not shown either (a coarser stand-in, the pole field). Live.
+        number("core:ho_ring_shown", ck::INT, 0.0, 0.0, 2.0, 1.0),
         // Part F, one fade rule: every far path dithers a fading tile alike (`fs_lod_open` too), the
         // horizon cull takes only tiles done fading as occluders, and the far draw list is remade while
         // first fades run so they finish. 0: as before. Live.
