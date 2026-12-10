@@ -721,8 +721,8 @@ fn flag(name: &str) -> bool {
 /// memory floor (`memory_pressure`: the failed tile's level + 1 for the whole view, every drawn tile
 /// finer than that dropped, held 10-160 s). It frees spares, then tiles off screen, farthest first,
 /// never one on screen, and lowers the pick's share of the budget (`select_share`) a step, so the
-/// next pick coarsens the farthest splits first; lifted once the memory is under `SOFT_LIFT` (checked
-/// each second). tlRG0ac (laptop, 10x): one L4 upload failure at 835.1 s set floor 5, the tiles shown
+/// next pick coarsens the farthest splits first; it climbs back a step when the step fits (`SOFT_CLIMB`,
+/// checked each second). tlRG0ac (laptop, 10x): one L4 upload failure at 835.1 s set floor 5, the tiles shown
 /// went from 2006 to 27 and stayed L5+ for 20 s while the budget sat at 8% used.
 fn memory_soft() -> bool {
     !cfg!(test) && config::try_by_name("core:lod_memory_soft").is_some_and(|id| config::get(id) != 0.0)
@@ -736,8 +736,18 @@ fn pick_real_cost() -> bool {
 /// chiacraft (memsoft): each failed upload lowers the pick's share by this, down to `SOFT_SHARE_MIN`.
 const SOFT_SHARE_STEP: f64 = 0.1;
 const SOFT_SHARE_MIN: f64 = 0.4;
-/// chiacraft (memsoft): the pick's full share comes back once the far-tile memory is under this.
-const SOFT_LIFT: f64 = 0.5;
+/// chiacraft (headroom climb, 12-10): a lowered share comes back a step at a time, each only when it
+/// fits: the memory held by tiles shown, wanted, standing in or fading (spares left out: they go first
+/// when room is made) plus the step plus `SOFT_CLIMB_MARGIN` must stay under `ROOM_SHARE`, after
+/// `soft_wait` calm (no failed upload). A failure within `SOFT_TRIAL` of a step doubles the wait
+/// (`SOFT_CLIMB` up to `SOFT_WAIT_MAX`); a step that holds `SOFT_TRIAL` sets it back. Replaces the
+/// under-50% lift, which never came (trim keeps spares at 75-93%: tlMS1ac held 0.6, then 0.4, to the
+/// end), and the plain 10 s climb, which overflowed at rest every step (tlTIPac: 20 refused uploads,
+/// ~780 tiles freed every 10 s at 99% used).
+const SOFT_CLIMB: Duration = Duration::from_secs(10);
+const SOFT_TRIAL: Duration = Duration::from_secs(5);
+const SOFT_WAIT_MAX: Duration = Duration::from_secs(160);
+const SOFT_CLIMB_MARGIN: f64 = 0.05;
 
 /// chiacraft (holeprobe, 12-09): `core:lod_hole_probe`, `Lod::log_holes` on (log only).
 fn hole_probe() -> bool {
@@ -4480,6 +4490,11 @@ pub struct Lod {
     /// chiacraft (pickcost): far tiles are made on the GPU (`core:lod_pick_real_cost`).
     far_gpu: bool,
     soft_checked: Option<Instant>,
+    /// chiacraft (headroom climb): the last failed upload or step up, the wait before the next step,
+    /// and the last step up until it holds `SOFT_TRIAL` or fails.
+    soft_calm: Option<Instant>,
+    soft_wait: Duration,
+    soft_lifted: Option<Instant>,
     soft_freed: [u32; 4],
     generation: u64,
     pending: FxHashSet<TileKey>,
@@ -4765,6 +4780,9 @@ impl Lod {
             select_share: SELECT_SHARE,
             far_gpu: false,
             soft_checked: None,
+            soft_calm: None,
+            soft_wait: SOFT_CLIMB,
+            soft_lifted: None,
             soft_freed: [0; 4],
             generation: 0,
             pending: FxHashSet::default(),
@@ -5338,6 +5356,9 @@ impl Lod {
             self.memory_recover = None;
             self.select_share = SELECT_SHARE;
             self.soft_checked = None;
+            self.soft_calm = None;
+            self.soft_wait = SOFT_CLIMB;
+            self.soft_lifted = None;
             for (key, _) in self.ready.drain() {
                 render.remove_lod(key);
             }
@@ -5853,13 +5874,17 @@ impl Lod {
             self.dirty = true;
         }
         // chiacraft (memsoft): once a second while failed uploads hold the pick's share down: a line
-        // (memory used, share, what was freed), and the full share back once the memory is under
-        // `SOFT_LIFT`.
+        // (memory used, held without spares, share, what was freed), and the share a step back up
+        // when the step fits (`SOFT_CLIMB`).
         if (self.select_share < SELECT_SHARE || self.soft_freed[3] > 0)
             && self.soft_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
         {
             let used = render.lod_budget_used();
-            let lift = used < SOFT_LIFT && self.select_share < SELECT_SHARE;
+            let now = Instant::now();
+            if self.soft_lifted.is_some_and(|t| now - t >= SOFT_TRIAL) {
+                self.soft_lifted = None;
+                self.soft_wait = SOFT_CLIMB;
+            }
             let f = std::mem::take(&mut self.soft_freed);
             // chiacraft (memsoft, 12-10, tlMS2ac's loop at share 0.40 and 99% used): what holds the far
             // memory, as shares of the budget: tiles the pick wants, then of the rest tiles fading, stand-ins,
@@ -5889,11 +5914,18 @@ impl Lod {
                 let budget = super::world_render::lod_budget_quads().max(1) as f64;
                 q.map(|n| n as f64 / budget * 100.0)
             };
+            // chiacraft (memsoft headroom climb, 12-10): the share comes back a step only when what is
+            // held without spares, plus the step and a margin, stays under `ROOM_SHARE`.
+            let kept = (held[0] + held[1] + held[2] + held[3]) / 100.0;
+            let fits = kept + SOFT_SHARE_STEP + SOFT_CLIMB_MARGIN <= ROOM_SHARE;
+            let calm = self.soft_calm.is_none_or(|t| now - t >= self.soft_wait);
+            let lift = self.select_share < SELECT_SHARE && fits && calm;
             log::info!(
-                "lod memory soft: used {:.0}%, pick share {:.2}{}; this second {} uploads refused, freed {} spares, {} stand-ins and {} shown tiles off screen; held {:.0}% picked, {:.0}% fading, {:.0}% stand-ins, {:.0}% shown not picked, {:.0}% spare",
+                "lod memory soft: used {:.0}%, pick share {:.2}{}, next step after {} s calm; this second {} uploads refused, freed {} spares, {} stand-ins and {} shown tiles off screen; held {:.0}% picked, {:.0}% fading, {:.0}% stand-ins, {:.0}% shown not picked, {:.0}% spare",
                 used * 100.0,
                 self.select_share,
-                if lift { " -> lifted" } else { "" },
+                if lift { " -> up a step" } else { "" },
+                self.soft_wait.as_secs(),
                 f[3],
                 f[0],
                 f[1],
@@ -5905,7 +5937,9 @@ impl Lod {
                 held[4]
             );
             if lift {
-                self.select_share = SELECT_SHARE;
+                self.select_share = (self.select_share + SOFT_SHARE_STEP).min(SELECT_SHARE);
+                self.soft_calm = Some(now);
+                self.soft_lifted = Some(now);
                 self.dirty = true;
             }
             self.soft_checked = (self.select_share < SELECT_SHARE).then(Instant::now);
@@ -6332,6 +6366,11 @@ impl Lod {
         }
         self.select_share = (self.select_share - SOFT_SHARE_STEP).max(SOFT_SHARE_MIN);
         self.soft_checked.get_or_insert_with(Instant::now);
+        self.soft_calm = Some(Instant::now());
+        // chiacraft (headroom climb): a failure soon after a step up: that step did not fit.
+        if self.soft_lifted.take().is_some_and(|t| t.elapsed() < SOFT_TRIAL) {
+            self.soft_wait = (self.soft_wait * 2).min(SOFT_WAIT_MAX);
+        }
     }
 
     /// chiacraft (memsoft): a ready tile let go for room.
