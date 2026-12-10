@@ -660,3 +660,15 @@ The rose window's place is traced the same way next.
 - Capture was clean: 0 and 12 repeated frames. No new event type, no ghosting.
 - Cube fade-in (be138327a, folded into part F) stays on. It is in both current builds (hocol a72a92f10, hored 1e0a9ddbb).
 - **Farahead:** the AB rerun cannot judge it (lost frames: FA1a2 286 repeated, FA0a2 122, both gappy). It waits on FA1b (clean) against FA0b3. Until then, the cold pair's "no gain from `core:lod_pick_ahead` 1" stands.
+
+## Farahead dropped (12-10, FA1b vs FA0b3, warm, both run alone, 0 repeated frames)
+
+| | events | ring events | ring score | big | BRIGHT |
+|---|---|---|---|---|---|
+| FA0b3 (`core:lod_pick_ahead` 0) | 215 | 98 | 578 | 2 | 26 |
+| FA1b (`core:lod_pick_ahead` 1) | 283 | 149 | 908 | 1 | 56 |
+
+- Arrival is the same in both: the rose step stands (-14.1 vs -15.3).
+- With the cold pair (ring 225 vs 194), the far-band difference flips with the run order: noise. Near the camera pick_ahead 1 is a little worse (271 vs 163).
+- By the rule set before the runs (join only if it beats 0 in both orders), farahead (305d5b4da) is dropped. It was never merged into this branch, so nothing is removed.
+- FA1a2 and FA0a2 lost frames and are left out.
