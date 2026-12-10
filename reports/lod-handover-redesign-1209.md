@@ -777,3 +777,13 @@ Leg 1 starts at 532.16 s (capture 531.12), so the rose arrival at f120-146 is 53
 - **The probe, `core:lod_wet_log`:** the sample's fourth word's top bit marks every cell a corner lifts to the sea or over, under either rule; soil depth is now 15 bits. Each tile made at level 2 or up logs "far wet L.. kx kz: n cells ... (kept wet | drawn dry)", and summed along a route that is the count of disagreements. In an imported world, saved columns override where they exist.
 - **Checked:** maccheck ok. Horizon gap ran the existing naga checker on `terrain.wgsl` at 577f7cb9d: ok, erode on and off.
 - **Tests (routed by the Manager):** the bay stills at near_d2 with the key 0/1, and a laptop cold 10x flight with the probe, to see whether the strips' cells are counted.
+
+## Correction: the 5090's "warm" arms since 12-09 15:07 ran cold (12-10, DH scorecard)
+
+On DH's runner, `weft_run.sh`'s per-arm clear deleted `<tree>\run\cache` because the chains did not set `KEEP_FAR_CACHE=1`. So HOAaw/bw, HOB*, HOF0, HOL0, HOR0, HGA, HGG, HCB, HCC and R6w ran on a cleared far cache. `far_cache.txt` says "cache-cleared" for each, and the hit rate was 5% (R6w 751 / 13999; PKw had 92% before the rule).
+
+- **Where this report says "warm" for those 5090 arms, read "a second cold run".** Each A/B pair compared cold with cold, so the verdicts stand as cold verdicts. "Run 6 clean cold and warm" is two clean cold runs; a real warm R6w is with the Manager.
+- **The arms in runB dirs did keep their copies and were warm:** CF0b, CF1a, FA0a2, FA1b, FW2w. So these pairs were warm against cold:
+  - **CF (cube fade-in) stands, more strongly.** CF1b2 (fade 1, cold) beat CF0b (fade 0, warm): 57/366/0 big against 169/1310/6, though the cold arm had the harder start. The AB order (CF1a warm against CF0a cold) is the confounded one, so the BA order carries the verdict.
+  - **FA (farahead) stays dropped, more strongly.** FA1b (pick_ahead 1, warm) was still worse than FA0b3 (0, cold): ring 149/908 against 98/578.
+- The laptop arms (tl*) run on Near LOD smooth's runner, not DH's; I have asked whether its warm arms kept their cache.
