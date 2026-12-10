@@ -756,6 +756,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // room behind them by their texels' alpha, as the cubes draw them, not opaque and fully lit
         // (the cathedral's rose window a bright blob until its cubes came). Live; 0: as before.
         number("core:far_glass_dark", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign stage 2, 12-10): a near far tile's glass and stained glass drawn
+        // see-through, blended over the room and the land behind as the cubes draw them, not as opaque
+        // walls (the cathedral's rose window). Far tiles made after a change (in the far cache's key);
+        // 0 (default until tested): as before.
+        number("core:far_glass_see", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (far-relief, 12-09): a level-0 far tile's buildings shaded at their faces' corners
         // by their own blocks beside them, as the cubes are, not by the ground's height alone (which
         // left every face above the ground unshaded: a facade flat and light until its cubes came).

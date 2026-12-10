@@ -124,6 +124,13 @@ pub(crate) fn span_ao() -> bool {
     config::try_by_name("core:far_span_ao").is_none_or(|id| config::get(id) != 0.0) && ho_look()
 }
 
+/// chiacraft (lod-redesign stage 2, 12-10): `core:far_glass_see`, a level-0/1 far tile's see-through
+/// blocks (glass, stained glass; not liquids) drawn in its `SURFACE` part, blended over what is behind
+/// them as the cubes draw them, not as opaque walls (off by default; in the far cache's key).
+pub(crate) fn far_glass_see() -> bool {
+    config::try_by_name("core:far_glass_see").is_some_and(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft (lod-redesign, 12-09): `core:ho_fades`, part F, one fade rule (on).
 pub(crate) fn ho_fades() -> bool {
     config::try_by_name("core:ho_fades").is_none_or(|id| config::get(id) != 0.0)
@@ -2416,8 +2423,23 @@ fn mesh(
     if cells {
         add_cells(&mut parts[ALWAYS], &mut lo, &mut hi, c, key, words, columns, &h, &face_of, &terrain.ctm);
     } else {
-        src[quad_src::FILLED] =
-            add_structures(&mut parts[ALWAYS], &mut lo, &mut hi, c, key, words, columns, generated.as_ref(), &h, &face_of, &terrain.ctm);
+        let mut glass = Vec::new();
+        src[quad_src::FILLED] = add_structures(
+            &mut parts[ALWAYS],
+            &mut glass,
+            &mut lo,
+            &mut hi,
+            c,
+            key,
+            words,
+            columns,
+            generated.as_ref(),
+            &h,
+            &face_of,
+            &terrain.ctm,
+        );
+        src[quad_src::SURFACE] += glass.len() as u32;
+        parts[SURFACE].extend(glass);
     }
     src[quad_src::CELLS] = (parts[ALWAYS].len() - before_cells) as u32;
     {
@@ -2968,6 +2990,7 @@ fn thin_span(from: u32, to: u32, units: i32) -> (i32, i32) {
 #[allow(clippy::too_many_arguments)]
 fn add_structures(
     out: &mut Vec<[u32; 4]>,
+    glass: &mut Vec<[u32; 4]>,
     lo: &mut i32,
     hi: &mut i32,
     c: &Content,
@@ -3032,6 +3055,7 @@ fn add_structures(
     // light until its cubes came (the cathedral, FFfilmW f125 against f126: the relief's dark share
     // half the cubes', Ronald "lighter, then it gets the correct shadow").
     let span_ao = s == 1 && span_ao();
+    let see_glass = far_glass_see();
     let occludes_of = std::cell::RefCell::new(rustc_hash::FxHashMap::<u32, bool>::default());
     let occludes = |b: u32| {
         *occludes_of.borrow_mut().entry(b).or_insert_with(|| {
@@ -3052,7 +3076,7 @@ fn add_structures(
                     .is_some_and(|n| n.spans.iter().any(|sp| sp.bottom <= p[1] && p[1] <= sp.top && occludes(sp.block)))
     };
     for p in here {
-        if out.len() >= MAX_QUADS {
+        if out.len() + glass.len() >= MAX_QUADS {
             return cut.get();
         }
         let Some(col) = columns.get(&p) else { continue };
@@ -3083,6 +3107,11 @@ fn add_structures(
             if bottom > span_hi {
                 continue;
             }
+            // chiacraft (lod-redesign stage 2, `core:far_glass_see`): a see-through block's faces
+            // to the tile's `SURFACE` part, blended as the cubes' glass.
+            let st = &c.states[block as usize];
+            let sink: &mut Vec<[u32; 4]> =
+                if see_glass && st.layer == weft_abi::RenderLayer::Translucent && st.liquid.is_none() { &mut *glass } else { &mut *out };
             if c.states[block as usize].model == BlockModel::Boxes {
                 for (mn, mx, textures) in model_boxes(&c.states[block as usize]) {
                     let height = span_hi - bottom + 1;
@@ -3160,7 +3189,7 @@ fn add_structures(
                                     r[0] |= mode << lod_face::TINT_SHIFT;
                                 }
                             }
-                            out.push(r);
+                            sink.push(r);
                         }
                         if extrude {
                             break;
@@ -3175,7 +3204,7 @@ fn add_structures(
                     .any(|s| s.bottom == span_hi + 1 && hides(block, s, true))
                 {
                     let (tex, tint) = face_of(block, 3);
-                    out.push(quad(3, lx, span_hi, lz, (1, 1, 1), tex, tint, biome, ao_bits_by(i, j, 3, span_hi, solid), light, scale));
+                    sink.push(quad(3, lx, span_hi, lz, (1, 1, 1), tex, tint, biome, ao_bits_by(i, j, 3, span_hi, solid), light, scale));
                 }
                 let held = col
                     .spans
@@ -3183,7 +3212,7 @@ fn add_structures(
                     .any(|s| s.top + 1 == bottom && hides(block, s, true));
                 if !held && bottom > ground + 1 {
                     let (tex, tint) = face_of(block, 2);
-                    out.push(quad(2, lx, bottom, lz, (1, 1, 1), tex, tint, biome, ao_bits_by(i, j, 2, bottom, solid), light, scale));
+                    sink.push(quad(2, lx, bottom, lz, (1, 1, 1), tex, tint, biome, ao_bits_by(i, j, 2, bottom, solid), light, scale));
                 }
                 for (dir, dx, dz) in [(0usize, -1, 0), (1, 1, 0), (4, 0, -1), (5, 0, 1)] {
                     let (tex, tint) = face_of(block, dir);
@@ -3201,13 +3230,13 @@ fn add_structures(
                     }
                     for (s0, e0) in exposed(bottom, span_hi, &cover) {
                         let ao = ao_span_solid(i, j, dir, e0 + 1, s0, solid);
-                        out.push(quad(dir as u32, lx, s0, lz, (1, e0 - s0 + 1, 1), tex, tint, biome, ao, light, scale));
+                        sink.push(quad(dir as u32, lx, s0, lz, (1, e0 - s0 + 1, 1), tex, tint, biome, ao, light, scale));
                     }
                 }
             }
             *lo = (*lo).min(bottom);
             *hi = (*hi).max(span_hi + 1);
-            if out.len() >= MAX_QUADS {
+            if out.len() + glass.len() >= MAX_QUADS {
                 return cut.get();
             }
         }
