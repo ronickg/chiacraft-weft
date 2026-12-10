@@ -1115,15 +1115,10 @@ fn shown_by_cubes(pos: vec3<f32>, part: u32) -> bool {
 // only its sea's top: a deep sea's ground is below the cubes' reach, and the wall stood over the
 // near water as a solid face from a pier's deck down (the far column's ground at the deck).
 fn shown_beside(pos: vec3<f32>) -> bool {
-    // chiacraft (lod-redesign, 12-09, part R `core:ho_ring`): a column past where the cubes start to
-    // fade (`g.extra.y`) has its cubes loaded but not drawn whole: the wall beside it stays.
-    let end = f32(g.extra.y & 65535u);
-    if end > 0.0 {
-        let rel = pos - (vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz);
-        if length(rel.xz) > end - max(f32(g.extra.y >> 16u), 1.0) {
-            return false;
-        }
-    }
+    // chiacraft (lod-redesign, 12-09): no longer forced false past where the cubes start to fade.
+    // That kept every far wall in the band standing beside cube-drawn columns, and a far column
+    // whose ground is a cap (imported mushrooms, flower heads) stood as a pillar there in every
+    // hored arm (PIL, ho1). The band's dither already complements per pixel (`cubes_have`).
     return shown_by_cubes(pos, 0u) || shown_by_cubes(pos, 1u);
 }
 
