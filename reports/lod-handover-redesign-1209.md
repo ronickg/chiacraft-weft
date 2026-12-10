@@ -394,3 +394,16 @@ a solid column and never nothing. Checked on the garden and the rose window toge
 4. The mesher key changes, so far caches are rebuilt.
 Waits for hox to name the garden's blocks and show which level draws the pillars (one block wide is level 0-1;
 four or more is a merged cell).
+
+### hoc result (10 runs, 12-10; C = hored a8292b2d1 with G, B = allr4b, N0 = C without natural ground)
+
+- Arrival: no ring-aware visible second in any run. C's rose step stays -2.5 to -3.6 (B -13.9).
+- In-flight hitches (30 ms or more inside the capture, camera moving): C 0 of 5, N0 0 of 1, B 0 of 4. HCCac's 41.9 ms
+  frame came during the camera still between legs. Over hog and hoc, runs with G hitch 1 time in 10, runs without G
+  5 in 7 (the A arms), and B 0 in 8. So G is what brings the redesign's rate down to B's.
+- Repeated frames: one each in HCCbw and HCN0ac, at G bursts of 8.9 and 7.4 ms. b13c0a975 caps G at 2 ms a frame.
+- Frame cost: C fast p99 4.99-5.99, B 5.27-5.72, N0 5.99; natural ground costs nothing visible.
+- Far data: N1b clean everywhere. Portal fill comes from natural ground's footing fill (N0 has the arch open, luma 79),
+  fixed in c2c4a6a17. The garden pillars do not come from natural ground; see the thin-block rule above.
+- Next: hox (b13c0a975, probe at the garden) names the garden's blocks and checks the portal fix, the G cap and the
+  slow-frame thread fields. Then the thin-block rule.
