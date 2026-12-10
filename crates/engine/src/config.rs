@@ -1329,6 +1329,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // (`server::lod_tops::index_key`): an update touching only those keeps every world's index
         // (an import's rebuild took 475-514 s under load). 0: by the whole file, as before.
         number("core:lod_index_key_rules", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (tile-key, 12-09): the far tile cache is keyed by the code that shapes a tile
+        // (`client::lod::cache` `TILE_CODE`: `lod.rs` without its marked selection, view and probe
+        // blocks, the lod modules, `terrain_gpu.rs`, comments left out), not every byte of `lod.rs`.
+        // 0: by `WEFT_LOD_MESHER`, as before.
+        number("core:lod_cache_code_rules", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-readers, 12-08): far reader threads above normal priority, as the pools beside
         // them (`server::load::far_readers_above`); at normal, Windows runs a thread under busy
         // above-normal ones only on its starvation boost (about every 4 s). 0 = normal, as before.
