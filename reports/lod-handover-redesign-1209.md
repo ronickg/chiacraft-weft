@@ -185,6 +185,12 @@ Glitch finder (notes/crew/glitches.md; compare_HOBac_HOAac.tsv, compare_HOBaw_HO
 | Frame time x20 leg p50 / p99 / max (ms) | 2.87 / 5.89 / 17.2, warm 2.98 / 5.34 / 29.3 | 2.88 / 5.17 / 18.4, warm 2.82 / 4.90 / 16.8 | same or better |
 | Memory peak (GB) | 9.43 / 9.87 | 10.01 / 10.33 | +0.5 (far tiles kept nearer, hide disc capped by the ring) |
 
+Cold second pass (HOAbc vs HOBbc, Glitch finder compare_ho1_cold.tsv): agrees with the first. Grass/cliff/badlands
+steps B 6/4/1 and 13/9/3, A 0 and 0; E1, F4, G1b gone; N5/N6/N7 B s25-38, A weak or none; rose arrival -3 (A) vs
+-13/-14 (B); N2 and N4 (s28-30) the same. **F1 is intermittent: HOAac only, HOAbc clean** (1 of 2 cold A runs; B cold
+has a trace at f287 too). PIL in both A runs. HOAbc's one second below ring+margin (`far` at 123-128 b, t 536) is behind
+the ring (R 87): ring-aware pass.
+
 (filled in when the batch lands)
 
 Rule for the table (Manager 12-09): ho1's A, R0 and F0 arms carry far-float 51f9859ce (L on). A new hole or slab family seen
