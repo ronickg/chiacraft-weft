@@ -889,6 +889,8 @@ In about half the 5090 runs mcvanilla loaded after the far terrain was described
 
 ## The s1_450 olive hill: a look win for `ho_column` + `ho_ring_shown` (12-10, LOD all-in's sheet)
 
+**Correction (12-10, LOD all-in's R7 stills):** not `ho_ring_shown`. The hill is crisp in every redesign build, R7c1n (`ring_shown` 0) included: crop RMSE against BWcube 0.031-0.032, against plain lodall PR1's 0.038. The piece is in what all redesign builds share. The OB split (DH, hored, s1_450_n: OB0 control, OBc `ho_column=0`, OBr `ho_ring=1`, OBl `ho_look=0`, OBf `ho_fades=0`) names it.
+
 Sheet: `images/act-cost/2026-12-10/prssheet/olive_refs_bowl.png` (tfall s1_450_n, six runs).
 - **Plain lodall runs** (HCBac, IKb2, FWG0, FWG2, PR1): the hill above and left of the forest is a muted, blurred olive patch with a round edge. These runs agree with each other within 0.004 bowl RMSE.
 - **R6w** (hocol b27e00c7b, `ho_column` 1 + `ho_ring_shown` 1): the same hill is crisp, terraced and bright green, about 0.016 from the others.
@@ -992,3 +994,20 @@ AE against the ref (3% fuzz), w0 / w1 / w1s (prefilter_wet 1, `core:lod_wet_shal
 - **The creek:** every prefilter_wet arm draws it at about the ref's width. w0 draws none.
 - **Own height:** no change at the peaks or the valley. A quarter of the peak columns are drawn at L1, where it doesn't act. So it's to be removed as a dead key.
 - **Verdict:** prefilter_wet stays off. Next candidate (asked of the Manager): keep a wet middle wet only when all four corners are dry, i.e. a channel narrower than the cell. Any wet corner means an open shore, which keeps w0's lift.
+
+## `core:ho_cells_past_ring`: what it fixes and costs (12-10, d0df5d87c; ship build 160c0fdaf)
+
+**The key:** far tiles are made in merged cells past the ring's least radius (reach × `ho_ring` + the fade band, about 110 b at view 16), not past the cubes' load reach (248 b). Level 1 goes into cells there too. Off by default, until RH.
+
+**What it fixes:**
+- **The laptop's pole field.** On the FB default-budget arms, an L1 one-column tile about 1200 b out failed its upload (7.7k and 19.3k quads). That raised floor 2, and coarse one-column stand-ins showed as poles at f864 and f1560. With default keys, L1 is one-column at every distance (`wants_cells`), so that rule is the trigger. face_mb 768 hid it at +5.5 ms p50. RH (tlRH0ac/tlRHcac) and the MS pair (memsoft) are the direct tests.
+- **The far jungle trunk stripes.** Run 6 f504-522: ftc63b R0 shows the stripes, R1 closed canopy. Far tree cover's `lod_cells_l1=1` gives the same result, so no other key is needed.
+
+**The 5090 (R7c0, R7c1, R7c1n, shared, cold):**
+- No picture fault. R7c1n (`ring_shown` 0, past_ring 1) is the cleanest: ring metric 65/540/3 against c0's 65/680/4 and R6c2's 50/534/3.
+- Both past_ring 1 arms had a server send stall (c1 8 s, c1n 4 s), on a crowded 5090.
+- The far-tile work was lower with the key: c1n about 52 s in all against c0's 80 s. The stall more likely came from the crowding than from the key.
+- The alone AB+BA pair (r7b) decides it.
+
+**Trade-off (ftc62sheet/R0_R1_1505.jpg, the island at bottom centre):** with the key on, the jungle palms on the near island about 450 b out lose their trunks. Merged cells drop trunks under crowns, and that rule now applies from L1. DH draws trunks there. If Ronald notices: a trunk-keeping rule for tall, thin crowns in merged cells.
+
