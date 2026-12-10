@@ -185,6 +185,12 @@ Glitch finder (notes/crew/glitches.md; compare_HOBac_HOAac.tsv, compare_HOBaw_HO
 | Frame time x20 leg p50 / p99 / max (ms) | 2.87 / 5.89 / 17.2, warm 2.98 / 5.34 / 29.3 | 2.88 / 5.17 / 18.4, warm 2.82 / 4.90 / 16.8 | same or better |
 | Memory peak (GB), all 4 runs | 9.43-10.25 (avg 9.88) | 9.87-10.42 (avg 10.16) | about the same: +0.3 GB on average, the ranges overlap (the first pass's +0.5 was one pair) |
 
+### Part-off arms (5090, one order, cold then warm)
+
+| Arm | Run | View cone (ring-aware) | ahead min | Frames x20 p50 / p99 / max | Memory | Notes |
+|---|---|---|---|---|---|---|
+| R0 ring off | HOR0ac | **1 s visible** (late `far` column at 120 b, t 536) | 120 | 3.00 / 5.85 / 18.9 | 10.47 | the same late cubes A hides behind its ring (HOAbc 123 b, HOAbw 136 b): part R is what keeps them off screen |
+
 A vs B complete (all 4 A, 4 B runs; DH scorecard): fast x20 p50 A 2.85 / B 2.94 ms avg, p99 A 5.14 / B 5.45, max A 16.8-42.9 /
 B 15.5-29.3; slow p99 ~12.5 both; memory 9.4-10.4 GB both; ring-aware visible seconds A 0 in all four. The one high spike,
 HOAbw's 42.9 ms at t 551.04, is the same event as Glitch finder's f945-948 freeze (capture started at t 535.24; f945 =
