@@ -192,6 +192,17 @@ Glitch finder (notes/crew/glitches.md; compare_HOBac_HOAac.tsv, compare_HOBaw_HO
 | R0 ring off | HOR0ac | 1 s by the numbers (late `far` column at 120 b, t 536), over open water so not seen (Glitch finder) | 120 | 3.00 / 5.85 / 18.9 | 10.47 | B's families come back weakly: GR 5, GRst 5, GRbd 1 (A 0, B 6-13); N5-N7 s11-18 (A 0-6, B 18-38); rose arrival -6 (A -3, B -13). F1 absent. **PIL present with the ring off**: so the pillars come from part L's far data (far-float or another L fix), not from the ring showing far tiles nearer; L0 decides. |
 | R0 ring off, warm | HOR0aw | 0 s | - | 3.02 / 5.39 / 22.1 | 9.60 | between A and B again: GR/GRst/GRbd 3/6/1 (A 0, B 9/9/5); N5-N7 s10-27 (A none, B s28-44); rose arrival -10 (A -3, B -14); badlands -1 as A. E1, G1, F4 stay gone; F1 absent. **Part R's share: about half the rose step and part of the grass and cliff steps; the badlands step is part L's.** |
 
+### Laptop (3060, Medium check, view 16; arms compared within the laptop only)
+
+- A cold and warm: no real cube-arrival step at the rose, grass or badlands boxes (largest wobble +2.5 / -0.7 / +3.1 cold,
+  -2.2 / -1.0 / +2.8 warm). R0 cold brings back a rose step (-10.2 at f136), as on the 5090.
+- Frames x20: A cold p50 15.4 / p99 25.6 / max 58 ms (172 recorder repeats); A warm 10.5 / 21.1 / 48.5.
+- The laptop falls behind at 20x and view 16 (tlHOAac: 9 fast s below ring+margin, 8 of them coarse; near meshing median
+  150, max 745; the 5090: 0 s, median 0). So coarse tiles stand in mid-view at f386-410, f878-884, f959-962, f1025-1032.
+  That is loading speed, not the handover. **But at f878-884 the stand-ins are wrong:** flat slabs with black undersides,
+  floating, with a sky hole under them (A and R0 alike, the 5090 clean). Whether lodall does this too: a laptop B cold run
+  (allr4b) is added next (Manager 12-09).
+
 A vs B complete (all 4 A, 4 B runs; DH scorecard): fast x20 p50 A 2.85 / B 2.94 ms avg, p99 A 5.14 / B 5.45, max A 16.8-42.9 /
 B 15.5-29.3; slow p99 ~12.5 both; memory 9.4-10.4 GB both; ring-aware visible seconds A 0 in all four. The one high spike,
 HOAbw's 42.9 ms at t 551.04, is the same event as Glitch finder's f945-948 freeze (capture started at t 535.24; f945 =
