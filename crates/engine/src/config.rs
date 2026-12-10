@@ -1298,6 +1298,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:lod_float_probe_x", ck::INT, 0.0, -30000000.0, 30000000.0, 1.0),
         number("core:lod_float_probe_z", ck::INT, 0.0, -30000000.0, 30000000.0, 1.0),
         number("core:lod_float_probe_r", ck::INT, 0.0, 0.0, 2048.0, 1.0),
+        // chiacraft (lod-redesign, 12-10): a second probe disc (`_x2`, `_z2`, `_r2`; r2 0 off), so one run
+        // probes two spots.
+        number("core:lod_float_probe_x2", ck::INT, 0.0, -30000000.0, 30000000.0, 1.0),
+        number("core:lod_float_probe_z2", ck::INT, 0.0, -30000000.0, 30000000.0, 1.0),
+        number("core:lod_float_probe_r2", ck::INT, 0.0, 0.0, 2048.0, 1.0),
         // Near cubes made nearest the view's centre now first, and jobs for places left behind
         // dropped on the way (`client::terrain` `left_behind`), live.
         number("core:cube_queue_near", ck::BOOL, 1.0, 0.0, 1.0, 0.0),

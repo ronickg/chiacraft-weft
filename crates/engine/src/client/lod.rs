@@ -1568,16 +1568,13 @@ fn tile_probe(job: &LodJob, words: &[u32]) {
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     static LINES: AtomicU32 = AtomicU32::new(0);
     static SEEN: std::sync::Mutex<Option<FxHashMap<TileKey, u8>>> = std::sync::Mutex::new(None);
-    let key = |n: &str| config::try_by_name(n).map_or(0.0, config::get);
-    let r = key("core:lod_float_probe_r");
-    if r <= 0.0 || LINES.load(Relaxed) >= 200_000 {
+    if LINES.load(Relaxed) >= 200_000 {
         return;
     }
-    let (px, pz) = (key("core:lod_float_probe_x"), key("core:lod_float_probe_z"));
     let (s, o) = (1 << job.key.level, job.key.origin());
-    let size = f64::from(CELLS * s);
-    let (nx, nz) = (px.clamp(f64::from(o.x), f64::from(o.x) + size), pz.clamp(f64::from(o.y), f64::from(o.y) + size));
-    if (nx - px).powi(2) + (nz - pz).powi(2) > r * r {
+    // The tile's middle within half its diagonal of a disc.
+    let half = CELLS * s / 2;
+    if !crate::server::lod_tops::probe_near(o + IVec2::splat(half), f64::from(half) * 1.5) {
         return;
     }
     {
@@ -1593,7 +1590,7 @@ fn tile_probe(job: &LodJob, words: &[u32]) {
     for j in 0..CELLS {
         for i in 0..CELLS {
             let at = o + IVec2::new(i * s + s / 2, j * s + s / 2);
-            if (f64::from(at.x) - px).powi(2) + (f64::from(at.y) - pz).powi(2) > r * r {
+            if !crate::server::lod_tops::probe_near(at, 0.0) {
                 continue;
             }
             let w = sample_offset(i, j);

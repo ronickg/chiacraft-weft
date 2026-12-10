@@ -753,14 +753,20 @@ const FLOAT_LOG_AREA: u32 = 24;
 /// `imported_ground`'s choice; else the column as stored).
 fn float_probe(at: IVec2, ground: bool) -> bool {
     static PROBED: [std::sync::atomic::AtomicU32; 2] = [std::sync::atomic::AtomicU32::new(0), std::sync::atomic::AtomicU32::new(0)];
+    probe_near(at, 0.0) && PROBED[ground as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 40000
+}
+
+/// chiacraft (lod-redesign, 12-10): whether `at` is within `margin` blocks past either probe disc
+/// (`core:lod_float_probe_x/_z/_r`, and the second, `_x2/_z2/_r2`; a radius of 0 is off).
+pub(crate) fn probe_near(at: IVec2, margin: f64) -> bool {
     let key = |n: &str| crate::config::try_by_name(n).map_or(0.0, crate::config::get);
-    let r = key("core:lod_float_probe_r");
-    if r <= 0.0 {
-        return false;
-    }
-    let dx = f64::from(at.x) - key("core:lod_float_probe_x");
-    let dz = f64::from(at.y) - key("core:lod_float_probe_z");
-    dx * dx + dz * dz <= r * r && PROBED[ground as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 20000
+    [("core:lod_float_probe_x", "core:lod_float_probe_z", "core:lod_float_probe_r"), ("core:lod_float_probe_x2", "core:lod_float_probe_z2", "core:lod_float_probe_r2")]
+        .iter()
+        .any(|(x, z, r)| {
+            let r = key(r);
+            let (dx, dz) = (f64::from(at.x) - key(x), f64::from(at.y) - key(z));
+            r > 0.0 && dx * dx + dz * dz <= (r + margin) * (r + margin)
+        })
 }
 
 /// chiacraft (lod-redesign, 12-10): whether a moved column at `at` is still under its square's `FLOAT_LOG_AREA`.
