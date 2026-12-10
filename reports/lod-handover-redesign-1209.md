@@ -725,3 +725,6 @@ Leg 1 starts at 532.16 s (capture 531.12), so the rose arrival at f120-146 is 53
 - The ring moves the same in both: 87 b at speed. The floor acted once, as the camera slowed (151 at 528.5 s); otherwise it reads 0.
 - On the 5090 the far tiles keep up, so the floor costs nothing measurable. The memory gap comes with the same ring, so I read it as spread.
 - Run 6 takes `ho_ring_shown` 1, the guard for slower machines. The laptop pair (tlRF0ac/1ac) decides it for Medium.
+- **Glitch finder on RS: the same picture.** Events 89 against 105; ring metric 43/367/1 big against 62/541/4; HK1c, the same setup without the key, 53/519/2. No step at arrival, no new artefact.
+  - RS1c's extra ring swaps cannot come from the floor. Its only non-zero floor is at 528.5 s, before the capture starts (about 531 s). In the film both arms ran the same ring, so the difference is cold spread.
+  - That includes the s110 cap swap at f144-147: the cap is drawn the same by f146.
