@@ -194,7 +194,16 @@ Glitch finder (notes/crew/glitches.md; compare_HOBac_HOAac.tsv, compare_HOBaw_HO
 | F0 fades off | HOF0ac | 0 s visible | - | 2.76 / 6.02 / 22.6 | 9.56 | G1 back as a one-frame pop at f773 (A: an 8-frame fade); E1 grey canopy slabs back at f445-450 (A clean, B has them); GR weakly back (5, s8) and one GRbd (s39, f886); rose arrival -3 and the cathedral families gone, as in A. **Part F's share: E1 and the G1 pop.** F1: not reported in this run (one cold run can't decide it). |
 | F0 fades off, warm | HOF0aw | 0 s visible | - | 2.77 / 6.23 / 16.9 | 10.26 | confirms cold: E1 back at f445-450, G1 pops at f773 and G1b back, GR weak (4, s8), rose -4 as A, no cathedral families. |
 | L0 look off | HOL0ac | 0 s visible (2 s below the fixed ring, `far` at 160 b) | 160 | 2.71 / 4.32 / 34.8 | - | no handover steps (Glitch finder). PIL stronger than A, with flower and leaf colours too: without float the caps sit higher, so the walls are taller. The 34.8 ms frame is at f1309 and goes to submit (33.8 ms); not seen. |
-| L0 look off, warm | HOL0aw | 0 s visible, 1 hidden | 168 | 2.83 / 6.13 / 44.2 | - | 3 repeated frames; the 44.2 ms frame is with Glitch finder. |
+| L0 look off, warm | HOL0aw | 0 s visible, 1 hidden | 168 | 2.83 / 6.13 / 44.2 | - | reads like A warm: no handover steps, cathedral families only one N5 (s26), rose arrival -4. 3 repeated frames. A visible ~50 ms hitch at f425-428 (upload alloc and write), as HOAbw's at f945-948 (take terrain). |
+
+Per part, all 10 hored runs against the 4 B runs (Glitch finder, 12-09):
+- **R (the ring)** does most of the step fix. R0 brings the grass and cube-arrival steps back about halfway: GR/GRst/GRbd
+  5/5/1 cold and 3/6/1 warm, rose -6 and -10 (A 0 events and -3, B 6-13 events and -13 to -19). The rest of the fix is
+  in every hored arm, so it comes from something not behind a key (the 150 ms first fade, or hored's base past allr4b).
+- **F (fades)** removes E1 and turns the G1 pop into an 8-frame fade. Nothing else.
+- **L (the look)** is not needed for the step fix: L0 clears GR/GRst/GRbd with the rose at -4, as A does. Its share is the
+  far faces' own look (the stills: luma steps 1 with L, 2-4 without), not the handover. The report's earlier "the badlands
+  step is part L's" (from R0 warm alone) does not hold with L0 in.
 
 All six part-off runs: slow p99 12.3-12.6 ms, memory peak 9.6-10.5 GB, recorder dropped 0 frames (DH scorecard). PIL in R0, F0
 and L0 alike (frames f94 and f1124 side by side with B, 12-09) ruled out R, F and L. The only ungated change from allr4b
