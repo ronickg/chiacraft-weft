@@ -189,7 +189,7 @@ Glitch finder (notes/crew/glitches.md; compare_HOBac_HOAac.tsv, compare_HOBaw_HO
 
 | Arm | Run | View cone (ring-aware) | ahead min | Frames x20 p50 / p99 / max | Memory | Notes |
 |---|---|---|---|---|---|---|
-| R0 ring off | HOR0ac | **1 s visible** (late `far` column at 120 b, t 536) | 120 | 3.00 / 5.85 / 18.9 | 10.47 | the same late cubes A hides behind its ring (HOAbc 123 b, HOAbw 136 b): part R is what keeps them off screen |
+| R0 ring off | HOR0ac | 1 s by the numbers (late `far` column at 120 b, t 536), over open water so not seen (Glitch finder) | 120 | 3.00 / 5.85 / 18.9 | 10.47 | B's families come back weakly: GR 5, GRst 5, GRbd 1 (A 0, B 6-13); N5-N7 s11-18 (A 0-6, B 18-38); rose arrival -6 (A -3, B -13). F1 absent. **PIL present with the ring off**: so the pillars come from part L's far data (far-float or another L fix), not from the ring showing far tiles nearer; L0 decides. |
 
 A vs B complete (all 4 A, 4 B runs; DH scorecard): fast x20 p50 A 2.85 / B 2.94 ms avg, p99 A 5.14 / B 5.45, max A 16.8-42.9 /
 B 15.5-29.3; slow p99 ~12.5 both; memory 9.4-10.4 GB both; ring-aware visible seconds A 0 in all four. The one high spike,
