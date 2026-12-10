@@ -912,3 +912,27 @@ Sheet: `images/act-cost/2026-12-10/prssheet/olive_refs_bowl.png` (tfall s1_450_n
   1. Key the cache lookup on something the client has without waiting for the columns, such as a per-region hash sent first.
   2. Let the early stand-in apply in flight too.
   3. Have the readers read nearest-first under the cap.
+
+## Shore batch result (12-10, lodred-wet3 4d41a2635, DH; sheets `images/act-cost/2026-12-10/wet3sheet/`)
+
+**AE against the view-64 real-chunk ref** (3% fuzz):
+
+| Arm | Far shore | Bay |
+|---|---|---|
+| w0 | 3.17% | 4.54% |
+| w1 | 2.99% | 4.51% |
+| w1b | 3.04% | 4.52% |
+| w1w | 2.99% | 4.51% |
+
+**Far wet lines:** w0 1299 lines / 60085 cells (drawn dry); w1 1189 / 56070 (kept wet); w1b 1190 / 56175; w1w 1336 / 61550; the ref 1599 / 72419.
+
+**What the sheets show:**
+- **Bay:** the creek down the right valley is blue in w1, w1b and w1w, as in the ref. w0 draws it dry green. This is a real gain for prefilter_wet. The bay AE (~4.5% for every arm) mostly measures LOD against real chunks: trees, the terracotta strip, the dunes.
+- **Far shore:** w1, w1b and w1w keep the water line blue where w0 shows a cyan band. But all three add a few black or dark-teal blocks at the water line under the dirt bank, which w0 does not have.
+- Shore 1 (bed) and shore 2 (top-block walls) neither remove the dark blocks nor change the numbers. w1b is slightly worse.
+
+**Verdict:**
+- **By the numbers,** w1 (shore 0) beats w0 at both spots, tied with w1w. Shore 1 and 2 add nothing, so shore stays 0.
+- **But** the prefilter arms add a new artefact (dark blocks at the water line), so they don't beat w0 as a picture. `core:lod_prefilter_wet` stays off until those blocks are traced.
+- **My guess, not yet proved:** a kept-wet cell at sea level exposes a neighbour's wall below the water surface, drawn dark through the water. The shore-2 walls use the top block, so the dark faces are not those walls; they may be the wet cell's own sides or the ground under the water.
+- **Next:** a probe line (`core:lod_tile_probe`) at the dark blocks' columns in w1. It should show which face is dark: a wall under the water, or a sea-level water top over a cell whose ground stands higher.
