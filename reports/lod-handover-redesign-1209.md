@@ -525,3 +525,17 @@ cone_kind coarse 2 (FA1c, pick ahead on) vs 4 (FA0c); hole 8 vs 8 (cold); cone12
 CF (now owned here, folded into F): Glitch finder's AB (lodall-hpj, warm): 182→57 events, 36→8 pop-ins, 83→1 bright
 flashes, no ghosting; the GR ring's terraces hold. BA (CF1b/CF0b) after hoy confirms; then be138327a ships in the next
 build.
+
+### hoy (tfallHYCyc, hored 67800cf95, alone, cold, 12-10)
+
+- **Clean run:** exit 0, 1 repeated frame. Ring-aware pop-in PASS (R min 87). Fast p50 2.88 ms, p99 4.97 ms, the best
+  C so far (hoc C 5.0-6.0). G budget holds: ho column worst 2.10 ms, uploads by column max 2.1 ms. Upload memory 80 MB flat.
+- **Hitch field:** the one slow frame in the capture, 31.1 ms at t 546.1, is "ui 23.9". Thread CPU 0.0 (GetThreadTimes
+  counts in 15.6 ms ticks), 2842 page faults. The main thread was off the CPU for at least about 15 ms of it, waiting or
+  preempted inside the UI step, not in LOD. The tick is too coarse for frames under about 30 ms;
+  QueryThreadCycleTime would be exact.
+- **The red-and-white walls at f1118-1130, lower left, are not the garden square.** On the way back (heading -z) the
+  camera is near z 168 at f1130. Those caps are the N1b mushroom site (z about 70-130), the same rim walls as N1b. The
+  garden square's 206 mushroom columns, by its probe, all hold thin caps (1-2-block `red_mushroom_block` spans, ground
+  under them): no wall in the far data there. An offline run of the merge's span limit (8 a cell, smallest gap closed)
+  over those columns makes no mushroom wall either. hoz probes the site itself (110 104).
