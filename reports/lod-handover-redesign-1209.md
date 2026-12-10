@@ -617,3 +617,13 @@ The rose window's place is traced the same way next.
 - **The metric was blind there.** `lod ahead` split near and far at the fixed `view * 16 - 8` = 248, not at part R's ring. So the 87-248 band was checked only as columns of cubes, and a missing tile there counted as fine.
   - 7b58f7832 makes it split at part R's ring. That is a log-only change, built into the next hocol build with the two-disc probe.
 - **Next.** A laptop run of that build should show `hole` or `coarse` in the band at f1104 if this is right. If it does, the fix belongs to part R: pull the ring in only as far as level-0 tiles are shown, the way the hide disc already stops at `covered_reach`. Not built until the run shows it.
+
+## hoz2 server probe at the N1b site (12-10, tfallHZ2Czc, x -20..35 z 60-120)
+
+- The stored far data at the site has 3416 columns; 740 hold a span 5 or more blocks tall.
+  - Nearly all of those are leaf stacks.
+  - The rest are 10-17-block `mc:end_rod` spans: 168 probe lines, at -18 86 (113-122), 48 113 (105-121), -12 65 (101-113) and more. These are the garden's lamp poles.
+- `mc:end_rod` is a two-box model (`mc_set.rs`: a 2x15x2 rod on a 4x1x4 base). Level 0 and 1 draw a span by `model_boxes`, so there it is a thin rod.
+  - Past about 1.2 km, cells merged before `core:far_thin` drew it as whole cells: a full pale column.
+- No stone or terracotta wall spans stand in the stored data at the site.
+- Which tile, level and path draws the pale column and the walled caps on screen is still to name. The client tile probe (`far probe tile`, in a72a92f10) at 15 100 r64 answers it in the next run.
