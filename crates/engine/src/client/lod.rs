@@ -371,6 +371,11 @@ fn fade_len() -> Duration {
 static FRAME_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// chiacraft (lod-coarsen, 12-07): `core:lod_coarsen_fade`.
+/// chiacraft (lod-redesign, 12-10): `core:ho_ring_shown`, part R's ring held out past far tiles not shown.
+fn ring_shown() -> bool {
+    config::try_by_name("core:ho_ring_shown").is_some_and(|id| config::get(id) != 0.0)
+}
+
 fn coarsen_fade() -> bool {
     config::try_by_name("core:lod_coarsen_fade").is_none_or(|id| config::get(id) != 0.0)
 }
@@ -6665,7 +6670,7 @@ impl Lod {
     /// (`core:cube_fade_band`) sweeps over the land and no column switches in one frame; cubes that
     /// arrive past it wait loaded, undrawn, until the band reaches them (the cold 20x late batches at
     /// 192-256 b). 1: the whole reach always, as before.
-    fn ring_radius(&mut self, view: i32) -> u32 {
+    fn ring_radius(&mut self, view: i32, cam: DVec3) -> u32 {
         let reach = (view * 16 - 8).max(0) as f32;
         let floor = config::try_by_name("core:ho_ring").map_or(1.0, |id| config::get(id).clamp(0.05, 1.0) as f32);
         let now = Instant::now();
@@ -6685,13 +6690,37 @@ impl Lod {
             (was + rate("core:ho_ring_out", 60.0) * dt).min(target)
         }
         .min(reach);
+        // chiacraft (12-10, `core:ho_ring_shown`): not inside a level-0 tile not shown yet (plus the
+        // band): out at once to cover it, as it is drawn by nothing else.
+        let floor = if ring_shown() { self.ring_floor(cam, reach) } else { 0.0 };
+        let r = r.max(floor);
         self.ring = Some((r, now));
         // Once a second at most, and only when it moved: the ring, its target and the speed it was set by.
         if (r as u32).abs_diff(self.ring_logged.0) >= 4 && self.ring_logged.1.is_none_or(|t| now - t >= Duration::from_secs(1)) {
             self.ring_logged = (r as u32, Some(now));
-            log::debug!(target: "load", "ho ring: {:.0} blocks (target {:.0}, reach {:.0}, {:.0} b/s)", r, target, reach, speed);
+            log::debug!(target: "load", "ho ring: {:.0} blocks (target {:.0}, reach {:.0}, {:.0} b/s, floor {:.0})", r, target, reach, speed, floor);
         }
         r as u32
+    }
+
+    /// chiacraft (12-10, `core:ho_ring_shown`): the least ring that leaves no wanted level-0 tile
+    /// without its drawing: the far edge, plus the cubes' band, of every one within `reach` not shown.
+    fn ring_floor(&self, cam: DVec3, reach: f32) -> f32 {
+        let band = super::world_render::fade_band() as f64;
+        let c = glam::DVec2::new(cam.x, cam.z);
+        let mut floor = 0.0f64;
+        for k in &self.wanted {
+            if k.level != 0 || self.frontier.contains(k) {
+                continue;
+            }
+            let lo = k.origin().as_dvec2();
+            let hi = lo + k.size() as f64;
+            if c.clamp(lo, hi).distance(c) >= reach as f64 {
+                continue;
+            }
+            floor = floor.max((c - lo).abs().max((c - hi).abs()).length() + band);
+        }
+        floor.min(reach as f64) as f32
     }
 
     /// chiacraft (lod-redesign, part R): how far `hide` may reach: where the ring's band begins.
@@ -7106,7 +7135,7 @@ impl Lod {
         // (`world_render::fade_band`), so the switch from tile to cube is a dither, not a snap (Ronald:
         // "all of a sudden becomes like cubes"). Ours from 11-04 (dac38cd8d), lost when distant terrain
         // went back to upstream's code (1d6aa7c0e).
-        render.lod_fade = self.ring_radius(view);
+        render.lod_fade = self.ring_radius(view, cam);
         // chiacraft (lod-ab 11-29): the share of columns in `hide`'s disc (view / 2 cubes) whose ground
         // the cubes show; below 60% the tiles come back there, at 90% they go again. pqdevA's 20x stop
         // had 1 of 1521 columns shown and a sky hole under the camera for seconds.
