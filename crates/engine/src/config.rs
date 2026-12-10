@@ -701,6 +701,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (prehelp, 12-08): the world draw's near cull, run counts and writes on `frame_par` as the far
         // work is (off: on the global pool, the frame asleep until done). The same draws either way.
         number("core:near_frame_helpers", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign, 12-10): the world draw's translucent sort on the frame thread (on); off: rayon's
+        // parallel sort, whose join waited on the global pool when it passed 2000 records.
+        number("core:trans_sort_frame", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (prehelp, 12-08): the frame thread at the highest priority, above the global pool's meshing,
         // which shares its "above normal" and starved its serial shadow lists 19 ms in a frame (moPA1); off:
         // above normal, as before.

@@ -319,6 +319,12 @@ fn near_frame_helpers() -> bool {
     crate::config::try_by_name("core:near_frame_helpers").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
+/// chiacraft (lod-redesign, 12-10): `core:trans_sort_frame`, the world draw's translucent records sorted on the
+/// frame thread (on), never waiting on the global pool; off: rayon's parallel sort, as before.
+fn trans_sort_frame() -> bool {
+    crate::config::try_by_name("core:trans_sort_frame").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
 /// chiacraft (farhelp, 12-08): `core:far_frame_helpers`, the parallel far work (`core:far_records_parallel`)
 /// on `crate::frame_par`, the frame thread taking chunks itself and never sleeping (on); off: on `far_records`
 /// with the frame thread waiting asleep, as before (it woke 10-40 ms late with meshing on every core).
@@ -4381,7 +4387,16 @@ impl WorldRenderer {
         }
         // Far first; distances are positive, so their bits order like them. Inside a cube
         // `sort_translucent` has seen to it.
-        trans.par_sort_unstable_by_key(|d| std::cmp::Reverse(d.5.length_squared().to_bits()));
+        // chiacraft (lod-redesign, 12-10): on the frame thread with `core:trans_sort_frame` (on). Past 2000
+        // records rayon's sort joins, and a join from the frame thread waits on the global pool, which
+        // loading holds: one 41 ms record (HCCac t 540.8) sat in `world/draw` outside its named parts.
+        let span = crate::diag::span("world/trans sort");
+        if trans_sort_frame() {
+            trans.sort_unstable_by_key(|d| std::cmp::Reverse(d.5.length_squared().to_bits()));
+        } else {
+            trans.par_sort_unstable_by_key(|d| std::cmp::Reverse(d.5.length_squared().to_bits()));
+        }
+        drop(span);
 
         // Distant terrain after the cubes (nearer, they hide most of it), a run per page: the tiles
         // that reach into the cubes' mask first (kind 3), then the rest without its discard (kind 6,
