@@ -1560,6 +1560,68 @@ fn start_threads() -> usize {
 /// to leave the bulk pools theirs on a Mac's or a phone's cores.
 const MADE_THREADS: usize = 3;
 
+/// chiacraft (lod-redesign, 12-10): the far probe (`core:lod_float_probe_x/_z/_r`) on the client: each far tile
+/// made over the probe disc (twice a tile at most, 200000 lines), its key, level and whether it is merged cells, and
+/// per column of it in the disc what its mesh is given: the ground (the saved column's, or the formula's where none
+/// came) and the spans. With the server's lines it says which tile, level and path drew a spot.
+fn tile_probe(job: &LodJob, words: &[u32]) {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static LINES: AtomicU32 = AtomicU32::new(0);
+    static SEEN: std::sync::Mutex<Option<FxHashMap<TileKey, u8>>> = std::sync::Mutex::new(None);
+    let key = |n: &str| config::try_by_name(n).map_or(0.0, config::get);
+    let r = key("core:lod_float_probe_r");
+    if r <= 0.0 || LINES.load(Relaxed) >= 200_000 {
+        return;
+    }
+    let (px, pz) = (key("core:lod_float_probe_x"), key("core:lod_float_probe_z"));
+    let (s, o) = (1 << job.key.level, job.key.origin());
+    let size = f64::from(CELLS * s);
+    let (nx, nz) = (px.clamp(f64::from(o.x), f64::from(o.x) + size), pz.clamp(f64::from(o.y), f64::from(o.y) + size));
+    if (nx - px).powi(2) + (nz - pz).powi(2) > r * r {
+        return;
+    }
+    {
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let n = seen.get_or_insert_with(Default::default).entry(job.key).or_insert(0);
+        if *n >= 2 {
+            return;
+        }
+        *n += 1;
+    }
+    let c = content();
+    let name = |b: u32| c.states.get(b as usize).map_or("?", |_| c.block_of(b).name.as_str());
+    for j in 0..CELLS {
+        for i in 0..CELLS {
+            let at = o + IVec2::new(i * s + s / 2, j * s + s / 2);
+            if (f64::from(at.x) - px).powi(2) + (f64::from(at.y) - pz).powi(2) > r * r {
+                continue;
+            }
+            let w = sample_offset(i, j);
+            let (y, top) = ((words[w] as u16) as i16 as i32, words[w] >> 16);
+            let col = job.columns.get(&at);
+            let spans: Vec<String> = col
+                .map(|col| col.spans.iter().map(|sp| format!("{}-{} {}", sp.bottom, sp.top, name(sp.block))).collect())
+                .unwrap_or_default();
+            log::info!(
+                "far probe tile L{} {} {}{}: col {} {} ground {} {} ({}), spans [{}]",
+                job.key.level,
+                job.key.x,
+                job.key.z,
+                if job.cells { " cells" } else { "" },
+                at.x,
+                at.y,
+                y,
+                name(top),
+                if col.is_some_and(|col| col.top != 0) { "saved" } else { "formula" },
+                spans.join(", ")
+            );
+            if LINES.fetch_add(1, Relaxed) >= 200_000 {
+                return;
+            }
+        }
+    }
+}
+
 /// What came back for `job`, meshed on a worker.
 pub fn made(job: LodJob, mut words: Vec<u32>) {
     trace::step(job.key, "gpu-made", 0, false);
@@ -1629,6 +1691,7 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
                 }
             }
         }
+        tile_probe(&job, &words);
         let snapshot = crate::generation::Snapshot::new(content(), job.dim, job.seed, u32::MAX);
         let meshing = Instant::now();
         let (quads, counts, y) = mesh(snapshot, job.key, &words, &job.columns, &job.terrain, job.cells);
