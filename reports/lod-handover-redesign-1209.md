@@ -710,3 +710,7 @@ Leg 1 starts at 532.16 s (capture 531.12), so the rose arrival at f120-146 is 53
 - **hoq on screen (Glitch finder).** The 5 s of coarse at 87-104 b (t 534-540, about f173-593) do not show. hoq has 28 events against hoz2's 33 in those frames, and the full-frame sheet matches frame for frame. The ring metric matches over the whole run: hoq 55/455/3 big, hoz2 56/462/2, hoy 57/575/3.
   - On the 5090, a far tile one level coarser in the band reads like the finer one. The laptop's slabs and sky came from tiles missing or much coarser.
   - The RS pair on the 5090 therefore weighs mainly what `ho_ring_shown` costs: a bigger ring and frame time.
+- **hcap verdict (Glitch finder, HK1c rule 6 against HK0c, cold, shared).** Rule 6 makes nothing worse:
+  - events 103 against 108; ring metric 53/519/2 big against 66/616/3; arrival the same, with no step.
+  - It adds no event type. Its only change is the concrete tower's stored ground.
+  - The N1b box is in both arms: it is the striped cap, which rule 7 (b27e00c7b) is for. Run 6 on hocol b27e00c7b is its first look on screen.
