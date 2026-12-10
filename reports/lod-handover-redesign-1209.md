@@ -1020,3 +1020,17 @@ AE against the ref (3% fuzz), w0 / w1 / w1s (prefilter_wet 1, `core:lod_wet_shal
   - At floor 0 (f864, f1700), RHc draws real terrain where RH0 has the dense pole field.
 - **Not fixed: the floor collapse.** Both arms fail uploads at about 24.5M quads in ready tiles, and 5 of the 7 failures were cells tiles. RHc's L4 failure set floor 5, and the view fell to 35-68 tiles for 10 s. Thin poles past 110 b on its L4/L5 tiles show only under that floor. memsoft (`core:lod_memory_soft`, in the ladder) is that fix, and the MS pair tests it.
 
+
+## Part L memory pair: no memory cost, about 0.4 ms (12-10, laptop, ship 160c0fdaf, ladder keys, cold 10x, AB+BA, Near LOD smooth)
+
+| Arm | `ho_look` | Fast p50 / p99 (ms) | Peak after 450 s | Whole-run peak |
+|---|---|---|---|---|
+| tlLK1ac | 1 | 14.76 / 19.04 | 6.86 GB | 7.59 GB |
+| tlLK0ac | 0 | 14.39 / 19.54 | 6.78 GB | 9.28 GB |
+| tlLK0bc | 0 | 14.29 / 21.14 | 6.90 GB | 10.62 GB |
+| tlLK1bc | 1 | 14.71 / 21.69 | 7.24 GB | 9.86 GB |
+
+- **Memory:** no cost. In play the four arms peak at 6.8-7.2 GB.
+- **The whole-run peak** is the far-index rebuild spike at the corner (337-377 s), which swings 7.6-10.6 GB from run to run whatever `ho_look` is set to. The tlL0 8.39 against 9.84 GB that raised the question was that spike.
+- **Speed:** `ho_look` costs about 0.4 ms of fast p50 in both orders (+3%). p99 follows the order: the second pair started at 70 C and ran hotter.
+- **Kept on.** Each second-order arm had one L2 cells failure past 2000 b, at floor 0 (memsoft), so no collapse.
