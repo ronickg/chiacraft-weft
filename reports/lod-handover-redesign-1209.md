@@ -598,3 +598,22 @@ horizon's place on screen, with the speed FOV effect) the pixels were traced to 
   square are end rods, at (38-45, -64..-61), y 134-146, which B also shows as pale columns.
 The site gets a probe at 15 100 r64 (DH), to name per column the tile level and path (ground, span, or neither).
 The rose window's place is traced the same way next.
+
+## Laptop slabs and sky hole, tlHCCac f1104-1116 (12-10, traced, nothing changed)
+
+- **Where.** The clip starts at log 825.1 s, so f1104 is about 843.5 s. That is 6.6 s into leg 2, at 218 b/s.
+- **The ring.** Part R's ring is 87 b there ("ho ring: 87 blocks (target 87)" from 838 s). The cube dither band is therefore 55-87 b.
+- **The frame.** f1098 is clean. f1106 shows the bottom third of the screen as a white dither, with the sky seen through it. Above that, past the band, a flat dark-grey far slab stands over the cathedral.
+- **Which pixels.** From y 200 at pitch -25, the bottom of the screen meets ground about 45-90 b away, flat. That is exactly the band and the hide disc (R − band = 55).
+- **Not a mismatch between cubes and tiles.** Both sides use the same flat distance:
+  - cubes: the per-cube skip in `world_render` and `cube_faded`;
+  - far tiles: `cubes_have`, through the same `cube_faded`.
+  The cube dither and the far-tile complement match per pixel. So a white pixel there has no far tile under it: none was drawn, or only a coarse one with no ground there.
+- **Why the laptop and not the 5090.**
+  - The laptop's `lod ahead` shows a far tile coarser than wanted at 248 b in the cone every second of leg 2 (`cone_kind=coarse cone_nearest=248`, 841-845 s). The 5090 run of the same tree (tfallHCCac, 546-551 s) shows nothing failing (`cone_kind=none`).
+  - The near queues are alike on both (held 1000-1550), so cube meshing is not the difference.
+  - The laptop's far tiles lag behind the flight. With part R the band from 87 to the old 248 is theirs to draw, so their lag shows as slabs and sky.
+  - Without part R, cubes drew out to 248, and B is clean there.
+- **The metric was blind there.** `lod ahead` split near and far at the fixed `view * 16 - 8` = 248, not at part R's ring. So the 87-248 band was checked only as columns of cubes, and a missing tile there counted as fine.
+  - 7b58f7832 makes it split at part R's ring. That is a log-only change, built into the next hocol build with the two-disc probe.
+- **Next.** A laptop run of that build should show `hole` or `coarse` in the band at f1104 if this is right. If it does, the fix belongs to part R: pull the ring in only as far as level-0 tiles are shown, the way the hide disc already stops at `covered_reach`. Not built until the run shows it.
