@@ -965,7 +965,9 @@ impl GpuTerrain {
             let o = j.key.origin();
             let r = i * stride;
             // chiacraft (lod-morph): the fourth word, its cells' ground the highest of five columns.
-            jobs[r..r + 4].copy_from_slice(&[o.x, o.y, j.key.level as i32, j.prefilter as i32]);
+            // chiacraft (lod-redesign, 12-10): bit 1, `core:lod_prefilter_wet`.
+            let wet = j.prefilter && super::lod::prefilter_wet();
+            jobs[r..r + 4].copy_from_slice(&[o.x, o.y, j.key.level as i32, j.prefilter as i32 | (wet as i32) << 1]);
             place_job(&mut jobs, r + 4, stride - 4, if land != 0 { LOD_CUSTOM_WORDS } else { 0 }, &j.custom);
         }
         let words = batch[0].description().1;

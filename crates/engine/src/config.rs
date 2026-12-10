@@ -1423,6 +1423,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // column and its four corners, not its middle alone, so crests don't sink at coarse levels
         // and jump at a level change (`client::lod` `prefilter`; LOD study #5a); tiles made after.
         number("core:lod_prefilter", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign, 12-10): with the prefilter, a far cell (level 2 up) whose middle lies
+        // under the sea keeps its own ground, so a shore corner cannot lift it to dry land over the
+        // water the finer tiles draw. Far tiles made after a change; 0 (default until tested): as before.
+        number("core:lod_prefilter_wet", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign, 12-10): a debug `load` line per far tile (level 2 up) with cells a
+        // shore corner lifts over the sea, and whether they were kept wet ("far wet ..."). 0: none.
+        number("core:lod_wet_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-morph, 12-07): a far tile fading in over its parent (or out to it) slides its ground
         // from the parent's instead of swapping it at the dither (`client::lod` `morph_on`, the world
         // shaders' `lod_morph`; LOD study #5b), live.

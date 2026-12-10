@@ -131,6 +131,26 @@ pub(crate) fn far_glass_see() -> bool {
     config::try_by_name("core:far_glass_see").is_some_and(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (lod-redesign, 12-10): the sample's fourth word's top bit, set by `terrain.wgsl` `lod`
+/// where a prefiltered cell's middle column lies under the sea and a corner reaches it or over
+/// (`core:lod_prefilter_wet`): the soil depth under it is 15 bits (`SOIL_MASK`).
+pub(crate) const WET_RAISED: u32 = 0x8000_0000;
+const SOIL_MASK: u32 = 0x7FFF;
+
+/// chiacraft (lod-redesign, 12-10): `core:lod_prefilter_wet`, a prefiltered cell (level 2 up) whose
+/// middle column lies under the sea keeps its own ground, not its highest corner's: a shore corner
+/// lifted it to dry land over water the finer tiles draw (Horizon gap: the seed-1 bay's far plants
+/// on undrawn ground, maybe the laptop's horizon strips). Off until tested; in the far cache's key.
+pub(crate) fn prefilter_wet() -> bool {
+    config::try_by_name("core:lod_prefilter_wet").is_some_and(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (lod-redesign, 12-10): `core:lod_wet_log`, a debug `load` line for each tile made at
+/// level 2 or up with cells `WET_RAISED`: how many, and whether they were kept wet or drawn dry.
+fn wet_log() -> bool {
+    config::try_by_name("core:lod_wet_log").is_some_and(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft (lod-redesign, 12-09): `core:ho_fades`, part F, one fade rule (on).
 pub(crate) fn ho_fades() -> bool {
     config::try_by_name("core:ho_fades").is_none_or(|id| config::get(id) != 0.0)
@@ -1738,7 +1758,7 @@ fn apply_surface_edits(
     let y = (words[0] as u16) as i16 as i32;
     let top = words[0] >> 16;
     let under = words[1] >> 16;
-    let soil = (words[3] >> lod_gpu::SOIL_DEPTH_SHIFT) as i32;
+    let soil = (words[3] >> lod_gpu::SOIL_DEPTH_SHIFT & SOIL_MASK) as i32;
     let liquid = words[2] >> 16;
     let liquid_y = words[2] as u16 as i16 as i32;
     let at_y = |y| DVec3::new(at.x as f64 + 0.5, y as f64 + 0.5, at.y as f64 + 0.5);
@@ -1938,6 +1958,24 @@ fn mesh(
         (top_y, surface) if surface != 0 => light | ((15 - sky_under(surface).0[(top_y - y).clamp(0, 16) as usize]) as u32) << 24,
         _ => light,
     };
+    if key.level >= 2 && wet_log() {
+        let raised = (0..CELLS)
+            .flat_map(|j| (0..CELLS).map(move |i| (i, j)))
+            .filter(|&(i, j)| words[sample_offset(i, j) + 3] & WET_RAISED != 0)
+            .count();
+        if raised > 0 {
+            let kept = prefilter(key.level) && prefilter_wet();
+            log::debug!(
+                target: "load",
+                "far wet L{} {} {}: {} cells a shore corner lifts over the sea ({})",
+                key.level,
+                key.x,
+                key.z,
+                raised,
+                if kept { "kept wet" } else { "drawn dry" }
+            );
+        }
+    }
     let mut h = height_grid(words, key.level == 0);
     // Ground deeper than the sky's light reaches is as dark at any depth: it is laid as high as
     // that, a flat floor of few quads and no walls.
@@ -2216,7 +2254,7 @@ fn mesh(
             let (top, biome, under, light) = at(i, j);
             let y = column(&h, i, j);
             let gap = cave_gap(words, i, j);
-            let soil = (words[sample_offset(i, j) + 3] >> lod_gpu::SOIL_DEPTH_SHIFT) as i32;
+            let soil = (words[sample_offset(i, j) + 3] >> lod_gpu::SOIL_DEPTH_SHIFT & SOIL_MASK) as i32;
             let light = ground_light(i, j, y, light);
             for (dir, (di, dj)) in [(0usize, (-1, 0)), (1, (1, 0)), (4, (0, -1)), (5, (0, 1))] {
                 // At the tile's edge the tile beside may be of another level, its ground not
