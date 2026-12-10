@@ -551,3 +551,5 @@ bands. Arrival: rose +1.5, grass +1.0, badlands -0.8, so no step. Portal PASS.
 f1118-1120: a thin pale-pink column, far left (end rods, for hoz's thin rule), and a faint rainbow strip low in the
 centre (stained glass, stage 2). N1b's box is still there, faded (hoz's probe). N4 at f1071 is the same in B, so not a
 glitch.
+Laptop side note (Glitch finder, landrate pair tlLR0ac/tlLR1ac on lodall, not this branch): rose arrival -19.0 and
+-17.9 against laptop B -12.4 and this branch's ho A +2.5. Landrate doesn't touch the arrival step; part R does.
