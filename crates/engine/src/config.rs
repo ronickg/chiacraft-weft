@@ -1315,6 +1315,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // described left the far land in the old colours all run, and split the tile cache's key.
         // 0: made once a world, as before.
         number("core:lod_pack_reload", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (mod-rev, 12-10): the far terrain's signature (the tile cache's key) takes each
+        // mod's revision from its content: a zip's file names, sizes and checksums, a folder mod's
+        // library (`modloader::content_revision_of`). TKb3: the same mods zipped again gave another
+        // revision and every cached tile stale. 0: the mod file's size and time, as before.
+        number("core:lod_mods_content", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (pack-form, 12-09): a far tile made in merged cells has its own place in the tile
         // pack, beside the same tile made a column wide (`client::lod::cache::form_place`); PE: the two
         // replaced each other near the camera on the leg. 0: one place a tile, as before.
