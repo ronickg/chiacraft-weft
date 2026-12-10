@@ -345,3 +345,7 @@ How the batch runs (12-09 evening, Manager): two complete sets, never compared a
   stack directly on a trunk floats; over air it stays (ffl's overhang rule). Not yet known which of these the garden's
   pillars are. The far-float log now keeps 24 lines per 256-block square, so the next run names the garden's blocks.
 - In the index key (`NATURAL_GROUND_RULES` 2). Builds after hoc's package is fetched.
+- HCCaw (warm C) repeats both faults frame for frame (portal f120-140, luma 56 against ~78; garden pillars), so they
+  are in the far data, not the load order. N1b is clean. Detector scores run higher than in the hog warm runs (N2 s118
+  at f202, N4 s65 at f1071, M1 s69). Watch whether N0 (rule off) brings them back down: the extra spans the rule makes
+  may be the cause. The probe run hox (1787c4f1a, probe at 90 -50 r 64) runs after hoc.
