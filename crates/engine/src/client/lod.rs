@@ -3690,6 +3690,34 @@ pub(crate) fn forget_import(dim: u32) {
     if dim < 64 {
         IMPORT_KNOWN.fetch_and(!(1u64 << dim), std::sync::atomic::Ordering::Relaxed);
     }
+    let mut g = IMPORT_REGIONS.lock().unwrap_or_else(|e| e.into_inner());
+    if g.as_ref().is_some_and(|(d, _)| *d == dim) {
+        *g = None;
+    }
+}
+
+/// chiacraft (import-edge-guess, 12-10): every saved index region the server listed for an
+/// imported dimension (`ToClient::LodRegions`' `pending`, kept: `import_pending` forgets a region
+/// once its columns are in), by dimension. A cube column outside all of them is past the import's
+/// edge, where our formula is the world (`import_edge_regions`).
+static IMPORT_REGIONS: std::sync::Mutex<Option<(u32, std::sync::Arc<FxHashSet<IVec2>>)>> = std::sync::Mutex::new(None);
+
+/// chiacraft (import-edge-guess, 12-10): `core:import_edge_guess` (on; 0 = as before). In an
+/// imported dimension with `core:import_guesses` 0, the client still makes the cubes of columns
+/// outside every saved index region the server listed (past the import's edge: the formula is
+/// right there, and the server sends none beyond its simulation distance); None while that list
+/// has not come (nothing made, as before) or with the key off.
+pub(crate) fn import_edge_regions(dim: u32) -> Option<std::sync::Arc<FxHashSet<IVec2>>> {
+    if crate::config::try_by_name("core:import_edge_guess").is_some_and(|id| crate::config::get(id) == 0.0) {
+        return None;
+    }
+    let g = IMPORT_REGIONS.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref().filter(|(d, _)| *d == dim).map(|(_, r)| r.clone())
+}
+
+/// chiacraft (import-edge-guess): whether cube column `col` (in cubes) lies outside `regions`.
+pub(crate) fn outside_import(regions: &FxHashSet<IVec2>, col: IVec2) -> bool {
+    !regions.contains(&(col * 16).div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS)))
 }
 
 /// Whether dimension `dim`'s world is an imported one (`IMPORTED_DIMS`).
@@ -4181,6 +4209,16 @@ impl Lod {
     /// columns (their columns, when they have some, say so themselves: `set_columns`).
     pub fn set_regions(&mut self, dim: u32, pending: &[(i32, i32)], done: &[(i32, i32)]) {
         if !pending.is_empty() {
+            // chiacraft (import-edge-guess): the whole list kept, for the terrain thread.
+            {
+                let mut g = IMPORT_REGIONS.lock().unwrap_or_else(|e| e.into_inner());
+                let mut set = g
+                    .as_ref()
+                    .filter(|(d, _)| *d == dim)
+                    .map_or_else(FxHashSet::default, |(_, r)| (**r).clone());
+                set.extend(pending.iter().map(|&(x, z)| IVec2::new(x, z)));
+                *g = Some((dim, std::sync::Arc::new(set)));
+            }
             if dim != self.import_pending_dim {
                 self.import_pending.clear();
                 self.import_pending_dim = dim;
