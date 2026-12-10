@@ -690,3 +690,20 @@ Leg 1 starts at 532.16 s (capture 531.12), so the rose arrival at f120-146 is 53
   - From 7b58f7832, `lod ahead` checks from part R's ring (87 b at speed), not 248. So hoq is the first run where the band from 87 to 248 b is checked at all.
   - It shows far tiles in that band coarser than wanted for 5 s at the ring's edge (87-104 b), on the 5090 too, cold. The median "ahead" of 480 (hoz2 3344) is the same change.
   - This is what `core:ho_ring_shown` targets; the laptop pair tests it.
+
+## N1b, second look: the striped cap; rules 5 and 6 folded into one (12-10)
+
+- **The first naming was wrong about the tower.** HK1c (`core:far_cap_float` 1, rule 6) lowered the concrete tower's cap at x 26-38: its ground went from 128-135 to 97. Glitch finder still sees the box at f84-92.
+  - In HK1c f88 (camera facing +z, so right is -x), the box is the striped red, white and pink mushroom right of centre, columns -5..3 x 91-100.
+  - Its stored ground stays 121-134. The cap is 11 blocks of terracotta with a one-block notch, on a stem (a trunk) ringed with terracotta, over moss and grass at 106-107.
+  - Rule 5 does not float it: it is thicker than `FLOAT_MAX` and the stem's top is 2 blocks below. Rule 6 does not either: also too thick, and the run under it is natural (terracotta).
+- **The Manager's question answered: one rule replaces 5 and 6.** Both were exceptions to "terracotta is natural by name".
+  - Rule 7 (b27e00c7b, same key): only soil or rock (`natural` and not `named_natural`) makes a stack land. Terracotta, sandstone or an ore on its own floats over known air as a build does, at any thickness, the way builds already did.
+  - Touching soil or rock (a badlands slope), terracotta is land as before. Its top stays the ground, since it is still `natural` for "a stack whose top isn't natural".
+  - Soil-only stacks keep rule 5's overhang test, so a crust over a buried room stays.
+- **Offline replay of the new rule over the probes' saved runs:**
+  - It changes 261 columns in hox and 1106 in hoz2/HK1c. All of them move down, and all start at a terracotta (or froglight or wool) top over air.
+  - The striped cap's columns go from 128-134 to 106-107.
+  - A terracotta cap over a mushroom block at 41 -89 goes from 89 to the grass at 74.
+  - Tests are added for the striped cap, a badlands slope and the buried room. They compile; not run.
+- **Next.** Run 6 goes on hocol at b27e00c7b, and Glitch finder checks N1b in its frames. The ring pair stays on hored 1e0a9ddbb.
