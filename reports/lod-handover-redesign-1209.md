@@ -367,3 +367,30 @@ time. Per the Manager's rule this is mine to fix inside the design, not to park:
 - Laptop F0 (tlHOF0ac/aw): rose +2.7 / -1.5, grass -0.6 / +1.1, badlands +2.7 / +1.4 (cold / warm). Like laptop A,
   no arrival step; only R0 (-10.2 / -7.6) and B (-12.4) have one. The same as on the 5090: R alone fixes the step,
   and F's share is the E1/G1 pops. Laptop L0 is next.
+
+### Garden root and the thin-block rule (design, 12-10)
+
+N0 (natural ground off) split the faults: the portal fill is natural ground's (fixed in c2c4a6a17); the garden pillars
+are not. B, with real cubes there, shows glass panes, stained glass and dripstone where C shows pillars and rainbow
+strips. How far tiles draw such blocks (code map):
+- Server: `drawn()` (`lod_tops.rs`) makes a span of any `Boxes` block with a box of volume: panes, bars, fences,
+  pointed dripstone. A span is `{bottom, top, block, light}`, with no shape flag.
+- Level 0-1 tiles (`add_structures`) draw a span's real boxes (`model_boxes`, `lod_box`), so panes are thin there,
+  except above `MAX_MODEL_BOXES` (6), where the boxes become one bounding box: a connected fence becomes a full block.
+- Merged cells (level 2 up, `add_cells`) draw every span as a box a whole cell wide: a pane cell is solid.
+- Every span face goes in the opaque part. Stained glass (Translucent) gets no colour gain and is darkened toward the
+  room colour: the rose window's grey disc. The only blended far path is the sea surface (`SURFACE`,
+  `fs_lod_surface`, `Blend::Alpha`).
+
+The rule (Manager, 12-10): a thin or see-through block far away is thin or see-through cover in its own colour, never
+a solid column and never nothing. Checked on the garden and the rose window together. Planned, client-only, behind
+`core:far_thin`:
+1. Per state: footprint share (xz union of non-flat boxes, next to `merge::fills`) and see-through (Cutout or
+   Translucent with texel alpha).
+2. Level 0-1: union of boxes in place of one bounding box past 6 (fences stay thin); see-through faces go to
+   `SURFACE` in their own colour at the texture's alpha (a non-sea branch in `fs_lod_surface`), not darkened opaque.
+3. Merged cells: a thin span becomes a cell-wide face at alpha = its footprint share in its own colour (the `merge`
+   cover share passed into `add_cells`), drawn in `SURFACE`; a see-through span's alpha also times its texel alpha.
+4. The mesher key changes, so far caches are rebuilt.
+Waits for hox to name the garden's blocks and show which level draws the pillars (one block wide is level 0-1;
+four or more is a merged cell).
