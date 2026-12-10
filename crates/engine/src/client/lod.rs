@@ -145,22 +145,24 @@ pub(crate) fn prefilter_wet() -> bool {
     config::try_by_name("core:lod_prefilter_wet").is_some_and(|id| config::get(id) != 0.0)
 }
 
-/// chiacraft (lod-redesign, 12-10): `core:lod_wet_shore`, how a kept-wet shore cell (`prefilter_wet`) meets
-/// the land: 0 at its own middle's depth; 1 a block under the sea, a shallow bed at the water line
-/// (`terrain.wgsl`, the job's bit 2); 2 at its depth, with the dry cell's wall down to it in the top block, not
-/// the filler (stone on a bare shore: grey squares down to the water, Horizon gap's far shore). Far cache key.
-pub(crate) fn wet_shore() -> u32 {
+/// chiacraft (lod-redesign, 12-10): `core:lod_wet_shallow`, with `prefilter_wet`: a wet middle a shore corner
+/// reaches (`WET_RAISED`) and lying less than this many blocks under the sea is drawn flush at the water line,
+/// dry, in its own top (a beach's sand); deeper ones stay water (creeks, channels). wet4: at level 2 up a 3 b
+/// sand strip at the sea fell between cell middles on the bank and in 1 deep water, so the kept-wet cell lost
+/// the beach and the bank's wall dropped below the water (a black foot). 0: off. `terrain.wgsl`, the job's
+/// fourth word bits 2-4. Far cache key. (Replaces `core:lod_wet_shore`, whose bed and walls did nothing there.)
+pub(crate) fn wet_shallow() -> u32 {
     if !prefilter_wet() {
         return 0;
     }
-    config::try_by_name("core:lod_wet_shore").map_or(0, |id| config::get(id).clamp(0.0, 2.0) as u32)
+    config::try_by_name("core:lod_wet_shallow").map_or(0, |id| config::get(id).clamp(0.0, 7.0) as u32)
 }
 
 /// chiacraft (lod-redesign, 12-10): `core:lod_surface_own_height`, a prefiltered cell (level 2 up) takes
 /// its top, beach-top and bare choice at its middle column's own height, not at the raised ground (the
 /// highest of five columns): the prefilter moves the ground, never the surface. A beach column next
 /// to a bank kept its sand (w1 lost it: lifted to bank height, the rule's low top no longer applied).
-/// `terrain.wgsl` `lod`, the job's fourth word's bit 3. Off until tested; in the far cache's key.
+/// `terrain.wgsl` `lod`, the job's fourth word's bit 5. Off until tested; in the far cache's key.
 pub(crate) fn surface_own_height() -> bool {
     config::try_by_name("core:lod_surface_own_height").is_some_and(|id| config::get(id) != 0.0)
 }
@@ -2002,7 +2004,6 @@ fn mesh(
             );
         }
     }
-    let shore_walls = wet_shore() == 2;
     let mut h = height_grid(words, key.level == 0);
     // Ground deeper than the sky's light reaches is as dark at any depth: it is laid as high as
     // that, a flat floor of few quads and no walls.
@@ -2382,10 +2383,7 @@ fn mesh(
                     .max(i16::MIN as i32);
                 let mut bottom = skirt + 1;
                 lo = lo.min(bottom);
-                // chiacraft (lod-redesign, `core:lod_wet_shore` 2): a dry cell's wall down to a sea in its
-                // top block, as a beach meets the water, not its filler.
-                let shore_wall = shore_walls && key.level >= 2 && over(i, j).1 == 0 && over(ni, nj).1 != 0;
-                let (under_tex, under_tint) = face_of(if shore_wall { top } else { under }, dir);
+                let (under_tex, under_tint) = face_of(under, dir);
                 if ny < y
                     && over(i, j).1 == 0
                     && light & 0xFF_FFFF == 0

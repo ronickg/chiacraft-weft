@@ -1842,14 +1842,15 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
     // whose middle column lies under the sea keeps its own ground, so a shore corner cannot lift it
     // over the water the finer tiles draw there.
     let prefilter_wet = (u32(jobs[job + 3u]) & 2u) != 0u;
-    // chiacraft (lod-redesign, 12-10, `core:lod_wet_shore` 1, the fourth word's bit 2): a kept-wet cell a
-    // shore corner reaches lies a block under the sea, not at its deep middle: a shallow bed (the rule's
-    // beach top) at the water line, as the real thin beach, where the deep middle dropped it.
-    let wet_shore_bed = (u32(jobs[job + 3u]) & 4u) != 0u;
-    // chiacraft (lod-redesign, 12-10, `core:lod_surface_own_height`, the fourth word's bit 3): the top,
+    // chiacraft (lod-redesign, 12-10, `core:lod_wet_shallow`, the fourth word's bits 2-4): with
+    // prefilter_wet, a wet middle a shore corner reaches and lying less than this many blocks under the
+    // sea is drawn flush at the water line, dry, in its own top (a beach's sand, where a thin strip fell
+    // between the cell middles); deeper ones stay water. 0: off.
+    let wet_shallow = i32((u32(jobs[job + 3u]) >> 2u) & 7u);
+    // chiacraft (lod-redesign, 12-10, `core:lod_surface_own_height`, the fourth word's bit 5): the top,
     // beach-top and bare choice at the middle column's own height, not the raised ground: the prefilter
     // moves the ground, never the surface (a beach by a bank, lifted to its height, lost its sand).
-    let surface_own = (u32(jobs[job + 3u]) & 8u) != 0u;
+    let surface_own = (u32(jobs[job + 3u]) & 32u) != 0u;
     let cell_corners = prefilter && !cave_corners;
     let cell_side = LOD_GROUP_SIDE + 1u;
     var corners_n = select(0u, u32(span.x * span.y), cave_corners);
@@ -1918,8 +1919,8 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
         wet_raised = wet && corners_high >= desc[D_SEA];
         if !(prefilter_wet && wet) {
             high = max(high, corners_high);
-        } else if wet_shore_bed && wet_raised {
-            high = max(high, desc[D_SEA] - 1);
+        } else if wet_raised && desc[D_SEA] - c.height < wet_shallow {
+            high = desc[D_SEA];
         }
     }
     var y = high;

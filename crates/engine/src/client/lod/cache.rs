@@ -72,7 +72,7 @@ impl Entry {
         // chiacraft (lod-redesign stage 2, 12-10): `core:far_glass_see`, far glass in the see-through part.
         super::far_glass_see().hash(&mut hash);
         // chiacraft (lod-redesign, 12-10): `core:lod_prefilter_wet`, where the tile is prefiltered.
-        (super::prefilter(key.level) && super::prefilter_wet(), super::prefilter(key.level).then(super::wet_shore)).hash(&mut hash);
+        (super::prefilter(key.level) && super::prefilter_wet(), super::prefilter(key.level).then(super::wet_shallow)).hash(&mut hash);
         // And `core:lod_surface_own_height`, where the tile is prefiltered.
         (super::prefilter(key.level) && super::surface_own_height()).hash(&mut hash);
         // chiacraft (pack-form, 12-09, `core:lod_cache_form_place`): in the pack a tile made in
