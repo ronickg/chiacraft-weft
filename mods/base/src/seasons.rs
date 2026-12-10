@@ -163,15 +163,18 @@ fn biomes() -> &'static [(u32, Climate)] {
 
 fn tick(w: &World) {
     // A second at a time, and only on a new quarter day (or a time set by hand), or when the
-    // Minecraft leaf colours were turned on or off.
+    // Minecraft colours were turned on or off (the setting, the Minecraft look, or no shader pack).
     // The Minecraft look (`mc_look.rs`, a client setting: in a game this process hosts, the host's
     // look; a dedicated server's is off) takes Minecraft's colours too.
     let mc = MC_LEAF_COLOURS.get() == 1 || crate::mc_look::on();
-    if w.game_time() % 20 != 0 || (!mc && SEASONS.on_dimension(w.dimension()).unwrap_or(0) != calendars::FOUR) {
+    // With no shader pack the game is to look like Minecraft (Ronald, 11-28): its biome colours
+    // too, while the weather's snow stays ours.
+    let colours = mc || weft_sdk::settings::SHADER_PACK.get().is_empty();
+    if w.game_time() % 20 != 0 || (!colours && SEASONS.on_dimension(w.dimension()).unwrap_or(0) != calendars::FOUR) {
         return;
     }
     let time = w.day_time();
-    let quarter = (time / EVERY) * 2 + mc as u64;
+    let quarter = (time / EVERY) * 2 + colours as u64;
     // The day's time jumped (`/season`, `/time set`, a night slept): moved by other than the game's
     // own ticks since the last look. The weather's snow is then worked out again before it is
     // passed on, and told at once whatever `SNOW_RETELL` says.
@@ -205,7 +208,7 @@ fn tick(w: &World) {
         }
     }
     let leaf_kinds = [&tints::FOLIAGE, &base_api::trees::EVERGREEN, &base_api::trees::YELLOW_LEAVES];
-    if mc {
+    if colours {
         let mut tints = Vec::new();
         for (id, colour, grass) in mc_foliage() {
             tints.push((id, &tints::FOLIAGE, colour));
@@ -216,6 +219,7 @@ fn tick(w: &World) {
         for &(id, _) in biomes() {
             tints.push((id, &tints::WATER, mc_water(id)));
         }
+        tints.extend(snow.iter().map(|&(id, packed)| (id, &SNOW_LINE, packed)));
         w.set_biome_tints(&tints);
         return;
     }

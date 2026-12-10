@@ -101,6 +101,8 @@ impl Client {
             }
             *done = end;
             if end >= cols.len() {
+                // chiacraft (import-hold, 12-09): its regions are in only now, with every slice taken.
+                self.lod.import_columns_in(dim, cols);
                 self.lod_inbox.pop_front();
             }
             // chiacraft (v64-speed): a step far over its budget, to find what holds it (the swap's

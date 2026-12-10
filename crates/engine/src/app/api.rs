@@ -367,6 +367,9 @@ pub unsafe extern "C" fn client_state(c: *mut abi::ClientCtx, out: *mut abi::Cli
             if crate::client::lod::settled() {
                 flags |= cf::LOD_SETTLED;
             }
+            if crate::server::lod_tops::rebuilds_running() == 0 {
+                flags |= cf::LOD_INDEX_BUILT;
+            }
             let (compiling, pack_ready) = r.shader_status();
             s.shaders_compiling = compiling;
             if pack_ready {

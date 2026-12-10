@@ -14,6 +14,21 @@ const VERSION: u32 = 10;
 // them makes a new key, with no hand bump (upstream: VERSION only; nc88 cs8 drew cs7's cached
 // sinkhole walls after the mesher changed).
 const MESHER: &str = env!("WEFT_LOD_MESHER");
+/// chiacraft (tile-key, 12-09): the code that shapes a tile without the selection, view and probe
+/// blocks marked in `lod.rs` (and `lod_tops.rs`'s marked bookkeeping), with `terrain_gpu.rs`
+/// (`build.rs`); `MESHER` hashed every byte of its files, comments too, so any edit to `lod.rs`
+/// made every cached tile again, while `terrain_gpu.rs`'s CPU parts were not in it at all.
+const TILE_CODE: &str = env!("WEFT_LOD_TILE_CODE");
+
+/// chiacraft (tile-key): the code part of the key: `TILE_CODE` with `core:lod_cache_code_rules`
+/// (on), `MESHER` at 0, as before.
+fn code() -> &'static str {
+    if crate::config::try_by_name("core:lod_cache_code_rules").is_none_or(|id| crate::config::get(id) != 0.0) {
+        TILE_CODE
+    } else {
+        MESHER
+    }
+}
 pub(super) const SLOTS: u64 = 4096;
 const MAX_FILE: usize = 128 << 10;
 const HEADER: usize = size_of::<Counts>() + 8;
@@ -22,7 +37,20 @@ pub(super) struct Entry {
     path: PathBuf,
     alternate: PathBuf,
     signature: u64,
+    /// chiacraft (tile-pack, 12-09): the tile's place in the pack (`cache_pack`, with
+    /// `core:lod_cache_pack`): its (dim, seed, key) hash; None: slot files, as before.
+    pack: Option<(std::sync::Arc<super::cache_pack::Pack>, u64)>,
+    /// chiacraft (pack-parts, 12-09): the signature's parts, stored beside the tile in the pack so a
+    /// stale one says what changed: the build (`VERSION`, `MESHER`), the terrain's signature, the
+    /// columns' (and edits') hash, and the flags (`cells`, `imported`, `form`) as bits.
+    parts: [u64; 4],
+    /// chiacraft (pack-early, 12-09): made before its imported columns came (`Lod`'s ask):
+    /// never stored, and its place's last tile taken whatever its columns hash.
+    early: bool,
 }
+
+/// Pack entries: signature, checksum, the parts, then the compressed tile.
+const PARTS: usize = 32;
 
 impl Entry {
     #[allow(clippy::too_many_arguments)]
@@ -34,7 +62,7 @@ impl Entry {
         terrain: u64,
         columns: u64,
         cells: bool,
-        form: (bool, bool, bool, bool, bool, u8, u8),
+        form: (bool, bool, bool, bool, bool, bool, u8, u8),
     ) -> Self {
         let mut hash = DefaultHasher::new();
         (dim, seed, key).hash(&mut hash);
@@ -48,14 +76,76 @@ impl Entry {
         // `form`: `core:lod_crowns`, which changes merged cells' trees, and `core:lod_leaf_table`,
         // how far leaves carry their tint; and (worldpass) `core:lod_cull_filled`; and (lod-morph)
         // `core:lod_prefilter` at the tile's level (`super::prefilter`); and (forest-floor)
-        // `core:far_forest_floor`, the floor patches' colour on the tops; and (far-tree-cover, 12-08)
-        // whether the tile has plants at this `core:lod_detail` (`far_plant_levels`): 0 none, else
-        // (12-09) the records a cell may carry (`far_plant_samples`), and `core:far_plant_tint`.
-        (VERSION, MESHER, terrain, columns, cells, super::imported(dim), form).hash(&mut hash);
-        Self { path: dir.join(format!("{slot:03x}")), alternate: dir.join(format!("{other:03x}")), signature: hash.finish() }
+        // `core:far_forest_floor`, the floor patches' colour on the tops; and (farwalls) whether the tile is at
+        // `core:lod_canopy_level` or above (risers' grass canopy); and (far-tree-cover, 12-08) whether the
+        // tile has plants at this `core:lod_detail` (`far_plant_levels`): 0 none, else (12-09) the records a
+        // cell may carry (`far_plant_samples`), and `core:far_plant_tint`.
+        let imported = super::imported(dim);
+        (VERSION, code(), terrain, columns, cells, imported, form).hash(&mut hash);
+        // chiacraft (pack-form, 12-09, `core:lod_cache_form_place`): in the pack a tile made in
+        // merged cells and the same tile made a column wide have places of their own. PE: near the
+        // camera on and after the 20x leg one replaced the other (stale by flags, 60-210 a 10 s
+        // line), each visit undoing the last.
+        let place = if cells && form_place() {
+            let mut h = DefaultHasher::new();
+            (address, "cells").hash(&mut h);
+            h.finish()
+        } else {
+            address
+        };
+        let pack = super::cache_pack::get(dir).map(|p| (p, place));
+        let build = {
+            let mut h = DefaultHasher::new();
+            (VERSION, code()).hash(&mut h);
+            h.finish()
+        };
+        let flags = [cells, imported, form.0, form.1, form.2, form.3, form.4, form.5]
+            .iter()
+            .enumerate()
+            .fold(0u64, |bits, (i, &on)| bits | (on as u64) << i)
+            | (form.6 as u64) << 8
+            | (form.7 as u64) << 16;
+        Self {
+            path: dir.join(format!("{slot:03x}")),
+            alternate: dir.join(format!("{other:03x}")),
+            signature: hash.finish(),
+            pack,
+            parts: [build, terrain, columns, flags],
+            early: false,
+        }
+    }
+
+    pub(super) fn set_early(&mut self, early: bool) {
+        self.early = early;
     }
 
     pub(super) fn load(&mut self, key: TileKey) -> Option<LodMesh> {
+        if let Some((pack, address)) = &self.pack {
+            use super::cache_pack::Outcome;
+            let (outcome, mesh) = match pack.load(*address) {
+                Some(raw) if raw.len() >= 16 + PARTS && raw[..8] == self.signature.to_le_bytes() => {
+                    let mesh = self.decode_split(key, &raw[..16], &raw[16 + PARTS..]);
+                    (if mesh.is_some() { Outcome::Hit } else { Outcome::Miss }, mesh)
+                }
+                Some(raw) if raw.len() >= 16 + PARTS => {
+                    let stored: [u64; 4] = std::array::from_fn(|i| u64::from_le_bytes(raw[16 + i * 8..24 + i * 8].try_into().unwrap()));
+                    let differs: [bool; 4] = std::array::from_fn(|i| stored[i] != self.parts[i]);
+                    // Early: the last tile here, made from whole columns, stands in until they come.
+                    if self.early && differs == [false, false, true, false] && stored[2] != empty_columns() {
+                        let signature = u64::from_le_bytes(raw[..8].try_into().unwrap());
+                        if let Some(mesh) = self.decode_with(signature, key, &raw[..16], &raw[16 + PARTS..]) {
+                            pack.note(Outcome::Early);
+                            return Some(mesh);
+                        }
+                    }
+                    stale_example(key, &stored, &self.parts);
+                    (Outcome::Stale(differs), None)
+                }
+                _ => (Outcome::Miss, None),
+            };
+            pack.note(outcome);
+            return mesh;
+        }
         let mut first_occupied = false;
         let mut write_alternate = false;
         for (i, path) in [&self.path, &self.alternate].into_iter().enumerate() {
@@ -83,14 +173,26 @@ impl Entry {
     }
 
     fn decode(&self, key: TileKey, data: &[u8]) -> Option<LodMesh> {
-        if data.len() > MAX_FILE || data.get(..8)? != self.signature.to_le_bytes() {
+        if data.len() > MAX_FILE {
             return None;
         }
-        let compressed = data.get(16..)?;
+        self.decode_split(key, data.get(..16)?, data.get(16..)?)
+    }
+
+    /// A tile from its head (signature, checksum) and its compressed bytes.
+    fn decode_split(&self, key: TileKey, head: &[u8], compressed: &[u8]) -> Option<LodMesh> {
+        self.decode_with(self.signature, key, head, compressed)
+    }
+
+    /// `decode_split` for a tile stored under `signature`.
+    fn decode_with(&self, signature: u64, key: TileKey, head: &[u8], compressed: &[u8]) -> Option<LodMesh> {
+        if head.len() != 16 || head[..8] != signature.to_le_bytes() || compressed.len() > MAX_FILE {
+            return None;
+        }
         let size = u32::from_le_bytes(compressed.get(..4)?.try_into().ok()?) as usize;
         if !(HEADER..=HEADER + MAX_QUADS * 16).contains(&size)
             || (size - HEADER) % 16 != 0
-            || data[8..16] != checksum(compressed).to_le_bytes()
+            || head[8..16] != checksum(compressed).to_le_bytes()
         {
             return None;
         }
@@ -112,7 +214,7 @@ impl Entry {
     }
 
     pub(super) fn store(&self, mesh: &LodMesh) {
-        if mesh.quads.len() > MAX_QUADS || no_write() {
+        if mesh.quads.len() > MAX_QUADS || no_write() || self.early {
             return;
         }
         let mut raw = Vec::with_capacity(HEADER + mesh.quads.len() * 16);
@@ -124,11 +226,139 @@ impl Entry {
         if data.len() + 16 > MAX_FILE {
             return;
         }
-        replace(&self.path, |file| {
-            file.write_all(&self.signature.to_le_bytes())?;
-            file.write_all(&checksum(&data).to_le_bytes())?;
-            file.write_all(&data)
-        });
+        if let Some((pack, address)) = &self.pack {
+            let mut bytes = Vec::with_capacity(16 + PARTS + data.len());
+            bytes.extend_from_slice(&self.signature.to_le_bytes());
+            bytes.extend_from_slice(&checksum(&data).to_le_bytes());
+            for part in self.parts {
+                bytes.extend_from_slice(&part.to_le_bytes());
+            }
+            bytes.extend_from_slice(&data);
+            pack.store(*address, bytes);
+            return;
+        }
+        // The write limiter's queue (below) is for slot files; the pack writes behind itself.
+        if write_rate().is_some() {
+            later(self.path.clone(), self.signature, data);
+            return;
+        }
+        write_entry(&self.path, self.signature, &data);
+    }
+}
+
+/// chiacraft (pack-form, 12-09): `core:lod_cache_form_place`, on; 0: one place a tile, its forms
+/// replacing each other, as before.
+fn form_place() -> bool {
+    crate::config::try_by_name("core:lod_cache_form_place").is_none_or(|id| crate::config::get(id) > 0.5)
+}
+
+/// The columns hash of a tile with no saved columns (`tile_columns` hashing nothing).
+fn empty_columns() -> u64 {
+    DefaultHasher::new().finish()
+}
+
+/// chiacraft (pack-parts, 12-09): the first few stale tiles of a run, each with its stored and
+/// current signature parts (build, terrain, columns, flags), on the load channel.
+fn stale_example(key: TileKey, stored: &[u64; 4], now: &[u64; 4]) {
+    static SHOWN: AtomicU64 = AtomicU64::new(0);
+    if SHOWN.fetch_add(1, Ordering::Relaxed) < 8 {
+        log::info!(
+            target: "load",
+            "far tile cache pack: stale tile {key:?}: stored build {:016x} terrain {:016x} columns {:016x} flags {:b}; now {:016x} {:016x} {:016x} {:b}",
+            stored[0],
+            stored[1],
+            stored[2],
+            stored[3],
+            now[0],
+            now[1],
+            now[2],
+            now[3]
+        );
+    }
+}
+
+fn write_entry(path: &Path, signature: u64, data: &[u8]) {
+    replace(path, |file| {
+        file.write_all(&signature.to_le_bytes())?;
+        file.write_all(&checksum(data).to_le_bytes())?;
+        file.write_all(data)
+    });
+}
+
+/// chiacraft (lod-cache-rate, 12-09, `core:lod_cache_write_rate`): tile files written a second by one
+/// background writer, `None` at 0 (each written at once by the mesh job, as before). M1b (shared cold
+/// pair, 5090): with no tile files written the far readers' starvation was gone in both games (0 stall
+/// seconds against 2-11, reads 5500 a second against 700-2100): a flight wrote thousands of new files
+/// a second, and each new file's scan held up the server's region opens.
+fn write_rate() -> Option<u32> {
+    let rate = crate::config::try_by_name("core:lod_cache_write_rate").map_or(64.0, crate::config::get);
+    (rate >= 1.0).then_some(rate as u32)
+}
+
+/// Tiles waiting for the writer at most; more are dropped (the cache is disposable: a dropped tile
+/// is made again on its next visit).
+const WRITE_QUEUE: usize = 512;
+
+type WriteJob = (PathBuf, u64, Vec<u8>);
+
+/// chiacraft (lod-cache-rate): `store`'s write for the writer thread, dropped when its queue is full.
+fn later(path: PathBuf, signature: u64, data: Vec<u8>) {
+    static TX: std::sync::OnceLock<crossbeam_channel::Sender<WriteJob>> = std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = crossbeam_channel::bounded::<WriteJob>(WRITE_QUEUE);
+        let _ = std::thread::Builder::new()
+            .name("lod-cache-writer".into())
+            .spawn(move || writer(rx));
+        tx
+    });
+    if tx.try_send((path, signature, data)).is_err() {
+        WRITES[1].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Tile files written and dropped since the last writer line.
+static WRITES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// chiacraft (lod-cache-rate): writes the queued tiles at `core:lod_cache_write_rate` a second at
+/// most, dropping the oldest when half the queue is behind (the tiles flown past), and
+/// says every 10 s what it wrote and dropped.
+fn writer(rx: crossbeam_channel::Receiver<WriteJob>) {
+    use std::time::{Duration, Instant};
+    let mut line = Instant::now();
+    let mut next = Instant::now();
+    while let Ok(mut job) = rx.recv() {
+        // Far behind (half the queue): the oldest dropped, the tiles flown past.
+        while rx.len() >= WRITE_QUEUE / 2 {
+            let Ok(newer) = rx.try_recv() else { break };
+            WRITES[1].fetch_add(1, Ordering::Relaxed);
+            job = newer;
+        }
+        write_one(&job);
+        next = pace(next);
+        if line.elapsed() >= Duration::from_secs(10) {
+            line = Instant::now();
+            let written = WRITES[0].swap(0, Ordering::Relaxed);
+            let dropped = WRITES[1].swap(0, Ordering::Relaxed);
+            if written + dropped > 0 {
+                log::info!("lod cache: {written} tile files written, {dropped} dropped in 10 s (at most {} a second, core:lod_cache_write_rate)", write_rate().unwrap_or(0));
+            }
+        }
+    }
+
+    fn write_one(job: &WriteJob) {
+        write_entry(&job.0, job.1, &job.2);
+        WRITES[0].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Sleeps till the next write's turn at the rate now set; the next turn.
+    fn pace(next: Instant) -> Instant {
+        let gap = Duration::from_secs_f64(1.0 / write_rate().unwrap_or(1_000_000) as f64);
+        let now = Instant::now();
+        let at = next.max(now.checked_sub(gap).unwrap_or(now)) + gap;
+        if at > now {
+            std::thread::sleep(at - now);
+        }
+        at
     }
 }
 
@@ -141,7 +371,7 @@ fn view_file(dir: &Path, dim: u32, seed: u64, terrain: u64) -> (PathBuf, [u8; 8]
     (dim, seed).hash(&mut hash);
     // At most 64 world/dimension indices, about 5 MiB across all worlds.
     let path = dir.join(format!("view-{:02x}", hash.finish() % 64));
-    (VERSION, MESHER, terrain).hash(&mut hash);
+    (VERSION, code(), terrain).hash(&mut hash);
     (path, hash.finish().to_le_bytes())
 }
 
@@ -186,6 +416,12 @@ pub(super) fn write_heights(dir: &Path, dim: u32, seed: u64, terrain: u64, tiles
     });
 }
 
+/// chiacraft (tile-pack, 12-09): the pack's waiting tiles written and its index saved (the far
+/// terrain let go), waiting at most two seconds.
+pub(super) fn flush(dir: &Path) {
+    super::cache_pack::flush(dir, std::time::Duration::from_secs(2));
+}
+
 /// chiacraft (far-readers, 12-08, `core:lod_cache_no_write`): a test of whether this cache's file
 /// writes (one new file per tile) stall other file work: tiles still read from it, none written.
 fn no_write() -> bool {
@@ -212,7 +448,7 @@ fn replace(path: &Path, write: impl FnOnce(&mut File) -> std::io::Result<()>) {
     }
 }
 
-fn checksum(data: &[u8]) -> u64 {
+pub(super) fn checksum(data: &[u8]) -> u64 {
     let mut hash = DefaultHasher::new();
     hash.write(data);
     hash.finish()
@@ -227,7 +463,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("weft-lod-cache-{}-{:?}", std::process::id(), std::thread::current().id()));
         fs::create_dir_all(&dir).unwrap();
         let key = TileKey { level: 4, x: -3, z: 8 };
-        let mut entry = Entry::new(&dir, 3, 42, key, 17, 21, false, (false, false, false, false, false, 0, 0));
+        let mut entry = Entry::new(&dir, 3, 42, key, 17, 21, false, (false, false, false, false, false, false, 0, 0));
         let mut counts = Counts::default();
         counts[0][3] = 1;
         counts[2][1] = 1;
@@ -238,7 +474,7 @@ mod tests {
         let bytes = fs::read(&entry.path).unwrap();
         for (terrain, edits) in [(18, 21), (17, 22)] {
             assert!(
-                Entry::new(&dir, 3, 42, key, terrain, edits, false, (false, false, false, false, false, 0, 0))
+                Entry::new(&dir, 3, 42, key, terrain, edits, false, (false, false, false, false, false, false, 0, 0))
                     .decode(key, &bytes)
                     .is_none()
             );

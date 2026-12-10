@@ -53,6 +53,8 @@ impl Server {
 
     /// `load` channel: where the pipeline stands; at trace level also why waiting cubes wait.
     pub(super) fn report_load(&mut self) {
+        // chiacraft (import-guards, 12-09): an imported world's cubes made without a load.
+        super::import_probe::report();
         // chiacraft (far-send probe, 12-08): whether far send's budget slows the tick.
         {
             let t: Vec<u64> = TICK_US.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
@@ -436,10 +438,15 @@ impl Server {
                 }
                 let t = Instant::now();
                 let mut st = t;
-                let loaded = storage.and_then(|s| load_unlocked(&s, dim, pos, None));
-                let fresh = loaded.is_none();
+                // chiacraft (import-guards, 12-09): in an imported world, none from the formula inside it.
+                let loaded = storage.map_or(Loaded::Formula, |s| load_checked(&s, dim, pos));
+                let fresh = !matches!(loaded, Loaded::Got(_));
                 dim::gen_stage(4, &mut st);
-                let (cube, entities, lit) = make_ready(content(), dim, seed, &edits, pos, loaded, &mut st);
+                let (cube, entities, lit) = match loaded {
+                    Loaded::Got(l) => make_ready(content(), dim, seed, &edits, pos, Some(l), &mut st),
+                    Loaded::Air => make_air(content(), dim, seed, &edits, pos, &mut st),
+                    Loaded::Formula => make_ready(content(), dim, seed, &edits, pos, None, &mut st),
+                };
                 dim::gen_stage(5, &mut st);
                 let conn = dim::see_through(content(), &cube);
                 dim::gen_stage(6, &mut st);
@@ -604,9 +611,15 @@ impl Server {
         let mut made: Vec<(IVec3, Cube, Vec<u8>, u16, dim::Lit, bool)> = load
             .par_iter()
             .map(|&pos| {
-                let loaded = storage.as_ref().and_then(|s| load_unlocked(s, dim, pos, None));
-                let fresh = loaded.is_none();
-                let (cube, entities, lit) = make_ready(c, dim, seed, edits, pos, loaded, &mut Instant::now());
+                // chiacraft (import-guards): as the cube loads (`load_checked`).
+                let loaded = storage.as_ref().map_or(Loaded::Formula, |s| load_checked(s, dim, pos));
+                let fresh = !matches!(loaded, Loaded::Got(_));
+                let mut st = Instant::now();
+                let (cube, entities, lit) = match loaded {
+                    Loaded::Got(l) => make_ready(c, dim, seed, edits, pos, Some(l), &mut st),
+                    Loaded::Air => make_air(c, dim, seed, edits, pos, &mut st),
+                    Loaded::Formula => make_ready(c, dim, seed, edits, pos, None, &mut st),
+                };
                 let conn = dim::see_through(c, &cube);
                 (pos, cube, entities, conn, lit, fresh)
             })
@@ -734,6 +747,89 @@ fn load_unlocked(storage: &Arc<Mutex<Storage>>, dim: u32, pos: IVec3, timer: Opt
         }
     }
     Some((cube?, entities, stale))
+}
+
+/// chiacraft (import-guards, 12-09): what a cube load gave (`load_checked`).
+enum Loaded {
+    Got((Cube, Vec<u8>, bool)),
+    /// Made as air: Minecraft's in an imported chunk.
+    Air,
+    /// Made from our terrain formula, as before.
+    Formula,
+}
+
+/// chiacraft (import-guards, 12-09): `core:import_load_retry` (on): in an imported world a saved
+/// cube whose region could not be opened or read is read again (three times, 25-75 ms apart)
+/// before anything else is made; off: made at once, as before.
+fn import_load_retry() -> bool {
+    crate::config::try_by_name("core:import_load_retry").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (import-guards, 12-09): `core:import_air` (on): in an imported world a cube missing
+/// from an imported chunk's column (and a saved one never read) is made as air, never from our
+/// formula; off: from the formula, as before. Past the import's edge the formula still makes
+/// the land.
+fn import_air() -> bool {
+    crate::config::try_by_name("core:import_air").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (import-guards, 12-09): `load_unlocked`, and when it finds nothing in an imported
+/// world, why (`Storage::miss_kind`) and what is made instead (`import_probe`): an unreadable
+/// saved cube read again; a cube missing from an imported chunk (Minecraft's air: the import saves
+/// every section of a chunk) made as air, so our formula's land (tfallL0's spires) never stands in
+/// the server's world, nor is sent or saved over the import.
+fn load_checked(storage: &Arc<Mutex<Storage>>, dim: u32, pos: IVec3) -> Loaded {
+    use super::import_probe::{Made, note};
+    use super::storage_lock::{Site, lock};
+    use crate::saves::Miss;
+    if let Some(l) = load_unlocked(storage, dim, pos, None) {
+        return Loaded::Got(l);
+    }
+    if !crate::saves::imported_dim(dim) {
+        return Loaded::Formula;
+    }
+    let miss = lock(storage, Site::CubeLoad).miss_kind(dim, pos);
+    let made = match miss {
+        Miss::NoFile => Made::NoFile,
+        Miss::NotInHeader => {
+            if !lock(storage, Site::CubeLoad).column_imported(dim, pos) {
+                Made::Edge
+            } else if import_air() {
+                Made::ColumnAir
+            } else {
+                Made::ColumnFormula
+            }
+        }
+        Miss::Unreadable => {
+            if import_load_retry() {
+                for k in 1..=3u64 {
+                    std::thread::sleep(std::time::Duration::from_millis(25 * k));
+                    if let Some(l) = load_unlocked(storage, dim, pos, None) {
+                        note(dim, pos, Made::Retried);
+                        return Loaded::Got(l);
+                    }
+                }
+            }
+            log::warn!(target: "load", "saved cube {pos} of imported dimension {dim} could not be read");
+            if import_air() { Made::UnreadableAir } else { Made::UnreadableFormula }
+        }
+    };
+    note(dim, pos, made);
+    match made {
+        Made::ColumnAir | Made::UnreadableAir => Loaded::Air,
+        _ => Loaded::Formula,
+    }
+}
+
+/// chiacraft (import-guards): a cube made as air (`Loaded::Air`), with the biomes generation
+/// gives it, lit as a generated one (`dim::prepare`).
+fn make_air(c: &Content, dim: u32, seed: u64, edits: &[super::area::AreaFill], pos: IVec3, st: &mut Instant) -> (Cube, Vec<u8>, dim::Lit) {
+    let generated = dim::generate(c, dim, seed, pos);
+    let mut cube = Cube::uniform(crate::content::AIR, 0);
+    cube.biomes = generated.biomes;
+    *st = Instant::now();
+    dim::prepare(c, dim, edits, pos, &mut cube);
+    (cube, Vec::new(), dim::Lit::Prelit)
 }
 
 /// chiacraft (light-load, 12-05): a cube read from storage keeps its saved light where it can
@@ -1411,6 +1507,7 @@ fn far_send_probe(p: &Player, view: View, read: u64, sent: u64, took: std::time:
         let q: Vec<u64> = FAR_QUEUE.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
         let opens: Vec<u64> = REGION_OPENS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
         let waits: Vec<u64> = REGION_OPEN_WAITS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+        let kinds: Vec<u64> = crate::saves::REGION_OPEN_KINDS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
         let jobs = q[2].max(1) as f64;
         let parts: Vec<String> = (1..FAR_N)
             .map(|i| format!("{} {:.0}/{:.1}", FAR_PARTS[i], us[i] as f64 / jobs, max[i] as f64 / 1000.0))
@@ -1432,7 +1529,7 @@ fn far_send_probe(p: &Player, view: View, read: u64, sent: u64, took: std::time:
             .unwrap_or_default();
         log::debug!(
             target: "load",
-            "far readers: {} asked, {} read ({:.0} us each), {} dropped out of view; {} in flight, {} queued; {} jobs, queue wait {:.1}/{:.1} ms each/max; parts us a job/max ms: {}; in one state over 0.5 s: {}; region opens {}, put in {} ({:.2} opens a region), {} waits on one opening ({:.1}/{:.1} ms each/max)",
+            "far readers: {} asked, {} read ({:.0} us each), {} dropped out of view; {} in flight, {} queued; {} jobs, queue wait {:.1}/{:.1} ms each/max; parts us a job/max ms: {}; in one state over 0.5 s: {}; region opens {}, put in {} ({:.2} opens a region), {} waits on one opening ({:.1}/{:.1} ms each/max); region files opened: header {}, read {}, write {}, again after let go {}",
             r[0],
             r[1],
             r[2] as f64 / r[1].max(1) as f64,
@@ -1449,7 +1546,11 @@ fn far_send_probe(p: &Player, view: View, read: u64, sent: u64, took: std::time:
             opens[0] as f64 / opens[1].max(1) as f64,
             waits[0],
             waits[1] as f64 / waits[0].max(1) as f64 / 1000.0,
-            waits[2] as f64 / 1000.0
+            waits[2] as f64 / 1000.0,
+            kinds[crate::saves::REGION_OPEN_HEADER],
+            kinds[crate::saves::REGION_OPEN_READ],
+            kinds[crate::saves::REGION_OPEN_WRITE],
+            kinds[crate::saves::REGION_OPEN_REOPEN]
         );
     }
 }
@@ -1537,12 +1638,18 @@ fn read_header_later(storage: &Arc<Mutex<Storage>>, dim: u32, r: IVec3, path: st
                         },
                     };
                     let t = Instant::now();
-                    let mask = crate::saves::read_header(&job.path);
+                    let storage = job.storage.upgrade();
+                    // chiacraft (region-lru, 12-09, `core:region_header_handover`): the header read
+                    // through the region's own open, handed over to the readers.
+                    let (mask, opened) = match &storage {
+                        Some(s) if crate::saves::region_header_handover() => header_open(s, job.dim, job.r, &job.path),
+                        _ => (crate::saves::read_header(&job.path), false),
+                    };
                     let ms = t.elapsed().as_secs_f64() * 1e3;
                     let any = mask.iter().any(|&w| w != 0);
-                    if let Some(s) = job.storage.upgrade() {
+                    if let Some(s) = storage {
                         super::storage_lock::lock(&s, super::storage_lock::Site::HeaderRead).header_read(job.dim, job.r, mask);
-                        if job.ahead == Ahead::Open && any && open_region_ahead(&s, job.dim, job.r) {
+                        if job.ahead == Ahead::Open && any && (opened || open_region_ahead(&s, job.dim, job.r)) {
                             AHEAD_OPENED.fetch_add(1, Ordering::Relaxed);
                         }
                     }
@@ -1559,6 +1666,42 @@ fn read_header_later(storage: &Arc<Mutex<Storage>>, dim: u32, r: IVec3, path: st
         AHEAD_IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
     }
     let _ = (if ahead != Ahead::No { later } else { now }).send(HeaderJob { storage: Arc::downgrade(storage), dim, r, path, ahead });
+}
+
+/// chiacraft (region-lru, 12-09, `core:region_header_handover`): region `r`'s header for a header
+/// thread, read by opening the region as a reader would (single flight) and putting it in when it
+/// has saved cubes, so the readers find it open. Its saved bits, and whether it was put in. Open
+/// already: its bits; being opened by another: the header read alone, as before.
+fn header_open(storage: &Arc<Mutex<Storage>>, dim: u32, r: IVec3, path: &std::path::Path) -> (crate::saves::SavedMask, bool) {
+    use super::storage_lock::{Site, lock};
+    use crate::saves::{HeaderPlan, OpenedRegion};
+    let plan = lock(storage, Site::HeaderRead).plan_open_header(dim, r);
+    match plan {
+        HeaderPlan::Known(mask) => (mask, false),
+        HeaderPlan::Alone => (crate::saves::read_header(path), false),
+        HeaderPlan::Open(path, writes) => match OpenedRegion::open_for_header(path) {
+            Ok(opened) => {
+                let mask = opened.mask();
+                let mut s = lock(storage, Site::HeaderRead);
+                s.header_read(dim, r, mask);
+                if mask.iter().any(|&w| w != 0) {
+                    let put = s.install_region(dim, r, opened, writes);
+                    if put {
+                        REGION_OPENS[1].fetch_add(1, Ordering::Relaxed);
+                    }
+                    (mask, put)
+                } else {
+                    // Nothing saved in it: nothing to read, let go.
+                    s.open_failed(dim, r);
+                    (mask, false)
+                }
+            }
+            Err(_) => {
+                lock(storage, Site::HeaderRead).open_failed(dim, r);
+                (crate::saves::SavedMask::default(), false)
+            }
+        },
+    }
 }
 
 /// The header threads' batch so far: (headers, since, slowest ms).

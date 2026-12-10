@@ -29,6 +29,7 @@ use crate::gpu_layout::{CORNERS, face, lod_box, lod_face, lod_record};
 use crate::server::lod_tops::{LodColumn, Span, shows};
 
 mod cache;
+mod cache_pack;
 mod cover;
 mod detail;
 mod forest;
@@ -148,6 +149,12 @@ fn water_beds() -> bool {
 /// the two waters' tints (on by default; far tiles made after a change).
 pub(crate) fn water_blend() -> bool {
     config::try_by_name("core:far_water_blend").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (far-glass, 12-09): `core:far_glass_dark`, far windows mixed toward the dim room behind
+/// them (`world.wgsl` `lod_face_color`; on by default, live).
+pub(crate) fn glass_dark() -> bool {
+    config::try_by_name("core:far_glass_dark").is_none_or(|id| config::get(id) != 0.0)
 }
 
 /// chiacraft (far-water-match, 12-08): the biome other than `own` found most within `r` cells of a cell
@@ -330,11 +337,34 @@ fn trim_recent() -> Duration {
         .map_or(Duration::from_millis(3000), |id| Duration::from_millis(config::get(id).max(0.0) as u64))
 }
 
+/// chiacraft (firstfog, 12-09): `core:lod_first_frame_fogged`. A far tile's first fade starts just
+/// past 1.0 (`FIRST_FADE_MIN`), fully fogged, not at 1.0: the shader's `first_fade` takes 1.0 and
+/// under for a cross-fade's dither value and draws the tile as it is. Every tile new to the shown set
+/// with no fade of its own (mostly far land behind hills and at the reach, under full fog) drew whole
+/// for its first frame: the one-frame towns over the horizon at 20x (tfallPEw f268, f525, f716;
+/// FLCq with `core:lod_horizon=0`: more, f268, f513, f773). Off: from 1.0, as before.
+fn first_frame_fogged() -> bool {
+    config::try_by_name("core:lod_first_frame_fogged").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (holeprobe, 12-09): `core:lod_first_fade_dither`. A tile's first fade (no tile of its
+/// own to fade from) comes in by the cross-fade's dither instead of out of the fog colour: a far tile
+/// shown late against the sky behind a ridge came in as a fog-grey silhouette growing for 500 ms
+/// (FF1a f778-781, f1186-1189, the Manager), where a dither shows what is behind it till it is whole.
+/// On by default (Ronald 12-09, HP0a/HP1a pair).
+fn first_fade_dither() -> bool {
+    config::try_by_name("core:lod_first_fade_dither").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// The least first-fade progress `Lod::solid_fade` gives (`first_frame_fogged`).
+const FIRST_FADE_MIN: f32 = 0.001;
+
 /// chiacraft (lod-handover, 12-07): `core:lod_first_fade_ms`, how long a tile shown for the first
-/// time takes to come out of the fog (0: at once, as before).
+/// time takes to come out of the fog (0: at once, as before). 150 ms since firstfade150 (12-09,
+/// Ronald's pick: dithered in over 500 ms, late far land read as a pale ghost for ~25 frames at 20x).
 fn first_fade_len() -> Duration {
     config::try_by_name("core:lod_first_fade_ms")
-        .map_or(Duration::from_millis(500), |id| Duration::from_millis(config::get(id).max(0.0) as u64))
+        .map_or(Duration::from_millis(150), |id| Duration::from_millis(config::get(id).max(0.0) as u64))
 }
 
 fn fade_len() -> Duration {
@@ -355,6 +385,14 @@ static FRAME_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 /// chiacraft (lod-coarsen, 12-07): `core:lod_coarsen_fade`.
 fn coarsen_fade() -> bool {
     config::try_by_name("core:lod_coarsen_fade").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (partfade, 12-09): `core:lod_partial_refine_fade` (on): a far tile split into children that cover
+/// only part of it (at the reach's edge, past which they aren't picked, or at the hide disc) fades out over
+/// them, as a whole group does. Off: it went in one frame and its children came in from the fog over
+/// `core:lod_first_fade_ms` (tfallO1: the horizon band was haze for 0.4 s after a turn-back).
+fn partial_refine_fade() -> bool {
+    config::try_by_name("core:lod_partial_refine_fade").is_none_or(|id| config::get(id) != 0.0)
 }
 
 /// chiacraft (lod-coarsen, 12-07, `core:hole_log`): why far tiles left the picture in one frame.
@@ -430,6 +468,7 @@ impl TileKey {
     }
 }
 
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 /// chiacraft (lod-ab 11-29, diagnostic): `WEFT_LOD_TRACE=<blocks>` logs each tile asked within that
 /// many blocks of the camera through its steps (asked, columns, cache, GPU queue, dispatch, made,
 /// meshed, uploaded) with the time since it was asked and its distance to the camera now, to see where
@@ -511,6 +550,7 @@ pub mod ahead {
         STATE.lock().unwrap().velocity
     }
 }
+// tile-key: end skip
 
 /// chiacraft (lod-backpressure, 12-07, study #3 "back-pressure the detail, coarse cover first"):
 /// what `Lod::request` holds back while the queue is full or the camera is fast. Voxy asks for fewer
@@ -597,6 +637,17 @@ fn level_sums(made: &FxHashMap<TileKey, u32>) -> [(usize, usize); MAX_LEVEL as u
 /// chiacraft (farbook 12-07): a `core:` on/off switch by name, on when not registered.
 fn flag(name: &str) -> bool {
     crate::config::try_by_name(name).is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (holeprobe, 12-09): `core:lod_hole_probe`, `Lod::log_holes` on (log only).
+fn hole_probe() -> bool {
+    crate::config::try_by_name("core:lod_hole_probe").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (reachflap, 12-09): `core:lod_keep_partial`, `Lod::cover` keeps a drawn group's children
+/// while a new child is made (on).
+fn keep_partial() -> bool {
+    crate::config::try_by_name("core:lod_keep_partial").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 fn hide_keep() -> bool {
@@ -687,6 +738,7 @@ pub(super) fn near_first_on() -> bool {
     near_first()
 }
 
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 /// chiacraft (lod-ab, testkit, 11-29): what a flight looks like while it flies, not only after its stop
 /// (Ronald via Manager: "popin still has quite a few glitches... its gotta be super clean and smooth";
 /// the stop's settle times missed giant tiles, sky holes and black under the camera mid-flight).
@@ -800,7 +852,9 @@ pub mod flight {
         );
     }
 }
+// tile-key: end skip
 
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 pub(super) mod trace {
     use std::sync::{Mutex, OnceLock};
     use std::time::Instant;
@@ -861,7 +915,9 @@ pub(super) mod trace {
         log::info!("lodtrace {what} L{} {},{} d{d:.0} +{ms:.0}ms n{n}", key.level, key.x, key.z);
     }
 }
+// tile-key: end skip
 
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 /// chiacraft (far-g4a, 11-30): each far tile's time from asked to shown, stage by stage
 /// (`reports/fast-flight-gpu.md`, question 5). Off unless the `load` channel is at debug; then a
 /// summary every 5 s: per kind of tile (GPU-made, far, from the cache) the count and asked-to-shown
@@ -1042,6 +1098,7 @@ pub(super) mod timing {
         }
     }
 }
+// tile-key: end skip
 
 /// A tile for the GPU to make.
 pub struct LodJob {
@@ -1137,9 +1194,21 @@ impl TileTerrain {
         let ctm = super::ctm::current();
         let mut hash = DefaultHasher::new();
         (shader, &description).hash(&mut hash);
+        // chiacraft (pack-parts, 12-09): the signature's running value after each part, logged below,
+        // so two runs' lines show which part changed between them (Q: the warm run took 101 of 14416
+        // tiles from the cache, and its cached heights none).
+        let mut steps = [hash.finish(); 5];
         for m in &c.mods {
-            (&m.id, &m.version, m.revision).hash(&mut hash);
+            // chiacraft (mod-rev, 12-10, `core:lod_mods_content`): the mod's revision from its content,
+            // so a mod zipped or copied again unchanged keeps every cached far tile.
+            let revision = if mods_content() {
+                crate::modloader::content_revision_of(&m.id).unwrap_or(m.revision)
+            } else {
+                m.revision
+            };
+            (&m.id, &m.version, revision).hash(&mut hash);
         }
+        steps[1] = hash.finish();
         let mut faces = Vec::with_capacity(c.states.len());
         for (id, state) in c.states.iter().enumerate() {
             let id = id as u32;
@@ -1165,9 +1234,22 @@ impl TileTerrain {
             }
         }
         let t_faces = t0.elapsed();
+        steps[2] = hash.finish();
         let (forest, atlases) = forest::Forest::new(c, dim, seed, &faces, textures, tints, shapes, &mut hash);
         let t_forest = t0.elapsed();
+        steps[3] = hash.finish();
         let mut cover = cover::Cover::new(c, dim, &faces, textures, &mut hash);
+        steps[4] = hash.finish();
+        log::info!(
+            target: "load",
+            "distant terrain signature of dimension {dim}: {:016x} (shader {shader:016x}; after the description {:016x}, mods {:016x}, states {:016x}, forest {:016x}, cover {:016x})",
+            steps[4],
+            steps[0],
+            steps[1],
+            steps[2],
+            steps[3],
+            steps[4]
+        );
         // chiacraft (forest-floor, 12-07): the floor hooks weight what lies thicker under crowns
         // by each biome's tree cover, the same the coarse tiles' canopy draws.
         if let Some(cover) = cover.as_mut() {
@@ -1344,6 +1426,120 @@ pub const PLANTS: usize = 3;
 pub const FOREST: usize = 4;
 const PARTS: usize = 5;
 
+/// chiacraft (far-job-priority, 12-09, review L3, Naughty Dog's job queues, Gyrling GDC 2015):
+/// `core:lod_job_priority` (on): the far meshes (`made`) and the far starts (`Lod::request`) wait in one
+/// queue in front of their two pools, and each pool thread, when free, takes the best job now, not the
+/// oldest: (1) meshes, finishing before starting; then (2) starts of tiles in view; then (3) the rest,
+/// each by distance to the lead point (where the camera will be by the time a tile arrives), from the
+/// view of the last frame. On the pools' own first-in-first-out queues (tfallR1, cold hv8full) a mesh
+/// waited p50 0.4-1.1 s behind older meshes of tiles already passed, the 3 mesh threads ~95% busy, and a
+/// start up to 1-2 s behind older starts. Every job spawns one puller on its own pool, so a start thread
+/// also finishes meshes while they queue. Off: each job straight onto its pool, as before. Live.
+pub(super) mod jobs {
+    use std::sync::Mutex;
+
+    use glam::{DVec2, DVec3, Vec4};
+
+    use super::TileKey;
+    use crate::config;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Kind {
+        /// A tile the GPU made, to mesh: finishing.
+        Finish,
+        /// A tile to start (columns, cache, features).
+        Start,
+    }
+
+    struct Job {
+        key: TileKey,
+        seq: u64,
+        run: Box<dyn FnOnce() + Send>,
+    }
+
+    #[derive(Clone, Copy)]
+    struct View {
+        pos: DVec3,
+        lead: DVec2,
+        planes: [Vec4; 4],
+        heights: (f64, f64),
+    }
+
+    struct Queues {
+        finish: Vec<Job>,
+        start: Vec<Job>,
+        view: Option<View>,
+        seq: u64,
+    }
+
+    static Q: Mutex<Queues> = Mutex::new(Queues { finish: Vec::new(), start: Vec::new(), view: None, seq: 0 });
+
+    fn on() -> bool {
+        config::try_by_name("core:lod_job_priority").is_none_or(|id| config::get(id) != 0.0)
+    }
+
+    /// Each frame: the camera, its lead point and its view, for the next picks.
+    pub fn set_view(pos: DVec3, lead: DVec3, planes: [Vec4; 4], heights: (f64, f64)) {
+        let mut q = Q.lock().unwrap_or_else(|e| e.into_inner());
+        q.view = Some(View { pos, lead: DVec2::new(lead.x, lead.z), planes, heights });
+    }
+
+    /// Queues `f` for `key` and starts one puller on `pool`, which runs the best job queued then.
+    pub fn spawn(kind: Kind, key: TileKey, pool: &'static rayon::ThreadPool, f: impl FnOnce() + Send + 'static) {
+        if !on() {
+            pool.spawn(f);
+            return;
+        }
+        {
+            let mut q = Q.lock().unwrap_or_else(|e| e.into_inner());
+            q.seq += 1;
+            let job = Job { key, seq: q.seq, run: Box::new(f) };
+            match kind {
+                Kind::Finish => q.finish.push(job),
+                Kind::Start => q.start.push(job),
+            }
+        }
+        pool.spawn(run_best);
+    }
+
+    /// One puller per job queued: there is always one to take.
+    fn run_best() {
+        let job = {
+            let mut q = Q.lock().unwrap_or_else(|e| e.into_inner());
+            let view = q.view;
+            if q.finish.is_empty() { best(&mut q.start, view) } else { best(&mut q.finish, view) }
+        };
+        if let Some(job) = job {
+            (job.run)();
+        }
+    }
+
+    /// In view first, then nearest the lead point; with no view yet, the oldest.
+    fn best(jobs: &mut Vec<Job>, view: Option<View>) -> Option<Job> {
+        let score = |j: &Job| match view {
+            Some(v) => {
+                let o = j.key.origin().as_dvec2();
+                let n = j.key.size() as f64;
+                let margin = 16.0;
+                let min = (DVec3::new(o.x - margin, v.heights.0, o.y - margin) - v.pos).as_vec3();
+                let max = (DVec3::new(o.x + n + margin, v.heights.1, o.y + n + margin) - v.pos).as_vec3();
+                (!super::in_planes(min, max, &v.planes), j.key.distance(v.lead).0, j.seq)
+            }
+            None => (false, 0.0, j.seq),
+        };
+        let mut at = None;
+        let mut top = (true, f64::INFINITY, u64::MAX);
+        for (i, j) in jobs.iter().enumerate() {
+            let s = score(j);
+            if at.is_none() || s < top {
+                top = s;
+                at = Some(i);
+            }
+        }
+        at.map(|i| jobs.swap_remove(i))
+    }
+}
+
 /// chiacraft (lod-flight, 12-07, review #2): `core:lod_mesh_pool` (on): the tiles the GPU made are meshed
 /// on a small pool of their own (`MADE_THREADS`, below normal), finishing before starting. On the shared
 /// `background` FIFO they waited behind every tile start queued before them (up to `IN_FLIGHT`, ~6 ms
@@ -1395,7 +1591,8 @@ const MADE_THREADS: usize = 3;
 pub fn made(job: LodJob, mut words: Vec<u32>) {
     trace::step(job.key, "gpu-made", 0, false);
     timing::stamp(job.key, timing::Stage::Read);
-    made_pool().spawn(move || {
+    let key = job.key;
+    jobs::spawn(jobs::Kind::Finish, key, made_pool(), move || {
         let busy = timing::start();
         timing::stamp(job.key, timing::Stage::MeshStart);
         if !job.still_wanted() {
@@ -2154,6 +2351,7 @@ fn mesh(
                 if ny < y
                     && over(i, j).1 == 0
                     && light & 0xFF_FFFF == 0
+                    && (key.level >= canopy_level() || face_of(top, 3).1 != 1)
                     && let Some(cell) = plants(ni, nj)
                 {
                     // A taller grass canopy hides the foot of the next riser. A coarse
@@ -3229,6 +3427,17 @@ fn far_tree_cover_on() -> bool {
 /// chiacraft (forest-floor, 12-07): `core:far_forest_floor`, on unless set off: the floor patches
 /// decorations lay over the ground (a forest's leaf litter, moss, dirt) colour far tiles' tops up
 /// to `FAR_FLOOR_LEVELS` (`Cover::colors`) and the GPU-made tiles' (`far_description`).
+/// chiacraft (farwalls, 12-09): `core:lod_canopy_level` (2): the finest level whose risers take the grass
+/// canopy band over their foot. Below it a riser is drawn as the cubes draw it (the top block's side over
+/// dirt, its AO): the band, bright and green (`vs_lod`'s `grass_wall`), stood where the cubes past their
+/// tufts show dirt, and the hill beside the cubes' square read lighter than it (Ronald 12-09, f250-272).
+/// Only a riser under a grass top (top face tinted as grass): others keep the band at every level, as
+/// before (Near LOD smooth FW 12-09: badland terraces at level 0-1 read 4-5 luma lighter without it and
+/// met the cubes with a jump, f337-338).
+fn canopy_level() -> u32 {
+    config::try_by_name("core:lod_canopy_level").map_or(2, |id| config::get(id).max(0.0) as u32)
+}
+
 fn far_forest_floor_on() -> bool {
     config::try_by_name("core:far_forest_floor").is_none_or(|id| config::get(id) != 0.0)
 }
@@ -3270,6 +3479,31 @@ fn far_plant_samples() -> usize {
 /// imported index region (`Lod::request`); 0 = none, as before.
 fn import_hold_ms() -> u64 {
     config::try_by_name("core:far_import_hold_ms").map_or(8000.0, config::get).max(0.0) as u64
+}
+
+/// chiacraft (mod-rev, 12-10): `core:lod_mods_content` (on): the far terrain's signature takes each
+/// mod's revision from its content (`modloader::content_revision_of`). 0: its file's size and time,
+/// as before.
+fn mods_content() -> bool {
+    config::try_by_name("core:lod_mods_content").is_none_or(|id| config::get(id) > 0.5)
+}
+
+/// chiacraft (pack-reload, 12-10): `core:lod_pack_reload` (on): the far terrain made again when the
+/// textures are (`Lod::update`). 0: made once a world, as before.
+fn pack_reload() -> bool {
+    config::try_by_name("core:lod_pack_reload").is_none_or(|id| config::get(id) > 0.5)
+}
+
+/// chiacraft (pack-early, 12-09): `core:lod_cache_early`, on; 0: a tile made before its imported
+/// columns came is stored and looked up like any other, as before.
+fn cache_early() -> bool {
+    config::try_by_name("core:lod_cache_early").is_none_or(|id| config::get(id) > 0.5)
+}
+
+/// chiacraft (import-hold, 12-09): `core:far_import_hold_holes` (off since pair O): a far tile with
+/// nothing drawn where it goes is held for its imported region too; off, it is made at once from the formula.
+fn import_hold_holes() -> bool {
+    config::try_by_name("core:far_import_hold_holes").is_some_and(|id| config::get(id) != 0.0)
 }
 
 /// chiacraft (import-hold): the server's saved index region, in blocks (`lod_tops::REGION_BLOCKS`).
@@ -3519,6 +3753,7 @@ struct LodView {
     ring: i32,
 }
 
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 impl LodView {
     fn similar(self, other: Self) -> bool {
         self.hide == other.hide
@@ -3594,6 +3829,7 @@ impl LodView {
         span.x as f64 * span.y as f64 * self.tiles_per_screen * 0.25
     }
 }
+// tile-key: end skip
 
 /// The client's distant terrain: which tiles to show, asking for missing ones, taking made ones.
 /// chiacraft (lod-ab fb1, 12-03): the dimensions (bit per id, under 64) whose world is an imported
@@ -3619,6 +3855,34 @@ pub(crate) fn forget_import(dim: u32) {
     if dim < 64 {
         IMPORT_KNOWN.fetch_and(!(1u64 << dim), std::sync::atomic::Ordering::Relaxed);
     }
+    let mut g = IMPORT_REGIONS.lock().unwrap_or_else(|e| e.into_inner());
+    if g.as_ref().is_some_and(|(d, _)| *d == dim) {
+        *g = None;
+    }
+}
+
+/// chiacraft (import-edge-guess, 12-10): every saved index region the server listed for an
+/// imported dimension (`ToClient::LodRegions`' `pending`, kept: `import_pending` forgets a region
+/// once its columns are in), by dimension. A cube column outside all of them is past the import's
+/// edge, where our formula is the world (`import_edge_regions`).
+static IMPORT_REGIONS: std::sync::Mutex<Option<(u32, std::sync::Arc<FxHashSet<IVec2>>)>> = std::sync::Mutex::new(None);
+
+/// chiacraft (import-edge-guess, 12-10): `core:import_edge_guess` (on; 0 = as before). In an
+/// imported dimension with `core:import_guesses` 0, the client still makes the cubes of columns
+/// outside every saved index region the server listed (past the import's edge: the formula is
+/// right there, and the server sends none beyond its simulation distance); None while that list
+/// has not come (nothing made, as before) or with the key off.
+pub(crate) fn import_edge_regions(dim: u32) -> Option<std::sync::Arc<FxHashSet<IVec2>>> {
+    if crate::config::try_by_name("core:import_edge_guess").is_some_and(|id| crate::config::get(id) == 0.0) {
+        return None;
+    }
+    let g = IMPORT_REGIONS.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref().filter(|(d, _)| *d == dim).map(|(_, r)| r.clone())
+}
+
+/// chiacraft (import-edge-guess): whether cube column `col` (in cubes) lies outside `regions`.
+pub(crate) fn outside_import(regions: &FxHashSet<IVec2>, col: IVec2) -> bool {
+    !regions.contains(&(col * 16).div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS)))
 }
 
 /// Whether dimension `dim`'s world is an imported one (`IMPORTED_DIMS`).
@@ -3626,6 +3890,7 @@ pub(crate) fn imported(dim: u32) -> bool {
     dim < 64 && IMPORTED_DIMS.load(std::sync::atomic::Ordering::Relaxed) >> dim & 1 != 0
 }
 
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 pub struct Lod {
     /// The land's height at the camera's column, kept while it stays in it.
     ground: Option<((u32, IVec2), i32)>,
@@ -3680,6 +3945,9 @@ pub struct Lod {
     alive_new: u64,
     dim: u32,
     seed: u64,
+    /// chiacraft (pack-reload, 12-10): `textures::reloads()` when the far terrain was last described
+    /// (`pack_reload`).
+    textures_seen: u64,
     shader: Option<u64>,
     cache_dir: PathBuf,
     terrain: Option<Arc<TileTerrain>>,
@@ -3825,7 +4093,7 @@ pub struct Lod {
     /// they changed, so a tile made from older ones keeps nothing stale.
     merged: Arc<merge::Merged>,
     /// chiacraft (lod-ab step 2): `core:lod_merge` and `core:lod_crowns` as tiles were last made.
-    mesh_form: Option<(bool, bool, bool, bool, bool, bool, bool, bool, u32, usize, u8)>,
+    mesh_form: Option<(bool, bool, bool, bool, bool, bool, bool, bool, u32, usize, u8, u32)>,
     columns_version: u64,
     /// chiacraft: the cubes' reach (camera column, half width in blocks): merged cells are drawn
     /// only in tiles wholly past it (`wants_cells`), and the tiles made with or without them.
@@ -3871,6 +4139,7 @@ pub struct Lod {
     /// chiacraft (lod-ab, 12-01, `core:lod_flap_log`): when each tile last left the shown set.
     left_at: FxHashMap<TileKey, Instant>,
 }
+// tile-key: end skip
 
 #[derive(Clone, Copy, Default)]
 struct ReadyTile {
@@ -3919,6 +4188,15 @@ impl<'a> FineIndex<'a> {
 /// Columns the mask reaches past the view radius (cubes are kept that far).
 const MASK_MARGIN: i32 = 3;
 
+/// chiacraft (tile-pack, 12-09): the far tile cache's waiting tiles written when the far terrain
+/// is let go (leaving the world, or another dimension).
+impl Drop for Lod {
+    fn drop(&mut self) {
+        cache::flush(&self.cache_dir);
+    }
+}
+
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 impl Lod {
     /// chiacraft (first-compile-5): the distant tiles' shader once the GPU terrain is up after
     /// the join (`GpuTerrain::ready_now`): taken up at the next `update` as a world change is, the
@@ -3959,6 +4237,7 @@ impl Lod {
             import_probe: ImportHoldProbe::default(),
             dim: u32::MAX,
             seed: 0,
+            textures_seen: 0,
             shader,
             cache_dir,
             terrain: None,
@@ -4101,6 +4380,18 @@ impl Lod {
     /// (`ToClient::LodRegions`): `pending` on their way (a whole list begun), `done` sent with no
     /// columns (their columns, when they have some, say so themselves: `set_columns`).
     pub fn set_regions(&mut self, dim: u32, pending: &[(i32, i32)], done: &[(i32, i32)]) {
+        // chiacraft (import-edge-guess): the whole list kept, for the terrain thread. The server
+        // names a region `done` only after listing it `pending` (one sweep's list, mod.rs), but
+        // both are kept: a region the client heard of only as done is the import's too.
+        if !pending.is_empty() || !done.is_empty() {
+            let mut g = IMPORT_REGIONS.lock().unwrap_or_else(|e| e.into_inner());
+            let mut set = g
+                .as_ref()
+                .filter(|(d, _)| *d == dim)
+                .map_or_else(FxHashSet::default, |(_, r)| (**r).clone());
+            set.extend(pending.iter().chain(done).map(|&(x, z)| IVec2::new(x, z)));
+            *g = Some((dim, std::sync::Arc::new(set)));
+        }
         if !pending.is_empty() {
             if dim != self.import_pending_dim {
                 self.import_pending.clear();
@@ -4142,6 +4433,24 @@ impl Lod {
         }
     }
 
+    /// chiacraft (import-hold, 12-09): a whole message of saved columns taken (`Client` `lod_inbox`,
+    /// its last slice): the regions they are of are in. Marked per slice before, a region was "in"
+    /// with its first slice and a tile asked then had formula land over the rest (tfallL0's posts,
+    /// "0 tiles held").
+    pub fn import_columns_in(&mut self, dim: u32, cols: &[crate::server::lod_tops::LodColumn]) {
+        if dim != self.import_pending_dim || self.import_pending.is_empty() {
+            return;
+        }
+        let mut last = None;
+        for col in cols {
+            let r = IVec2::new(col.x, col.z).div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS));
+            if last != Some(r) {
+                last = Some(r);
+                self.import_region_in(r);
+            }
+        }
+    }
+
     /// chiacraft (import-hold): whether tile `key`'s columns (with its sampling border) reach into
     /// an imported region still on its way.
     fn import_region_pending(&self, key: TileKey) -> bool {
@@ -4169,17 +4478,6 @@ impl Lod {
             if let Some((_, since)) = self.import_wait.take_if(|(d, _)| *d == dim) {
                 log::info!("lod: dimension {dim}'s saved columns came after {:.1} s: far land shown", since.elapsed().as_secs_f64());
                 self.dirty = true;
-            }
-        }
-        // chiacraft (import-hold): the regions these columns are of are in.
-        if dim == self.import_pending_dim && !self.import_pending.is_empty() {
-            let mut last = None;
-            for col in cols {
-                let r = IVec2::new(col.x, col.z).div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS));
-                if last != Some(r) {
-                    last = Some(r);
-                    self.import_region_in(r);
-                }
             }
         }
         let changed = Arc::make_mut(&mut self.columns).set(
@@ -4454,7 +4752,18 @@ impl Lod {
             }
         }
         let _slow = Slow(std::time::Instant::now());
-        let world_changed = (dim, seed) != (self.dim, self.seed);
+        // chiacraft (pack-reload, 12-10, `core:lod_pack_reload`): textures built again (a resource pack
+        // on or off) make the far terrain again as a new world would: its description, forests and
+        // cover read their colours, and its signature (the tile cache's key) their pixels. Before,
+        // a pack that came after the far terrain was described (tfall: about half the runs, the pack
+        // 0.4-5 s after the signature) left the far land in the old textures' colours all run, and
+        // runs of one exe split between two signatures, so a warm run missed every cached tile.
+        let textures_now = if pack_reload() { super::textures::reloads() } else { self.textures_seen };
+        let world_changed = (dim, seed) != (self.dim, self.seed) || textures_now != self.textures_seen;
+        if textures_now != self.textures_seen && self.dim != u32::MAX {
+            log::info!(target: "load", "distant terrain: textures built again (a resource pack changed), the far land made again");
+        }
+        self.textures_seen = textures_now;
         if (reach != 0 && world_changed) || (reach == 0 && self.terrain.is_some()) {
             self.save_view();
             self.cached_heights.clear();
@@ -4595,12 +4904,13 @@ impl Lod {
             far_plant_levels(),
             far_plant_samples(),
             far_plant_tint(),
+            canopy_level(),
         );
         if self.mesh_form.is_some_and(|f| f != form) {
             // chiacraft (far-tree-cover): the GPU-made tiles' cover table is in their description.
             render.far_lod.invalidate_description(gpu);
             log::info!(
-                "lod: far tiles' settings changed (merge, crowns, leaf table, box runs, cull filled, cells at level 1, far tree cover, forest floor, plant levels, plant samples, plant tint) {form:?}: every tile made again"
+                "lod: far tiles' settings changed (merge, crowns, leaf table, box runs, cull filled, cells at level 1, far tree cover, forest floor, plant levels, plant samples, plant tint, canopy level) {form:?}: every tile made again"
             );
             self.merged.clear();
             self.stale.extend(self.ready.keys().copied());
@@ -4933,6 +5243,9 @@ impl Lod {
             reach,
             ring: block_ring(view),
         };
+        // chiacraft (far-job-priority): the far job queue's picks follow this frame's view and lead point.
+        let ahead = (ahead::velocity() * (self.arrive_ms / 1000.0)).clamp_length_max(2048.0);
+        jobs::set_view(cam, cam + ahead, super::world_render::projection_planes(selection.projection), self.heights_at);
         if self.memory_retry.is_some_and(|t| t <= Instant::now()) {
             self.memory_retry = None;
             self.dirty = true;
@@ -5380,7 +5693,11 @@ impl Lod {
             // chiacraft (lod-coarsen, 12-07, `core:lod_coarsen_fade`): a coarser tile still fades in
             // over the finer ones that leave, which stay drawn in the dither's complement until it
             // has; where they never covered it, it comes in through the dither from nothing.
-            if fine.iter().map(|&k| area(k)).sum::<u64>() != area(parent) && (refining || !coarsen_fade()) {
+            // chiacraft (partfade, 12-09): a refine over part of the parent fades too (`partial_refine_fade`): its
+            // parent stays in the dither's complement, and where no child takes its place (past the reach,
+            // all fog there; in the hide disc, under the cubes' mask) it dithers out instead of going at once.
+            let partial_ok = if refining { partial_refine_fade() } else { coarsen_fade() };
+            if fine.iter().map(|&k| area(k)).sum::<u64>() != area(parent) && !partial_ok {
                 if !refining && log_cuts {
                     self.cut(0, parent, now);
                 }
@@ -5616,7 +5933,19 @@ impl Lod {
         match self.first_shown.get(&key) {
             Some(&t) => {
                 let p = (now - t).as_secs_f32() / first_fade_len().as_secs_f32().max(1e-3);
-                if p >= 1.0 { 2.0 } else { 1.0 + p.clamp(0.0, 0.99) }
+                // chiacraft (firstfog, 12-09): the first frame (p 0) gave exactly 1.0, which the
+                // shader reads as no first fade (`first_fade`: `f <= 1.0`) and `lod_fade_visible` as
+                // shown: the tile drew whole and unfogged for one frame before its fade from the fog.
+                let low = if first_frame_fogged() { FIRST_FADE_MIN } else { 0.0 };
+                if p >= 1.0 {
+                    2.0
+                } else if first_fade_dither() {
+                    // chiacraft (holeprobe, 12-09): under 1, the dither of a fade in (`lod_fade_visible`):
+                    // the tile comes in pixel by pixel over what is behind it, unfogged.
+                    p.clamp(FIRST_FADE_MIN, 0.99)
+                } else {
+                    1.0 + p.clamp(low, 0.99)
+                }
             }
             None => 2.0,
         }
@@ -6046,6 +6375,9 @@ impl Lod {
                 }
             }
         }
+        // chiacraft (holeprobe, 12-09): the in-view holes, for `log_holes`.
+        let probe = hole_probe();
+        let mut holes: Vec<(f64, TileKey)> = Vec::new();
         for &k in &self.wanted {
             if self.frontier.contains(&k) {
                 continue;
@@ -6060,9 +6392,26 @@ impl Lod {
             if !in_cone(mid) && !in_cone(closest) {
                 continue;
             }
-            if let Some(kind) = fails(mid, mid.distance(cam).clamp(ring + 1.0, reach.max(ring + 1.0))) {
-                note(near.max(ring), kind);
+            // chiacraft (holeprobe, 12-09): test the tile's point toward its centre that lies between the
+            // ring and the reach. Its centre itself, with the distance clamped, counted a tile straddling the
+            // reach as a hole (nothing is drawn past the reach, by design) and one over the camera as one (the
+            // cubes cover it): 261 of 261 "holes" in HP0a's 20x flight were those.
+            let to_mid = mid - cam;
+            let along = to_mid.length().clamp(ring + 16.0, (reach - 16.0).max(ring + 16.0));
+            let p = (cam + to_mid.try_normalize().unwrap_or(dir) * along).clamp(lo, lo + k.size() as f64);
+            let d = p.distance(cam);
+            if d <= ring || d > reach {
+                continue;
             }
+            if let Some(kind) = fails(p, d) {
+                note(near.max(ring), kind);
+                if probe && kind == "hole" {
+                    holes.push((near, k));
+                }
+            }
+        }
+        if probe {
+            self.log_holes(holes, cam);
         }
         let q = world.near_queues();
         log::debug!(
@@ -6081,6 +6430,70 @@ impl Lod {
             q[3],
             q[4]
         );
+    }
+
+    /// chiacraft (holeprobe, 12-09, `core:lod_hole_probe`): once a second with `log_ahead`, the wanted
+    /// far tiles in view with nothing shown where they go (`lod ahead`'s cone_kind=hole), counted by why
+    /// and the nearest `HOLE_LINES` each on a line. Why: `not asked` (neither made nor in flight: held
+    /// back by `request`'s throttle, speed or arrival cull, or not reached yet), `in flight` (asked, not
+    /// made), `grove wait` (made, held for its groves: `showable`), `made, not shown` (made and showable
+    /// but the frontier has not taken it), with how long ago it left the shown set (`left_at`) and the
+    /// nearest made and the nearest shown ancestor. The warm 20x return leg had holes 2.8-3.6 km out in
+    /// view every second (FF1a), filled late with a first fade from the fog (grey ghosts).
+    fn log_holes(&self, mut holes: Vec<(f64, TileKey)>, cam: glam::DVec2) {
+        const HOLE_LINES: usize = 12;
+        holes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let now = Instant::now();
+        let why = |k: &TileKey| -> &'static str {
+            if self.ready.contains_key(k) {
+                if self.showable(*k) { "made, not shown" } else { "grove wait" }
+            } else if self.pending.contains(k) {
+                "in flight"
+            } else {
+                "not asked"
+            }
+        };
+        let mut count: FxHashMap<&'static str, usize> = FxHashMap::default();
+        for (_, k) in &holes {
+            *count.entry(why(k)).or_default() += 1;
+        }
+        let mut by: Vec<_> = count.into_iter().collect();
+        by.sort_unstable();
+        log::info!(
+            "lod hole probe: {} in view; {}",
+            holes.len(),
+            by.iter().map(|(w, n)| format!("{w} {n}")).collect::<Vec<_>>().join(", ")
+        );
+        for &(near, k) in holes.iter().take(HOLE_LINES) {
+            let (mut made, mut shown) = (None, None);
+            let mut up = k;
+            while up.level < self.max_level {
+                up = up.parent();
+                if made.is_none() && self.ready.contains_key(&up) {
+                    made = Some(up.level);
+                }
+                if shown.is_none() && self.frontier.contains(&up) {
+                    shown = Some(up.level);
+                }
+            }
+            let kids = k.children().iter().filter(|c| self.frontier.contains(c)).count();
+            let left = self.left_at.get(&k).map(|t| (now - *t).as_millis() as i64).unwrap_or(-1);
+            let lvl = |l: Option<u32>| l.map_or("none".to_string(), |l| format!("L{l}"));
+            log::info!(
+                "lod hole: L{} {} {} {:.0} b ({:.0}, {:.0} from the camera): {}; left the shown set {} ms ago (-1 never); made ancestor {}, shown ancestor {}, children shown {kids}/4; cache miss {}",
+                k.level,
+                k.x,
+                k.z,
+                near,
+                k.origin().x as f64 + k.size() as f64 * 0.5 - cam.x,
+                k.origin().y as f64 + k.size() as f64 * 0.5 - cam.y,
+                why(&k),
+                left,
+                lvl(made),
+                lvl(shown),
+                self.cache_misses.contains(&k)
+            );
+        }
     }
 
     /// chiacraft (lod-ab, testkit): one in-flight sample every 0.25 s while `flight::leg()` is set,
@@ -6277,6 +6690,22 @@ impl Lod {
         self.mask_parts = [0.0; 6];
         let mut slowest = 0f32;
         let mask_t = Instant::now();
+        // chiacraft (import-guards, 12-09, probe): each second, the column checks that found a column's
+        // ground shown over a missing cube taken as sky (`world::SKY_FORGIVEN`).
+        {
+            static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            if last.is_none_or(|t| t.elapsed().as_secs_f32() >= 1.0) {
+                *last = Some(Instant::now());
+                let n = super::world::SKY_FORGIVEN.swap(0, std::sync::atomic::Ordering::Relaxed);
+                if n > 0 {
+                    log::info!(
+                        target: "weft_engine::client::lod",
+                        "import probe (handover): {n} column checks in 1 s found ground shown over a missing cube taken as sky (columns whose surface cube isn't drawn)"
+                    );
+                }
+            }
+        }
         let changed = world.take_changed_columns();
         self.mask_redone = changed.len();
         self.mask_window = (0, false);
@@ -7260,11 +7689,37 @@ impl Lod {
             let children = key.children();
             let mut required = false;
             let mut complete = true;
+            // chiacraft (reachflap, 12-09): the needed children that could not be covered.
+            let mut missing = 0;
+            let mut missing_new = 0;
             for child in children.into_iter().filter(|k| needed.contains(k)) {
                 required = true;
-                complete &= self.cover(child, needed, shown);
+                let covered = self.cover(child, needed, shown);
+                complete &= covered;
+                if !covered {
+                    missing += 1;
+                    if !self.frontier.contains(&child) && !child.children().iter().any(|k| self.frontier.contains(k)) {
+                        missing_new += 1;
+                    }
+                }
             }
             if required && complete {
+                return true;
+            }
+            // chiacraft (reachflap, 12-09, `core:lod_keep_partial`): a group already drawn by its children
+            // last frame (one of them shown then, the parent not) keeps them while a child new to the picture is made, instead of
+            // falling back to the parent for those frames. At the reach's edge a child comes into range
+            // every few picks; the parent drawn meanwhile showed land past the reach its children never
+            // draw: distant towns over the horizon for 2-14 frames, ~9 groups a second on the 20x out
+            // leg (FF1a/FF1b, `lod flap` L3 back after 16-40 ms at 3500-4350 blocks). Kept, the picture
+            // is the last frame's until the child is made.
+            if required
+                && missing > 0
+                && missing == missing_new
+                && shown[start..].iter().any(|k| self.frontier.contains(k))
+                && !self.frontier.contains(&key)
+                && keep_partial()
+            {
                 return true;
             }
             if !required && !self.showable(key) && children.iter().all(|&k| self.showable(k)) {
@@ -7282,6 +7737,7 @@ impl Lod {
         false
     }
 
+// tile-key: end skip
     /// Asks for the nearest wanted tiles not made yet, or made before columns changed.
     fn request(&mut self, far: bool) {
         if self.memory_retry.is_some() {
@@ -7364,12 +7820,13 @@ impl Lod {
             // over an index region still on its way waits for it while something else is drawn there
             // (its old self, a coarser tile, its children): made now, its land there is our formula's
             // (tfallSd3's posts and yellow block on the shore, gone ~30 frames later). Where nothing
-            // is drawn yet, it is made at once, as before, so no hole shows.
+            // is drawn yet, it waits too only with `core:far_import_hold_holes` (off since pair O: ~1100
+            // tiles held after a /tp); off, it is made at once, as before.
             if hold_ms > 0
                 && self.import_pending_dim == self.dim
                 && !self.import_pending.is_empty()
                 && imported(self.dim)
-                && !hole(&self.ready, key)
+                && (import_hold_holes() || !hole(&self.ready, key))
                 && self.import_region_pending(key)
             {
                 let since = match self.import_held.entry(key) {
@@ -7450,8 +7907,17 @@ impl Lod {
             let dir = self.cache_dir.clone();
             let jobs = self.jobs.clone();
             let probe = !again && key.level < self.max_level && self.cached_heights.contains_key(&key) && !self.cache_misses.contains(&key);
+            // chiacraft (pack-early, 12-09, `core:lod_cache_early`): in an imported world, a tile asked
+            // while its columns are on their way (none yet, or a region it reaches still pending) is made
+            // from what has come; it is made again when they come (`set_columns`). PP: such tiles
+            // (columns hash d1fba762150c532c, none) were stored, and in the warm run overwrote the
+            // whole ones; now one is never stored, and may show the last run's tile for its place.
+            let early = cache_early()
+                && imported(self.dim)
+                && (!(self.columns_dim == self.dim && self.columns_seen)
+                    || self.import_pending_dim == self.dim && !self.import_pending.is_empty() && self.import_region_pending(key));
             let alive = self.alive.clone();
-            start_pool().spawn(move || {
+            jobs::spawn(jobs::Kind::Start, key, start_pool(), move || {
                 let busy = timing::start();
                 timing::stamp(key, timing::Stage::Started);
                 if !alive.read().contains(&key) {
@@ -7519,8 +7985,9 @@ impl Lod {
                     terrain.signature,
                     edits_hash,
                     cells,
-                    (crowns, leaf_table(), cull_filled(), pre, far_forest_floor_on(), if key.level <= far_plant_levels() { far_plant_samples() as u8 } else { 0 }, far_plant_tint()),
+                    (crowns, leaf_table(), cull_filled(), pre, far_forest_floor_on(), key.level >= canopy_level(), if key.level <= far_plant_levels() { far_plant_samples() as u8 } else { 0 }, far_plant_tint()),
                 );
+                cache.set_early(early);
                 let loaded = cache.load(key);
                 timing::stamp(key, timing::Stage::Cached);
                 if let Some(mesh) = loaded {
@@ -7705,7 +8172,9 @@ impl Lod {
             );
         }
     }
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 }
+// tile-key: end skip
 
 fn sample_margin(level: u32, detail_margin: i32) -> i32 {
     forest::shadow_margin(1 << level).max(if level == 0 { detail_margin } else { 0 })

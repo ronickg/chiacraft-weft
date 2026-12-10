@@ -169,6 +169,9 @@ struct Batch {
     touched: Vec<(IVec3, u32)>,
     /// Held until all of it is meshed when it changes cubes shown (`begin_batch`).
     whole: bool,
+    /// chiacraft (n1-front-edge, 12-09): it waits for the first mesh of a cube not drawn yet
+    /// (`core:batch_first_now`): its drawn cubes marked again don't wait out `core:remesh_settle_ms`.
+    first: bool,
 }
 
 /// A batch waits no longer than this for its slowest cube.
@@ -698,7 +701,8 @@ impl ClientWorld {
 
     /// chiacraft (coarsepatch, 12-06, `core:hole_log`): column `col` from the top of the view down to
     /// its first drawn ground, each cube `y:` `-` missing, else `S` drawn / `s` not, `d` dirty, `r`
-    /// ready to mesh, `f` meshing, `a` air, then `wN@x,y,z` when it waits on N cubes around it that
+    /// ready to mesh, `f` meshing, `b` meshed and held in a batch, `q` queued to be made ready, `a`
+    /// air (a cube meshed and waiting for an upload's budget still shows no letter), then `wN@x,y,z` when it waits on N cubes around it that
     /// are neither here nor never coming (the first of them named).
     pub fn hole_report(&self, col: IVec2) -> String {
         let (lo, hi) = self.range;
@@ -717,12 +721,17 @@ impl ClientWorld {
                 .map(|i| p + crate::world::cube::around(i))
                 .filter(|n| n.y >= def.min_cube_y && n.y <= def.max_cube_y && !self.cubes.contains_key(n))
                 .collect();
+            // chiacraft (n1-front-edge, 12-09): `b`, meshed and held in a batch till the rest of it is;
+            // `q`, still to be made ready (`settle`). Without them such a cube read as nothing pending.
+            let batched = self.batches.iter().any(|b| b.results.iter().any(|r| r.pos == p));
             out.push_str(&format!(
-                " {y}:{}{}{}{}{}",
+                " {y}:{}{}{}{}{}{}{}",
                 if s.shown { 'S' } else { 's' },
                 if s.dirty { "d" } else { "" },
                 if self.ready.contains(&p) { "r" } else { "" },
                 if self.in_flight.contains(&p) { "f" } else { "" },
+                if batched { "b" } else { "" },
+                if self.batch_settling.contains(&p) { "q" } else { "" },
                 if air { "a" } else { "" },
             ));
             if let Some(n) = waits.first() {
@@ -902,6 +911,7 @@ impl ClientWorld {
             fresh: Vec::new(),
             touched: Vec::new(),
             whole,
+            first: false,
         });
     }
 
@@ -980,6 +990,7 @@ impl ClientWorld {
             self.set_ready(p, known);
             if b.update && b.whole {
                 b.members.insert(p);
+                b.first |= !self.cubes[&p].shown;
             }
         }
         if b.update && b.whole && !b.members.is_empty() {
@@ -1660,12 +1671,19 @@ impl ClientWorld {
                     .get(p)
                     .is_some_and(|&(first, last)| now - last < settle && now - first < settle * 4)
         };
+        // chiacraft (n1-front-edge, 12-09, `core:batch_first_now`): not in a batch holding a cube's first
+        // mesh. A round with a server block change and a cube sent again is held whole, and it carries
+        // the cubes ahead of a flight too; its new cubes' finished meshes waited there for neighbours
+        // marked again to settle (up to 4 x 200 ms), and the far tile stood in for those columns
+        // (tfallFF f84-112: 4 columns 110 b ahead drawn by the far tile, 161 cubes held in batches).
+        let first_now = batch_first_now();
         'batches: for b in &self.batches {
+            let hurry = first_now && b.first;
             for p in &b.members {
                 if take == 0 {
                     break 'batches;
                 }
-                if self.ready.contains(p) && !self.in_flight.contains(p) && !waits(p) && start.insert(*p) {
+                if self.ready.contains(p) && !self.in_flight.contains(p) && (hurry || !waits(p)) && start.insert(*p) {
                     take -= 1;
                 }
             }
@@ -1978,6 +1996,12 @@ pub const BUMP_CAUSES: [&str; 13] = [
     "server unloaded a cube",
 ];
 
+/// chiacraft (n1-front-edge, 12-09): `core:batch_first_now` (on; 0 = as before), read once.
+fn batch_first_now() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::try_by_name("core:batch_first_now").is_none_or(|id| crate::config::get(id) != 0.0))
+}
+
 /// chiacraft (mesh-once, 12-06): `core:remesh_settle_ms` (`ClientWorld::settling`; 0: at once, as before).
 fn remesh_settle() -> std::time::Duration {
     let ms = crate::config::try_by_name("core:remesh_settle_ms").map_or(200.0, crate::config::get);
@@ -2200,6 +2224,27 @@ fn pit_floor() -> bool {
 }
 
 fn shows_ground(range: (i32, i32), eye: i32, land_below: impl FnOnce() -> bool, cube: impl Fn(i32) -> Option<Seen>) -> bool {
+    let mut forgave = false;
+    let shown = shows_ground_scan(range, eye, land_below, cube, &mut forgave);
+    if shown && forgave {
+        SKY_FORGIVEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    shown
+}
+
+/// chiacraft (import-guards, 12-09, probe): columns found shown (`shows_ground`) over a cube missing
+/// under the camera that the cube below said was sky: the handover's columns whose surface cube may
+/// not be drawn. Taken and logged each second by the mask (`lod::update_mask`).
+pub static SKY_FORGIVEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `shows_ground`'s scan; `forgave`: a gap was let go because the cube under it had sky over it.
+fn shows_ground_scan(
+    range: (i32, i32),
+    eye: i32,
+    land_below: impl FnOnce() -> bool,
+    cube: impl Fn(i32) -> Option<Seen>,
+    forgave: &mut bool,
+) -> bool {
     let (lo, hi) = range;
     let mut gap = false;
     // A wet ground cube was met: the cubes under it are needed drawn, down to one that is dry
@@ -2223,6 +2268,7 @@ fn shows_ground(range: (i32, i32), eye: i32, land_below: impl FnOnce() -> bool, 
         }
         match seen {
             Some(Seen { shown: true, air, sky, wet: w, open: o }) => {
+                *forgave |= gap && sky;
                 gap &= !sky;
                 if !air && !w {
                     if o && !opened {
