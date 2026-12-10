@@ -1911,10 +1911,19 @@ fn mesh(
     // chiacraft (import-hold, 12-08, `core:far_import_scatter`): none in an imported world, whose land
     // carries its own trees: a level-0 tile over columns not in yet drew our scatter (saguaros, our
     // trees) on the formula's ground there (`Detail::structures` asks only the saved columns).
-    let mut detail = (key.level == 0 && (!imported(snapshot.dim) || far_import_scatter())).then(|| detail::Detail::new(snapshot));
+    let scatter = key.level == 0 && (!imported(snapshot.dim) || far_import_scatter());
+    // chiacraft (far-trees-past-import, 12-10): but past its edge our trees stand on a level-0 tile too,
+    // as the cubes there grow them (the band right past the cubes at view 8: without them the cubes'
+    // trees faded out over bare snow, the ghost trees of ftq_o1_v8_k1), on the block columns that are
+    // ours (`ImportSites`) only; its plants stay as before.
+    let trees_only = key.level == 0 && !scatter && sites.is_some();
+    let mut detail = (scatter || trees_only).then(|| detail::Detail::new(snapshot));
     let generated = detail
         .as_mut()
-        .map(|detail| detail.structures(key, columns, &h, &mut forest));
+        .map(|detail| detail.structures(key, columns, &h, &mut forest, sites.filter(|_| trees_only)));
+    if trees_only {
+        detail = None;
+    }
     let ground_light = |i: i32, j: i32, y, light| shade_sky(light_of(i, j, y, light), forest.shadow[(i + 1) as usize][(j + 1) as usize]);
     let mut faces = Vec::new();
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);

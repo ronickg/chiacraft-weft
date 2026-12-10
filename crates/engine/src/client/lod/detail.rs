@@ -68,6 +68,7 @@ impl<'a> Detail<'a> {
         saved: &Columns,
         heights: &[[i32; GRID]; GRID],
         grove: &mut forest::TileForest,
+        sites: Option<&super::ImportSites>,
     ) -> Structures {
         let snap = self.snapshot;
         let def = snap.def();
@@ -95,6 +96,11 @@ impl<'a> Detail<'a> {
                     {
                         continue;
                     }
+                    // chiacraft (far-trees-past-import, 12-10): in an imported world, only past its edge
+                    // (`super::ImportSites`): a root on the import's columns or in a region on its way, none.
+                    if sites.is_some_and(|s| s.site(root) != super::Site::Ours) {
+                        continue;
+                    }
                     let Some(start) = start_at(snap.c, def, snap.dim, snap.seed, fi, (x, z)) else { continue };
                     let own = root.cmpge(origin).all() && root.cmple(end).all();
                     let top = start.hi.y + 1;
@@ -114,6 +120,9 @@ impl<'a> Detail<'a> {
                             && local.min_element() >= -(lod_face::DETAIL_PAD as i32)
                             && local.max_element() <= (lod_face::POS_MASK - lod_face::DETAIL_PAD) as i32
                             && self.block(p, false) == state
+                            // chiacraft (far-trees-past-import): its blocks over the import's columns stay
+                            // the import's, as the cubes keep a saved cube's blocks.
+                            && sites.is_none_or(|s| s.site(at) == super::Site::Ours)
                             && !saved.get(&at).is_some_and(|col| {
                                 col.top != 0 && p.y <= col.y || col.spans.iter().any(|s| s.bottom <= p.y && p.y <= s.top)
                             })
