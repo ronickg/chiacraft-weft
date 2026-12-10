@@ -656,3 +656,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - whole-run cache: TKa2 cold A 750 hits / 14013 miss (5 %); TKb2 warm B with cache_tka 769 / 14101 (5 %); TKb02 warm B rules=0 769→744 / 14234 (5 %). B reused none of A's 12842 tiles (PKw got 92 % warm on one exe), and rules on = off.
   - ahead: TKa2 PASS (min 528, median 4096); TKb2 FAIL (min 296, median 1868, 1 s below); TKb02 FAIL (min 256, median 480, 2 s below, cone fail; index waited 96.4 s though key b78154d0a4e62f55 matched).
   - To Far bookkeeping: (a) did the copy land where B reads (cache dir, tile count at open)? (b) does B's key differ beyond the code part? Suggested a same-exe warm control (A warm on cache_tka). DH asked to check TKb2's cache dir. Trees allik/allikb kept.
+- 12-10 TK correction (DH): the miss was the runner. weft_run.sh clears <tree>un
