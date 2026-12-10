@@ -145,28 +145,6 @@ pub(crate) fn prefilter_wet() -> bool {
     config::try_by_name("core:lod_prefilter_wet").is_some_and(|id| config::get(id) != 0.0)
 }
 
-/// chiacraft (lod-redesign, 12-10): `core:lod_wet_shallow`, with `prefilter_wet`: a wet middle a shore corner
-/// reaches (`WET_RAISED`) and lying less than this many blocks under the sea is drawn flush at the water line,
-/// dry, in its own top (a beach's sand); deeper ones stay water (creeks, channels). wet4: at level 2 up a 3 b
-/// sand strip at the sea fell between cell middles on the bank and in 1 deep water, so the kept-wet cell lost
-/// the beach and the bank's wall dropped below the water (a black foot). 0: off. `terrain.wgsl`, the job's
-/// fourth word bits 2-4. Far cache key. (Replaces `core:lod_wet_shore`, whose bed and walls did nothing there.)
-pub(crate) fn wet_shallow() -> u32 {
-    if !prefilter_wet() {
-        return 0;
-    }
-    config::try_by_name("core:lod_wet_shallow").map_or(0, |id| config::get(id).clamp(0.0, 7.0) as u32)
-}
-
-/// chiacraft (lod-redesign, 12-10): `core:lod_surface_own_height`, a prefiltered cell (level 2 up) takes
-/// its top, beach-top and bare choice at its middle column's own height, not at the raised ground (the
-/// highest of five columns): the prefilter moves the ground, never the surface. A beach column next
-/// to a bank kept its sand (w1 lost it: lifted to bank height, the rule's low top no longer applied).
-/// `terrain.wgsl` `lod`, the job's fourth word's bit 5. Off until tested; in the far cache's key.
-pub(crate) fn surface_own_height() -> bool {
-    config::try_by_name("core:lod_surface_own_height").is_some_and(|id| config::get(id) != 0.0)
-}
-
 /// chiacraft (lod-redesign, 12-10): `core:lod_wet_log`, a debug `load` line for each tile made at
 /// level 2 or up with cells `WET_RAISED`: how many, and whether they were kept wet or drawn dry.
 fn wet_log() -> bool {

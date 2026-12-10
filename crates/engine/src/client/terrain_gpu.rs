@@ -967,16 +967,7 @@ impl GpuTerrain {
             // chiacraft (lod-morph): the fourth word, its cells' ground the highest of five columns.
             // chiacraft (lod-redesign, 12-10): bit 1, `core:lod_prefilter_wet`.
             let wet = j.prefilter && super::lod::prefilter_wet();
-            // Bits 2-4: `core:lod_wet_shallow`, the depth under which a shore cell is drawn flush and dry.
-            let shallow = if wet { super::lod::wet_shallow() as i32 } else { 0 };
-            // Bit 5: `core:lod_surface_own_height`, the surface chosen at the middle's own height.
-            let own = j.prefilter && super::lod::surface_own_height();
-            jobs[r..r + 4].copy_from_slice(&[
-                o.x,
-                o.y,
-                j.key.level as i32,
-                j.prefilter as i32 | (wet as i32) << 1 | shallow << 2 | (own as i32) << 5,
-            ]);
+            jobs[r..r + 4].copy_from_slice(&[o.x, o.y, j.key.level as i32, j.prefilter as i32 | (wet as i32) << 1]);
             place_job(&mut jobs, r + 4, stride - 4, if land != 0 { LOD_CUSTOM_WORDS } else { 0 }, &j.custom);
         }
         let words = batch[0].description().1;

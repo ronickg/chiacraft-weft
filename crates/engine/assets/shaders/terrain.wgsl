@@ -1842,15 +1842,6 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
     // whose middle column lies under the sea keeps its own ground, so a shore corner cannot lift it
     // over the water the finer tiles draw there.
     let prefilter_wet = (u32(jobs[job + 3u]) & 2u) != 0u;
-    // chiacraft (lod-redesign, 12-10, `core:lod_wet_shallow`, the fourth word's bits 2-4): with
-    // prefilter_wet, a wet middle a shore corner reaches and lying less than this many blocks under the
-    // sea is drawn flush at the water line, dry, in its own top (a beach's sand, where a thin strip fell
-    // between the cell middles); deeper ones stay water. 0: off.
-    let wet_shallow = i32((u32(jobs[job + 3u]) >> 2u) & 7u);
-    // chiacraft (lod-redesign, 12-10, `core:lod_surface_own_height`, the fourth word's bit 5): the top,
-    // beach-top and bare choice at the middle column's own height, not the raised ground: the prefilter
-    // moves the ground, never the surface (a beach by a bank, lifted to its height, lost its sand).
-    let surface_own = (u32(jobs[job + 3u]) & 32u) != 0u;
     let cell_corners = prefilter && !cave_corners;
     let cell_side = LOD_GROUP_SIDE + 1u;
     var corners_n = select(0u, u32(span.x * span.y), cave_corners);
@@ -1919,23 +1910,20 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
         wet_raised = wet && corners_high >= desc[D_SEA];
         if !(prefilter_wet && wet) {
             high = max(high, corners_high);
-        } else if wet_raised && desc[D_SEA] - c.height < wet_shallow {
-            high = desc[D_SEA];
         }
     }
     var y = high;
-    let surface_h = select(high, c.height, surface_own);
     let biome = c.biome;
     var ice = -1;
     let ri = u32(c.rule);
     if ri < nr {
         let r = u32(desc[D_RULE_OFF]) + ri * WORDS_RULE;
-        let bare = desc[r + 13u] != 0 && surface_h > desc[r + 14u];
+        let bare = desc[r + 13u] != 0 && high > desc[r + 14u];
         if !bare {
             if desc[r + 5u] >= 0 {
                 top = desc[r + 5u];
             }
-            if desc[r + 10u] >= 0 && surface_h < desc[r + 11u] {
+            if desc[r + 10u] >= 0 && high < desc[r + 11u] {
                 top = desc[r + 10u];
             }
             if desc[r + 6u] >= 0 && desc[r + 7u] > 0 {

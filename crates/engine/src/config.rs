@@ -1452,14 +1452,6 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-redesign, 12-10): a debug `load` line per far tile (level 2 up) with cells a
         // shore corner lifts over the sea, and whether they were kept wet ("far wet ..."). 0: none.
         number("core:lod_wet_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
-        // chiacraft (lod-redesign, 12-10): with `core:lod_prefilter_wet`, a far shore cell (one a corner lifts to
-        // the sea) lying less than this many blocks under it is drawn flush at the water line, dry, in its own
-        // top (a beach's sand); deeper ones stay water. 0: off. Far tiles made after a change.
-        number("core:lod_wet_shallow", ck::INT, 0.0, 0.0, 7.0, 1.0),
-        // chiacraft (lod-redesign, 12-10): with the prefilter, a far cell (level 2 up) takes its top, beach-top
-        // and bare choice at its middle's own height, not the raised ground: the prefilter moves the ground,
-        // never the surface (a beach by a bank kept its sand). Far tiles made after a change; 0: as before.
-        number("core:lod_surface_own_height", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-morph, 12-07): a far tile fading in over its parent (or out to it) slides its ground
         // from the parent's instead of swapping it at the dither (`client::lod` `morph_on`, the world
         // shaders' `lod_morph`; LOD study #5b), live.
