@@ -156,6 +156,15 @@ pub(crate) fn wet_shore() -> u32 {
     config::try_by_name("core:lod_wet_shore").map_or(0, |id| config::get(id).clamp(0.0, 2.0) as u32)
 }
 
+/// chiacraft (lod-redesign, 12-10): `core:lod_surface_own_height`, a prefiltered cell (level 2 up) takes
+/// its top, beach-top and bare choice at its middle column's own height, not at the raised ground (the
+/// highest of five columns): the prefilter moves the ground, never the surface. A beach column next
+/// to a bank kept its sand (w1 lost it: lifted to bank height, the rule's low top no longer applied).
+/// `terrain.wgsl` `lod`, the job's fourth word's bit 3. Off until tested; in the far cache's key.
+pub(crate) fn surface_own_height() -> bool {
+    config::try_by_name("core:lod_surface_own_height").is_some_and(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft (lod-redesign, 12-10): `core:lod_wet_log`, a debug `load` line for each tile made at
 /// level 2 or up with cells `WET_RAISED`: how many, and whether they were kept wet or drawn dry.
 fn wet_log() -> bool {

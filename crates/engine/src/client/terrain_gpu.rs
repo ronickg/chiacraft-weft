@@ -969,7 +969,14 @@ impl GpuTerrain {
             let wet = j.prefilter && super::lod::prefilter_wet();
             // Bit 2: `core:lod_wet_shore` 1, kept-wet shore cells a block under the sea.
             let bed = wet && super::lod::wet_shore() == 1;
-            jobs[r..r + 4].copy_from_slice(&[o.x, o.y, j.key.level as i32, j.prefilter as i32 | (wet as i32) << 1 | (bed as i32) << 2]);
+            // Bit 3: `core:lod_surface_own_height`, the surface chosen at the middle's own height.
+            let own = j.prefilter && super::lod::surface_own_height();
+            jobs[r..r + 4].copy_from_slice(&[
+                o.x,
+                o.y,
+                j.key.level as i32,
+                j.prefilter as i32 | (wet as i32) << 1 | (bed as i32) << 2 | (own as i32) << 3,
+            ]);
             place_job(&mut jobs, r + 4, stride - 4, if land != 0 { LOD_CUSTOM_WORDS } else { 0 }, &j.custom);
         }
         let words = batch[0].description().1;
