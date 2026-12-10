@@ -689,6 +689,46 @@ pub struct Reporter {
     /// chiacraft: each GPU probe's ms summed this second, and over how many frames.
     probes: Vec<(&'static str, f64, u32)>,
     mods: ModWindow,
+    /// chiacraft (lod-redesign, 12-10): the frame thread's CPU time (user, kernel; ms) and the process's page
+    /// faults at the last frame, for a slow frame's `thread` part (`thread_clock`).
+    clock: Option<(f64, f64, u64)>,
+}
+
+/// chiacraft (lod-redesign, 12-10): the calling thread's CPU time so far (user, kernel; ms) and the process's
+/// page faults so far (Windows; None elsewhere). Across a slow frame: a thread that ran the whole time was busy
+/// (its CPU near the frame's ms), one that ran little was off its core (preempted, or waiting on a lock, a
+/// page fault or the driver); faults show whether memory was paged in.
+fn thread_clock() -> Option<(f64, f64, u64)> {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct Counters {
+            cb: u32,
+            page_faults: u32,
+            rest: [usize; 8],
+        }
+        unsafe extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn GetCurrentProcess() -> isize;
+            fn GetThreadTimes(thread: isize, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+            fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, cb: u32) -> i32;
+        }
+        let (mut c, mut e, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
+        let cb = size_of::<Counters>() as u32;
+        let mut m = Counters { cb, ..Default::default() };
+        // SAFETY: plain Win32 calls on the current thread and process with out-pointers to locals.
+        let ok = unsafe {
+            GetThreadTimes(GetCurrentThread(), &mut c, &mut e, &mut k, &mut u) != 0
+                && K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m, cb) != 0
+        };
+        // 100 ns units.
+        ok.then(|| (u as f64 / 1e4, k as f64 / 1e4, m.page_faults as u64))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 impl Reporter {
@@ -700,6 +740,8 @@ impl Reporter {
         }
         let second = *self.second.get_or_insert(now);
         let summary = *self.summary.get_or_insert(now);
+        let clock = thread_clock();
+        let last_clock = std::mem::replace(&mut self.clock, clock);
         // chiacraft (lod-ab): a frame over 30 ms, its whole timeline: its CPU steps and the wait
         // after it until the next frame started, the GPU parts of the last frame the GPU finished,
         // and its update parts over 0.5 ms.
@@ -730,7 +772,18 @@ impl Reporter {
             } else {
                 Vec::new()
             };
-            log::debug!(target: "frame", "slow frame {:.1} ms: cpu {}, between frames {:.1} | gpu {} | update {}{}", s.frame_ms, cpu.join(", "), s.gap_ms, gpu.join(", "), parts.join(", "), if probes.is_empty() { String::new() } else { format!(" | probes {}", probes.join(", ")) });
+            // chiacraft (lod-redesign, 12-10): the frame thread's own CPU over the frame and the page faults (the
+            // 35-75 ms hitches land in a different step each time: busy, or off its core?).
+            let thread = match (last_clock, clock) {
+                (Some(a), Some(b)) => format!(
+                    " | thread cpu {:.1} (kernel {:.1}), page faults {}",
+                    (b.0 - a.0) + (b.1 - a.1),
+                    b.1 - a.1,
+                    b.2.wrapping_sub(a.2)
+                ),
+                _ => String::new(),
+            };
+            log::debug!(target: "frame", "slow frame {:.1} ms: cpu {}, between frames {:.1} | gpu {} | update {}{}{thread}", s.frame_ms, cpu.join(", "), s.gap_ms, gpu.join(", "), parts.join(", "), if probes.is_empty() { String::new() } else { format!(" | probes {}", probes.join(", ")) });
         }
         self.frames += 1;
         self.frame_sum += s.frame_ms as f64;

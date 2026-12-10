@@ -243,6 +243,14 @@ fade at 150 ms, is timing only.
   the sort gets its own span (`world/trans sort`) and runs on the frame thread with `core:trans_sort_frame` (on).
   Not proven yet: earlier hitches blamed CPU-update steps, so this may be one of several waits on the global pool.
   The next build's span shows whether it was the sort.
+- **Four hitches, four places (DH, `dhfilm/slowpair.sh`).** HCCac in `world/draw`. HGAbc t 534.5 in `terrain gpu/tiles`
+  (26 ms). HGAbc t 544.7 in `tints` (63 ms of CPU update). HGGbw t 545.8 in `removed cubes` (31 ms). `tints` is one small
+  GPU buffer write per column and `removed cubes` only frees CPU-side lists, and neither touches the shared pool. So a
+  pool wait explains at most the first; the stall lands in whatever the frame thread is doing. That points to the thread
+  going off its core (preempted, a page fault, a lock in the driver), not to one step. **Next build:** the slow-frame
+  line gets `thread cpu X (kernel Y), page faults N` (Windows `GetThreadTimes` and `K32GetProcessMemoryInfo`, from one
+  frame to the next). CPU near the frame's ms means busy in that step; CPU well under it means waiting; a jump in faults
+  means paging. The sort fix stays: it is cheap and right either way.
 
 ### Garden pillar fix: what the confirm batch watches (`core:lod_natural_ground`, e2be04f0d + a8292b2d1)
 
