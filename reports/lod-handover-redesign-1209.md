@@ -487,3 +487,7 @@ never shows that far tile there. Since N0 (natural ground off) has the box too, 
   is outside the hox probe square, which held only thin small mushrooms.
 - Next: the thin run (hocol c5acc196f) probes 110 104 r64. Its probe lines name the path per rim column; no change
   before that.
+
+**Merge note:** claude/far-float's bbc84178a registers the same probe keys (`core:lod_float_probe_x/_z/_r`) and its
+own `float_probe`/`FLOAT_PROBE`. If far-float is merged with this branch, keep this branch's probe and drop bbc84178a's,
+or the keys are registered twice.
