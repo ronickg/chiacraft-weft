@@ -225,6 +225,37 @@ fn index_hash() {
     let mut hash = std::hash::DefaultHasher::new();
     std::hash::Hash::hash(&code, &mut hash);
     println!("cargo:rustc-env=WEFT_LOD_INDEX={:016x}", std::hash::Hasher::finish(&hash));
+    // chiacraft (index-keep, 12-09): the same without the blocks marked `// index-key: skip` ..
+    // `// index-key: end skip` (reads, memory, probes, counters: no column is made there) and the
+    // tests, `WEFT_LOD_INDEX_RULES` (`core:lod_index_key_rules`): an update that edits only those
+    // keeps every world's index. Any other edit still works it out again (unmarked code counts).
+    let mut skipping = false;
+    let mut rules = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with("// index-key: skip") {
+            skipping = true;
+            continue;
+        }
+        if t.starts_with("// index-key: end skip") {
+            skipping = false;
+            continue;
+        }
+        if t == "mod tests {" {
+            // The tests module, last in the file, and its `#[cfg(test)]`.
+            if rules.last() == Some(&"#[cfg(test)]") {
+                rules.pop();
+            }
+            break;
+        }
+        if !skipping {
+            rules.push(line.split("//").next().unwrap_or("").trim());
+        }
+    }
+    rules.retain(|l| !l.is_empty());
+    let mut hash = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&rules, &mut hash);
+    println!("cargo:rustc-env=WEFT_LOD_INDEX_RULES={:016x}", std::hash::Hasher::finish(&hash));
 }
 
 fn main() {

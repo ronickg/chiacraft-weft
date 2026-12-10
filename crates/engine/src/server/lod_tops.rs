@@ -158,6 +158,7 @@ fn generated_tops(c: &Content, dim: u32, seed: u64, pos: IVec3) -> CubeTops {
     tops_of(c, &super::dim::generate(c, dim, seed, pos), &[None, None, None, None], false)
 }
 
+// index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
 /// chiacraft: where saved cubes are generated again for `DimTops::check`: one thread at low
 /// priority, so a teleport's hundreds of unloaded cubes don't hold up loading the new place on
 /// `background` (the far columns can wait).
@@ -185,6 +186,7 @@ impl Default for Checks {
     }
 }
 
+// index-key: end skip
 /// Runs kept per column of one cube, the highest. A wall is one run; the rest is trim and a roof.
 const MAX_RUNS: usize = 6;
 /// Spans sent for one column, the highest of them.
@@ -453,6 +455,7 @@ impl std::ops::Index<&IVec2> for Columns {
     }
 }
 
+// index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
 /// chiacraft (lodstall): a region `keep_near`'s thread read: its runs or its index.
 enum NearRead {
     Runs(IVec2, Result<Vec<(IVec2, i32, CubeTops)>, String>),
@@ -514,6 +517,7 @@ struct Rebuilt {
     resident: Option<FxHashSet<IVec2>>,
 }
 
+// index-key: end skip
 /// Solid and opaque, or a liquid: the ground from afar. A window or a stair is not.
 pub fn shows(c: &Content, s: u32) -> bool {
     let Some(st) = c.states.get(s as usize) else { return false };
@@ -530,6 +534,7 @@ fn drawn(c: &Content, s: u32) -> bool {
             && st.boxes.iter().any(|b| (0..3).all(|i| b.max[i] > b.min[i])))
 }
 
+// index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
 /// chiacraft (lodspikes 12-08): `core:near_put_split`, on unless set off: an index region read
 /// near the players is built as its own map (`Columns`) on the thread that read it and put in
 /// whole, and let go whole (`keep_near`); off, its columns go in a part a tick, as one by one.
@@ -541,6 +546,12 @@ fn near_put_split() -> bool {
 /// put in without the server thread walking its columns or freeing the old ones (`finish_rebuild`).
 fn rebuild_handover() -> bool {
     crate::config::try_by_name("core:rebuild_handover").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+// index-key: end skip
+/// chiacraft (index-keep, 12-09): `core:lod_index_key_rules`, on unless set off.
+fn index_key_rules() -> bool {
+    crate::config::try_by_name("core:lod_index_key_rules").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 /// chiacraft (lod-leaves): `core:lod_import_ground`, on unless set off.
@@ -1979,6 +1990,7 @@ impl DimTops {
         n
     }
 
+    // index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
     /// chiacraft (cubesave): `resident` gains `r`, counted when it is new (`resident_changes`).
     fn resident_insert(&mut self, r: IVec2) {
         if self.resident.insert(r) {
@@ -1986,6 +1998,7 @@ impl DimTops {
         }
     }
 
+    // index-key: end skip
     /// chiacraft (cubesave, 12-08): what reading the run region of chunk column `col` before a
     /// save takes (`ensure`), done without the storage lock; none when it is in memory or has no
     /// file. Put in with `put_runs_read`.
@@ -2025,6 +2038,7 @@ impl DimTops {
         }
     }
 
+    // index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
     /// chiacraft (lodstall, 12-05): takes the columns of the regions let go (`letting_go`) out of
     /// `columns` for up to `budget`, and frees them on a thread of their own.
     fn let_go_some(&mut self, budget: std::time::Duration) {
@@ -2231,6 +2245,7 @@ impl DimTops {
         );
     }
 
+    // index-key: end skip
     /// chiacraft (lodstall): starts reading the run and index regions of `wanted` not in memory
     /// on a thread (`near_reads`), unless one still reads; regions with no index file are in
     /// memory at once (nothing to read).
@@ -2297,6 +2312,7 @@ impl DimTops {
         }
     }
 
+    // index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
     /// chiacraft (lodstall): what `read_near`'s thread read, put in memory for up to `budget`
     /// (a region at least), each as `load` and `load_index` would have. A region read in by
     /// other means since is left as it is.
@@ -2339,6 +2355,7 @@ impl DimTops {
         }
     }
 
+    // index-key: end skip
     /// `apply_near_reads`' work; true when the budget ran out with more waiting.
     fn near_reads_some(&mut self, budget: std::time::Duration) -> bool {
         self.let_go_some(budget / 2);
@@ -2454,6 +2471,7 @@ impl DimTops {
         rx
     }
 
+    // index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
     /// chiacraft (lodstall): index region `r` is on disk and not in memory.
     pub fn on_file_only(&self, r: IVec2) -> bool {
         !self.index_resident.contains(&r) && self.index_files.contains(&r)
@@ -2470,6 +2488,7 @@ impl DimTops {
         self.index_read_at.get(&r).is_some_and(|&k| k > n)
     }
 
+    // index-key: end skip
     /// chiacraft: reads the index regions of `regions` on disk and not in memory yet into
     /// `columns` and `edited_scatter`. One that cannot be read is said so and the index is
     /// worked out whole at the next load (`index.bin` removed). The columns read.
@@ -3409,6 +3428,7 @@ fn parse_runs(mut r: &[u8], runtime_id: &impl Fn(u32) -> u32, biomes: &[u16]) ->
     Some(out)
 }
 
+// index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
 /// chiacraft (measuring only): WEFT_LOD_SCATTER_PROBE=<n> times the scatter walk over n×n chunk
 /// columns round 0,0 once, in the background: each start found and its blocks made, as a
 /// rebuild does for every saved chunk column, so what a world with that many saved columns pays.
@@ -3472,6 +3492,7 @@ fn scatter_probe(c: &'static Content, dim: u32, seed: u64) {
     });
 }
 
+// index-key: end skip
 /// chiacraft: a file's length and modified time (nanoseconds), what `runs_hash` goes by.
 fn file_meta(path: &Path) -> Option<(u64, u64)> {
     let m = std::fs::metadata(path).ok()?;
@@ -3512,7 +3533,12 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
     // columns out (`WEFT_LOD_INDEX`, hashed at build time), the settings it reads, and the
     // terrain's formula at sample columns: a column is kept only where the saved cubes differ from
     // the formula's, and an imported one stands on the lower of the two grounds.
-    let source = part(&mut |h| (env!("WEFT_LOD_INDEX"), import_ground()).hash(h));
+    // chiacraft (index-keep, 12-09, `core:lod_index_key_rules`): the source without its marked
+    // bookkeeping blocks (`build.rs`), so an update that edits only those keeps the index: PK2 and
+    // FLf each rebuilt 327094 columns for 475-514 s under load, as a player's first flight after
+    // such an update would. 0: the whole file, as before.
+    let source_code = if index_key_rules() { env!("WEFT_LOD_INDEX_RULES") } else { env!("WEFT_LOD_INDEX") };
+    let source = part(&mut |h| (source_code, import_ground()).hash(h));
     // chiacraft (lodjoin, 12-05): the 64 samples side by side. One by one they took 2.5 s of the
     // join on the laptop (lj_a: about 40 ms a column, far out and past the caches); hashed in
     // order, so the key is the same.
@@ -3564,7 +3590,7 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
         }
     });
     log::info!(
-        "saved LOD index key of dimension {dim}: base {base:016x}, source {source:016x} (import ground {}), terrain {terrain:016x} (first {first:?}), mods {mods:016x} ({:?}), blocks {blocks:016x} ({}), features {features:016x}",
+        "saved LOD index key of dimension {dim}: base {base:016x}, source {source:016x} (import ground {}, code {source_code}), terrain {terrain:016x} (first {first:?}), mods {mods:016x} ({:?}), blocks {blocks:016x} ({}), features {features:016x}",
         import_ground(),
         c.mods
             .iter()
