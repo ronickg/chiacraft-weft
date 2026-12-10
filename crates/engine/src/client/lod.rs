@@ -3602,14 +3602,14 @@ fn import_hold_ms() -> u64 {
     config::try_by_name("core:far_import_hold_ms").map_or(8000.0, config::get).max(0.0) as u64
 }
 
-/// chiacraft (pack-early, 12-09): `core:lod_cache_early`, on; 0: a tile made before its imported
-/// columns came is stored and looked up like any other, as before.
 /// chiacraft (pack-reload, 12-10): `core:lod_pack_reload` (on): the far terrain made again when the
 /// textures are (`Lod::update`). 0: made once a world, as before.
 fn pack_reload() -> bool {
     config::try_by_name("core:lod_pack_reload").is_none_or(|id| config::get(id) > 0.5)
 }
 
+/// chiacraft (pack-early, 12-09): `core:lod_cache_early`, on; 0: a tile made before its imported
+/// columns came is stored and looked up like any other, as before.
 fn cache_early() -> bool {
     config::try_by_name("core:lod_cache_early").is_none_or(|id| config::get(id) > 0.5)
 }
