@@ -836,3 +836,18 @@ In about half the 5090 runs mcvanilla loaded after the far terrain was described
 - **Each arm reports:** the probe's span count at the rose and the garden, rose stills, index build time and size, peak and tile memory, and far mesh µs a tile.
 - **Pick rule (Manager):** the smallest budget that draws the rose round, if its memory and time cost is within a few percent. Otherwise the trade-off goes to the Manager.
 - **If the rose's cube runs already stop at 6 in the probe,** no span budget can bring the panes back. Then a re-import arm with `far_max_runs` 16 follows.
+
+## prefilter_wet against real chunks, and the shore variants (12-10, Horizon gap; 4d41a2635, branch lodred-wet3)
+
+- **Against real chunks** (Horizon gap, w0 | w1 | v24 real, `wetsheet/shore_*_w0_w1_v24.png`):
+  - The left bay's islands and spits: w1 is slimmer and closer to the real chunks.
+  - The right channel: equal.
+  - The far shore: w1 draws an inland stream the real chunks have too.
+- **One regression in w1:** at about (1102..1135, -4527..-4504), L2 tiles 8 -36 and 8 -35, the beach strip is gone. The kept-wet cells drop to their deep middle, and the dry cell behind shows its wall down to the water in its filler, which is stone on a bare shore: grey squares with a dark foot. The real beach is thinner than one L2 cell.
+- **`core:lod_wet_shore`** (with `prefilter_wet`, in the far cache key):
+  - 1: a kept-wet cell that a shore corner reaches lies a block under the sea, not at its middle's depth. That gives a shallow bed with the rule's beach top (`terrain.wgsl`, job bit 2).
+  - 2: a dry cell's wall down to a wet neighbour is drawn in its top block, not its filler (`mesh`, L2+).
+  - naga check ok (erode true/false); maccheck ok.
+- **Batch (DH, pack off, one batch):** w0, w1, w1 + shore 1, w1 + shore 2, and a v32 real-chunk reference, at the left bay edge and the far shore. The probe discs at the clump (1302 -4124 r8) and the far shore (1119 -4515 r24) are on every arm. **Pick (Manager):** the arm closest to the reference at both spots; if none beats w0 everywhere, `prefilter_wet` stays off.
+- **The clump:** it is L2 far-plant records (ftc57/58). The per-level probe lines in this batch name its ground.
+- **Laptop strips:** Horizon gap's level log puts L6-L7 stand-ins beyond 2048 b where the rule wants L2-L3, so not a wet case; to confirm.
