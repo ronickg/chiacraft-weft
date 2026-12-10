@@ -179,7 +179,7 @@ Glitch finder (notes/crew/glitches.md; compare_HOBac_HOAac.tsv, compare_HOBaw_HO
 | (c) D1 dither, G1, E1, F4 | D1 warm s98; E1, F4, G1 present | none; G1 weak or gone | **fixed** |
 | (e) N2 jungle canopy swap, N4, M1 | present | present | same |
 | F1 far towns above the right horizon (f273-285) | trace at f287 / clean | 13 frames / clean | **worse cold** (suspect: part F's horizon cull; F0 decides) |
-| PIL caps and lantern strings as pillars | none | present / present | **new in A, in every hored arm (A, R0, F0, L0), never B. Cause: the shader, not far data.** `shown_beside` in world.wgsl was forced false past the cube band (ungated, on whenever `core:cube_fade_band` > 0), so far column walls stood beside cube columns. Reverted in a8a3fcd24; hog proves it |
+| PIL caps and lantern strings as pillars | none | present / present | **new in A; two causes.** (1) N1b f88-102, in every hored arm: `shown_beside` forced false past the cube band (ungated), far column walls beside cube columns. Fixed a8a3fcd24: hog A clean there. (2) The garden f1118-1130, in A, F0, L0 and hog A but not R0 or B: the ring's 87 b handover at 20x shows the garden as far tiles, whose caps and hanging flowers are columns to the ground (far data: the merge vote on hanging sides, the stem span; worse with float off). Fix: Near LOD smooth's merge.rs mushroom-crown change, for the confirm batch |
 | (f) near build-up (cathedral ~f136) | present | present | same (part G's batch) |
 | View cone within 128 (as counted / ring-aware) | 0 s / 0 s | 0 s / 0 s | pass both |
 | Frame time x20 leg p50 / p99 / max (ms) | 2.87 / 5.89 / 17.2, warm 2.98 / 5.34 / 29.3 | 2.88 / 5.17 / 18.4, warm 2.82 / 4.90 / 16.8 | same or better |
@@ -189,7 +189,7 @@ Glitch finder (notes/crew/glitches.md; compare_HOBac_HOAac.tsv, compare_HOBaw_HO
 
 | Arm | Run | View cone (ring-aware) | ahead min | Frames x20 p50 / p99 / max | Memory | Notes |
 |---|---|---|---|---|---|---|
-| R0 ring off | HOR0ac | 1 s by the numbers (late `far` column at 120 b, t 536), over open water so not seen (Glitch finder) | 120 | 3.00 / 5.85 / 18.9 | 10.47 | B's families come back weakly: GR 5, GRst 5, GRbd 1 (A 0, B 6-13); N5-N7 s11-18 (A 0-6, B 18-38); rose arrival -6 (A -3, B -13). F1 absent. PIL present with the ring off (see the PIL row: the ungated `shown_beside` override, in every hored arm). |
+| R0 ring off | HOR0ac | 1 s by the numbers (late `far` column at 120 b, t 536), over open water so not seen (Glitch finder) | 120 | 3.00 / 5.85 / 18.9 | 10.47 | B's families come back weakly: GR 5, GRst 5, GRbd 1 (A 0, B 6-13); N5-N7 s11-18 (A 0-6, B 18-38); rose arrival -6 (A -3, B -13). F1 absent. PIL at N1b with the ring off (cause 1 in the PIL row); the garden clean, as in B (cause 2 needs the ring). |
 | R0 ring off, warm | HOR0aw | 0 s | - | 3.02 / 5.39 / 22.1 | 9.60 | between A and B again: GR/GRst/GRbd 3/6/1 (A 0, B 9/9/5); N5-N7 s10-27 (A none, B s28-44); rose arrival -10 (A -3, B -14); badlands -1 as A. E1, G1, F4 stay gone; F1 absent. **Part R's share: about half the rose step and part of the grass and cliff steps; the badlands step is part L's.** |
 | F0 fades off | HOF0ac | 0 s visible | - | 2.76 / 6.02 / 22.6 | 9.56 | G1 back as a one-frame pop at f773 (A: an 8-frame fade); E1 grey canopy slabs back at f445-450 (A clean, B has them); GR weakly back (5, s8) and one GRbd (s39, f886); rose arrival -3 and the cathedral families gone, as in A. **Part F's share: E1 and the G1 pop.** F1: not reported in this run (one cold run can't decide it). |
 | F0 fades off, warm | HOF0aw | 0 s visible | - | 2.77 / 6.23 / 16.9 | 10.26 | confirms cold: E1 back at f445-450, G1 pops at f773 and G1b back, GR weak (4, s8), rose -4 as A, no cathedral families. |
@@ -205,9 +205,10 @@ Per part, all 10 hored runs against the 4 B runs (Glitch finder, 12-09):
   far faces' own look (the stills: luma steps 1 with L, 2-4 without), not the handover. The report's earlier "the badlands
   step is part L's" (from R0 warm alone) does not hold with L0 in.
 
-All six part-off runs: slow p99 12.3-12.6 ms, memory peak 9.6-10.5 GB, recorder dropped 0 frames (DH scorecard). PIL in R0, F0
-and L0 alike (frames f94 and f1124 side by side with B, 12-09) ruled out R, F and L. The only ungated change from allr4b
-4304c318a to hored da57ea52b that can draw walls was the `shown_beside` band override. The other ungated change, the first
+All six part-off runs: slow p99 12.3-12.6 ms, memory peak 9.6-10.5 GB, recorder dropped 0 frames (DH scorecard). PIL at N1b in R0, F0
+and L0 alike (f94 side by side with B, 12-09): the only ungated change from allr4b 4304c318a to hored da57ea52b that can
+draw walls was the `shown_beside` band override (cause 1). The garden (f1124) is clean in R0 cold and warm: cause 2 comes
+with the ring. The other ungated change, the first
 fade at 150 ms, is timing only.
 
 ### Laptop (3060, Medium check, view 16; arms compared within the laptop only)
