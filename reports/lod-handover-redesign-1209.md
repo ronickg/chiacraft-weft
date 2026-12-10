@@ -648,3 +648,15 @@ The rose window's place is traced the same way next.
 - **Candidate (stage 2, own key, not built until agreed).** A thin natural stack over known air whose next run below is neither natural nor a liquid floats whatever the gap. The ground is then found under it: here stone 97 on the concrete. The buried-room crust from hox must still hold, so check whether that room's floor run is natural before choosing.
 
 - **12-10, laptop warm (tlHCCaw, same build), M1 f1096-1116 clean.** The slabs and sky hole show only in the cold run, where far tiles are still loading. That fits the cause: part R's band has no far tile drawn yet. The ring-fix pair (`core:ho_ring_shown` 0/1, cold) is next on the laptop.
+
+## Cube fade-in confirmed in both orders (12-10, CF1b2 vs CF0b, warm, Glitch finder's ring metric)
+
+| | events | score | big | POP-IN | BRIGHT |
+|---|---|---|---|---|---|
+| CF0b (fade 0) | 169 | 1310 | 6 | 41 | 55 |
+| CF1b2 (fade 1) | 57 | 366 | 0 | 7 | 0 |
+
+- The AB order agreed: CF0a 182/1485/9 big against CF1a 57/590/2.
+- Capture was clean: 0 and 12 repeated frames. No new event type, no ghosting.
+- Cube fade-in (be138327a, folded into part F) stays on. It is in both current builds (hocol a72a92f10, hored 1e0a9ddbb).
+- **Farahead:** the AB rerun cannot judge it (lost frames: FA1a2 286 repeated, FA0a2 122, both gappy). It waits on FA1b (clean) against FA0b3. Until then, the cold pair's "no gain from `core:lod_pick_ahead` 1" stands.
