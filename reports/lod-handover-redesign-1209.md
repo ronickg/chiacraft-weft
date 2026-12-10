@@ -211,6 +211,31 @@ draw walls was the `shown_beside` band override (cause 1). The garden (f1124) is
 with the ring. The other ungated change, the first
 fade at 150 ms, is timing only.
 
+### Part G (hog: A vs A+G, hocol a8a3fcd24, 5090, A:a G:a G:b A:b, cold and warm)
+
+| Run | Fast p50 / p99 / max (ms) | ahead min | Hitch (slow frame t 528-560) |
+|---|---|---|---|
+| A cold HGAac | 2.89 / 6.12 / 43.8 | 176 | 2 frames frozen (~50 ms) |
+| A warm HGAaw | 2.79 / 5.88 / 17.0 | 176 | - |
+| G cold HGGac | 2.87 / 5.09 / 17.7 | 2600 | - |
+| G warm HGGaw | 2.88 / 5.30 / 15.9 | 160 | - |
+| G cold HGGbc | 2.86 / 5.29 / 21.9 | 464 | - |
+| G warm HGGbw | 2.76 / 5.80 / 36.0 | 152 | one repeated frame |
+| A cold HGAbc | 2.75 / 5.16 / 75.1 | 512 | 3 frames frozen (~65 ms, `update tints` 63 ms) |
+| A warm HGAbw | 2.77 / 4.71 / 16.9 | 512 | - |
+
+- p99 averages A 5.47, G 5.37 ms: the same. Visible freezes: A 2 of 4, G 0 of 4 (one single repeat). Memory 8.7-10.6 GB
+  both. All 8 pass the view cone (ring-aware, 0 s visible).
+- G's cost: a column waits 89-153 ms on average for its last cube, 283 at most; its worst past-budget frame 4.3 ms.
+- Glitch finder: G as clean as A on every family; no whole-column pops, no stutter. Family (f) is the canopy as built.
+- **Decision: G on for the confirm batch** (`hoc_g` 1): the same look and frame times, a little less hitching, a small
+  bounded cost. Not a visible fix of anything; it stays if hoc agrees.
+- **The hitch** (one 35-75 ms main-thread stall, 7-16 s into the 20x leg, a different step blamed each time): redesign
+  builds 6 in 15 runs, B 0 in 4 (ho1). No logged event explains it (B logs the same region-header batches and saved-LOD
+  cycles). Suspect: the Vulkan backend's upload staging (`stage`), whose chunks double from 8 MB and are allocated in the
+  middle of a frame's write when the frame passes the slot's peak (kept for good): it would land in whichever step writes
+  (4 of the 5 blamed steps write GPU buffers). hoc logs `alloc=debug` (`upmem_520_565.txt`) to tie a chunk step to it.
+
 ### Garden pillar fix: what the confirm batch watches (`core:lod_natural_ground`, e2be04f0d + a8292b2d1)
 
 Arm N0 (the fix off) against C, in far towns as well as the garden (Near LOD smooth's review, 12-09):
