@@ -230,8 +230,11 @@ Arm N0 (the fix off) against C, in far towns as well as the garden (Near LOD smo
 - The laptop falls behind at 20x and view 16 (tlHOAac: 9 fast s below ring+margin, 8 of them coarse; near meshing median
   150, max 745; the 5090: 0 s, median 0). So coarse tiles stand in mid-view at f386-410, f878-884, f959-962, f1025-1032.
   That is loading speed, not the handover. **But at f878-884 the stand-ins are wrong:** flat slabs with black undersides,
-  floating, with a sky hole under them (A and R0 alike, the 5090 clean). Whether lodall does this too: a laptop B cold run
-  (allr4b) is added next (Manager 12-09).
+  floating, with a sky hole under them: **R0 only** (corrected 12-10 after the laptop B cold run, tlHOBac, and f872-888 of
+  A and B side by side). A draws coarse strips there, as B does, and has one small white sky hole mid-view (f876-888); B
+  has small dark patches mid-view instead (Near LOD smooth, `near-smooth/2026-12-09/lap_ho/f880_A_R0_B.png`). B falls
+  behind as much as R0 (17 fast s below ring+margin, A 9) without the slabs, so they come from this build with the ring
+  off, a test arm only: the ring is on in what ships. Parked; A's small hole is in the laptop's coarse stand-ins as B's are.
 - R0 cold on the laptop is worse than A cold: 17 fast s behind (A 9), near meshing median 217 / max 1515 (A 150 / 745),
   20 frames dropped by the recorder (A 0), x20 p50 19.0 ms (A 15.4). At f880 (t 838) R0 draws far tiles 144-163 b out,
   inside its 248 ring, where the cubes are late, with 16 bare columns at 192 b: the black slabs and the sky hole. A at the
