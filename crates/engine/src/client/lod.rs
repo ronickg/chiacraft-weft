@@ -1212,6 +1212,9 @@ pub struct LodJob {
     pub(super) prefilter: bool,
     /// chiacraft (lod-ab fast flight): the tiles wanted now.
     alive: Alive,
+    /// chiacraft (far-trees-past-import, 12-10): where our far trees may stand in an imported world
+    /// (`Lod::import_sites`).
+    sites: Option<Arc<ImportSites>>,
 }
 
 /// chiacraft (lod-ab fast flight, 11-29): the tiles wanted now, for the workers to pass over
@@ -1816,7 +1819,7 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
         tile_probe(&job, &words);
         let snapshot = crate::generation::Snapshot::new(content(), job.dim, job.seed, u32::MAX);
         let meshing = Instant::now();
-        let (quads, counts, y) = mesh(snapshot, job.key, &words, &job.columns, &job.terrain, job.cells);
+        let (quads, counts, y) = mesh(snapshot, job.key, &words, &job.columns, &job.terrain, job.cells, job.sites.as_deref());
         mesh_time::add(meshing.elapsed());
         let mesh = Arc::new(LodMesh { key: job.key, quads, counts, y });
         trace::step(job.key, "meshed", 0, false);
@@ -2007,6 +2010,7 @@ fn mesh(
     columns: &Columns,
     terrain: &TileTerrain,
     cells: bool,
+    sites: Option<&ImportSites>,
 ) -> (Vec<[u32; 4]>, Counts, (i32, i32)) {
     let c = snapshot.c;
     let s = 1 << key.level;
@@ -2121,14 +2125,23 @@ fn mesh(
             cover = Some(colors);
         }
     }
-    let mut forest = terrain.forest.instances(c, key, Some((words, &h)), columns);
+    let mut forest = terrain.forest.instances(c, key, Some((words, &h)), columns, sites);
     // chiacraft (import-hold, 12-08, `core:far_import_scatter`): none in an imported world, whose land
     // carries its own trees: a level-0 tile over columns not in yet drew our scatter (saguaros, our
     // trees) on the formula's ground there (`Detail::structures` asks only the saved columns).
-    let mut detail = (key.level == 0 && (!imported(snapshot.dim) || far_import_scatter())).then(|| detail::Detail::new(snapshot));
+    let scatter = key.level == 0 && (!imported(snapshot.dim) || far_import_scatter());
+    // chiacraft (far-trees-past-import, 12-10): but past its edge our trees stand on a level-0 tile too,
+    // as the cubes there grow them (the band right past the cubes at view 8: without them the cubes'
+    // trees faded out over bare snow, the ghost trees of ftq_o1_v8_k1), on the block columns that are
+    // ours (`ImportSites`) only; its plants stay as before.
+    let trees_only = key.level == 0 && !scatter && sites.is_some();
+    let mut detail = (scatter || trees_only).then(|| detail::Detail::new(snapshot));
     let generated = detail
         .as_mut()
-        .map(|detail| detail.structures(key, columns, &h, &mut forest));
+        .map(|detail| detail.structures(key, columns, &h, &mut forest, sites.filter(|_| trees_only)));
+    if trees_only {
+        detail = None;
+    }
     let ground_light = |i: i32, j: i32, y, light| shade_sky(light_of(i, j, y, light), forest.shadow[(i + 1) as usize][(j + 1) as usize]);
     let mut faces = Vec::new();
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
@@ -3886,7 +3899,7 @@ const GROVE_SLOW: Duration = Duration::from_millis(1500);
 /// (`FarLod::set_trees`). Threads of their own, so they never take a worker from the tiles' ground:
 /// a quarter of the cores, 1 to 4 (ftc14: on one thread a tile's groves came 5-22 s late, a mod's
 /// per-site thinning hook costs milliseconds a grove).
-type GroveJob = (Arc<TileTerrain>, TileKey, Alive);
+type GroveJob = (Arc<TileTerrain>, TileKey, Alive, Option<Arc<ImportSites>>);
 /// chiacraft (far-tree-cover, 12-07): the groves' jobs, taken nearest the camera first and those in
 /// view before those behind it (`grove_rank`), not in the order sent (ftc21far1: after a teleport the
 /// threads made the last place's tiles, still wanted for `ALIVE_GRACE`, while the new view's waited).
@@ -3937,7 +3950,7 @@ fn far_groves() -> &'static Groves {
             let _ = std::thread::Builder::new().name(format!("far groves {i}")).spawn(move || {
                 let queue = &far_groves().0;
                 loop {
-                    let ((terrain, key, alive), behind) = {
+                    let ((terrain, key, alive, sites), behind) = {
                         let mut jobs = queue.jobs.lock();
                         while jobs.is_empty() {
                             queue.more.wait(&mut jobs);
@@ -3958,7 +3971,7 @@ fn far_groves() -> &'static Groves {
                     if waited >= GROVE_SLOW {
                         log::info!("far trees: tile {key:?} groves waited {} ms in the queue ({behind} behind it)", waited.as_millis());
                     }
-                    let trees = terrain.forest.far_records(content(), key);
+                    let trees = terrain.forest.far_records(content(), key, sites.as_deref());
                     let took = t.elapsed();
                     if took >= Duration::from_millis(250) {
                         let g = forest::last_grove_cost();
@@ -3995,7 +4008,7 @@ fn grove_jobs() -> &'static parking_lot::Mutex<FxHashMap<TileKey, (Instant, bool
     JOBS.get_or_init(Default::default)
 }
 
-fn send_groves(terrain: Arc<TileTerrain>, key: TileKey, alive: Alive) {
+fn send_groves(terrain: Arc<TileTerrain>, key: TileKey, alive: Alive, sites: Option<Arc<ImportSites>>) {
     {
         let mut jobs = grove_jobs().lock();
         if jobs.len() >= 8192 {
@@ -4007,7 +4020,7 @@ fn send_groves(terrain: Arc<TileTerrain>, key: TileKey, alive: Alive) {
     let mut jobs = queue.jobs.lock();
     // One per tile: a newer one (its ground made again) takes the older's place.
     jobs.retain(|j| j.1 != key);
-    jobs.push((terrain, key, alive));
+    jobs.push((terrain, key, alive, sites));
     drop(jobs);
     queue.more.notify_one();
 }
@@ -4227,13 +4240,113 @@ pub(crate) fn import_edge_regions(dim: u32) -> Option<std::sync::Arc<FxHashSet<I
     if crate::config::try_by_name("core:import_edge_guess").is_some_and(|id| crate::config::get(id) == 0.0) {
         return None;
     }
-    let g = IMPORT_REGIONS.lock().unwrap_or_else(|e| e.into_inner());
-    g.as_ref().filter(|(d, _)| *d == dim).map(|(_, r)| r.clone())
+    import_regions(dim)
 }
 
 /// chiacraft (import-edge-guess): whether cube column `col` (in cubes) lies outside `regions`.
 pub(crate) fn outside_import(regions: &FxHashSet<IVec2>, col: IVec2) -> bool {
     !regions.contains(&(col * 16).div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS)))
+}
+
+/// chiacraft (far-trees-past-import, 12-10): `core:far_trees_past_import` (on; 0 = as before). In an
+/// imported world the far tiles drew none of our trees (`forest::Forest::instances`, `Shapes::new`):
+/// right inside the import, whose saved columns carry its own, but past its edge, where the cubes are
+/// our formula's and grow our trees, the far land stood bare: at view 8 the cubes' trees in their
+/// fade band dithered against bare snow (pale ghost trees, ieg_o1_v8_k1). With it, one of our far
+/// trees stands where the cubes would grow ours: on block columns with no saved column, in an index
+/// region whose columns have all come (`ImportSites`); none till the server's list has come.
+/// chiacraft (far-trees-past-import, 12-10): `core:forest_rebake_step`, the 8-bit move in any biome
+/// colour that bakes the far forests' atlases again (`Lod::forest_colors`); 0 or 1: any change.
+fn forest_rebake_step() -> u32 {
+    crate::config::try_by_name("core:forest_rebake_step").map_or(2, |id| crate::config::get(id).max(0.0) as u32)
+}
+
+pub(crate) fn far_trees_past_import() -> bool {
+    crate::config::try_by_name("core:far_trees_past_import").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (far-trees-past-import): the import's saved index regions of dimension `dim`: None while
+/// the server's list has not come.
+pub(crate) fn import_regions(dim: u32) -> Option<std::sync::Arc<FxHashSet<IVec2>>> {
+    let g = IMPORT_REGIONS.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref().filter(|(d, _)| *d == dim).map(|(_, r)| r.clone())
+}
+
+/// chiacraft (far-trees-past-import, 12-10): where our far trees may stand in an imported world, as
+/// the far tiles' tree jobs see it (`Lod::import_sites`, read-only). Every column of every imported
+/// cube is in the saved index (`lod_tops::imported_tops` marks them all differing, and an imported
+/// column always keeps a plant or `NO_PLANT`), and the client keeps every column it is sent
+/// (`Lod::set_columns`); so a block column with no saved column, in a region whose columns have all
+/// come, is not the import's: the cubes grow ours there, and so do the far tiles. The edge is the
+/// import's own, to the column (a region only partly imported included).
+pub(crate) struct ImportSites {
+    /// The client's saved columns of this dimension (`Lod::columns`).
+    columns: Arc<SavedColumns>,
+    /// Index regions listed and not in yet (`Lod::import_pending`): their columns are on their way.
+    pending: FxHashSet<IVec2>,
+}
+
+/// chiacraft (far-trees-past-import): what `Lod::import_sites` was made from: the dimension, the
+/// columns' version, and the regions on their way (whether of this dimension, how many).
+type ImportSitesFrom = (u32, u64, bool, usize);
+
+/// chiacraft (far-trees-past-import): what a block column is to our far trees (`ImportSites::site`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Site {
+    /// No saved column, its region's all in: ours.
+    Ours,
+    /// A saved column: the import's.
+    Imported,
+    /// Its region's columns are on their way.
+    Pending,
+}
+
+impl ImportSites {
+    pub(crate) fn site(&self, p: IVec2) -> Site {
+        if !self.pending.is_empty() && self.pending.contains(&p.div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS))) {
+            Site::Pending
+        } else if self.columns.contains(p.x, p.y) {
+            Site::Imported
+        } else {
+            Site::Ours
+        }
+    }
+
+    /// Whether every block column of `lo..=hi` (x, z) is the import's: a far tile wholly over its land,
+    /// where none of ours can stand (`forest::Forest::instances` stops there, as it did for the whole
+    /// imported world before).
+    pub(crate) fn all_imported(&self, lo: IVec2, hi: IVec2) -> bool {
+        self.columns.all_in(lo.x, lo.y, hi.x - lo.x + 1, hi.y - lo.y + 1)
+    }
+
+    /// For the far tile cache's key (`cache::Entry::new`): over tile `key` and a pad round it (crowns
+    /// across its edge), which regions are on their way and which hold saved columns there.
+    pub(crate) fn sig(&self, key: TileKey) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let pad = key.size().max(256);
+        let (lo, hi) = (key.origin() - pad, key.origin() + key.size() - 1 + pad);
+        let (a, b) = (lo.div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS)), hi.div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS)));
+        for z in a.y..=b.y {
+            for x in a.x..=b.x {
+                let r = IVec2::new(x, z);
+                let (r0, r1) = ((r * IMPORT_REGION_BLOCKS).max(lo), (r * IMPORT_REGION_BLOCKS + IMPORT_REGION_BLOCKS - 1).min(hi));
+                let any = self.columns.any_in(r0.x, r0.y, r1.x - r0.x + 1, r1.y - r0.y + 1);
+                (self.pending.contains(&r), any).hash(&mut h);
+            }
+        }
+        h.finish() | 1
+    }
+}
+
+/// chiacraft (far-trees-past-import): for the far tile cache's key, what our far trees over tile `key`
+/// of dimension `dim` depend on: 0 outside an imported world or with the key off, else whether the
+/// server's list has come (`sites`) and `ImportSites::sig`.
+pub(crate) fn past_import_sig(dim: u32, key: TileKey, sites: Option<&ImportSites>) -> u64 {
+    if !imported(dim) || !far_trees_past_import() {
+        return 0;
+    }
+    sites.map_or(2, |s| s.sig(key))
 }
 
 /// Whether dimension `dim`'s world is an imported one (`IMPORTED_DIMS`).
@@ -4288,6 +4401,10 @@ pub struct Lod {
     /// held one runs out; and the probe: tiles held, released, past the limit, the longest wait.
     import_pending: FxHashSet<IVec2>,
     import_pending_dim: u32,
+    /// chiacraft (far-trees-past-import, 12-10): the far tree jobs' view of the import
+    /// (`import_sites`), with what it was made from; dropped before the columns change, so the store
+    /// isn't copied for it (`Arc::make_mut`).
+    import_sites: Option<(ImportSitesFrom, Arc<ImportSites>)>,
     import_held: FxHashMap<TileKey, Instant>,
     import_wake: Option<Instant>,
     import_probe: ImportHoldProbe,
@@ -4313,6 +4430,8 @@ pub struct Lod {
     /// bake again under way when they changed (the seasons' leaves, `set_biome_tints`), and its
     /// atlases still to write into the textures, a few a frame (`FOREST_WRITES`).
     forest_tints: Option<forest::TintTable>,
+    /// chiacraft (far-trees-past-import, 12-10): how far the colours had moved for the bake running (`forest_colors`'s log).
+    rebake_moved: u32,
     rebaking: Option<(Receiver<forest::Atlases>, Instant)>,
     refill: std::collections::VecDeque<(usize, Vec<Vec<u8>>)>,
     /// Drawn height bounds guide priorities, never conservative visibility bounds.
@@ -4602,6 +4721,7 @@ impl Lod {
             held_fast: false,
             import_pending: FxHashSet::default(),
             import_pending_dim: u32::MAX,
+            import_sites: None,
             import_held: FxHashMap::default(),
             import_wake: None,
             import_probe: ImportHoldProbe::default(),
@@ -4615,6 +4735,7 @@ impl Lod {
             shapes_held: None,
             baking: None,
             forest_tints: None,
+            rebake_moved: 0,
             rebaking: None,
             refill: std::collections::VecDeque::new(),
             ready: FxHashMap::default(),
@@ -4753,6 +4874,31 @@ impl Lod {
         }
     }
 
+    /// chiacraft (far-trees-past-import, 12-10): the far tree jobs' view of the import
+    /// (`ImportSites`: the saved columns, read-only, and the regions on their way), made again when
+    /// either changed. None outside an imported world, with `core:far_trees_past_import` off, till the
+    /// server's list of regions has come, or before this dimension's columns are known: no tree of
+    /// ours then (`forest::Forest::instances`).
+    fn import_sites(&mut self) -> Option<Arc<ImportSites>> {
+        if !imported(self.dim) || !far_trees_past_import() || import_regions(self.dim).is_none() || self.columns_dim != self.dim {
+            self.import_sites = None;
+            return None;
+        }
+        let pending = self.import_pending_dim == self.dim;
+        let from = (self.dim, self.columns_version, pending, if pending { self.import_pending.len() } else { 0 });
+        if let Some((was, sites)) = &self.import_sites
+            && *was == from
+        {
+            return Some(sites.clone());
+        }
+        let sites = Arc::new(ImportSites {
+            columns: self.columns.clone(),
+            pending: if pending { self.import_pending.clone() } else { FxHashSet::default() },
+        });
+        self.import_sites = Some((from, sites.clone()));
+        Some(sites)
+    }
+
     /// chiacraft (import-hold, 12-08): the server's word on dimension `dim`'s saved index regions
     /// (`ToClient::LodRegions`): `pending` on their way (a whole list begun), `done` sent with no
     /// columns (their columns, when they have some, say so themselves: `set_columns`).
@@ -4762,12 +4908,21 @@ impl Lod {
         // both are kept: a region the client heard of only as done is the import's too.
         if !pending.is_empty() || !done.is_empty() {
             let mut g = IMPORT_REGIONS.lock().unwrap_or_else(|e| e.into_inner());
-            let mut set = g
-                .as_ref()
-                .filter(|(d, _)| *d == dim)
-                .map_or_else(FxHashSet::default, |(_, r)| (**r).clone());
+            let old = g.as_ref().filter(|(d, _)| *d == dim).map(|(_, r)| r.clone());
+            let mut set = old.as_deref().cloned().unwrap_or_default();
             set.extend(pending.iter().chain(done).map(|&(x, z)| IVec2::new(x, z)));
+            // chiacraft (far-trees-past-import, 12-10): a list new or grown changes where our far
+            // trees stand (`forest::Forest::instances`): the tiles made before it are made again.
+            let grown = old.as_ref().is_none_or(|o| o.len() != set.len());
             *g = Some((dim, std::sync::Arc::new(set)));
+            drop(g);
+            if grown && dim == self.dim && imported(dim) && far_trees_past_import() {
+                self.stale.extend(self.ready.keys().copied());
+                self.stale.extend(self.pending.iter().copied());
+                if !self.stale.is_empty() {
+                    self.dirty = true;
+                }
+            }
         }
         if !pending.is_empty() {
             if dim != self.import_pending_dim {
@@ -4794,6 +4949,19 @@ impl Lod {
             return;
         }
         self.dirty = true;
+        // chiacraft (far-trees-past-import, 12-10): its block columns with no saved column are ours
+        // now (`ImportSites`): the tiles whose trees reach into it (a pad round each, as
+        // `ImportSites::sig`) are made again.
+        if imported(self.dim) && far_trees_past_import() && self.import_pending_dim == self.dim {
+            let (lo, hi) = (r * IMPORT_REGION_BLOCKS, r * IMPORT_REGION_BLOCKS + IMPORT_REGION_BLOCKS - 1);
+            let meets = |key: &TileKey| {
+                let pad = key.size().max(256);
+                let (a, b) = (key.origin() - pad, key.origin() + key.size() - 1 + pad);
+                a.x <= hi.x && b.x >= lo.x && a.y <= hi.y && b.y >= lo.y
+            };
+            let near: Vec<TileKey> = self.ready.keys().chain(self.pending.iter()).copied().filter(meets).collect();
+            self.stale.extend(near);
+        }
         if self.import_pending.is_empty() {
             let p = &self.import_probe;
             log::info!(
@@ -4839,6 +5007,8 @@ impl Lod {
     }
 
     pub fn set_columns(&mut self, dim: u32, all: bool, part: bool, cols: &[LodColumn]) {
+        // chiacraft (far-trees-past-import): made again from the new columns (`import_sites`).
+        self.import_sites = None;
         if all || dim != self.columns_dim {
             // chiacraft (lod-ab, step 2): paged to a swap file past `core:lod_memory` MB.
             self.columns = Arc::new(saved_memory().map_or_else(SavedColumns::default, SavedColumns::paged));
@@ -5078,7 +5248,7 @@ impl Lod {
         if let Some((rx, started)) = &self.rebaking
             && let Ok(images) = rx.try_recv()
         {
-            log::debug!(target: "load", "distant forest: {} atlases baked again in {:.0} ms", images.len(), started.elapsed().as_secs_f64() * 1e3);
+            log::debug!(target: "load", "distant forest: {} atlases baked again in {:.0} ms (colours moved {})", images.len(), started.elapsed().as_secs_f64() * 1e3, self.rebake_moved);
             self.refill = images.into_iter().enumerate().collect();
             self.rebaking = None;
         }
@@ -5091,7 +5261,13 @@ impl Lod {
             return;
         }
         let tints = forest::TintTable { table: world.biome_tints(), kinds: c.tint_kinds.len() };
-        if self.forest_tints.as_ref() != Some(&tints) {
+        // chiacraft (far-trees-past-import, 12-10, `core:forest_rebake_step`): only a visible move since
+        // the last bake, in a colour an atlas takes, bakes again; the table it is held against stays the
+        // baked one, so slow drift adds up. Before, any change rebaked every atlas: in an imported world
+        // the table is told every second (base's snow line), 506 atlases baked each time (ftr, 12-10).
+        let moved = self.forest_tints.as_ref().map_or(u32::MAX, |old| old.moved(&tints, terrain.forest.tint_kinds()));
+        if moved >= forest_rebake_step().max(1) {
+            self.rebake_moved = moved;
             self.rebaking = Some((terrain.forest.rebake(tints.clone()), Instant::now()));
             self.forest_tints = Some(tints);
         }
@@ -5588,11 +5764,12 @@ impl Lod {
                     if trees && grove_wait_on() && !self.groves_early.remove(&key) {
                         self.grove_wait.insert(key, Instant::now());
                         // Its job dropped while it was cut a moment (`grove_job_taken`): again now.
-                        if !grove_jobs().lock().contains_key(&key)
-                            && let Some(terrain) = &self.terrain
-                        {
-                            log::info!("far trees: tile {key:?} uploaded with no grove job: sent again");
-                            send_groves(terrain.clone(), key, self.alive.clone());
+                        if !grove_jobs().lock().contains_key(&key) && self.terrain.is_some() {
+                            let sites = self.import_sites();
+                            if let Some(terrain) = &self.terrain {
+                                log::info!("far trees: tile {key:?} uploaded with no grove job: sent again");
+                                send_groves(terrain.clone(), key, self.alive.clone(), sites);
+                            }
                         }
                     }
                     if !render.upload_far_lod(gpu, key, custom, trees) {
@@ -8409,6 +8586,8 @@ impl Lod {
         if self.memory_retry.is_some() {
             return;
         }
+        // chiacraft (far-trees-past-import, 12-10): where our far trees may stand in an imported world.
+        let sites = self.import_sites();
         let Some(terrain) = &self.terrain else { return };
         let columns = (self.columns_dim == self.dim).then_some(&self.columns);
         let edits = (self.edits_dim == self.dim).then_some(&self.edits);
@@ -8586,6 +8765,7 @@ impl Lod {
                 && (!(self.columns_dim == self.dim && self.columns_seen)
                     || self.import_pending_dim == self.dim && !self.import_pending.is_empty() && self.import_region_pending(key));
             let alive = self.alive.clone();
+            let sites = sites.clone();
             jobs::spawn(jobs::Kind::Start, key, start_pool(), move || {
                 let busy = timing::start();
                 timing::stamp(key, timing::Stage::Started);
@@ -8635,7 +8815,7 @@ impl Lod {
                     // chiacraft (far-tree-cover, 12-07): its groves after its ground, in their own job
                     // (the Manager: the ground's making must not wait on them).
                     if trees {
-                        send_groves(terrain.clone(), key, alive.clone());
+                        send_groves(terrain.clone(), key, alive.clone(), sites.clone());
                     }
                     timing::busy(false, busy);
                     return;
@@ -8655,6 +8835,7 @@ impl Lod {
                     edits_hash,
                     cells,
                     (crowns, leaf_table(), cull_filled(), pre, far_forest_floor_on(), key.level >= canopy_level(), if key.level <= far_plant_levels() { far_plant_samples() as u8 } else { 0 }, far_plant_tint()),
+                    past_import_sig(dim, key, sites.as_deref()),
                 );
                 cache.set_early(early);
                 let loaded = cache.load(key);
@@ -8669,7 +8850,7 @@ impl Lod {
                     let custom = tile_custom(false);
                     trace::step(key, "to-gpu-queue", 0, false);
                     let _ =
-                        jobs.send(LodJob { dim, seed, key, done, terrain, cache, columns, edits, custom, cells, prefilter: pre, alive });
+                        jobs.send(LodJob { dim, seed, key, done, terrain, cache, columns, edits, custom, cells, prefilter: pre, alive, sites });
                 }
                 timing::busy(false, busy);
             });

@@ -534,6 +534,29 @@ impl ColumnStore {
         false
     }
 
+    /// chiacraft (far-trees-past-import, 12-10): whether every column in `x0..x0 + w` by `z0..z0 + h` is
+    /// saved (never reads the disk): a far tile wholly over an imported world's land.
+    pub fn all_in(&self, x0: i32, z0: i32, w: i32, h: i32) -> bool {
+        let (bx0, bz0, bx1, bz1) = (x0 >> SHIFT, z0 >> SHIFT, (x0 + w - 1) >> SHIFT, (z0 + h - 1) >> SHIFT);
+        for bz in bz0..=bz1 {
+            for bx in bx0..=bx1 {
+                let Some(slot) = self.blocks.get(&IVec2::new(bx, bz)) else { return false };
+                if slot.columns == (SIDE * SIDE) as usize {
+                    continue;
+                }
+                let o = IVec2::new(bx << SHIFT, bz << SHIFT);
+                let (lx0, lz0) = ((x0 - o.x).max(0), (z0 - o.y).max(0));
+                let (lx1, lz1) = ((x0 + w - o.x).min(SIDE), (z0 + h - o.y).min(SIDE));
+                for lz in lz0..lz1 {
+                    if !(lx0..lx1).all(|lx| slot.has((lz * SIDE + lx) as usize)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// Every saved column in `x0..=x1` by `z0..=z1`.
     pub fn each_in(&self, x0: i32, z0: i32, x1: i32, z1: i32, mut f: impl FnMut(LodColumn)) {
         for bz in (z0 >> SHIFT)..=(z1 >> SHIFT) {
@@ -670,6 +693,20 @@ mod tests {
             assert_eq!(store.get(c.x, c.z).as_ref(), Some(c));
         }
         assert!(store.stats().4 > 0, "written to disk");
+    }
+
+    #[test]
+    fn all_in_needs_every_column() {
+        let mut store = ColumnStore::default();
+        let cols: Vec<LodColumn> = (0..100).flat_map(|z| (0..100).map(move |x| col(x, z, 70, &[]))).collect();
+        store.set(cols.iter().map(|c| (IVec2::new(c.x, c.z), Some(c))));
+        assert!(store.all_in(0, 0, 100, 100));
+        assert!(store.all_in(10, 70, 5, 30));
+        assert!(!store.all_in(0, 0, 101, 100));
+        assert!(!store.all_in(-1, 0, 2, 2));
+        store.set([(IVec2::new(50, 50), None)]);
+        assert!(!store.all_in(40, 40, 20, 20));
+        assert!(store.all_in(51, 40, 20, 20));
     }
 
     #[test]
