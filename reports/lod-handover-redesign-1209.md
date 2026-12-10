@@ -211,6 +211,16 @@ draw walls was the `shown_beside` band override (cause 1). The garden (f1124) is
 with the ring. The other ungated change, the first
 fade at 150 ms, is timing only.
 
+### Garden pillar fix: what the confirm batch watches (`core:lod_natural_ground`, e2be04f0d + a8292b2d1)
+
+Arm N0 (the fix off) against C, in far towns as well as the garden (Near LOD smooth's review, 12-09):
+- **More spans in towns.** "Known" under a stack means saved, not air, and the ground list leaves out trunks and blocks
+  that don't show: a thick build on a log foundation, a glass floor or leaves now floats as spans over the ground below,
+  where it was one ground column. The shape stays; quads per far tile go up. N0 vs C frame times settle the cost.
+- **Footing fill.** Over 8 spans, the lowest kept span reaches down across any air to where the dropped ones began: a
+  tall hall's arch or window column fills solid in the kept block's colour, about as the old one ground column drew it.
+  A filled arch in a far town is this, not a new hole family.
+
 ### Laptop (3060, Medium check, view 16; arms compared within the laptop only)
 
 - A cold and warm: no real cube-arrival step at the rose, grass or badlands boxes (largest wobble +2.5 / -0.7 / +3.1 cold,
