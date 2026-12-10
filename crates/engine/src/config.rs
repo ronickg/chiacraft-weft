@@ -1132,6 +1132,12 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (fast-flight-server): simulated cubes a client generates the same are not sent
         // to it (its own copy stays); off sends them all, as upstream (A/B).
         number("core:skip_generated_cubes", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (import-edge-send, 12-10): in an imported world formula cubes are sent, never
+        // skipped as the client's own (it makes none there); 0 = skipped as before.
+        number("core:import_send_formula", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (import-edge-guess, 12-10): in an imported world the client still makes the
+        // columns outside every saved index region (past the edge); 0 = none, as before.
+        number("core:import_edge_guess", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (fast-flight-server): flying faster than this (blocks a second) in creative or
         // spectator, the server simulates only the cubes right round the player; 0: never (A/B).
         number("core:fast_flight_speed", ck::INT, 40.0, 0.0, 1000.0, 1.0),
@@ -1401,10 +1407,25 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // described left the far land in the old colours all run, and split the tile cache's key.
         // 0: made once a world, as before.
         number("core:lod_pack_reload", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (mod-rev, 12-10): the far terrain's signature (the tile cache's key) takes each
+        // mod's revision from its content: a zip's file names, sizes and checksums, a folder mod's
+        // library (`modloader::content_revision_of`). TKb3: the same mods zipped again gave another
+        // revision and every cached tile stale. 0: the mod file's size and time, as before.
+        number("core:lod_mods_content", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (pack-form, 12-09): a far tile made in merged cells has its own place in the tile
         // pack, beside the same tile made a column wide (`client::lod::cache::form_place`); PE: the two
         // replaced each other near the camera on the leg. 0: one place a tile, as before.
         number("core:lod_cache_form_place", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (index-keep, 12-09): the saved LOD index is keyed by the code that makes its
+        // columns, not by edits to `server/lod_tops.rs`'s marked bookkeeping blocks
+        // (`server::lod_tops::index_key`): an update touching only those keeps every world's index
+        // (an import's rebuild took 475-514 s under load). 0: by the whole file, as before.
+        number("core:lod_index_key_rules", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (tile-key, 12-09): the far tile cache is keyed by the code that shapes a tile
+        // (`client::lod::cache` `TILE_CODE`: `lod.rs` without its marked selection, view and probe
+        // blocks, the lod modules, `terrain_gpu.rs`, comments left out), not every byte of `lod.rs`.
+        // 0: by `WEFT_LOD_MESHER`, as before.
+        number("core:lod_cache_code_rules", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-readers, 12-08): far reader threads above normal priority, as the pools beside
         // them (`server::load::far_readers_above`); at normal, Windows runs a thread under busy
         // above-normal ones only on its starvation boost (about every 4 s). 0 = normal, as before.
@@ -1705,8 +1726,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:far_import_hold_holes", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-handover, 12-07): a far tile shown for the first time, with no coarser or
         // finer tile of its own to fade from (the reach's edge, after a /tp), comes out of the fog
-        // colour over this many ms (`Lod::draw_frontier`). 0 = at once, as before. 150 (Ronald 12-09, part F
-        // of the handover redesign; was 500).
+        // colour over this many ms (`Lod::draw_frontier`). 0 = at once, as before.
+        // chiacraft (firstfade150, 12-09): 150 ms, Ronald's pick (FD2 clip); was 500.
         number("core:lod_first_fade_ms", ck::INT, 150.0, 0.0, 3000.0, 50.0),
         // chiacraft (firstfog, 12-09): a far tile's first fade starts fully fogged in its first frame
         // (`client::lod` `first_frame_fogged`); off, that frame drew the tile whole and unfogged (the
