@@ -145,6 +145,17 @@ pub(crate) fn prefilter_wet() -> bool {
     config::try_by_name("core:lod_prefilter_wet").is_some_and(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (lod-redesign, 12-10): `core:lod_wet_shore`, how a kept-wet shore cell (`prefilter_wet`) meets
+/// the land: 0 at its own middle's depth; 1 a block under the sea, a shallow bed at the water line
+/// (`terrain.wgsl`, the job's bit 2); 2 at its depth, with the dry cell's wall down to it in the top block, not
+/// the filler (stone on a bare shore: grey squares down to the water, Horizon gap's far shore). Far cache key.
+pub(crate) fn wet_shore() -> u32 {
+    if !prefilter_wet() {
+        return 0;
+    }
+    config::try_by_name("core:lod_wet_shore").map_or(0, |id| config::get(id).clamp(0.0, 2.0) as u32)
+}
+
 /// chiacraft (lod-redesign, 12-10): `core:lod_wet_log`, a debug `load` line for each tile made at
 /// level 2 or up with cells `WET_RAISED`: how many, and whether they were kept wet or drawn dry.
 fn wet_log() -> bool {
@@ -1982,6 +1993,7 @@ fn mesh(
             );
         }
     }
+    let shore_walls = wet_shore() == 2;
     let mut h = height_grid(words, key.level == 0);
     // Ground deeper than the sky's light reaches is as dark at any depth: it is laid as high as
     // that, a flat floor of few quads and no walls.
@@ -2361,7 +2373,10 @@ fn mesh(
                     .max(i16::MIN as i32);
                 let mut bottom = skirt + 1;
                 lo = lo.min(bottom);
-                let (under_tex, under_tint) = face_of(under, dir);
+                // chiacraft (lod-redesign, `core:lod_wet_shore` 2): a dry cell's wall down to a sea in its
+                // top block, as a beach meets the water, not its filler.
+                let shore_wall = shore_walls && key.level >= 2 && over(i, j).1 == 0 && over(ni, nj).1 != 0;
+                let (under_tex, under_tint) = face_of(if shore_wall { top } else { under }, dir);
                 if ny < y
                     && over(i, j).1 == 0
                     && light & 0xFF_FFFF == 0

@@ -1842,6 +1842,10 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
     // whose middle column lies under the sea keeps its own ground, so a shore corner cannot lift it
     // over the water the finer tiles draw there.
     let prefilter_wet = (u32(jobs[job + 3u]) & 2u) != 0u;
+    // chiacraft (lod-redesign, 12-10, `core:lod_wet_shore` 1, the fourth word's bit 2): a kept-wet cell a
+    // shore corner reaches lies a block under the sea, not at its deep middle: a shallow bed (the rule's
+    // beach top) at the water line, as the real thin beach, where the deep middle dropped it.
+    let wet_shore_bed = (u32(jobs[job + 3u]) & 4u) != 0u;
     let cell_corners = prefilter && !cave_corners;
     let cell_side = LOD_GROUP_SIDE + 1u;
     var corners_n = select(0u, u32(span.x * span.y), cave_corners);
@@ -1910,6 +1914,8 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
         wet_raised = wet && corners_high >= desc[D_SEA];
         if !(prefilter_wet && wet) {
             high = max(high, corners_high);
+        } else if wet_shore_bed && wet_raised {
+            high = max(high, desc[D_SEA] - 1);
         }
     }
     var y = high;
