@@ -471,7 +471,34 @@ enum Rebuild {
         /// Cubes saved since the worker took its snapshot.
         saved: FxHashSet<IVec3>,
         _keep_running: Arc<()>,
+        _counted: RebuildCounted,
     },
+}
+
+/// chiacraft (index-wait, 12-09): saved LOD rebuilds running now, in any dimension: one counted
+/// while a `Rebuild::Running` lives (finished, or the world closed). Scripts wait on it
+/// (`until lod_index_built`, through `client_flags::LOD_INDEX_BUILT`): under load PKc2's rebuild
+/// ran 475 s and ended 20 s before the 20x leg its fixed 500 s wait was meant to clear.
+static REBUILDS_RUNNING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// chiacraft (index-wait): how many saved LOD rebuilds are running now.
+pub(crate) fn rebuilds_running() -> u32 {
+    REBUILDS_RUNNING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+struct RebuildCounted;
+
+impl RebuildCounted {
+    fn new() -> Self {
+        REBUILDS_RUNNING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self
+    }
+}
+
+impl Drop for RebuildCounted {
+    fn drop(&mut self) {
+        REBUILDS_RUNNING.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 struct Rebuilt {
@@ -1233,7 +1260,7 @@ impl DimTops {
             let _ = done_tx.send(Rebuilt { columns: snapshot.columns, edited_scatter: snapshot.edited_scatter, index, swapped, resident });
             });
         });
-        self.rebuild = Rebuild::Running { done, saved: FxHashSet::default(), _keep_running: keep_running };
+        self.rebuild = Rebuild::Running { done, saved: FxHashSet::default(), _keep_running: keep_running, _counted: RebuildCounted::new() };
         false
     }
 

@@ -4736,7 +4736,9 @@ impl Client {
                     + 128 * (far_water_debug() == 2) as u32
                     + 256 * (far_water_debug() == 3) as u32
                     // bit 512, `core:far_water_blend` (`world.wgsl` `lod_vertex`'s `water_mix`).
-                    + 512 * lod::water_blend() as u32) as f32,
+                    + 512 * lod::water_blend() as u32
+                    // chiacraft (far-glass, 12-09): bit 1024, `core:far_glass_dark` (`world.wgsl` `lod_face_color`).
+                    + 1024 * lod::glass_dark() as u32) as f32,
             ],
             clouds: self.sky.cloud_shade[0],
             cloud_cells: self.sky.cloud_shade[1],
