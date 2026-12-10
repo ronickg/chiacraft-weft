@@ -1766,6 +1766,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // lowers the pick's share, instead of raising the memory floor for the whole view
         // (`client::lod` `memory_soft_fail`). On by default since 12-10 (decided). Off: the floor, as before.
         number("core:lod_memory_soft", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (pickcost, 12-10): the far-tile pick counts each tile at its real cost (a GPU-made
+        // far tile its fixed buffer) and leaves room for stand-ins and fades (`client::lod` `pick_cap`).
+        // Off: the level-mean guess and the share alone, as before.
+        number("core:lod_pick_real_cost", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (landrate, 12-10): four times a second with `load` debug, the far tiles drawn ahead
         // by distance band and level beside the level the distance rule wants (`client::lod`
         // `log_levels`, "lod levels ahead"). Off: no line.

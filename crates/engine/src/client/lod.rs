@@ -727,6 +727,12 @@ fn flag(name: &str) -> bool {
 fn memory_soft() -> bool {
     !cfg!(test) && config::try_by_name("core:lod_memory_soft").is_some_and(|id| config::get(id) != 0.0)
 }
+
+/// chiacraft (pickcost, 12-10): `core:lod_pick_real_cost` (on), the pick counts tiles at their real
+/// cost and leaves room for stand-ins and fades (`Lod::pick_quads`, `Lod::pick_cap`). Off under test.
+fn pick_real_cost() -> bool {
+    !cfg!(test) && config::try_by_name("core:lod_pick_real_cost").is_none_or(|id| config::get(id) != 0.0)
+}
 /// chiacraft (memsoft): each failed upload lowers the pick's share by this, down to `SOFT_SHARE_MIN`.
 const SOFT_SHARE_STEP: f64 = 0.1;
 const SOFT_SHARE_MIN: f64 = 0.4;
@@ -4471,6 +4477,8 @@ pub struct Lod {
     /// (`SELECT_SHARE`, lowered by failed uploads), when the pressure was last checked, and what this
     /// second's failures did: spares freed, stand-ins and shown tiles freed off screen, uploads refused.
     select_share: f64,
+    /// chiacraft (pickcost): far tiles are made on the GPU (`core:lod_pick_real_cost`).
+    far_gpu: bool,
     soft_checked: Option<Instant>,
     soft_freed: [u32; 4],
     generation: u64,
@@ -4755,6 +4763,7 @@ impl Lod {
             memory_retry: None,
             memory_recover: None,
             select_share: SELECT_SHARE,
+            far_gpu: false,
             soft_checked: None,
             soft_freed: [0; 4],
             generation: 0,
@@ -5824,6 +5833,7 @@ impl Lod {
         let viewport = screen::of((frame.width, frame.height));
         PLANT_SCREEN_H.store(viewport.1, std::sync::atomic::Ordering::Relaxed);
         let far_compute = far_compute.filter(|_| render.far_lod.enabled());
+        self.far_gpu = far_compute.is_some();
         let quality = lod_detail();
         let aspect = viewport.0.max(1) as f32 / viewport.1.max(1) as f32;
         let guard = super::world_render::Camera { fov: (camera.fov * 1.1).min(175.0), ..*camera };
@@ -5851,15 +5861,48 @@ impl Lod {
             let used = render.lod_budget_used();
             let lift = used < SOFT_LIFT && self.select_share < SELECT_SHARE;
             let f = std::mem::take(&mut self.soft_freed);
+            // chiacraft (memsoft, 12-10, tlMS2ac's loop at share 0.40 and 99% used): what holds the far
+            // memory, as shares of the budget: tiles the pick wants, then of the rest tiles fading, stand-ins,
+            // shown tiles the pick no longer wants (kept until what replaces them is ready) and spares.
+            let held = {
+                let wanted: FxHashSet<TileKey> = self.wanted.iter().copied().collect();
+                let mut fading: FxHashSet<TileKey> = FxHashSet::default();
+                for (&parent, fade) in &self.transitions {
+                    fading.insert(parent);
+                    fading.extend(&fade.fine);
+                }
+                let mut q = [0usize; 5];
+                for (k, t) in &self.ready {
+                    let i = if wanted.contains(k) {
+                        0
+                    } else if fading.contains(k) {
+                        1
+                    } else if self.standin.contains(k) {
+                        2
+                    } else if self.frontier.contains(k) {
+                        3
+                    } else {
+                        4
+                    };
+                    q[i] += t.quads;
+                }
+                let budget = super::world_render::lod_budget_quads().max(1) as f64;
+                q.map(|n| n as f64 / budget * 100.0)
+            };
             log::info!(
-                "lod memory soft: used {:.0}%, pick share {:.2}{}; this second {} uploads refused, freed {} spares, {} stand-ins and {} shown tiles off screen",
+                "lod memory soft: used {:.0}%, pick share {:.2}{}; this second {} uploads refused, freed {} spares, {} stand-ins and {} shown tiles off screen; held {:.0}% picked, {:.0}% fading, {:.0}% stand-ins, {:.0}% shown not picked, {:.0}% spare",
                 used * 100.0,
                 self.select_share,
                 if lift { " -> lifted" } else { "" },
                 f[3],
                 f[0],
                 f[1],
-                f[2]
+                f[2],
+                held[0],
+                held[1],
+                held[2],
+                held[3],
+                held[4]
             );
             if lift {
                 self.select_share = SELECT_SHARE;
@@ -8158,17 +8201,11 @@ impl Lod {
         // it), and any fade or start-up overlap then failed an upload and raised the floor (fc3c:
         // 64-block slabs). Ring splits stop at `ring_share()` of the budget; the nearest, largest
         // tiles split first, so the ground just past the cubes keeps its blocks.
-        let mean =
-            if flag("core:level_sums") { self.made_sums } else { level_sums(&self.made_quads) }.map(|(q, n)| q.checked_div(n).unwrap_or(0));
-        let quads_of = |k: &TileKey| -> usize {
-            self.made_quads
-                .get(k)
-                .map_or_else(|| if mean[k.level as usize] > 0 { mean[k.level as usize] } else { guess_quads(k.level) }, |&q| q as usize)
-        };
+        let quads_of = self.pick_quads();
         let cap = (super::world_render::lod_budget_quads() as f64 * ring_share()) as usize;
         let mut quads: usize = tree.iter().map(quads_of).sum();
         let mut ring_held = 0;
-        let total_cap = (super::world_render::lod_budget_quads() as f64 * self.select_share) as usize;
+        let total_cap = self.pick_cap();
         let mut total_held = 0;
         // chiacraft (lod-ab, 12-01): `core:lod_split_keep` (0.125): a tile split now (shown finer)
         // stays split while the tree is within the budget and this share over it; a new split needs the
@@ -8254,6 +8291,57 @@ impl Lod {
         tree
     }
 
+    /// chiacraft (pickcost, 12-10, `core:lod_pick_real_cost`): what a tile costs the pick, in quads. A
+    /// ready tile its real cost (a GPU-made far tile its fixed buffer, `far_lod::TILE_WORDS`), a tile not
+    /// made yet that will be GPU-made the same, others as before (their last made count, else their
+    /// level's mean, else `guess_quads`). Before, a GPU-made tile never entered `made_quads` and was
+    /// counted at the CPU tiles' level mean: the cap and the memory disagreed at any share.
+    fn pick_quads(&self) -> impl Fn(&TileKey) -> usize + Copy + '_ {
+        let mean =
+            if flag("core:level_sums") { self.made_sums } else { level_sums(&self.made_quads) }.map(|(q, n)| q.checked_div(n).unwrap_or(0));
+        let real = pick_real_cost();
+        let far_quads = super::world_render::far_lod::TILE_WORDS.div_ceil(4) as usize;
+        move |k: &TileKey| -> usize {
+            if real {
+                if let Some(t) = self.ready.get(k) {
+                    return t.quads;
+                }
+                if self.far_gpu && k.level >= FAR_LEVEL {
+                    return far_quads;
+                }
+            }
+            self.made_quads
+                .get(k)
+                .map_or_else(|| if mean[k.level as usize] > 0 { mean[k.level as usize] } else { guess_quads(k.level) }, |&q| q as usize)
+        }
+    }
+
+    /// chiacraft (pickcost, 12-10, `core:lod_pick_real_cost`): the quads the pick may fill: its share
+    /// of the budget (`select_share`), and no more than `ROOM_SHARE` of it less what stand-ins and
+    /// fading tiles the last pick did not want hold. They count against the memory but were not the
+    /// pick's, so at share 0.40 the memory still filled (tlMS2ac: 56 refused uploads, 2.9 s apart).
+    /// Off: the share alone, as before.
+    fn pick_cap(&self) -> usize {
+        let budget = super::world_render::lod_budget_quads();
+        let cap = (budget as f64 * self.select_share) as usize;
+        if !pick_real_cost() {
+            return cap;
+        }
+        let wanted: FxHashSet<TileKey> = self.wanted.iter().copied().collect();
+        let mut held: FxHashSet<TileKey> = self.standin.iter().copied().collect();
+        for (&parent, fade) in &self.transitions {
+            held.insert(parent);
+            held.extend(&fade.fine);
+        }
+        let outside: usize = held
+            .iter()
+            .filter(|k| !wanted.contains(k))
+            .filter_map(|k| self.ready.get(k))
+            .map(|t| t.quads)
+            .sum();
+        cap.min(((budget as f64 * ROOM_SHARE) as usize).saturating_sub(outside))
+    }
+
     /// chiacraft (fardist, 12-07, LOD study #1): the tiles all around `view` at the level their distance
     /// wants (`dist_level`, to the tile's centre, its height range counted), made or not: no leaf budget,
     /// no screen area, no still pick, so turning, stopping or zooming never changes far detail. A tile
@@ -8304,14 +8392,8 @@ impl Lod {
                 }
             }
         }
-        let mean =
-            if flag("core:level_sums") { self.made_sums } else { level_sums(&self.made_quads) }.map(|(q, n)| q.checked_div(n).unwrap_or(0));
-        let quads_of = |k: &TileKey| -> usize {
-            self.made_quads
-                .get(k)
-                .map_or_else(|| if mean[k.level as usize] > 0 { mean[k.level as usize] } else { guess_quads(k.level) }, |&q| q as usize)
-        };
-        let total_cap = (super::world_render::lod_budget_quads() as f64 * self.select_share) as usize;
+        let quads_of = self.pick_quads();
+        let total_cap = self.pick_cap();
         // Nearest first (a min-heap on distance), so a cap reached refuses the farthest splits.
         let mut queue = BinaryHeap::new();
         let mut tree = FxHashSet::default();
