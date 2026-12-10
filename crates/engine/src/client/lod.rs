@@ -684,6 +684,22 @@ fn flag(name: &str) -> bool {
     crate::config::try_by_name(name).is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
+/// chiacraft (memsoft, 12-10): `core:lod_memory_soft`, a failed far-tile upload no longer raises the
+/// memory floor (`memory_pressure`: the failed tile's level + 1 for the whole view, every drawn tile
+/// finer than that dropped, held 10-160 s). It frees spares, then tiles off screen, farthest first,
+/// never one on screen, and lowers the pick's share of the budget (`select_share`) a step, so the
+/// next pick coarsens the farthest splits first; lifted once the memory is under `SOFT_LIFT` (checked
+/// each second). tlRG0ac (laptop, 10x): one L4 upload failure at 835.1 s set floor 5, the tiles shown
+/// went from 2006 to 27 and stayed L5+ for 20 s while the budget sat at 8% used.
+fn memory_soft() -> bool {
+    !cfg!(test) && config::try_by_name("core:lod_memory_soft").is_some_and(|id| config::get(id) != 0.0)
+}
+/// chiacraft (memsoft): each failed upload lowers the pick's share by this, down to `SOFT_SHARE_MIN`.
+const SOFT_SHARE_STEP: f64 = 0.1;
+const SOFT_SHARE_MIN: f64 = 0.4;
+/// chiacraft (memsoft): the pick's full share comes back once the far-tile memory is under this.
+const SOFT_LIFT: f64 = 0.5;
+
 /// chiacraft (holeprobe, 12-09): `core:lod_hole_probe`, `Lod::log_holes` on (log only).
 fn hole_probe() -> bool {
     crate::config::try_by_name("core:lod_hole_probe").is_some_and(|id| crate::config::get(id) != 0.0)
@@ -4161,6 +4177,12 @@ pub struct Lod {
     /// chiacraft (lod-ab): when the floor next tries one level finer, and the wait after that
     /// (doubled by each raise). Upstream kept the floor until the world changed.
     memory_recover: Option<(Instant, Duration)>,
+    /// chiacraft (memsoft, `core:lod_memory_soft`): the share of the far-tile memory the pick may fill
+    /// (`SELECT_SHARE`, lowered by failed uploads), when the pressure was last checked, and what this
+    /// second's failures did: spares freed, stand-ins and shown tiles freed off screen, uploads refused.
+    select_share: f64,
+    soft_checked: Option<Instant>,
+    soft_freed: [u32; 4],
     generation: u64,
     pending: FxHashSet<TileKey>,
     /// Tiles wanted, nearest first (the coarser first among tiles as near; chiacraft, lod-ab 11-29), and the view that selected them.
@@ -4436,6 +4458,9 @@ impl Lod {
             memory_min_level: 0,
             memory_retry: None,
             memory_recover: None,
+            select_share: SELECT_SHARE,
+            soft_checked: None,
+            soft_freed: [0; 4],
             generation: 0,
             pending: FxHashSet::default(),
             wanted: Vec::new(),
@@ -4950,6 +4975,8 @@ impl Lod {
             self.memory_min_level = 0;
             self.memory_retry = None;
             self.memory_recover = None;
+            self.select_share = SELECT_SHARE;
+            self.soft_checked = None;
             for (key, _) in self.ready.drain() {
                 render.remove_lod(key);
             }
@@ -5339,7 +5366,9 @@ impl Lod {
                             self.memory_min_level
                         );
                         // chiacraft (standin-evict): stand-ins go before the detail does.
-                        if self.free_standins(Some(key), render, |r| r.lod_budget_used() <= ROOM_SHARE) == 0 {
+                        if memory_soft() {
+                            self.memory_soft_fail(key, m.quads.len(), false, render);
+                        } else if self.free_standins(Some(key), render, |r| r.lod_budget_used() <= ROOM_SHARE) == 0 {
                             self.memory_pressure(key, |k| render.remove_lod(k));
                         }
                         break;
@@ -5370,7 +5399,9 @@ impl Lod {
                         }
                     }
                     if !render.upload_far_lod(gpu, key, custom, trees) {
-                        if self.free_standins(Some(key), render, |r| r.lod_budget_used() <= ROOM_SHARE) == 0 {
+                        if memory_soft() {
+                            self.memory_soft_fail(key, 0, true, render);
+                        } else if self.free_standins(Some(key), render, |r| r.lod_budget_used() <= ROOM_SHARE) == 0 {
                             self.memory_pressure(key, |k| render.remove_lod(k));
                         }
                         break;
@@ -5433,6 +5464,31 @@ impl Lod {
         if self.memory_retry.is_some_and(|t| t <= Instant::now()) {
             self.memory_retry = None;
             self.dirty = true;
+        }
+        // chiacraft (memsoft): once a second while failed uploads hold the pick's share down: a line
+        // (memory used, share, what was freed), and the full share back once the memory is under
+        // `SOFT_LIFT`.
+        if (self.select_share < SELECT_SHARE || self.soft_freed[3] > 0)
+            && self.soft_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+        {
+            let used = render.lod_budget_used();
+            let lift = used < SOFT_LIFT && self.select_share < SELECT_SHARE;
+            let f = std::mem::take(&mut self.soft_freed);
+            log::info!(
+                "lod memory soft: used {:.0}%, pick share {:.2}{}; this second {} uploads refused, freed {} spares, {} stand-ins and {} shown tiles off screen",
+                used * 100.0,
+                self.select_share,
+                if lift { " -> lifted" } else { "" },
+                f[3],
+                f[0],
+                f[1],
+                f[2]
+            );
+            if lift {
+                self.select_share = SELECT_SHARE;
+                self.dirty = true;
+            }
+            self.soft_checked = (self.select_share < SELECT_SHARE).then(Instant::now);
         }
         // chiacraft (lod-ab): one failed upload kept the floor up all session, and with it no spare
         // tiles: tiles flickering in and out of the view were remade thousands of times a minute.
@@ -5758,6 +5814,86 @@ impl Lod {
         self.memory_recover = Some((Instant::now() + wait, wait));
         self.remembered.clear();
         self.dirty = true;
+    }
+
+    /// chiacraft (memsoft, `core:lod_memory_soft`): a far tile's upload failed (`key`, `quads`; `far` a
+    /// GPU-made one). No new work for a second (`request`), as before; then room until the budget
+    /// with it is under `ROOM_SHARE`: spares (no longer wanted or shown) oldest used first, then
+    /// tiles off screen, farthest first, stand-ins or shown alike. A tile on screen or fading stays,
+    /// whatever it costs: the next pick asks for less (`select_share` a step lower), farthest splits
+    /// first. The floor (`memory_min_level`) is never raised.
+    fn memory_soft_fail(&mut self, key: TileKey, quads: usize, far: bool, render: &mut super::world_render::WorldRenderer) {
+        self.soft_freed[3] += 1;
+        self.churn[7] += 1;
+        self.dirty = true;
+        self.memory_retry = Some(Instant::now() + Duration::from_secs(1));
+        let enough = |r: &super::world_render::WorldRenderer| r.lod_share_after(key, quads, far) <= ROOM_SHARE;
+        let mut fading: FxHashSet<TileKey> = FxHashSet::default();
+        for (&parent, fade) in &self.transitions {
+            fading.insert(parent);
+            fading.extend(&fade.fine);
+        }
+        let mut spare: Vec<(u64, u32, TileKey)> = self
+            .ready
+            .iter()
+            .filter(|(k, _)| {
+                **k != key && !fading.contains(k) && !self.wanted.contains(k) && !self.frontier.contains(k) && !self.standin.contains(k)
+            })
+            .map(|(&k, t)| (t.last_used, k.level, k))
+            .collect();
+        spare.sort_unstable();
+        for (_, _, old) in spare {
+            if enough(render) {
+                break;
+            }
+            self.evict(old, render);
+            self.soft_freed[0] += 1;
+        }
+        if !enough(render)
+            && let Some(view) = self.wanted_at
+        {
+            let planes = super::world_render::projection_planes(view.projection);
+            let p = glam::DVec2::new(view.pos.x, view.pos.z);
+            let mut off: Vec<(std::cmp::Reverse<u64>, TileKey)> = self
+                .ready
+                .iter()
+                .filter(|(k, _)| **k != key && !fading.contains(k))
+                .filter_map(|(&k, tile)| {
+                    let origin = k.origin();
+                    let min = (DVec3::new(origin.x as f64, tile.y.0 as f64, origin.y as f64) - view.pos).as_vec3();
+                    let max = (DVec3::new(origin.x as f64 + k.size() as f64, tile.y.1 as f64, origin.y as f64 + k.size() as f64) - view.pos)
+                        .as_vec3();
+                    (view.area(min, max, &planes) <= 0.0).then(|| (std::cmp::Reverse(k.distance(p).0.to_bits()), k))
+                })
+                .collect();
+            off.sort_unstable();
+            let mut freed = FxHashSet::default();
+            for (_, k) in off {
+                if enough(render) {
+                    break;
+                }
+                let standin = self.standin.remove(&k);
+                self.evict(k, render);
+                self.soft_freed[if standin { 1 } else { 2 }] += 1;
+                freed.insert(k);
+            }
+            if !freed.is_empty() {
+                self.wanted.retain(|k| !freed.contains(k));
+            }
+        }
+        self.select_share = (self.select_share - SOFT_SHARE_STEP).max(SOFT_SHARE_MIN);
+        self.soft_checked.get_or_insert_with(Instant::now);
+    }
+
+    /// chiacraft (memsoft): a ready tile let go for room.
+    fn evict(&mut self, k: TileKey, render: &mut super::world_render::WorldRenderer) {
+        self.ready.remove(&k);
+        self.remembered.remove(&k);
+        if !self.pending.contains(&k) {
+            self.zoom_only.remove(&k);
+        }
+        render.remove_lod(k);
+        self.churn[6] += 1;
     }
 
     fn change_frontier(&mut self, next: FxHashSet<TileKey>, now: Instant) {
@@ -6293,6 +6429,10 @@ impl Lod {
                 let max = (DVec3::new(origin.x as f64 + k.size() as f64, tile.y.1 as f64, origin.y as f64 + k.size() as f64) - view.pos)
                     .as_vec3();
                 let on_screen = view.area(min, max, &planes) > 0.0;
+                // chiacraft (memsoft): never one on screen under `core:lod_memory_soft`.
+                if on_screen && memory_soft() {
+                    return None;
+                }
                 Some((on_screen, k.level, std::cmp::Reverse(k.distance(p).0.to_bits()), k))
             })
             .collect();
@@ -7590,7 +7730,7 @@ impl Lod {
         let cap = (super::world_render::lod_budget_quads() as f64 * ring_share()) as usize;
         let mut quads: usize = tree.iter().map(quads_of).sum();
         let mut ring_held = 0;
-        let total_cap = (super::world_render::lod_budget_quads() as f64 * SELECT_SHARE) as usize;
+        let total_cap = (super::world_render::lod_budget_quads() as f64 * self.select_share) as usize;
         let mut total_held = 0;
         // chiacraft (lod-ab, 12-01): `core:lod_split_keep` (0.125): a tile split now (shown finer)
         // stays split while the tree is within the budget and this share over it; a new split needs the
@@ -7729,7 +7869,7 @@ impl Lod {
                 .get(k)
                 .map_or_else(|| if mean[k.level as usize] > 0 { mean[k.level as usize] } else { guess_quads(k.level) }, |&q| q as usize)
         };
-        let total_cap = (super::world_render::lod_budget_quads() as f64 * SELECT_SHARE) as usize;
+        let total_cap = (super::world_render::lod_budget_quads() as f64 * self.select_share) as usize;
         // Nearest first (a min-heap on distance), so a cap reached refuses the farthest splits.
         let mut queue = BinaryHeap::new();
         let mut tree = FxHashSet::default();

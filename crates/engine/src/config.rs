@@ -1733,6 +1733,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // (`client::lod` `first_frame_fogged`); off, that frame drew the tile whole and unfogged (the
         // one-frame towns over the horizon at 20x).
         number("core:lod_first_frame_fogged", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (memsoft, 12-10): a failed far-tile upload frees spares and tiles off screen and
+        // lowers the pick's share, instead of raising the memory floor for the whole view
+        // (`client::lod` `memory_soft_fail`). Off: the floor, as before.
+        number("core:lod_memory_soft", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (holeprobe, 12-09): a far tile's first fade comes in by the dither of a fade in, not
         // out of the fog colour (`client::lod` `first_fade_dither`). On (Ronald 12-09); 0: from the fog, as before.
         number("core:lod_first_fade_dither", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
