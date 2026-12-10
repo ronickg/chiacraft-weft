@@ -180,7 +180,7 @@ Glitch finder (notes/crew/glitches.md; compare_HOBac_HOAac.tsv, compare_HOBaw_HO
 | (e) N2 jungle canopy swap, N4, M1 | present | present | same |
 | F1 far towns above the right horizon (f273-285) | trace at f287 / clean | 13 frames / clean | **worse cold** (suspect: part F's horizon cull; F0 decides) |
 | PIL caps and lantern strings as pillars | none | present / present | **new in A; two causes.** (1) N1b f88-102, in every hored arm: `shown_beside` forced false past the cube band (ungated), far column walls beside cube columns. Fixed a8a3fcd24: hog A clean there. (2) The garden f1118-1130, in A, F0, L0 and hog A but not R0 or B: the ring's 87 b handover at 20x shows the garden as far tiles, whose caps and hanging flowers are columns to the ground (far data: the merge vote on hanging sides, the stem span; worse with float off). Fix: Near LOD smooth's merge.rs mushroom-crown change, for the confirm batch |
-| (f) near build-up (cathedral ~f136) | present | present | same (part G's batch) |
+| (f) near build-up (cathedral ~f136) | present | present | **not a load glitch**: A warm and B warm show the same crown holes and floating blossom at f134 and f140 as A cold, and G matches A frame for frame (hog): the canopy as built. Closed |
 | View cone within 128 (as counted / ring-aware) | 0 s / 0 s | 0 s / 0 s | pass both |
 | Frame time x20 leg p50 / p99 / max (ms) | 2.87 / 5.89 / 17.2, warm 2.98 / 5.34 / 29.3 | 2.88 / 5.17 / 18.4, warm 2.82 / 4.90 / 16.8 | same or better |
 | Memory peak (GB), all 4 runs | 9.43-10.25 (avg 9.88) | 9.87-10.42 (avg 10.16) | about the same: +0.3 GB on average, the ranges overlap (the first pass's +0.5 was one pair) |
