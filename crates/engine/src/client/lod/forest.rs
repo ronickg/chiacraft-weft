@@ -878,42 +878,48 @@ impl Forest {
 /// import's columns, with a crown over them, in regions on their way; and where the ours and the
 /// import's stood (min, max x/z).
 #[derive(Default)]
-struct PastImport {
+pub(super) struct PastImport {
     /// The tile lies wholly over the import's columns (none of ours looked for).
-    inside: u32,
-    ours: u32,
-    imported: u32,
-    crown_over: u32,
-    pending: u32,
-    ours_box: Option<(IVec2, IVec2)>,
-    imported_box: Option<(IVec2, IVec2)>,
+    pub(super) inside: u32,
+    pub(super) ours: u32,
+    pub(super) imported: u32,
+    /// Trees whose crown reaches over the import's columns: left out (levels 1+), or (level 0) the
+    /// blocks of ours cut there.
+    pub(super) crown_over: u32,
+    pub(super) pending: u32,
+    pub(super) ours_box: Option<(IVec2, IVec2)>,
+    pub(super) imported_box: Option<(IVec2, IVec2)>,
 }
 
-fn grow(b: Option<(IVec2, IVec2)>, p: IVec2) -> (IVec2, IVec2) {
+pub(super) fn grow(b: Option<(IVec2, IVec2)>, p: IVec2) -> (IVec2, IVec2) {
     b.map_or((p, p), |(lo, hi)| (lo.min(p), hi.max(p)))
 }
 
 impl PastImport {
     /// A line for a tile at the import's edge (ours and the import's, or ours and a region on its way),
     /// and every 10 s the totals so far: the proof the rule holds is in the numbers (the Manager, 12-10).
-    fn log(&self, key: TileKey, gpu: bool) {
+    pub(super) fn log(&self, key: TileKey, gpu: bool) {
         use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
         static SUMS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
         static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-        let edge = self.ours > 0 && (self.imported + self.crown_over + self.pending) > 0;
+        // chiacraft (far-trees-past-import): every level-0 tile with any of it too (the band past the
+        // cubes, where the ghosts stood: the Manager wants it proved from numbers).
+        let edge = self.ours > 0 && (self.imported + self.crown_over + self.pending) > 0
+            || key.level == 0 && (self.ours + self.imported + self.crown_over + self.pending) > 0;
         for (i, n) in [1, self.ours, self.imported, self.crown_over, self.pending, u32::from(edge), self.inside].into_iter().enumerate() {
             SUMS[i].fetch_add(u64::from(n), Relaxed);
         }
         if edge {
             let b = |b: Option<(IVec2, IVec2)>| b.map_or_else(|| "none".to_string(), |(lo, hi)| format!("x {}..{} z {}..{}", lo.x, hi.x, lo.y, hi.y));
             log::info!(
-                "far trees past import: tile {key:?} ({}): {} ours at {}; {} on the import's columns at {}; {} crowns over them; {} in regions on their way",
-                if gpu { "gpu" } else { "cpu" },
+                "far trees past import: tile {key:?} ({}): {} ours at {}; {} on the import's columns at {}; {} {} over them; {} in regions on their way",
+                if key.level == 0 { "l0 blocks" } else if gpu { "gpu" } else { "cpu" },
                 self.ours,
                 b(self.ours_box),
                 self.imported,
                 b(self.imported_box),
                 self.crown_over,
+                if key.level == 0 { "blocks cut" } else { "crowns" },
                 self.pending
             );
         }

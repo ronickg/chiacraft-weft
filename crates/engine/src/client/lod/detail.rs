@@ -76,6 +76,9 @@ impl<'a> Detail<'a> {
         let end = origin + IVec2::splat(CELLS - 1);
         let margin = forest::shadow_margin(1);
         let mut generated = FxHashMap::<IVec2, Vec<Span>>::default();
+        // chiacraft (far-trees-past-import): roots ours, on the import's columns, in regions on their way;
+        // blocks of ours cut over the import's columns (`forest::PastImport`).
+        let mut tally = forest::PastImport::default();
         for (fi, feature) in def.features.iter().enumerate() {
             let Some((spacing, _)) = feature.impostor_grid() else { continue };
             let s = IVec2::splat(spacing);
@@ -98,11 +101,28 @@ impl<'a> Detail<'a> {
                     }
                     // chiacraft (far-trees-past-import, 12-10): in an imported world, only past its edge
                     // (`super::ImportSites`): a root on the import's columns or in a region on its way, none.
-                    if sites.is_some_and(|s| s.site(root) != super::Site::Ours) {
-                        continue;
+                    if let Some(s) = sites {
+                        match s.site(root) {
+                            super::Site::Ours => {}
+                            super::Site::Imported => {
+                                if root.cmpge(origin).all() && root.cmple(end).all() {
+                                    tally.imported += 1;
+                                    tally.imported_box = Some(forest::grow(tally.imported_box, root));
+                                }
+                                continue;
+                            }
+                            super::Site::Pending => {
+                                tally.pending += 1;
+                                continue;
+                            }
+                        }
                     }
                     let Some(start) = start_at(snap.c, def, snap.dim, snap.seed, fi, (x, z)) else { continue };
                     let own = root.cmpge(origin).all() && root.cmple(end).all();
+                    if sites.is_some() && own {
+                        tally.ours += 1;
+                        tally.ours_box = Some(forest::grow(tally.ours_box, root));
+                    }
                     let top = start.hi.y + 1;
                     let middle = start.pos.y + (top - start.pos.y).max(0) / 2;
                     let mut canopy = FxHashSet::default();
@@ -116,6 +136,9 @@ impl<'a> Detail<'a> {
                         }
                         let here = if split { at.cmpge(origin).all() && at.cmple(end).all() } else { own };
                         let local = at - origin;
+                        if here && sites.is_some_and(|s| s.site(at) != super::Site::Ours) {
+                            tally.crown_over += 1;
+                        }
                         if here
                             && local.min_element() >= -(lod_face::DETAIL_PAD as i32)
                             && local.max_element() <= (lod_face::POS_MASK - lod_face::DETAIL_PAD) as i32
@@ -145,6 +168,9 @@ impl<'a> Detail<'a> {
                     }
                 }
             }
+        }
+        if sites.is_some() {
+            tally.log(key, false);
         }
         let mut columns = saved.clone();
         let mut outside = FxHashMap::default();
