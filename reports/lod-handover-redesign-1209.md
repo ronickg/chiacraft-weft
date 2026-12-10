@@ -669,7 +669,7 @@ The rose window's place is traced the same way next.
 | FA1b (`core:lod_pick_ahead` 1) | 283 | 149 | 908 | 1 | 56 |
 
 - Arrival is the same in both: the rose step stands (-14.1 vs -15.3).
-- With the cold pair (ring 225 vs 194), the far-band difference flips with the run order: noise. Near the camera pick_ahead 1 is a little worse (271 vs 163).
+- With the cold pair (ring 225 vs 194), the far-band difference flips with the run order: noise. (Near the camera pick_ahead 1 read a little worse, 271 vs 163, but FA1b was warm and FA0b3 cold, so that part is confounded and dropped.)
 - By the rule set before the runs (join only if it beats 0 in both orders), farahead (305d5b4da) is dropped. It was never merged into this branch, so nothing is removed.
 - FA1a2 and FA0a2 lost frames and are left out.
 
