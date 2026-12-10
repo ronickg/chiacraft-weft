@@ -173,7 +173,8 @@ impl FarTable {
             return slot;
         }
         let slot = self.free.pop().unwrap_or_else(|| {
-            self.entries.push(FarEntry { flags: FAR_ENTRY_FREE, ..bytemuck::Zeroable::zeroed() });
+            self.entries
+                .push(FarEntry { flags: FAR_ENTRY_FREE, ..bytemuck::Zeroable::zeroed() });
             self.facts.push(None);
             self.entries.len() as u32 - 1
         });
@@ -228,7 +229,11 @@ impl FarTable {
     /// written: every run of each place that became drawable in its page over the last frames.
     pub fn growth(&self, bucket: u32) -> u32 {
         let (page, slot) = ((bucket / FAR_BUCKETS) as usize, (bucket % FAR_BUCKETS) as usize);
-        let tiles: u32 = self.grown.iter().map(|g| g.get(page).copied().unwrap_or(0)).sum();
+        let tiles: u32 = self
+            .grown
+            .iter()
+            .map(|g| g.get(page).copied().unwrap_or(0))
+            .sum();
         tiles.saturating_mul(RUNS[slot])
     }
 
@@ -360,7 +365,15 @@ impl FarTable {
         let Some((out_draws, out_origins)) = self.out.as_ref().map(|o| (o.draws, o.origins)) else { return };
         let nb = self.groups.len();
         let before = self.buckets.get(slot).map(|b| b.0);
-        let buckets = crate::gpu_layout::frame_buffer(gpu, &mut self.buckets, slot, nb.max(1) as u32, 8, usage::STORAGE | usage::INDIRECT, "far table buckets");
+        let buckets = crate::gpu_layout::frame_buffer(
+            gpu,
+            &mut self.buckets,
+            slot,
+            nb.max(1) as u32,
+            8,
+            usage::STORAGE | usage::INDIRECT,
+            "far table buckets",
+        );
         let sums_words = FAR_SUMS_BUCKETS + 2 * nb as u32;
         let before_sums = self.sums.get(slot).map(|b| b.0);
         let sums = crate::gpu_layout::frame_buffer(gpu, &mut self.sums, slot, sums_words, 4, usage::STORAGE, "far table sums");
@@ -369,7 +382,8 @@ impl FarTable {
             let same = before == Some(buckets);
             let words: &mut [u32] = bytemuck::cast_slice_mut(gpu.mapped(buckets));
             self.seen.resize(nb, None);
-            self.cap_miss.check(slot, same.then(|| (0..nb).map(|id| words[id * 2])));
+            self.cap_miss
+                .check(slot, same.then(|| (0..nb).map(|id| words[id * 2])));
             for (id, seen) in self.seen.iter_mut().enumerate() {
                 *seen = same.then(|| words[id * 2]);
             }
@@ -380,7 +394,8 @@ impl FarTable {
         }
         {
             let same = before_sums == Some(sums);
-            self.expect.resize_with(gpu.frames_in_flight().max(slot + 1), || None);
+            self.expect
+                .resize_with(gpu.frames_in_flight().max(slot + 1), || None);
             let expect = self.expect[slot].take();
             let words: &mut [u32] = bytemuck::cast_slice_mut(gpu.mapped(sums));
             if same {
@@ -393,11 +408,27 @@ impl FarTable {
             }
             words[..sums_words as usize].fill(0);
         }
-        let actives = crate::gpu_layout::frame_buffer(gpu, &mut self.actives, slot, self.active.len().max(1) as u32, 4, usage::STORAGE, "far table active");
+        let actives = crate::gpu_layout::frame_buffer(
+            gpu,
+            &mut self.actives,
+            slot,
+            self.active.len().max(1) as u32,
+            4,
+            usage::STORAGE,
+            "far table active",
+        );
         gpu.mapped(actives)[..self.active.len() * 4].copy_from_slice(bytemuck::cast_slice(&self.active));
         params.count = self.active.len() as u32;
         params.pages = self.per_page.len() as u32;
-        let pbuf = crate::gpu_layout::frame_buffer(gpu, &mut self.params, slot, 1, size_of::<FarParams>() as u64, usage::STORAGE, "far table params");
+        let pbuf = crate::gpu_layout::frame_buffer(
+            gpu,
+            &mut self.params,
+            slot,
+            1,
+            size_of::<FarParams>() as u64,
+            usage::STORAGE,
+            "far table params",
+        );
         gpu.mapped(pbuf)[..size_of::<FarParams>()].copy_from_slice(bytemuck::bytes_of(&params));
         let Some((table, _)) = self.buffer else { return };
         use crate::gpu_layout::bind::far_cull as b;
@@ -467,7 +498,9 @@ impl FarTable {
                 diffs.push(format!("p{} k{kind} l{layer}: cpu {}/{} gpu {}/{}", id / FAR_BUCKETS as usize, cpu.0, cpu.1, gpu.0, gpu.1));
             }
         }
-        let due = self.check_logged.is_none_or(|t| t.elapsed().as_secs_f32() >= 1.0);
+        let due = self
+            .check_logged
+            .is_none_or(|t| t.elapsed().as_secs_f32() >= 1.0);
         if !diffs.is_empty() || due {
             self.check_logged = Some(std::time::Instant::now());
             log::info!(
@@ -490,7 +523,13 @@ impl FarTable {
             gpu.destroy_buffer(o.draws);
             gpu.destroy_buffer(o.origins);
         }
-        for (b, _) in self.actives.drain(..).chain(self.params.drain(..)).chain(self.buckets.drain(..)).chain(self.sums.drain(..)) {
+        for (b, _) in self
+            .actives
+            .drain(..)
+            .chain(self.params.drain(..))
+            .chain(self.buckets.drain(..))
+            .chain(self.sums.drain(..))
+        {
             gpu.destroy_buffer(b);
         }
     }

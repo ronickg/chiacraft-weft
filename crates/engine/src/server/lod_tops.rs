@@ -384,7 +384,11 @@ impl Columns {
     }
 
     pub fn insert(&mut self, p: IVec2, col: LodColumn) -> Option<LodColumn> {
-        let old = self.regions.entry(Self::region_of(p)).or_default().insert(p, col);
+        let old = self
+            .regions
+            .entry(Self::region_of(p))
+            .or_default()
+            .insert(p, col);
         if old.is_none() {
             self.len += 1;
         }
@@ -2219,7 +2223,10 @@ impl DimTops {
 
     fn write_batch(&mut self, lod: &Path, dirty: &[IVec2], world_id: &mut impl FnMut(u32) -> u32) {
         use rayon::prelude::*;
-        let bodies: Vec<(IVec2, Vec<u8>)> = dirty.iter().map(|&r| (r, self.run_body(r, world_id))).collect();
+        let bodies: Vec<(IVec2, Vec<u8>)> = dirty
+            .iter()
+            .map(|&r| (r, self.run_body(r, world_id)))
+            .collect();
         let written: Vec<(IVec2, RunWrote)> = bodies
             .into_par_iter()
             .map(|(r, b)| (r, write_run_file(lod, r, b)))
@@ -2496,7 +2503,10 @@ impl DimTops {
             if near_put_split() {
                 // chiacraft (lodspikes): each region's own map taken out whole (`Columns`), all
                 // freed on a thread of their own.
-                let out: Vec<FxHashMap<IVec2, LodColumn>> = index_going.iter().filter_map(|&r| self.columns.take_region(r)).collect();
+                let out: Vec<FxHashMap<IVec2, LodColumn>> = index_going
+                    .iter()
+                    .filter_map(|&r| self.columns.take_region(r))
+                    .collect();
                 for r in &index_going {
                     self.stop_letting_go(*r);
                 }
@@ -2696,7 +2706,9 @@ impl DimTops {
         let waiting = self.near_reads.as_ref().map_or(0, |rx| rx.len()) + usize::from(self.putting.is_some());
         if left {
             let reads = self.index_reads;
-            let b = self.put_busy.get_or_insert(PutBusy { since: now, logged: now, reads, held: std::time::Duration::ZERO });
+            let b = self
+                .put_busy
+                .get_or_insert(PutBusy { since: now, logged: now, reads, held: std::time::Duration::ZERO });
             b.held += took;
             if now - b.since >= std::time::Duration::from_secs(1) && now - b.logged >= std::time::Duration::from_secs(1) {
                 b.logged = now;
@@ -3112,16 +3124,8 @@ impl DimTops {
             log::warn!("saved LOD index: WEFT_TEST_INDEX_FAIL: state {s}'s id left out of this write");
         }
         let lookup = |s: u32| if Some(s) == poison { None } else { ids.get(&s).copied() };
-        let w = write_index_regions(
-            &lod,
-            cols,
-            &self.columns,
-            &self.edited_scatter,
-            &self.index_files,
-            &self.biome_world,
-            &wanted,
-            &lookup,
-        );
+        let w =
+            write_index_regions(&lod, cols, &self.columns, &self.edited_scatter, &self.index_files, &self.biome_world, &wanted, &lookup);
         self.index_apply(&mut plan, w);
         self.index_end(dir, plan);
     }
@@ -3208,7 +3212,8 @@ impl DimTops {
         }
         plan.failed += w.failed + w.skipped.len();
         // chiacraft (indexkeep, 12-06): what was not written is tried again, by itself.
-        plan.retry.extend(w.skipped.iter().chain(&w.failed_at).copied());
+        plan.retry
+            .extend(w.skipped.iter().chain(&w.failed_at).copied());
         plan.regions += w.regions.len();
         plan.columns += w.columns;
         self.index_files.extend(w.regions.iter().copied());
@@ -3239,7 +3244,14 @@ impl DimTops {
     /// built (`index_rows`, `n` of them in `cols`), with its scatter marks, before it is packed
     /// (`write_index_file` writes it off the storage lock, `index_region_written` puts in what
     /// that came to). None: the region holds nothing now, and its file is removed.
-    pub(crate) fn index_region_finish(&mut self, dir: &Path, plan: &mut IndexPlan, r: IVec2, cols: &[u8], n: u64) -> Option<(PathBuf, Vec<u8>)> {
+    pub(crate) fn index_region_finish(
+        &mut self,
+        dir: &Path,
+        plan: &mut IndexPlan,
+        r: IVec2,
+        cols: &[u8],
+        n: u64,
+    ) -> Option<(PathBuf, Vec<u8>)> {
         let of = |p: IVec2| p.div_euclid(IVec2::splat(REGION_BLOCKS));
         let (mut m, mut k) = (Vec::new(), 0u64);
         for (p, list) in self.edited_scatter.iter().filter(|(p, _)| of(**p) == r) {

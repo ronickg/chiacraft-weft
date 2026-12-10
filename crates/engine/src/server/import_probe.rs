@@ -31,15 +31,8 @@ pub enum Made {
 }
 
 const KINDS: usize = 7;
-const NAMES: [&str; KINDS] = [
-    "no file",
-    "edge",
-    "column formula",
-    "column air",
-    "unreadable retried",
-    "unreadable air",
-    "unreadable formula",
-];
+const NAMES: [&str; KINDS] =
+    ["no file", "edge", "column formula", "column air", "unreadable retried", "unreadable air", "unreadable formula"];
 
 impl Made {
     /// Made from the terrain formula.
@@ -70,7 +63,10 @@ pub fn note(dim: u32, pos: IVec3, made: Made) {
     let mut g = PROBE.lock().unwrap_or_else(|e| e.into_inner());
     let p = g.get_or_insert_with(Probe::default);
     p.made[k] += 1;
-    p.regions.entry((k, dim, crate::saves::region_at(pos))).or_default().0 += 1;
+    p.regions
+        .entry((k, dim, crate::saves::region_at(pos)))
+        .or_default()
+        .0 += 1;
     if made.formula() {
         if p.pending.len() >= PENDING_CAP {
             p.pending.clear();
@@ -89,7 +85,10 @@ pub fn sent(dim: u32, pos: IVec3) {
     let Some(p) = g.as_mut() else { return };
     if let Some(k) = p.pending.remove(&(dim, pos)) {
         p.sent[k] += 1;
-        p.regions.entry((k, dim, crate::saves::region_at(pos))).or_default().1 += 1;
+        p.regions
+            .entry((k, dim, crate::saves::region_at(pos)))
+            .or_default()
+            .1 += 1;
     }
 }
 

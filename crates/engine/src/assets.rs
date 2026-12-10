@@ -34,17 +34,15 @@ pub struct SoundIndex {
 impl SoundIndex {
     /// Sound file `name` (`ns:path`, `core:` when it has none): its path and size.
     pub fn file(&self, name: &str) -> Option<&(PathBuf, u64)> {
-        if name.contains(':') {
-            self.files.get(name)
-        } else {
-            self.files.get(&format!("core:{name}"))
-        }
+        if name.contains(':') { self.files.get(name) } else { self.files.get(&format!("core:{name}")) }
     }
 
     /// The index's own key for `name` (`core:` added when it has none), if the file is there.
     pub fn name(&self, name: &str) -> Option<&str> {
         let full = if name.contains(':') { std::borrow::Cow::Borrowed(name) } else { std::borrow::Cow::Owned(format!("core:{name}")) };
-        self.files.get_key_value(full.as_ref()).map(|(k, _)| k.as_str())
+        self.files
+            .get_key_value(full.as_ref())
+            .map(|(k, _)| k.as_str())
     }
 
     /// The names that start with `prefix` (a `name*` pattern), sorted.
@@ -56,7 +54,9 @@ impl SoundIndex {
 
     /// Every sound file: name, path, size.
     pub fn iter(&self) -> impl Iterator<Item = (&String, &PathBuf, u64)> {
-        self.names.iter().filter_map(|n| self.files.get(n).map(|(p, b)| (n, p, *b)))
+        self.names
+            .iter()
+            .filter_map(|n| self.files.get(n).map(|(p, b)| (n, p, *b)))
     }
 
     fn build(assets: &Assets) -> SoundIndex {
@@ -84,7 +84,9 @@ impl SoundIndex {
                     })
                 })
                 .collect();
-            jobs.into_iter().map(|j| j.join().unwrap_or_default()).collect()
+            jobs.into_iter()
+                .map(|j| j.join().unwrap_or_default())
+                .collect()
         });
         let files: FxHashMap<String, (PathBuf, u64)> = sized.into_iter().flatten().collect();
         names.retain(|n| files.contains_key(n));

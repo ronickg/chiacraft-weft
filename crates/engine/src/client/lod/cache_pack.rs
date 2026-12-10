@@ -124,7 +124,10 @@ pub(super) fn get(dir: &Path) -> Option<Arc<Pack>> {
 /// The pack's waiting tiles written now and its index saved (the far terrain let go), waiting at
 /// most `limit`.
 pub(super) fn flush(dir: &Path, limit: Duration) {
-    let pack = PACKS.lock().as_ref().and_then(|m| m.get(dir).cloned().flatten());
+    let pack = PACKS
+        .lock()
+        .as_ref()
+        .and_then(|m| m.get(dir).cloned().flatten());
     if let Some(p) = pack {
         p.flush(limit);
     }
@@ -144,11 +147,21 @@ impl Pack {
         // second one in the same folder (two copies of the game, or a server and a client on one
         // PC) reads the pack and stores nothing, never a file a tile: that write storm is what
         // starved every game on the machine (M1b).
-        let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("tiles.lock"))?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("tiles.lock"))?;
         if lock.try_lock().is_err() {
             return Self::open_shared(dir, generation, end, index);
         }
-        let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
         let len = file.metadata()?.len();
         // An index ahead of its pack (a pack cut short) is no index; tiles past its end (written
         // after the index was) are not indexed: room taken until the next compaction.
@@ -308,7 +321,8 @@ impl Pack {
         s.flush = true;
         self.wake.notify_all();
         while (s.flush || !s.pending.is_empty()) && !s.broken && Instant::now() < until {
-            self.wake.wait_until(&mut s, until.min(Instant::now() + Duration::from_millis(50)));
+            self.wake
+                .wait_until(&mut s, until.min(Instant::now() + Duration::from_millis(50)));
         }
     }
 
@@ -371,7 +385,10 @@ impl Pack {
                     }
                     s.live += spot.len as u64;
                     // Stored again meanwhile: that one waits for the next batch.
-                    if s.pending.get(address).is_some_and(|p| Arc::ptr_eq(p, bytes)) {
+                    if s.pending
+                        .get(address)
+                        .is_some_and(|p| Arc::ptr_eq(p, bytes))
+                    {
                         s.pending.remove(address);
                         s.pending_bytes -= bytes.len();
                     }
@@ -399,7 +416,11 @@ impl Pack {
             drop(s);
             if logged.elapsed() >= Duration::from_secs(10) {
                 logged = Instant::now();
-                let st: Vec<u64> = self.stats.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+                let st: Vec<u64> = self
+                    .stats
+                    .iter()
+                    .map(|a| a.swap(0, Ordering::Relaxed))
+                    .collect();
                 if st.iter().any(|&n| n > 0) {
                     run[0] += st[3];
                     run[1] += st[4];
@@ -458,7 +479,12 @@ impl Pack {
         let generation = old_generation.wrapping_add(1);
         let path = pack_path(&dir, generation);
         let copied = (|| -> std::io::Result<(File, FxHashMap<u64, Spot>, u64)> {
-            let mut out = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path)?;
+            let mut out = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&path)?;
             let mut index = FxHashMap::default();
             let mut at = 0u64;
             let mut buf = Vec::new();
@@ -519,14 +545,20 @@ fn save_index(s: &State) {
     out.extend_from_slice(&sum.to_le_bytes());
     let path = s.dir.join("tiles.idx");
     let tmp = s.dir.join(format!("tiles.idx.{}", std::process::id()));
-    if fs::write(&tmp, &out).and_then(|_| fs::rename(&tmp, &path)).is_err() {
+    if fs::write(&tmp, &out)
+        .and_then(|_| fs::rename(&tmp, &path))
+        .is_err()
+    {
         let _ = fs::remove_file(&tmp);
     }
 }
 
 fn read_index(dir: &Path) -> Option<(u32, u64, FxHashMap<u64, Spot>)> {
     let mut raw = Vec::new();
-    File::open(dir.join("tiles.idx")).ok()?.read_to_end(&mut raw).ok()?;
+    File::open(dir.join("tiles.idx"))
+        .ok()?
+        .read_to_end(&mut raw)
+        .ok()?;
     let body = raw.get(..raw.len().checked_sub(8)?)?;
     if body.len() < 28 || body[..8] != INDEX_MAGIC || raw[body.len()..] != super::cache::checksum(body).to_le_bytes() {
         return None;

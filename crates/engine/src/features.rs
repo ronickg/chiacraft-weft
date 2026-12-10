@@ -164,11 +164,7 @@ fn share_hook_timed(took: std::time::Duration, x: i32, z: i32) {
     }
     let n = N.fetch_add(1, Relaxed) + 1;
     if n.is_multiple_of(4096) {
-        log::info!(
-            "thin share hook: {n} calls, {:.3} ms a call, {} over 5 ms",
-            total as f64 / n as f64 / 1e3,
-            SLOW.load(Relaxed)
-        );
+        log::info!("thin share hook: {n} calls, {:.3} ms a call, {} over 5 ms", total as f64 / n as f64 / 1e3, SLOW.load(Relaxed));
     }
 }
 

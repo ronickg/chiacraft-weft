@@ -1214,7 +1214,9 @@ async fn run_lines(t: T, src: String) -> R {
                     }
                     if crate::runner::script_clock() > deadline {
                         if index {
-                            return Err(format!("lod index NOT built within {secs} s: the saved LOD rebuild is still running; the run stops here ({seen})"));
+                            return Err(format!(
+                                "lod index NOT built within {secs} s: the saved LOD rebuild is still running; the run stops here ({seen})"
+                            ));
                         }
                         return Err(format!("until {text}: not within {secs} s ({seen})"));
                     }

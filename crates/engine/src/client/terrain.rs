@@ -947,7 +947,9 @@ impl Terrain {
             return;
         }
         let now = std::time::Instant::now();
-        let (due, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.test_stalled).into_iter().partition(|(t, _, _)| *t <= now);
+        let (due, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.test_stalled)
+            .into_iter()
+            .partition(|(t, _, _)| *t <= now);
         self.test_stalled = kept;
         self.test_releasing = true;
         for (_, pos, cube) in due {

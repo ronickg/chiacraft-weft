@@ -244,7 +244,11 @@ impl Shapes {
                     *s = (s.0 + k, s.1 + 1);
                 }
             }
-            kept.push(sum.iter().map(|&(k, n)| if n == 0 { 1.0 } else { k / n as f32 }).collect());
+            kept.push(
+                sum.iter()
+                    .map(|&(k, n)| if n == 0 { 1.0 } else { k / n as f32 })
+                    .collect(),
+            );
             let template = matches!(f.shape, Shape::Template(_));
             let variants = if template { f.transforms.len() } else { VARIANTS };
             let snapshot = Snapshot::new(c, dim, seed, f.stage);
@@ -731,7 +735,8 @@ impl Forest {
                     // `features::grid_start`), so far forests keep their groves and clearings; a
                     // grove is kept or not as its middle's start would be.
                     let t = std::time::Instant::now();
-                    let thinned = f.thin
+                    let thinned = f
+                        .thin
                         .as_ref()
                         .is_some_and(|t| t.removes(c, &fields, site.x, site.y, biome, random))
                         || crate::features::thinned_by_share(f.grade.as_ref(), f.thin_share, &fields, site.x, site.y, base - 1, random);
