@@ -1567,6 +1567,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // block's side over dirt with its shading; only under a grass top, others keep the band at every level.
         // 0: every level (as before). Far tiles made again on a change.
         number("core:lod_canopy_level", ck::INT, 2.0, 0.0, 8.0, 1.0),
+        // chiacraft (cover-batch, 12-10): the far cover's texels for textures not yet uploaded decoded at
+        // once in parallel, only their small mips kept, and the distant terrain made after the join's
+        // texture preload (at most 20 s). 0: as before, each read and decoded whole on its own.
+        number("core:cover_texels_batch", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-tree-cover #9, 12-07): with the cover on, the coarsest far tiles also draw their
         // trees as groves (`client::lod::far_tree_layer_on`); off, only the canopy's colour. New tiles.
         number("core:far_tree_layer", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
@@ -1691,6 +1695,26 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // tiles (`client::lod` `far_import_scatter`): the import's land carries its own trees, and
         // over columns not in yet ours stood on the formula's ground (the shore's posts). 1 = as before.
         number("core:far_import_scatter", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-tree-cover, 12-09): far plant records a coarse cell (level 1 and up) may
+        // carry, one at each of the cover hooks' samples with a plant, at its own block
+        // (`client::lod` `far_plant_samples`): a coarse cell's single plant halved the ground's cover
+        // at each level (ftc43: d2 and d1 banks bare). 1 = one at the cell's middle, as before.
+        number("core:far_plant_samples", ck::INT, 1.0, 1.0, 4.0, 1.0),
+        // chiacraft (far-tree-cover, 12-09): no far plant record at or under the water beside it
+        // (`client::lod` `far_plant_wet_guard`); off only to show where they were.
+        number("core:far_plant_wet_guard", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-tree-cover, 12-09): a saved plant over a water bed (an imported world's seagrass,
+        // kelp) stands on the bed under the water, past the water checks (`client::lod`
+        // `far_water_plants_on_bed`); off, on the water's top as before. Ronald 12-09: "Under the water".
+        number("core:far_water_plants_on_bed", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-tree-cover, 12-09): no far plant records on a level whose plants stand under
+        // this many pixels tall in the middle of its distance band (`client::lod` `far_plant_levels`);
+        // 0 off. Ronald 12-09: a plant under a pixel isn't drawn.
+        number("core:far_plant_min_px", ck::FLOAT, 1.0, 0.0, 4.0, 0.25),
+        // chiacraft (far-tree-cover, 12-09): how much the cover hooks' plants tint the far ground as
+        // floor (`client::lod::cover` `plant_floor`), so cover past the tufts' levels reads as grass
+        // and scrub (ftc47: records past level 2 are under a pixel). 0 = off, the default for now.
+        number("core:far_plant_tint", ck::FLOAT, 0.0, 0.0, 1.0, 0.05),
         // chiacraft (import-hold, 12-08): in an imported world, the longest (ms) a far tile over a
         // saved index region still on its way waits for it while something else is drawn there
         // (`client::lod` `request`). 0 = made at once from the formula, as before.
