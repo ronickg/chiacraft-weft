@@ -1631,8 +1631,11 @@ fn tile_probe(job: &LodJob, words: &[u32]) {
             let spans: Vec<String> = col
                 .map(|col| col.spans.iter().map(|sp| format!("{}-{} {}", sp.bottom, sp.top, name(sp.block))).collect())
                 .unwrap_or_default();
+            // chiacraft (lod-redesign, 12-10): and what stands over the ground (a sea's top and block,
+            // or a cave's depth), and whether a shore corner lifted a wet middle (`WET_RAISED`).
+            let over = words[w + 2];
             log::info!(
-                "far probe tile L{} {} {}{}: col {} {} ground {} {} ({}), spans [{}]",
+                "far probe tile L{} {} {}{}: col {} {} ground {} {} ({}), over {} {}{}, spans [{}]",
                 job.key.level,
                 job.key.x,
                 job.key.z,
@@ -1642,6 +1645,9 @@ fn tile_probe(job: &LodJob, words: &[u32]) {
                 y,
                 name(top),
                 if col.is_some_and(|col| col.top != 0) { "saved" } else { "formula" },
+                (over & 0xFFFF) as u16 as i16,
+                if over >> 16 == 0 { "-" } else { name(over >> 16) },
+                if words[w + 3] & WET_RAISED != 0 { ", wet raised" } else { "" },
                 spans.join(", ")
             );
             if LINES.fetch_add(1, Relaxed) >= 200_000 {
