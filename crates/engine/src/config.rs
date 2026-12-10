@@ -781,11 +781,6 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // so the band sweeps and no column switches in one frame. Live.
         number("core:ho_ring_in", ck::INT, 160.0, 10.0, 2000.0, 10.0),
         number("core:ho_ring_out", ck::INT, 60.0, 10.0, 2000.0, 10.0),
-        // chiacraft (lod-redesign, 12-10, part R): the ring comes in only as far as the far tiles are
-        // shown at level 0: never closer than a wanted level-0 tile not shown yet, plus the band, so
-        // the cubes cover it (the laptop's 20x slabs and sky in the band, far tiles behind). 2: only such a
-        // tile whose level-1 parent is not shown either (a coarser stand-in, the pole field). Live.
-        number("core:ho_ring_shown", ck::INT, 0.0, 0.0, 2.0, 1.0),
         // chiacraft (lod-redesign, 12-10, part R): with the ring on, a far tile is made one column a cell
         // (its structures a box a column, for the cubes to stand in front) only inside the ring's least
         // radius, not the cubes' whole load reach: between them the ring draws no cubes, and the one-column

@@ -1011,3 +1011,12 @@ AE against the ref (3% fuzz), w0 / w1 / w1s (prefilter_wet 1, `core:lod_wet_shal
 
 **Trade-off (ftc62sheet/R0_R1_1505.jpg, the island at bottom centre):** with the key on, the jungle palms on the near island about 450 b out lose their trunks. Merged cells drop trunks under crowns, and that rule now applies from L1. DH draws trunks there. If Ronald notices: a trunk-keeping rule for tall, thin crowns in merged cells.
 
+**Verdict (12-10):** on for the ship ladder (lad.cfg, 160c0fdaf). `core:ho_ring_shown` was removed from the code (every passing run had it at 0).
+- **5090, alone AB+BA (R7Ac0/Ac1n/Bc1n/Bc0):** 0 stall seconds in all four arms. Merged 2.8-2.9 ms a column against 3.8, and mesh -8% a tile. Peak memory and p50 the same. Glitch finder found no picture difference beyond run order (ring score means 594 against 645).
+- **Laptop RH (tlRHcac against tlRH0ac):**
+  - p50 11.98 against 13.14 ms, and peak 7.76 against 8.83 GB.
+  - One-column tiles 5179 against 10038; the ring at 87 on the way out.
+  - Below-ring seconds 3 against 1, all coarse, all in floor windows, no hole.
+  - At floor 0 (f864, f1700), RHc draws real terrain where RH0 has the dense pole field.
+- **Not fixed: the floor collapse.** Both arms fail uploads at about 24.5M quads in ready tiles, and 5 of the 7 failures were cells tiles. RHc's L4 failure set floor 5, and the view fell to 35-68 tiles for 10 s. Thin poles past 110 b on its L4/L5 tiles show only under that floor. memsoft (`core:lod_memory_soft`, in the ladder) is that fix, and the MS pair tests it.
+
