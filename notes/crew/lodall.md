@@ -651,4 +651,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
   - indexkeep ef94eab78 merged into lodall as 57716043e (clean; ENGINE_CHANGES auto-merged). `core:lod_index_key_rules` on.
   - TK deploying: lodall-tka 5b39d8cdb87 to allik, then lodall-tkb dfcfadc2a89 to allikb. tilekey merges on TK's proof.
 - 12-10 BUILD OK allik 5b39d8cdb8 (lodall-tka, 07:10:29) and allikb dfcfadc2a (lodall-tkb, 07:12:34) for TK; sent to DH and Far bookkeeping. Clippy clean on indexkeep's files.
-- 12-10 07:13 TK running (DH tk2_chain.sh, shared; heads checked): TKa2 cold on A (cache saved as allik
+- 12-10 07:13 TK running (DH tk2_chain.sh, shared; heads checked): TKa2 cold on A (cache saved as allik- 12-10 IK picture (Glitch finder): saved index IKb2 = rebuilt IKb02, indistinguishable (events 261 vs 259, ring 129/853 vs 136/830, same families, F1 band in both = no reachflap fix in that build). indexkeep's merge (57716043e) stands. Sheets images/glitch/2026-12-09/IKb_*.jpg, compare_IKb.tsv.
