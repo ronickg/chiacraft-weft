@@ -67,6 +67,8 @@ impl Entry {
         (VERSION, MESHER, terrain, columns, cells, imported, form).hash(&mut hash);
         // chiacraft (far-relief, 12-09): `core:far_span_ao`, a structure's corner shade from its spans.
         super::span_ao().hash(&mut hash);
+        // chiacraft (far-thin, 12-10): `core:far_thin`, thin blocks' own boxes in merged cells.
+        super::far_thin().hash(&mut hash);
         // chiacraft (pack-form, 12-09, `core:lod_cache_form_place`): in the pack a tile made in
         // merged cells and the same tile made a column wide have places of their own. PE: near the
         // camera on and after the 20x leg one replaced the other (stale by flags, 60-210 a 10 s

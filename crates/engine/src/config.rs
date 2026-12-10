@@ -812,6 +812,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // block by block: fewer quads, a coarser picture there. Off as made; a preset may take it
         // on Ronald's word. Far tiles made again on a change.
         number("core:lod_cells_l1", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-thin, 12-10): a thin block (a pane, bars, a fence, a rod: its boxes cover
+        // under half its footprint) in a merged far cell is drawn as its own boxes scaled into the
+        // cell, not a whole cell; a model of many boxes keeps its largest, not one box around them
+        // (`client::lod::far_thin`). Off: as before. Far tiles made again on a change.
+        number("core:far_thin", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft: MB of saved far columns held in memory, the rest paged to a swap file
         // (`server::lod_store`); 0 holds them all. Taken when a world's columns arrive.
         number("core:lod_memory", ck::INT, if phone { 128.0 } else { 512.0 }, 0.0, 16384.0, 64.0),

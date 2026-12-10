@@ -2838,7 +2838,14 @@ fn model_boxes(st: &StateInfo) -> Vec<([u32; 3], [u32; 3], [u32; 6])> {
         })
         .filter(|(mn, mx, _)| mn.iter().zip(mx).all(|(a, c)| a < c))
         .collect();
-    if raw.len() > MAX_MODEL_BOXES {
+    if raw.len() > MAX_MODEL_BOXES && far_thin() {
+        // chiacraft (far-thin, 12-10): the largest boxes, not one box around them all: a fence's
+        // or a pane's many boxes became a whole block (the garden's and the rose window's solid
+        // columns).
+        let volume = |(mn, mx, _): &([u32; 3], [u32; 3], [u32; 6])| (0..3).map(|i| mx[i] - mn[i]).product::<u32>();
+        raw.sort_by_key(|b| std::cmp::Reverse(volume(b)));
+        raw.truncate(MAX_MODEL_BOXES);
+    } else if raw.len() > MAX_MODEL_BOXES {
         let mut mn = [16u32; 3];
         let mut mx = [0u32; 3];
         for (a, c, _) in &raw {
@@ -2851,6 +2858,44 @@ fn model_boxes(st: &StateInfo) -> Vec<([u32; 3], [u32; 3], [u32; 6])> {
         raw = vec![(mn, mx, tex)];
     }
     raw
+}
+
+/// chiacraft (far-thin, 12-10): `core:far_thin`, on unless set off: a thin box model (a pane,
+/// bars, a fence, a rod, a chain: its boxes cover under half its footprint seen from above) in a
+/// merged cell is drawn as its own boxes scaled into the cell, in its own colour, not as a whole
+/// cell (`add_cells`); and a model with more boxes than `MAX_MODEL_BOXES` keeps its largest, not
+/// one box around them all (`model_boxes`). Off: whole cells and one box, as before. Far tiles
+/// made again on a change.
+fn far_thin() -> bool {
+    config::try_by_name("core:far_thin").is_none_or(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (far-thin): a thin model's boxes (see `far_thin`), None for any other block.
+fn thin_boxes(st: &StateInfo) -> Option<Vec<([u32; 3], [u32; 3], [u32; 6])>> {
+    if st.model != BlockModel::Boxes || !far_thin() {
+        return None;
+    }
+    let boxes: Vec<_> = model_boxes(st);
+    let mut rows = [0u16; 16];
+    for b in st.boxes.iter().filter(|b| !b.flat) {
+        let edge = |v: f32| (v * 16.0).round().clamp(0.0, 16.0) as u32;
+        let (mn, mx) = (b.min.map(edge), b.max.map(edge));
+        for z in mn[2]..mx[2] {
+            for x in mn[0]..mx[0] {
+                rows[z as usize] |= 1 << x;
+            }
+        }
+    }
+    let area: u32 = rows.iter().map(|r| r.count_ones()).sum();
+    (area > 0 && area * 2 < 256 && !boxes.is_empty()).then_some(boxes)
+}
+
+/// chiacraft (far-thin): `from`..`to` sixteenths of a cell `units` wide, in whole units, at least
+/// one (a pane's 2/16 in a 4-block cell is one block, in a 32-unit cell four).
+fn thin_span(from: u32, to: u32, units: i32) -> (i32, i32) {
+    let a = ((from as i32 * units + 8) / 16).clamp(0, units - 1);
+    let b = ((to as i32 * units + 8) / 16).clamp(a + 1, units);
+    (a, b)
 }
 
 /// Saved spans in this tile, one box per run of block, at the column itself. The ground is left
@@ -3226,6 +3271,41 @@ fn add_cells(
             for span in &col.spans {
                 let (bottom, top, block, light) = (span.bottom.max(ground + 1), span.top, span.block, span.light);
                 if bottom > top {
+                    continue;
+                }
+                // chiacraft (far-thin): a thin block's own boxes, scaled into the cell.
+                if let Some(boxes) = thin_boxes(&c.states[block as usize]) {
+                    let units = s / scale;
+                    for (mn, mx, textures) in boxes {
+                        let (x0, x1) = thin_span(mn[0], mx[0], units);
+                        let (z0, z1) = thin_span(mn[2], mx[2], units);
+                        let (bx, bz, sx, sz) = (lx + x0 * scale, lz + z0 * scale, (x1 - x0) * scale, (z1 - z0) * scale);
+                        let tex_of = |dir: usize| {
+                            let (tex, tint) = face_of(block, dir);
+                            let own = textures[dir] & face::TEX_MASK;
+                            (if own != 0 { own } else { tex }, tint)
+                        };
+                        if !col.spans.iter().any(|o| o.bottom == top + 1 && hides(block, o)) {
+                            let (tex, tint) = tex_of(3);
+                            out.push(finish(block, tint, biome, quad(3, bx, top, bz, (sx, 1, sz), tex, tint, biome, ao_bits(h, i, j, 3, top), light, scale)));
+                        }
+                        if bottom > ground + 1 && !col.spans.iter().any(|o| o.top + 1 == bottom && hides(block, o)) {
+                            let (tex, tint) = tex_of(2);
+                            out.push(finish(block, tint, biome, quad(2, bx, bottom, bz, (sx, 1, sz), tex, tint, biome, ao_bits(h, i, j, 2, bottom), light, scale)));
+                        }
+                        for dir in [0usize, 1, 4, 5] {
+                            let (tex, tint) = tex_of(dir);
+                            let ao = ao_span(h, i, j, dir, top + 1, bottom);
+                            out.push(finish(
+                                block,
+                                tint,
+                                biome,
+                                quad(dir as u32, bx, bottom, bz, (sx, top - bottom + 1, sz), tex, tint, biome, ao, light, scale),
+                            ));
+                        }
+                    }
+                    *lo = (*lo).min(bottom);
+                    *hi = (*hi).max(top + 1);
                     continue;
                 }
                 if !col
@@ -3960,7 +4040,7 @@ pub struct Lod {
     /// they changed, so a tile made from older ones keeps nothing stale.
     merged: Arc<merge::Merged>,
     /// chiacraft (lod-ab step 2): `core:lod_merge` and `core:lod_crowns` as tiles were last made.
-    mesh_form: Option<(bool, bool, bool, bool, bool, bool, bool, bool, u32)>,
+    mesh_form: Option<(bool, bool, bool, bool, bool, bool, bool, bool, u32, bool)>,
     columns_version: u64,
     /// chiacraft: the cubes' reach (camera column, half width in blocks): merged cells are drawn
     /// only in tiles wholly past it (`wants_cells`), and the tiles made with or without them.
@@ -4745,12 +4825,13 @@ impl Lod {
             far_tree_cover_on(),
             far_forest_floor_on(),
             canopy_level(),
+            far_thin(),
         );
         if self.mesh_form.is_some_and(|f| f != form) {
             // chiacraft (far-tree-cover): the GPU-made tiles' cover table is in their description.
             render.far_lod.invalidate_description(gpu);
             log::info!(
-                "lod: far tiles' settings changed (merge, crowns, leaf table, box runs, cull filled, cells at level 1, far tree cover, forest floor, canopy level) {form:?}: every tile made again"
+                "lod: far tiles' settings changed (merge, crowns, leaf table, box runs, cull filled, cells at level 1, far tree cover, forest floor, canopy level, far thin) {form:?}: every tile made again"
             );
             self.merged.clear();
             self.stale.extend(self.ready.keys().copied());
@@ -8314,6 +8395,18 @@ pub(super) fn cover_scan(mask: &[u32], half: i32, key: TileKey, heights: (i32, i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thin_box_is_at_least_one_unit_and_stays_in_its_cell() {
+        // A pane's 7/16..9/16: one block of a 4-block cell, four units of a 32-unit one.
+        assert_eq!(thin_span(7, 9, 4), (2, 3));
+        assert_eq!(thin_span(7, 9, 32), (14, 18));
+        // An end rod's 2/16 off centre, a whole width, an edge sliver.
+        assert_eq!(thin_span(7, 8, 2), (1, 2));
+        assert_eq!(thin_span(0, 16, 8), (0, 8));
+        assert_eq!(thin_span(15, 16, 4), (3, 4));
+        assert_eq!(thin_span(0, 1, 4), (0, 1));
+    }
 
     fn selection(fov: f32, height: u32, reach: i32) -> LodView {
         let camera = super::super::world_render::Camera {
