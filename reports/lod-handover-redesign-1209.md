@@ -407,3 +407,25 @@ four or more is a merged cell).
   fixed in c2c4a6a17. The garden pillars do not come from natural ground; see the thin-block rule above.
 - Next: hox (b13c0a975, probe at the garden) names the garden's blocks and checks the portal fix, the G cap and the
   slow-frame thread fields. Then the thin-block rule.
+
+### Laptop ho set (8 runs, Near LOD smooth, 12-10)
+
+x20 leg ms p50 / p99 / max; slow p99; memory peak; seconds behind; start temperature:
+
+| Arm | Fast | Slow p99 | Peak | Behind | Start |
+|---|---|---|---|---|---|
+| A cold | 15.35 / 25.55 / 58.4 | 17.87 | 9.84 GB | 9 s | 53 C |
+| A warm | 10.53 / 21.07 / 48.5 | 14.86 | 9.60 GB | 4 s | 69 C |
+| R0 cold | 19.01 / 24.19 / 49.5 | 18.23 | 9.60 GB | 17 s | 70 C |
+| R0 warm | 11.98 / 19.77 / 102.5 | 15.32 | 8.95 GB | 6 s | 70 C |
+| B cold | 17.98 / 26.54 / 52.2 | 18.54 | 8.32 GB | 17 s | 70 C |
+| F0 cold | 17.61 / 26.15 / 81.6 | 19.36 | 10.33 GB | 9 s | 70 C |
+| F0 warm | 6.78 / 14.75 / 39.8 | 15.26 | 9.91 GB | 1 s | 70 C |
+| L0 cold | 16.71 / 25.16 / 46.1 | 17.86 | 8.39 GB | 11 s | 70 C |
+
+- The ring halves the seconds behind on the laptop (A, F0 9 s, L0 11 s, against R0 and B 17 s), and the rose step is
+  only in R0 and B. The same as the 5090.
+- No clear fps difference between parts (cold p50 15-19 ms in every arm; one order only, A cold started cooler).
+- Memory: L0 peaks about 1.4 GB under A (8.39 vs 9.84 GB), about where B is (8.32). Part L's far look (more spans
+  from the float rule, span AO) looks like it costs memory on an imported world. Not proven with one run per arm;
+  worth a pair before READY, and a reason to keep L's parts measured on their own.
