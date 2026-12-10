@@ -650,3 +650,4 @@ Async keeps the told backlog near zero and the tick under ~1 ms; the old cap lea
 - 12-10 IK proven (DH; allikb 6837e13d6, shared cold, iw, saves_ik with IKa's index): IKb found the saved index (368 regions, 0.01 s), no rebuild, built at 513.9 s, waited 0.0 s. Control IKb0 (index_key_rules=0) refused it and rebuilt (266.8 s). Both have the same ~4 s far gap at t 544-552 (old exe's far-ahead plus the reachflap band, not the index). Frames IKb 3.40/5.75 vs IKb0 3.39/7.27 (the rebuild).
   - indexkeep ef94eab78 merged into lodall as 57716043e (clean; ENGINE_CHANGES auto-merged). `core:lod_index_key_rules` on.
   - TK deploying: lodall-tka 5b39d8cdb87 to allik, then lodall-tkb dfcfadc2a89 to allikb. tilekey merges on TK's proof.
+- 12-10 BUILD OK allik 5b39d8cdb8 (lodall-tka, 07:10:29) and allikb dfcfadc2a (lodall-tkb, 07:12:34) for TK; sent to DH and Far bookkeeping. Clippy clean on indexkeep's files.
