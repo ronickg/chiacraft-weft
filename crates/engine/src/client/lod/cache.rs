@@ -62,7 +62,7 @@ impl Entry {
         terrain: u64,
         columns: u64,
         cells: bool,
-        form: (bool, bool, bool, bool, bool, bool),
+        form: (bool, bool, bool, bool, bool, bool, u8, u8),
         past: u64,
     ) -> Self {
         let mut hash = DefaultHasher::new();
@@ -78,7 +78,9 @@ impl Entry {
         // how far leaves carry their tint; and (worldpass) `core:lod_cull_filled`; and (lod-morph)
         // `core:lod_prefilter` at the tile's level (`super::prefilter`); and (forest-floor)
         // `core:far_forest_floor`, the floor patches' colour on the tops; and (farwalls) whether the tile is at
-        // `core:lod_canopy_level` or above (risers' grass canopy).
+        // `core:lod_canopy_level` or above (risers' grass canopy); and (far-tree-cover, 12-08) whether the
+        // tile has plants at this `core:lod_detail` (`far_plant_levels`): 0 none, else (12-09) the records a
+        // cell may carry (`far_plant_samples`), and `core:far_plant_tint`.
         let imported = super::imported(dim);
         // chiacraft (far-trees-past-import, 12-10): and `past`, what our far trees over it depend on in an
         // imported world (`super::past_import_sig`: the regions on their way, those with saved columns
@@ -104,7 +106,9 @@ impl Entry {
         let flags = [cells, imported, form.0, form.1, form.2, form.3, form.4, form.5]
             .iter()
             .enumerate()
-            .fold(0u64, |bits, (i, &on)| bits | (on as u64) << i);
+            .fold(0u64, |bits, (i, &on)| bits | (on as u64) << i)
+            | (form.6 as u64) << 8
+            | (form.7 as u64) << 16;
         Self {
             path: dir.join(format!("{slot:03x}")),
             alternate: dir.join(format!("{other:03x}")),
@@ -463,7 +467,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("weft-lod-cache-{}-{:?}", std::process::id(), std::thread::current().id()));
         fs::create_dir_all(&dir).unwrap();
         let key = TileKey { level: 4, x: -3, z: 8 };
-        let mut entry = Entry::new(&dir, 3, 42, key, 17, 21, false, (false, false, false, false, false, false), 0);
+        let mut entry = Entry::new(&dir, 3, 42, key, 17, 21, false, (false, false, false, false, false, false, 0, 0), 0);
         let mut counts = Counts::default();
         counts[0][3] = 1;
         counts[2][1] = 1;
@@ -474,7 +478,7 @@ mod tests {
         let bytes = fs::read(&entry.path).unwrap();
         for (terrain, edits) in [(18, 21), (17, 22)] {
             assert!(
-                Entry::new(&dir, 3, 42, key, terrain, edits, false, (false, false, false, false, false, false), 0)
+                Entry::new(&dir, 3, 42, key, terrain, edits, false, (false, false, false, false, false, false, 0, 0), 0)
                     .decode(key, &bytes)
                     .is_none()
             );

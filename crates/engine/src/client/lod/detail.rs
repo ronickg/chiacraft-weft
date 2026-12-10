@@ -223,6 +223,7 @@ impl<'a> Detail<'a> {
 /// block over the ground: all the pack's far cover needs (`vs_lod` lays its own square on the
 /// ground from it; the plant's own planes never showed past the tufts). Returns the plant's top
 /// (`y` for none).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn plant_record(
     c: &crate::content::Content,
     cell: IVec2,
@@ -231,6 +232,7 @@ pub(super) fn plant_record(
     biome: u32,
     light: u32,
     color: Option<glam::Vec3>,
+    (xs, zs): ([u32; 2], [u32; 2]),
     out: &mut Vec<[u32; 4]>,
 ) -> i32 {
     let info = &c.states[state as usize];
@@ -254,7 +256,9 @@ pub(super) fn plant_record(
     // The model's height in sixteenths (the pack stands an upright tuft this tall: `vs_lod`).
     let top = drawn.boxes.iter().map(|b| b.max[1]).fold(0.0f32, f32::max);
     let top = if top <= 1.0 { top * 16.0 } else { top };
-    q = lod_plant_box(q, [0, 0, 0], [16, (top.round() as u32).clamp(4, 16), 16]);
+    // (far-tree-cover, 12-09) Its x and z edges: the whole cell, or a coarse cell's sample's share of it
+    // around the sample's block (`far_plant_samples`), where its plane or tuft stands.
+    q = lod_plant_box(q, [xs[0], 0, zs[0]], [xs[1], (top.round() as u32).clamp(4, 16), zs[1]]);
     // Its texture's mean in its tint (`Cover`'s plant colour) where known: the tint alone left a
     // grass tuft whose texture holds its colour white (hv68: far tufts pink-beige, luma 191).
     let tinted = [16, 8, 0].map(|n| ((rgb >> n) & 255) as f32 / 255.0);
