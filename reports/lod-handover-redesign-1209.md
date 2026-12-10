@@ -974,3 +974,21 @@ My "TK cone failures, warm" section above got the waiting thing wrong.
 - Everything is within the Manager's 5%, so `core:far_max_spans` is 16 by default.
 - The saved far index's key changes, so each world's index is made again once on its first load (~170 s on the 5090 for the demo world).
 - `core:far_max_runs` stays 6: the rose's panes survive 6 runs per cube, so no re-import is needed.
+
+## own1: the shallow rule and own height (12-10, lodred-own ba08c4c62, DH, shared, cold, view 8, against view 64 alone)
+
+AE against the ref (3% fuzz), w0 / w1 / w1s (prefilter_wet 1, `core:lod_wet_shallow` 3) / w1so (w1s plus `core:lod_surface_own_height`):
+
+| Spot | w0 | w1 | w1s | w1so |
+|---|---|---|---|---|
+| Shore | 3.20 | 3.02 | 3.06 | 3.09 |
+| Bay | 4.55 | 4.52 | 4.52 | 4.52 |
+| Creek | 6.41 | 6.28 | 6.28 | 6.29 |
+| Peaks | 6.75 | 6.76 | 6.75 | 6.75 |
+| Valley | 6.04 | 5.90 | 5.95 | 5.97 |
+
+- **The far shore** (`own1sheet/s1zoom`, opened full size): w1s brings the sand line back on the left half, but the middle stretch under the steep bank keeps the dark blocks with black feet. A white sliver (the flush cell's snowy-beach top) shows under them. There the cell middles land 3 or more blocks deep, so the depth rule keeps them wet. wet4's "all depth 1" held only at its probe columns.
+- **A larger D can't fix both:** a D big enough for that stretch (~5-6) would also dry the creek's 3-5 deep cells.
+- **The creek:** every prefilter_wet arm draws it at about the ref's width. w0 draws none.
+- **Own height:** no change at the peaks or the valley. A quarter of the peak columns are drawn at L1, where it doesn't act. So it's to be removed as a dead key.
+- **Verdict:** prefilter_wet stays off. Next candidate (asked of the Manager): keep a wet middle wet only when all four corners are dry, i.e. a channel narrower than the cell. Any wet corner means an open shore, which keeps w0's lift.
