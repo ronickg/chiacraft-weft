@@ -6250,7 +6250,7 @@ impl Lod {
 
     /// chiacraft (lodall, 12-07, Manager's 20x metric): once a second, `lod ahead:` how far along the
     /// flight (the smoothed velocity, or the look when slow) the ground is loaded at its final detail:
-    /// inside the cubes' ring (`view * 16 - 8`) a column whose cubes show its ground, past it a far
+    /// inside the cubes' ring (`view * 16 - 8`, or part R's when on: `ring=`) a column whose cubes show its ground, past it a far
     /// tile shown at the wanted level or finer. A point fails as `cube` (ground not shown yet),
     /// `coarse` (a shown tile coarser than wanted) or `hole` (no tile shown there). Also the nearest
     /// failing place in the view cone (horizontal, the camera's field of view), the counts within
@@ -6269,7 +6269,10 @@ impl Lod {
             return;
         }
         let cam = glam::DVec2::new(camera.pos.x, camera.pos.z);
-        let ring = (view * 16 - 8).max(0) as f64;
+        // chiacraft (lod-redesign, 12-10): where the cubes end now: part R's ring when it is pulled
+        // in with speed (`core:ho_ring`), so its band out to `view * 16 - 8` is checked as far
+        // tiles (the laptop's 20x slabs and sky hole sat there, unseen by this line).
+        let ring = self.ring.map_or((view * 16 - 8).max(0) as f64, |(r, _)| (r as f64).max(0.0));
         let reach = reach.max(0) as f64;
         let v = ahead::velocity();
         let speed = glam::DVec2::new(v.x, v.z).length();
