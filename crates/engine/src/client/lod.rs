@@ -6449,6 +6449,15 @@ impl Lod {
             q[3],
             q[4]
         );
+        // chiacraft (remesh probe, 12-10): the near mesh jobs of the last second, and the first meshes
+        // still waiting in front of the flight.
+        let (w128, wring, wnear) = world.first_waiting_ahead(ring);
+        log::debug!(
+            target: "load",
+            "near mesh: speed={speed:.0} {}; first meshes waiting ahead/beside: {w128} within 128, {wring} within the ring, nearest {}",
+            super::world::mesh_probe::line(),
+            if wnear == f64::MAX { -1.0 } else { wnear.round() }
+        );
     }
 
     /// chiacraft (holeprobe, 12-09, `core:lod_hole_probe`): once a second with `log_ahead`, the wanted
