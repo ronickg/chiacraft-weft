@@ -717,9 +717,8 @@ fn flag(name: &str) -> bool {
 /// memory floor (`memory_pressure`: the failed tile's level + 1 for the whole view, every drawn tile
 /// finer than that dropped, held 10-160 s). It frees spares, then tiles off screen, farthest first,
 /// never one on screen, and lowers the pick's share of the budget (`select_share`) a step, so the
-/// next pick coarsens the farthest splits first; it climbs back a step after `SOFT_CLIMB` with no
-/// failed upload (12-10, memclimb: tlMS1ac's share held 0.6, then 0.4, to the end of the run, as the
-/// memory never fell under the first rule's 50%: trim keeps spares to 75% by design). tlRG0ac (laptop, 10x): one L4 upload failure at 835.1 s set floor 5, the tiles shown
+/// next pick coarsens the farthest splits first; lifted once the memory is under `SOFT_LIFT` (checked
+/// each second). tlRG0ac (laptop, 10x): one L4 upload failure at 835.1 s set floor 5, the tiles shown
 /// went from 2006 to 27 and stayed L5+ for 20 s while the budget sat at 8% used.
 fn memory_soft() -> bool {
     !cfg!(test) && config::try_by_name("core:lod_memory_soft").is_some_and(|id| config::get(id) != 0.0)
@@ -727,9 +726,8 @@ fn memory_soft() -> bool {
 /// chiacraft (memsoft): each failed upload lowers the pick's share by this, down to `SOFT_SHARE_MIN`.
 const SOFT_SHARE_STEP: f64 = 0.1;
 const SOFT_SHARE_MIN: f64 = 0.4;
-/// chiacraft (memsoft, memclimb): a lowered share comes back a step after this long with no failed
-/// upload (since the last failure or the last step back), up to `SELECT_SHARE`.
-const SOFT_CLIMB: Duration = Duration::from_secs(10);
+/// chiacraft (memsoft): the pick's full share comes back once the far-tile memory is under this.
+const SOFT_LIFT: f64 = 0.5;
 
 /// chiacraft (holeprobe, 12-09): `core:lod_hole_probe`, `Lod::log_holes` on (log only).
 fn hole_probe() -> bool {
@@ -4322,8 +4320,6 @@ pub struct Lod {
     /// second's failures did: spares freed, stand-ins and shown tiles freed off screen, uploads refused.
     select_share: f64,
     soft_checked: Option<Instant>,
-    /// chiacraft (memclimb): the last failed upload or step back up, for `SOFT_CLIMB`.
-    soft_calm: Option<Instant>,
     soft_freed: [u32; 4],
     generation: u64,
     pending: FxHashSet<TileKey>,
@@ -4603,7 +4599,6 @@ impl Lod {
             memory_recover: None,
             select_share: SELECT_SHARE,
             soft_checked: None,
-            soft_calm: None,
             soft_freed: [0; 4],
             generation: 0,
             pending: FxHashSet::default(),
@@ -5121,7 +5116,6 @@ impl Lod {
             self.memory_recover = None;
             self.select_share = SELECT_SHARE;
             self.soft_checked = None;
-            self.soft_calm = None;
             for (key, _) in self.ready.drain() {
                 render.remove_lod(key);
             }
@@ -5626,27 +5620,26 @@ impl Lod {
             self.dirty = true;
         }
         // chiacraft (memsoft): once a second while failed uploads hold the pick's share down: a line
-        // (memory used, share, what was freed), and the share a step back up after `SOFT_CLIMB` with
-        // no failed upload.
+        // (memory used, share, what was freed), and the full share back once the memory is under
+        // `SOFT_LIFT`.
         if (self.select_share < SELECT_SHARE || self.soft_freed[3] > 0)
             && self.soft_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
         {
             let used = render.lod_budget_used();
-            let lift = self.select_share < SELECT_SHARE && self.soft_calm.is_none_or(|t| t.elapsed() >= SOFT_CLIMB);
+            let lift = used < SOFT_LIFT && self.select_share < SELECT_SHARE;
             let f = std::mem::take(&mut self.soft_freed);
             log::info!(
                 "lod memory soft: used {:.0}%, pick share {:.2}{}; this second {} uploads refused, freed {} spares, {} stand-ins and {} shown tiles off screen",
                 used * 100.0,
                 self.select_share,
-                if lift { " -> up a step" } else { "" },
+                if lift { " -> lifted" } else { "" },
                 f[3],
                 f[0],
                 f[1],
                 f[2]
             );
             if lift {
-                self.select_share = (self.select_share + SOFT_SHARE_STEP).min(SELECT_SHARE);
-                self.soft_calm = Some(Instant::now());
+                self.select_share = SELECT_SHARE;
                 self.dirty = true;
             }
             self.soft_checked = (self.select_share < SELECT_SHARE).then(Instant::now);
@@ -6047,7 +6040,6 @@ impl Lod {
         }
         self.select_share = (self.select_share - SOFT_SHARE_STEP).max(SOFT_SHARE_MIN);
         self.soft_checked.get_or_insert_with(Instant::now);
-        self.soft_calm = Some(Instant::now());
     }
 
     /// chiacraft (memsoft): a ready tile let go for room.
