@@ -518,3 +518,10 @@ Decision rule for its AB+BA (DH, after hoy):
 - dropped if the coarse count doesn't move;
 - held for a second pair if the coarse count drops but load, memory or hitches get worse. Pick ahead asks more fine
   tiles earlier, and could feed the hitch.
+FA cold pair (allfa 305d5b4da, shared, both together, 12-10): in flight (speed ≥150, 17 `lod ahead` lines each),
+cone_kind coarse 2 (FA1c, pick ahead on) vs 4 (FA0c); hole 8 vs 8 (cold); cone128_coarse 0 in both. Repeated frames
+0 vs 2; ahead min 120 vs 136 b. The right direction, but one shared cold pair is too few lines to decide. The warm AB
+(FA1a2/FA0a2) and BA (FA0b/FA1b) on FA1c's cache decide.
+CF (now owned here, folded into F): Glitch finder's AB (lodall-hpj, warm): 182→57 events, 36→8 pop-ins, 83→1 bright
+flashes, no ghosting; the GR ring's terraces hold. BA (CF1b/CF0b) after hoy confirms; then be138327a ships in the next
+build.
