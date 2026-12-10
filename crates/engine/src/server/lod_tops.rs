@@ -568,8 +568,8 @@ fn import_float() -> bool {
 }
 
 /// chiacraft (lod-redesign): the natural-ground rules' version, in the saved LOD index key: 2 (12-10) land from the
-/// foot up, natural caps on trunks float, spans fit by closing gaps.
-const NATURAL_GROUND_RULES: u32 = 2;
+/// foot up, natural caps on trunks float, spans fit by closing gaps; 3 (hox, 12-10) land from the foot up taken out.
+const NATURAL_GROUND_RULES: u32 = 3;
 
 /// chiacraft (lod-redesign, 12-09, PIL): `core:lod_natural_ground`, on unless set off, and only with
 /// `import_float`: a stack with natural ground in it stands on that ground's top (`float_ground`).
@@ -790,22 +790,22 @@ fn float_ground(ground: &[(i32, i32, bool)], known: impl Fn(i32) -> bool, trunk_
         }
         let thin = top - bottom < FLOAT_MAX;
         if split {
-            // chiacraft (lod-redesign, 12-10, HCCac garden): land is what is natural from the stack's foot up;
-            // natural blocks over something built or grown (a terracotta head on a stem) stand on it, not in it.
-            let foot = (k..j).rev().take_while(|&r| ground[r].2).last();
             let lower = j < ground.len();
-            let floats = match foot {
-                // No land at its foot: floats over known air or while thin, as below.
-                None => lower && (thin || known(bottom - 1)),
-                // All natural and thin, standing on a trunk (a cap of natural blocks on a stem): floats.
-                Some(f) if f == k => lower && thin && trunk_at(bottom - 1),
-                Some(_) => false,
-            };
+            // No natural run: floats over known air or while thin. All natural, thin and standing on a trunk (a cap
+            // of natural blocks on a stem, 12-10): floats too; over air it is an overhang and stays.
+            let all_natural = (k..j).all(|r| ground[r].2);
+            let floats = lower && if !land { thin || known(bottom - 1) } else { all_natural && thin && trunk_at(bottom - 1) };
             if floats {
                 k = j;
                 continue;
             }
-            return Some(foot.map_or(top, |f| ground[f].1));
+            // A stack whose top isn't natural stands on its highest natural run (a head on a stem on the grass).
+            // lod-redesign (hox, 12-10): not "land from the foot up": 18% of the garden's columns are natural ground
+            // over a buried build (stone and tuff 82-102 over concrete 63-81), and their ground fell to 62.
+            if land && !ground[k].2 {
+                return ground[k..j].iter().find(|r| r.2).map(|r| r.1).or(Some(top));
+            }
+            return Some(top);
         }
         let floats = !land && j < ground.len() && thin && known(bottom - 1);
         if !floats {
@@ -3891,9 +3891,8 @@ mod tests {
         // Blossom over a cut-off cube (not known under it): thin floats with `split`, thick stays.
         assert_eq!(float_ground(&[(80, 81, false), (68, 70, true)], |y| y != 79, |_| false, true), Some(70));
         assert_eq!(float_ground(&[(70, 81, false), (50, 60, true)], |y| y != 69, |_| false, true), Some(81));
-        // lod-redesign (12-10, HCCac garden), `split`: a terracotta head (natural by name) on a stem that isn't a
-        // trunk, on the grass: land is only what is natural from the foot up, so the grass is the ground.
-        assert_eq!(float_ground(&[(84, 86, true), (71, 83, false), (60, 70, true)], all, |_| false, true), Some(70));
+        // lod-redesign (hox, 12-10), `split`: natural ground over a buried build is the ground at its top.
+        assert_eq!(float_ground(&[(82, 102, true), (63, 81, false), (40, 62, true)], all, |_| false, true), Some(102));
         // A natural cap on a trunk floats while thin; the same over air is an overhang and stays.
         assert_eq!(float_ground(&[(75, 76, true), (60, 70, true)], all, |y| y == 74, true), Some(70));
         assert_eq!(float_ground(&[(75, 76, true), (60, 70, true)], all, |_| false, true), Some(76));
