@@ -433,3 +433,24 @@ x20 leg ms p50 / p99 / max; slow p99; memory peak; seconds behind; start tempera
   +2.8; R0 cold -10.2 / -0.9 / +3.5, warm -7.6 / -4.2 / +2.2; F0 cold +2.7 / -0.6 / +2.7, warm -1.5 / +1.1 / +1.4;
   L0 cold +4.8 / +0.5 / +3.8; B cold -12.4 / -0.8 / +2.6. The rose step is only in R0 and B: R removes it on both
   machines, F and L don't bring it back. Badlands +2 to +4 in every arm is the scene, not the handover.
+
+### hox probe: the garden proven (tfallHXCxc, b13c0a975, shared run, 12-10)
+
+The probe logged 12853 garden columns (x 26-154, z -114 to 14), each with all its saved runs and its stored column.
+- **The red/pink pillars are terracotta caps.** For example (28, -47): red, pink and white terracotta at 119-125
+  over air, grass at 105. Terracotta is natural by name (`natural`, badlands), so the stack was ground, and the
+  ffl overhang rule kept a natural stack over air as ground. The column stood at 125 and its sides ran down to the
+  neighbours as a pillar in the cap's colour. Same at (32, -25) green terracotta 133 over grass at 107, and the brown
+  and light-gray caps at (40, -88).
+- **The pale columns are end rods** (119-127 under froglights and leaves): a thin `Boxes` block drawn as a span.
+  That's the thin-block rule's job (design above).
+- **My c2c4a6a17 "land from the foot up" rule was wrong:** 2310 of the 12853 columns are natural ground over a buried
+  concrete build (stone and tuff 82-102 over concrete 63-81), and their ground fell 20+ blocks. Taken out in 4bee36ce8.
+- **Fix (67800cf95, rules 5):** a thin all-natural stack with no liquid in it floats over a trunk or a gap of 8+
+  blocks, taking natural runs just under it while it stays thin. Run offline over the probe's runs against the a8292
+  rule, it moves 276 columns, about 260 of them terracotta caps; the rest are a few moss blocks, two end-stone bits
+  and three trunk-in-stone cases. A lake over a cave (water 62 over a 9-block cave) never floats. A 4-block crust over
+  a buried room with a 6-block gap stays. ffl's overhang (2-block gap) stays.
+- Other hox results (contended, shared with 3 games): G's 2 ms budget holds (worst 2.94 ms, uploads by column max
+  3.1 ms against 5.2-8.9 in hoc). Under contention the budgeted upload path ("uploads (budget)", "prepare uploads")
+  still takes 22-40 ms frames; to look at in an alone run.
