@@ -3897,6 +3897,18 @@ fn vs_lod_far(@builtin(vertex_index) vi: u32) -> VOut {
     // Its colour, linear and tinted already (`TileTerrain::far_description`), as the albedo.
     out.tint = vec3<f32>((vec3(rgba) >> vec3(0u, 8u, 16u)) & vec3(255u)) / 255.0;
     out.color = vec3(1.0);
+    // Share the engine's wet corner samples. At dry corners keep the face's mean wet colour.
+    if dir == 3u && vi / 6u >= FAR_TILE_SOLID_MAX && (u32(scene.behind.w) & 4096u) != 0u {
+        let wet = far_corner_water(far_draw.base, face, corner);
+        if (wet >> 24u) != 0u {
+            out.tint = vec3<f32>((vec3(wet) >> vec3(0u, 8u, 16u)) & vec3(255u)) / 255.0;
+        }
+        // The water body and its bed both read the biome from color. Plain lighting already
+        // multiplies the tinted albedo by color, so it keeps a white multiplier.
+        if scene.rt.x <= 2.5 {
+            out.color = out.tint;
+        }
+    }
     out.size = 1.0;
     // z: the tile's fade + 1 as `vs_lod`'s (`lod_faded`), 0 when it is not fading.
     let fade = select(u32(clamp((far_draw.fade + 1.0) / 3.0, 0.0, 1.0) * f32(LOD_DRAW_FADE_MASK)) + 1u, 0u, far_draw.fade > 1.0);

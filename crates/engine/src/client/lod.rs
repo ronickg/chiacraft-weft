@@ -205,17 +205,17 @@ pub(crate) fn glass_cut() -> bool {
     glass_dark() && ho_look()
 }
 
-/// chiacraft (far-glass, 12-09): `core:far_glass_dark`, far windows mixed toward the dim room behind
-/// them (`world.wgsl` `lod_face_color`; on by default, live).
 /// chiacraft (far-water-corners, 12-11): `core:far_water_corners`, a GPU-made far tile's water tops
 /// tinted at each corner by that corner sample's own water and blended across the cell (`world.wgsl`
 /// `far_vertex`), not one mean colour a cell: by a biome border the cells stood in hard straight steps
-/// of the two waters (flyFresh2 202 s, the river's swamp band). Pack off only (the pack draws its own).
+/// of the two waters (flyFresh2 202 s, the river's swamp band). Shared by the engine and the base pack.
 /// Live.
 pub(crate) fn water_corners() -> bool {
     config::try_by_name("core:far_water_corners").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (far-glass, 12-09): `core:far_glass_dark`, far windows mixed toward the dim room behind
+/// them (`world.wgsl` `lod_face_color`; on by default, live).
 pub(crate) fn glass_dark() -> bool {
     config::try_by_name("core:far_glass_dark").is_none_or(|id| config::get(id) != 0.0)
 }
