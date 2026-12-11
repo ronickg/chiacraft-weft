@@ -5101,6 +5101,24 @@ struct LodView {
 }
 
 // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+/// Inputs that invalidate a settled distance plan. Per-tile arrival costs deliberately stay out:
+/// pressure recovery changes the share or floor and can invalidate the plan even at the floor.
+#[derive(Clone, Copy, PartialEq)]
+struct SettledPlan {
+    pos: DVec3,
+    reach: i32,
+    hide: i32,
+    ring: i32,
+    scale: f64,
+    rule: (f64, f64, f64),
+    share: f64,
+    budget: usize,
+    floor: u32,
+    drop: bool,
+    real_cost: bool,
+    near_edge: bool,
+}
+
 impl LodView {
     /// chiacraft (pick cost, P2, `core:lod_pick_step`): `similar`, with the camera's step for a new pick in blocks.
     fn similar_step(self, other: Self, step: f64) -> bool {
@@ -5735,6 +5753,8 @@ pub struct Lod {
     /// chose it under the rule in force now.
     band: FxHashSet<TileKey>,
     band_rule: Option<(f64, f64, f64)>,
+    /// When set, `band` is the selected topology before temporary stand-ins and residency decisions.
+    settled_plan: Option<SettledPlan>,
     /// chiacraft (saved-guess): dropped guesses' columns without and with far cover
     /// (`check_dropped_cover`), a few uncovered ones for the next log line, and its last time.
     drop_cover: [u64; 2],
@@ -6413,6 +6433,7 @@ impl Lod {
             cells_reach: None,
             band: FxHashSet::default(),
             band_rule: None,
+            settled_plan: None,
             drop_cover: [0; 2],
             drop_uncovered: Vec::new(),
             drop_logged: None,
@@ -7477,6 +7498,7 @@ impl Lod {
             self.transitions.clear();
             self.solid.clear();
             self.wanted_at = None;
+            self.settled_plan = None;
             self.remembered.clear();
             self.zoom_only.clear();
             self.zooming = false;
@@ -8373,6 +8395,10 @@ impl Lod {
         self.pick_thread_sync();
         self.pick_frame += 1;
         let thread_done = self.pick_thread.as_ref().and_then(|t| t.take());
+        // A settings change can arrive while nothing else is dirty.
+        if self.settled_plan.is_some() && self.settled_plan != self.plan_key(selection, zooming) {
+            self.dirty = true;
+        }
         let wants = self.dirty || self.arrived || owed || released || moved;
         let changed = !turned && wants || thread_done.is_some();
         let now = Instant::now();
@@ -8793,6 +8819,7 @@ impl Lod {
     }
 
     fn memory_pressure(&mut self, key: TileKey, mut remove: impl FnMut(TileKey)) {
+        self.settled_plan = None;
         self.refused_at.insert(key, Instant::now());
         self.churn[7] += 1;
         self.memory_retry = Some(Instant::now() + Duration::from_secs(1));
@@ -8836,6 +8863,7 @@ impl Lod {
     /// whatever it costs: the next pick asks for less (`select_share` a step lower), farthest splits
     /// first. The floor (`memory_min_level`) is never raised.
     fn memory_soft_fail(&mut self, key: TileKey, quads: usize, far: bool, render: &mut super::world_render::WorldRenderer) {
+        self.settled_plan = None;
         self.refused_at.insert(key, Instant::now());
         self.soft_freed[3] += 1;
         self.churn[7] += 1;
@@ -11491,6 +11519,34 @@ impl Lod {
         split_now
     }
 
+    fn plan_key(&self, view: LodView, zooming: bool) -> Option<SettledPlan> {
+        if !self.still_pick
+            || zooming
+            || self.pick_thread.is_some()
+            || self.memory_retry.is_some()
+            || self.import_wait.is_some_and(|(d, _)| d == self.dim)
+            || !opt_in("core:lod_stable_plan")
+            || !all_around()
+            || !by_distance()
+        {
+            return None;
+        }
+        Some(SettledPlan {
+            pos: view.pos,
+            reach: view.reach,
+            hide: view.hide,
+            ring: view.ring,
+            scale: view.tiles_per_screen,
+            rule: dist_rule(view.reach as f64, lod_detail()),
+            share: self.select_share,
+            budget: super::world_render::lod_budget_quads(),
+            floor: self.memory_min_level,
+            drop: drop_covered(),
+            real_cost: pick_real_cost(),
+            near_edge: split_near_edge(),
+        })
+    }
+
     fn pick(&mut self, view: LodView, heights: (f64, f64), normal: Option<LodView>) -> FxHashSet<TileKey> {
         self.pick_from(view, heights, normal, None)
     }
@@ -11511,6 +11567,7 @@ impl Lod {
             .saturating_sub(CELLS.ilog2())
             .clamp(1, MAX_LEVEL);
         if self.import_wait.is_some_and(|(d, _)| d == self.dim) {
+            self.settled_plan = None;
             self.wanted.clear();
             self.wanted_set.clear();
             return FxHashSet::default();
@@ -11519,7 +11576,11 @@ impl Lod {
         // the drop key): its parts, in the `update split` line.
         let part = crate::diag::part("lod pick: select");
         let mut sorted = None;
+        let plan = self.plan_key(view, normal.is_some());
+        let reuse = plan.is_some() && plan == self.settled_plan && !self.band.is_empty() && given.is_none();
         let (mut needed, wide) = match (given, normal) {
+            // Rebuild residency, ordering and coverage below, even when the target tree is unchanged.
+            (None, None) if reuse => (self.band.clone(), None),
             (Some((needed, order)), _) => {
                 sorted = Some(order);
                 (needed, None)
@@ -11531,8 +11592,9 @@ impl Lod {
             (None, _) => (self.select(normal.unwrap_or(view), heights), None),
         };
         // chiacraft (lod-detail-band): what the all-around pick by distance chose, and by which rule.
-        if all_around() && by_distance() {
-            self.band = wide.as_ref().unwrap_or(&needed).clone();
+        self.settled_plan = plan;
+        if !reuse && all_around() && by_distance() {
+            self.band.clone_from(wide.as_ref().unwrap_or(&needed));
             self.band_rule = Some(dist_rule(normal.unwrap_or(view).reach as f64, lod_detail()));
         }
         let p = glam::DVec2::new(view.pos.x, view.pos.z);

@@ -1914,6 +1914,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // made picked the whole tree again (tlHYac at rest: a pick nearly every frame, 1.5-1.7 ms).
         // Off by default since tlPC1ac/tlPC8ac (near tiles later, 10x coverage worse); refresh_ms 0 to judge.
         number("core:lod_pick_lean", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // Reuse the stationary all-around distance plan on tile arrivals. Residency and cover stay live.
+        number("core:lod_stable_plan", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (pick cost, 12-11): blocks the camera moves before the far tiles are picked again (2: as before;
         // an L0 tile is 32 b). Judged on film: it changes when splits come in motion (`client::lod` `update`).
         number("core:lod_pick_step", ck::INT, 2.0, 1.0, 32.0, 1.0),
