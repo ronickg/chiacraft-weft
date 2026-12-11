@@ -101,6 +101,23 @@ struct Inner {
     upload_preload: bool,
 }
 
+/// chiacraft (join-textures, 12-11): the threads a batch read off the main thread is decoded on.
+/// On the shared pool (`init_workers`: the frame's own culling and terrain work, which the frame
+/// waits for) the join's preload (1958 textures) held the frame it came in on 330-430 ms on the
+/// laptop with only ~15 ms of it in any part (tlJT21ac/bc, 12-11): the frame's own work queued
+/// behind it. Its own pool, at normal priority (below the frame's), half the cores.
+fn join_pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        rayon::ThreadPoolBuilder::new()
+            .num_threads((cores / 2).max(1))
+            .thread_name(|i| format!("join textures {i}"))
+            .build()
+            .expect("join textures pool")
+    })
+}
+
 /// chiacraft (join-textures, 12-11): the time a frame gives to uploading a batch that came after
 /// the opening (`upload_queue`).
 const UPLOAD_SLICE: std::time::Duration = std::time::Duration::from_millis(3);
@@ -649,7 +666,7 @@ impl GameTextures {
             let spawned = std::thread::Builder::new()
                 .name("join textures".into())
                 .spawn(move || {
-                    let _ = tx.send(load(&from.0, &from.1, &job));
+                    let _ = tx.send(join_pool().install(|| load(&from.0, &from.1, &job)));
                 });
             match spawned {
                 Ok(_) => {
