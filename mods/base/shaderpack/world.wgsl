@@ -2617,7 +2617,7 @@ fn fs_opaque(in: VOut) -> WorldOut {
 @fragment
 fn fs_cutout(in_leaf: VOut) -> WorldOut {
     look_init();
-    let in = stand_leaf(in_leaf);
+    let in = in_leaf;
     LEAF_CUBE = in.kind.z == 0u;
     BLADE_N = blade_normal(in);
     // Also where the cubes end (`band_left`): the engine draws the fading band's cutout blocks
@@ -2630,16 +2630,19 @@ fn fs_cutout(in_leaf: VOut) -> WorldOut {
     let nuv = nearest_uv(in.size, in.uv, du, dv);
     mat_place(in, nuv, du, dv);
     var albedo = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv));
-    if albedo.a <= cutout_edge(in, nuv, du, dv) {
+    if albedo.a <= cutout_edge(in, nuv, du, dv, albedo.a) {
         if in.kind.w != 2u {
             discard;
         }
         albedo = backed_hole(in, nuv);
     }
+    // stand_leaf only changes the tint on faces without an overlay. Alpha, UV and the
+    // backed-hole sample are independent of it. Skip the stand noise for discarded pixels.
+    let lit_leaf = stand_leaf(in);
     if in.kind.z == 0u {
-        albedo = far_flat(in, albedo);
+        albedo = far_flat(lit_leaf, albedo);
     }
-    return world_out(in, pass_tint(vec4(shade(in, albedo).rgb, SOLID_ALPHA), vec3(1.0, 0.15, 0.15), false));
+    return world_out(lit_leaf, pass_tint(vec4(shade(lit_leaf, albedo).rgb, SOLID_ALPHA), vec3(1.0, 0.15, 0.15), false));
 }
 
 // ---- the path tracer's G-buffer (`core:path_traced`, the engine's `draw_gbuffer`) ----
@@ -2704,7 +2707,7 @@ fn fs_gb_cutout(in: VOut) -> GbOut {
     let nuv = nearest_uv(in.size, in.uv, du, dv);
     mat_place(in, nuv, du, dv);
     var albedo = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv));
-    if albedo.a <= cutout_edge(in, nuv, du, dv) {
+    if albedo.a <= cutout_edge(in, nuv, du, dv, albedo.a) {
         if in.kind.w != 2u {
             discard;
         }
@@ -2749,7 +2752,7 @@ fn fs_cutout_depth(in: VOut) {
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
     let a = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv)).a;
-    let edge = cutout_edge(in, nuv, du, dv);
+    let edge = cutout_edge(in, nuv, du, dv, a);
     if cutout_thinned(in) || (a <= edge && in.kind.w != 2u) {
         discard;
     }
@@ -2774,12 +2777,17 @@ fn fs_cutout_shade(in_leaf: VOut) -> WorldOut {
 // mips average the holes away a level sooner, and at the 0.1 test from about 50 blocks every crown
 // was a solid mat, where Bliss's stay speckled through to the dark inside (Trees' roughness gap,
 // 11-06). `base:look_leaf_holes` 0 the old cut.
-fn cutout_edge(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>) -> f32 {
+fn cutout_edge(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>, alpha: f32) -> f32 {
     // (Vanilla's 0.1 path traced plain, `scene.rt.x` 3, as the engine's `fs_cutout`.)
     if scene.frame.x < 0.5 || in.kind.z != 0u || fantasy_opt(OPT_LEAF_HOLES) < 0.5 || scene.rt.x > 2.5 {
         return 0.1;
     }
     let lod = max(log2(max(min(length(du * in.size), length(dv * in.size)), 1e-6)), 0.0);
+    // At level zero the sharper mip is the exact sample already used for albedo.
+    // Overlays preserve alpha. Animation and block shaders can change it.
+    if lod == 0.0 && in.blend <= 0.0 && slot_shader(in) == 0u {
+        return select(1.0, -1.0, alpha > 0.5);
+    }
     let a = textureSampleLevel(textures[in.layer], linear_mipped, nuv, max(lod - 1.0, 0.0)).a;
     // The cut moved instead of the alpha: the same test, the sharper mip's alpha against 0.5.
     return select(1.0, -1.0, a > 0.5);
@@ -3048,7 +3056,7 @@ fn fs_layers(in: VOut) -> @location(0) vec4<f32> {
         let nuv = nearest_uv(in.size, in.uv, du, dv);
         mat_place(in, nuv, du, dv);
         let albedo = sample_cutout(in, nuv, du, dv);
-        if albedo.a <= cutout_edge(in, nuv, du, dv) {
+        if albedo.a <= cutout_edge(in, nuv, du, dv, albedo.a) {
             discard;
         }
         if scene.rt.x > 2.5 {
