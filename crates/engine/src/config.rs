@@ -1770,6 +1770,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // far tile its fixed buffer) and leaves room for stand-ins and fades (`client::lod` `pick_cap`).
         // Off: the level-mean guess and the share alone, as before.
         number("core:lod_pick_real_cost", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (split order, 12-10): the distance pick splits tiles nearest first by their near edge
+        // (`client::lod` `select_by_distance`), so a large tile reaching to just ahead is split before
+        // smaller ones with nearer centres. Off: by the tile's centre, as before.
+        number("core:lod_split_near_edge", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (landrate, 12-10): four times a second with `load` debug, the far tiles drawn ahead
         // by distance band and level beside the level the distance rule wants (`client::lod`
         // `log_levels`, "lod levels ahead"). Off: no line.

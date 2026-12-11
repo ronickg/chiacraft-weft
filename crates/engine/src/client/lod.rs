@@ -728,6 +728,12 @@ fn memory_soft() -> bool {
     !cfg!(test) && config::try_by_name("core:lod_memory_soft").is_some_and(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (split order, 12-10): `core:lod_split_near_edge` (on), the distance pick
+/// (`select_by_distance`) splits tiles nearest first by their near edge, not their centre. Off under test.
+fn split_near_edge() -> bool {
+    !cfg!(test) && config::try_by_name("core:lod_split_near_edge").is_none_or(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft (pickcost, 12-10): `core:lod_pick_real_cost` (on), the pick counts tiles at their real
 /// cost and leaves room for stand-ins and fades (`Lod::pick_quads`, `Lod::pick_cap`). Off under test.
 fn pick_real_cost() -> bool {
@@ -8396,9 +8402,12 @@ impl Lod {
             let (near, far) = key.distance(p);
             near <= reach && far >= view.hide as f64
         };
-        let distance = |key: TileKey| {
+        // chiacraft (split order, 12-10, `core:lod_split_near_edge`): `edge` the flat distance to the
+        // tile's near edge instead of its centre, for the order splits take the cap in (`wants_split`'s
+        // level keeps the centre).
+        let distance_to = |key: TileKey, edge: bool| {
             let size = key.size() as f64;
-            let flat = (key.origin().as_dvec2() + size * 0.5).distance(p);
+            let flat = if edge { key.distance(p).0 } else { (key.origin().as_dvec2() + size * 0.5).distance(p) };
             let (low, high) = self
                 .ready
                 .get(&key)
@@ -8412,6 +8421,8 @@ impl Lod {
             let dy = (low - view.pos.y).max(view.pos.y - high).max(0.0);
             (flat * flat + dy * dy).sqrt()
         };
+        let distance = |key: TileKey| distance_to(key, false);
+        let near_edge = split_near_edge();
         let mut split_now = FxHashSet::default();
         // chiacraft (lod-detail-band, 12-08): the band holds only for tiles the last pick chose under
         // this rule. A change of `core:lod_detail` (or the unit, the base) moves every boundary by up to
@@ -8450,7 +8461,12 @@ impl Lod {
             tree.insert(key);
             let d = distance(key);
             if wants_split(key, d) {
-                queue.push((std::cmp::Reverse(d.to_bits()), key));
+                // Nearest first by the near edge (with the key): a large tile reaching to just ahead
+                // takes the cap before smaller ones whose centres are nearer (tlTIPfc's return leg:
+                // two L7 tiles with centres 3000-3500 b away and near edges a few hundred b ahead were
+                // held under the cap, flat slabs over the middle distance).
+                let order = if near_edge { distance_to(key, true) } else { d };
+                queue.push((std::cmp::Reverse(order.to_bits()), key));
             }
         };
         for z in lo.y..=hi.y {
