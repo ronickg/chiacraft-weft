@@ -1483,6 +1483,10 @@ struct FarOut {
     @location(2) @interpolate(flat) dir: u32,
     // chiacraft (farwater-depth): a water top's depth over its ground (`terrain.wgsl`), 1..15.
     @location(3) @interpolate(flat) depth: u32,
+    // chiacraft (far-water-corners, 12-11, `core:far_water_corners`, `scene.behind.w` bit 4096): a water
+    // top's colour at each corner, its corner sample's water where that is wet, interpolated across the
+    // cell (`fs_lod_far_water`); otherwise the face's own colour.
+    @location(4) wet: vec3<f32>,
 }
 
 @vertex
@@ -1515,7 +1519,17 @@ fn far_vertex(vi: u32) -> FarOut {
     clip.z -= abs(clip.z) * 0.00001;
     let color = vec4<f32>((vec4(rgba) >> vec4(0u, 8u, 16u, 24u)) & vec4(255u)) / 255.0;
     let depth = select(0u, u32(clamp(hi - lo, 0.0, 15.0)), dir == 3u);
-    return FarOut(clip, rel, color, dir, depth);
+    // chiacraft (far-water-corners, 12-11): one colour a water cell, the mean of its wet corners, drew
+    // a biome border as hard straight steps along the cells (16-64 blocks at 300 m and more: the river's
+    // grey-green swamp band, flyFresh2 202 s). Each corner's own water instead, blended across the cell.
+    var wet = color.rgb;
+    if dir == 3u && vi / 6u >= FAR_TILE_SOLID_MAX && (u32(scene.behind.w) & 4096u) != 0u {
+        let w = far_corner_water(far_draw.base, face, corner);
+        if (w >> 24u) != 0u {
+            wet = vec3<f32>((vec3(w) >> vec3(0u, 8u, 16u)) & vec3(255u)) / 255.0;
+        }
+    }
+    return FarOut(clip, rel, color, dir, depth, wet);
 }
 
 fn far_lit(in: FarOut) -> vec4<f32> {
@@ -1541,7 +1555,10 @@ fn fs_lod_far(in: FarOut) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn fs_lod_far_water(in: FarOut) -> @location(0) vec4<f32> {
+fn fs_lod_far_water(in_water: FarOut) -> @location(0) vec4<f32> {
+    // chiacraft (far-water-corners): its colour as blended across the cell (`far_vertex`'s `wet`).
+    var in = in_water;
+    in.color = vec4(in_water.wet, in_water.color.a);
     let p = in.rel + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz - vec3(0.0, 0.25, 0.0);
     if !lod_fade_visible(far_draw.fade, in.clip.xy) || cubes_have(p, 1u, in.clip.xy) {
         discard;

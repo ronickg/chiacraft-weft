@@ -752,6 +752,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // (`client::lod::water_blend_of`), as the cubes blend theirs; off: one biome's a cell, a hard
         // step between two seas' colours. Far tiles made after a change (far cache cleared, for an A/B).
         number("core:far_water_blend", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-water-corners, 12-11): GPU-made far tiles' water tops tinted at each corner by
+        // its own sample's water, blended across the cell, not one colour a cell (hard straight steps by
+        // a biome border). Pack off (the pack draws its own far water). Live.
+        number("core:far_water_corners", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-glass, 12-09): a far tile's windows (glass, stained glass) mixed toward the dim
         // room behind them by their texels' alpha, as the cubes draw them, not opaque and fully lit
         // (the cathedral's rose window a bright blob until its cubes came). Live; 0: as before.

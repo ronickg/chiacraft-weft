@@ -4906,7 +4906,10 @@ impl Client {
                     + 1024 * lod::glass_dark() as u32
                     // chiacraft (lod-redesign, 12-09): bit 2048, far-glass-cut's mix on cut-out cells
                     // (`core:far_glass_dark` and `core:ho_look`).
-                    + 2048 * lod::glass_cut() as u32) as f32,
+                    + 2048 * lod::glass_cut() as u32
+                    // chiacraft (far-water-corners, 12-11): bit 4096, `core:far_water_corners`
+                    // (`world.wgsl` `far_vertex`'s `wet`).
+                    + 4096 * lod::water_corners() as u32) as f32,
             ],
             clouds: self.sky.cloud_shade[0],
             cloud_cells: self.sky.cloud_shade[1],

@@ -111,8 +111,11 @@ fn rain_on_ground(c_in: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, pos: vec3<f32>,
     // small ones, a long rain many and wide. A film of water: the ground under it dark, the sky
     // mirrored by Fresnel, and rings where the rain still falls on it.
     let puddles = clamp(scene.canopy.z, 0.0, 1.0) * open_top * rains_here;
-    // (None in the calm-and-dry pipelines, `DRY`.)
-    if !DRY && puddles > 0.01 && !leafy && n.y > 0.95 {
+    // (None in the calm-and-dry pipelines, `DRY`. On a Mac (`METAL`) the pipelines' own zero
+    // `canopy.z` leaves them out, not the constant: with it folded, Apple's GPU compiler crashed on
+    // the calm-and-dry far passes (fs_lod, fs_lod_end, fs_lod_surface: `pipelines.sh`, shader-repair
+    // 12-11), so a Mac drew with the calm set, one step bigger, whenever the dry one was due.)
+    if (!DRY || METAL) && puddles > 0.01 && !leafy && n.y > 0.95 {
         // In cells three blocks across, some hold a puddle (one hash each against a share that grows
         // with the rain: a shower a few, a long rain most), a round pool about a jittered middle
         // that widens as it fills, edged in the blocks' own pixels.
@@ -6260,6 +6263,11 @@ fn haze_lit(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
     let level = normalize(vec3(rel.x, max(rel.y, 0.0), rel.z) + vec3(0.0, 1e-4, 0.0));
     return mix(sky_color(level), c, fade);
 }
+// chiacraft (shader-repair, 12-11): what of a surface's colour `haze_air`'s last call kept, the view's
+// far end and the air's veil (1 where it veiled nothing), for what is added after the haze (far water's
+// bed, `far_below_veiled`): read here, not worked out again; a second copy of the veil brought Apple's
+// GPU compiler down on the calm far-water pass.
+var<private> HAZE_KEPT: vec3<f32> = vec3(1.0);
 fn haze_air(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
     if remix_air_off() && !in_liquid() {
         return c_in;
@@ -6281,6 +6289,7 @@ fn haze_air(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
         // rain vista). The rain's fog is in the march (Bliss's), so the border stays where the
         // land ends, at the march's far end while the rain mist is on.
         let end = mix(scene.params.y, max(scene.params.y, MIST_MARCH_FAR), clamp(scene.environment.w, 0.0, 1.0));
+        HAZE_KEPT = vec3(1.0 - smoothstep(scene.params.y * 0.84, scene.params.y, dist));
         // Bliss's: none to two thirds of the distance, all at its end, and only looking level or
         // down (about 0.2 at 6° up), toward the plain sky in the pixel's own direction (level for a
         // look down, where our sky has no colour of its own).
@@ -6358,6 +6367,7 @@ fn haze_air(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
     let veil = haze_veil(rel, dist);
     // Only the last sixth of the view hands over to the sky's colour where the terrain ends.
     let edge = smoothstep(end * 0.84, end, dist);
+    HAZE_KEPT = (vec3(1.0) - veil) * (1.0 - edge);
     // Valheim's air: lit from behind by the sun, so the haze toward it glows warm (a forward
     // scattering lobe, Henyey-Greenstein) and the side away goes a cool blue-teal, most at a low
     // sun. Toward the far end it hands back to the sky's own color, which the terrain fades into.

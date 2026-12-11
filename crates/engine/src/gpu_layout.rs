@@ -25,6 +25,8 @@ shared! {
         WORDS = super::terrain::far_lod::WORDS,
         SCRATCH = super::terrain::far_lod::SCRATCH,
         TREES_AT = super::terrain::far_lod::TREES_AT,
+        /// chiacraft (far-water-corners, 12-11): the first water top's record (`world.wgsl` `far_vertex`).
+        SOLID_MAX = super::terrain::far_lod::SOLID_MAX,
     }
     atmosphere_flags {
         RAIN_MEDIA = 1,
@@ -2185,6 +2187,15 @@ fn far_corner_top(base: u32, face: u32, corner: vec3<f32>) -> f32 {
     let z = ((face >> 5u) & 31u) + u32(corner.z);
     let i = (z + 1u) * FAR_TILE_SIDE + x + 1u;
     return f32(bitcast<i32>(records[base + FAR_TILE_SCRATCH + i * 3u] << 16u) >> 16u) + 1.0;
+}
+
+// chiacraft (far-water-corners, 12-11, `core:far_water_corners`): the water word of the sample at a far
+// water top's corner (`terrain.wgsl` `far_corner`'s `surface`: rgba, alpha 0 on dry land).
+fn far_corner_water(base: u32, face: u32, corner: vec3<f32>) -> u32 {
+    let x = (face & 31u) + u32(corner.x);
+    let z = ((face >> 5u) & 31u) + u32(corner.z);
+    let i = (z + 1u) * FAR_TILE_SIDE + x + 1u;
+    return records[base + FAR_TILE_SCRATCH + i * 3u + 2u];
 }
 
 // The ground's normal at a far top's corner (cells `step` wide), from the samples either side of it

@@ -3444,6 +3444,67 @@ fn bliss_water_glint(n: vec3<f32>, v: vec3<f32>, shadow: f32) -> vec3<f32> {
     return palette().sun * light_strength() * nl * shadow * (nl * d_ggx * f_ggx / (lh * lh * (1.0 - k2) + k2));
 }
 
+// chiacraft (shader-repair, 12-11): far water over the far ground drawn under it, as near water over
+// its bed (`water_under`), in the passes drawn after the solid world's copy (`fs_lod_surface`,
+// `fs_lod_far_water` call `far_bed_seen` first; `fs_lod`'s opaque pass has no copy yet). Before it far
+// water was a body 12 blocks deep with no floor: pale teal beside the near water, which shows its dark
+// bed, so from high up the cubes' water stood as a dark disc round the camera with a bright rim where
+// the two met (flyFresh1, 157 blocks over a lake). The engine's far water got the same in
+// far-water-match (`far_bed_behind`, 12-08); the pack's had not. `far_water_lit` takes the body over
+// `FAR_THROUGH` blocks where the bed was found and leaves it, with the bed, in `FAR_BELOW` (x its share
+// past the surface's mirror), which the pass adds after the haze, as `translucent` adds near water's
+// `below`. The bed's lookup stays out of `lod_color`, which `fs_lod` and `fs_lod_end` share: inlined
+// there it brought Apple's GPU compiler down on the calm versions (pack-lod-metal's crash, 12-05).
+var<private> FAR_THROUGH: f32 = -1.0;
+var<private> FAR_BED: vec3<f32> = vec3(0.0);
+var<private> FAR_GONE: vec3<f32> = vec3(1.0);
+var<private> FAR_BELOW: vec3<f32> = vec3(0.0);
+
+// The far ground under the far water pixel, seen through `FAR_THROUGH` blocks of it (left -1 where the
+// copy shows nothing under the surface): water_under's floor, without its refraction and caustics (a
+// far pixel is blocks wide), in `FAR_BED`. Where the land is lit from the physical sky the floor alone
+// (`far_water_lit` adds the body over `FAR_THROUGH`); else the floor x what passes, `FAR_GONE`, and
+// the old body's colour over the rest.
+fn far_bed_seen(in: VOut) {
+    if scene.behind.z < 0.5 {
+        return;
+    }
+    let size = vec2<f32>(textureDimensions(textures[u32(scene.behind.x)]));
+    let uv = in.clip.xy / size;
+    let b = behind_at(uv, size);
+    // Under the surface and behind it; past 64 blocks of water it is the far land beyond, not a bed.
+    let through = length(b.xyz - in.rel);
+    if b.w < 0.0 || b.y > in.rel.y - 0.05 || length(b.xyz) <= length(in.rel) || through > 64.0 {
+        return;
+    }
+    let bottom = behind_color(uv);
+    FAR_THROUGH = through;
+    if land_from_sky() {
+        let v = -normalize(in.rel);
+        let medium = water_medium(through, water_biome_tint(in.color));
+        let coef = select(vec3(0.263, 0.0565, 0.0101) + 0.15 * vec3(0.65, 0.85, 1.05), medium.eps, water_style() > 0u);
+        let d = 2.0 * through * max(abs(v.y), 0.05);
+        let body_t = dot(exp(-medium.eps * min(2.0 * through, 12.0)), vec3(0.335));
+        FAR_BED = bottom * mix(exp(-2.0 * coef * d), exp(-8.0 * coef), 1.0 - exp(-0.1 * d)) * body_t;
+        return;
+    }
+    FAR_GONE = exp(-vec3(0.42, 0.11, 0.07) * through);
+    FAR_BED = bottom * FAR_GONE;
+}
+
+// `FAR_BELOW` veiled as `water` veils near water's `below`: the view's far end and the air's veil
+// (`HAZE_KEPT`, from the surface's own haze just before), and without the one fog the mist.
+fn far_below_veiled(in: VOut) -> vec3<f32> {
+    var b = FAR_BELOW;
+    if open_sky() {
+        b *= HAZE_KEPT;
+        if !one_fog_on() {
+            b *= mist_kept(in.rel, smoothstep(0.25, 0.75, in.light.x));
+        }
+    }
+    return b;
+}
+
 fn far_water_lit(in: VOut) -> vec3<f32> {
     let v = -normalize(in.rel);
     let n = wave_normal(in.pos, in.dist, v.y);
@@ -3451,6 +3512,7 @@ fn far_water_lit(in: VOut) -> vec3<f32> {
     let fresnel = water_fresnel(ndv);
     // The clouds' shadow here once (it was asked twice, for the light and the glint).
     let clouds = cloud_shadow(in.rel);
+    FAR_BELOW = vec3(0.0);
     // Where the land is lit from the physical sky, far water as the near water's Bliss path (gap
     // table #7, 11-26): the mirrored sky at the near water's rise and dimming under cover, the
     // body's own light over its deepest way (12 blocks: far water has no floor to see), Bliss's
@@ -3460,11 +3522,19 @@ fn far_water_lit(in: VOut) -> vec3<f32> {
         sky_seen = 1.0;
         let refl = water_sky(true, normalize(vec3(r.x, max(r.y * water_sky_lift(), 0.03), r.z))) * water_sky_gate(in.light.x);
         sky_seen = 0.0;
-        let body = water_body_bliss(in.rel, 12.0, clouds, in.light.x, in.clip.xy, water_biome_tint(in.color));
+        let body = water_body_bliss(in.rel, select(12.0, FAR_THROUGH, FAR_THROUGH >= 0.0), clouds, in.light.x, in.clip.xy, water_biome_tint(in.color));
+        if FAR_THROUGH >= 0.0 {
+            FAR_BELOW = (FAR_BED + display(body)) * (1.0 - fresnel);
+            return refl * fresnel + bliss_water_glint(n, v, clouds);
+        }
         return refl * fresnel + body * (1.0 - fresnel) + bliss_water_glint(n, v, clouds);
     }
     let lit = light_on(vec3(0.0, 1.0, 0.0), in.light, clouds, 1.0, in.pos, in.rel);
-    let deep = WATER_DEEP * lit * water_body();
+    var deep = WATER_DEEP * lit * water_body();
+    if FAR_THROUGH >= 0.0 {
+        FAR_BELOW = (FAR_BED + display(deep) * (vec3(1.0) - FAR_GONE)) * (1.0 - fresnel);
+        deep = vec3(0.0);
+    }
     let r = reflect(-v, n);
     sky_seen = 1.0;
     let refl = sky_color(normalize(vec3(r.x, max(r.y * water_sky_lift(), 0.02), r.z)));
@@ -3760,9 +3830,13 @@ fn fs_lod_surface(in: VOut) -> @location(0) vec4<f32> {
     if lod_faded(in) || lod_taken(in.pos, 1u, in.clip.xy) {
         discard;
     }
+    // (After the solid world's copy: far water over the far ground under it, `far_bed_seen`.)
+    if in.kind.x == TINT_WATER {
+        far_bed_seen(in);
+    }
     let c = lod_color(in);
     if in.kind.x == TINT_WATER {
-        return pass_tint(vec4(c.rgb, 1.0), vec3(0.1, 1.0, 1.0), false);
+        return pass_tint(vec4(c.rgb + far_below_veiled(in), 1.0), vec3(0.1, 1.0, 1.0), false);
     }
     var a = textureSampleLevel(textures[in.layer], linear_mipped, vec2(0.5), 16.0).a;
     if in.blend > 0.0 {
@@ -3875,7 +3949,9 @@ fn fs_lod_far_water(in: VOut) -> @location(0) vec4<f32> {
     if lod_faded(in) || lod_taken(in.pos, 1u, in.clip.xy) {
         discard;
     }
-    return pass_tint(vec4(far_tile_color(in, true).rgb, 1.0), vec3(0.1, 1.0, 1.0), false);
+    // (After the solid world's copy: far water over the far ground under it, `far_bed_seen`.)
+    far_bed_seen(in);
+    return pass_tint(vec4(far_tile_color(in, true).rgb + far_below_veiled(in), 1.0), vec3(0.1, 1.0, 1.0), false);
 }
 
 // Distant forests (the engine's `vs_forest`): a tree drawn as a quad facing the camera, its picture
