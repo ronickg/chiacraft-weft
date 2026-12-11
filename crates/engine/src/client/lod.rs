@@ -7169,6 +7169,8 @@ impl Lod {
             self.soft_wait = SOFT_CLIMB;
             self.soft_lifted = None;
             self.cover_held.clear();
+            self.refused_at.clear();
+            self.freed_shown.clear();
             self.room_freed_at.clear();
             for (key, _) in self.ready.drain() {
                 render.remove_lod(key);
@@ -8484,6 +8486,7 @@ impl Lod {
         // chiacraft (lod-ab): spare tiles go first; detail drops only when the tiles in view fill
         // the budget by themselves.
         let mut keep: FxHashSet<TileKey> = self.wanted.iter().chain(&self.frontier).copied().collect();
+        keep.extend(self.cover_held.keys().copied());
         for (&parent, fade) in &self.transitions {
             keep.insert(parent);
             keep.extend(&fade.fine);
@@ -8496,12 +8499,7 @@ impl Lod {
             .collect();
         if !spare.is_empty() {
             for key in spare {
-                self.ready.remove(&key);
-                if !self.pending.contains(&key) {
-                    self.zoom_only.remove(&key);
-                }
-                remove(key);
-                self.churn[6] += 1;
+                self.evict(key, &mut remove);
             }
             return;
         }
@@ -8535,13 +8533,15 @@ impl Lod {
             fading.insert(parent);
             fading.extend(&fade.fine);
         }
+        // The ordered request list would make this a linear scan per resident tile.
+        let wanted: FxHashSet<_> = self.wanted.iter().copied().collect();
         let mut spare: Vec<(u64, u32, TileKey)> = self
             .ready
             .iter()
             .filter(|(k, _)| {
                 **k != key
                     && !fading.contains(k)
-                    && !self.wanted.contains(k)
+                    && !wanted.contains(k)
                     && !self.frontier.contains(k)
                     && !self.standin.contains(k)
                     && !self.cover_held.contains_key(k)
@@ -8553,11 +8553,8 @@ impl Lod {
             if enough(render) {
                 break;
             }
-            if self.evict(old, render) {
+            if self.evict(old, |k| render.remove_lod(k)) {
                 self.soft_freed[0] += 1;
-                if super::world::ClientWorld::hole_log() {
-                    self.room_freed_at.insert(old, Instant::now());
-                }
             }
         }
         if !enough(render) && self.wanted_at.is_some() {
@@ -8575,24 +8572,8 @@ impl Lod {
                 if enough(render) {
                     break;
                 }
-                // A ready ancestor a shown tile freed for room stands in for (this pass or one before): kept.
-                if self.cover_held.contains_key(&k) {
+                if !self.evict(k, |key| render.remove_lod(key)) {
                     continue;
-                }
-                let shown = self.frontier.contains(&k);
-                let cover = if shown { self.ready_ancestor(k) } else { None };
-                if !self.evict(k, render) {
-                    continue;
-                }
-                if let Some(up) = cover {
-                    // The first hold's time stays: `COVER_HOLD` bounds it from then, however many frees follow.
-                    self.cover_held.entry(up).or_insert_with(|| (Instant::now(), Vec::new())).1.push(k);
-                }
-                if super::world::ClientWorld::hole_log() {
-                    self.room_freed_at.insert(k, Instant::now());
-                    if shown {
-                        self.freed_shown.insert(k, Instant::now());
-                    }
                 }
                 let standin = self.standin.remove(&k);
                 self.soft_freed[if standin { 1 } else { 2 }] += 1;
@@ -8691,17 +8672,34 @@ impl Lod {
     /// otherwise the removal is refused and counted (`lod held`'s ancestor gap refusals, or `lod gap guard`
     /// with the drop off). At every setting since 12-11 (Manager): under the drop key only, tlSLac's 10x leg
     /// freed 579 tiles after an upload failure and a far strip 2.2 km out showed sky for 0.3 s (f830-846).
-    fn evict(&mut self, k: TileKey, render: &mut super::world_render::WorldRenderer) -> bool {
-        if self.frontier.contains(&k) && !self.gap_free(&[k]).contains(&k) {
-            self.drop_counts[2] += 1;
+    fn evict(&mut self, k: TileKey, remove: impl FnOnce(TileKey)) -> bool {
+        // Candidate lists can predate the hold, even within one eviction pass.
+        if self.cover_held.contains_key(&k) || !self.ready.contains_key(&k) {
             return false;
+        }
+        let shown = self.frontier.contains(&k);
+        if shown {
+            if !self.gap_free(&[k]).contains(&k) {
+                self.drop_counts[2] += 1;
+                return false;
+            }
+            let Some(up) = self.ready_ancestor(k) else { return false };
+            // Do not extend the original deadline under sustained pressure.
+            self.cover_held.entry(up).or_insert_with(|| (Instant::now(), Vec::new())).1.push(k);
+        }
+        if super::world::ClientWorld::hole_log() {
+            let now = Instant::now();
+            self.room_freed_at.insert(k, now);
+            if shown {
+                self.freed_shown.insert(k, now);
+            }
         }
         self.ready.remove(&k);
         self.remembered.remove(&k);
         if !self.pending.contains(&k) {
             self.zoom_only.remove(&k);
         }
-        render.remove_lod(k);
+        remove(k);
         self.churn[6] += 1;
         true
     }
@@ -9522,6 +9520,7 @@ impl Lod {
             ROOM_SHARE
         };
         let mut keep: FxHashSet<TileKey> = self.wanted.iter().chain(&self.frontier).copied().collect();
+        keep.extend(self.cover_held.keys().copied());
         keep.insert(key);
         for (&parent, fade) in &self.transitions {
             keep.insert(parent);
@@ -9539,14 +9538,9 @@ impl Lod {
             if render.lod_share_after(key, quads, far) <= target {
                 break;
             }
-            self.ready.remove(&old);
-            self.remembered.remove(&old);
-            if !self.pending.contains(&old) {
-                self.zoom_only.remove(&old);
+            if self.evict(old, |k| render.remove_lod(k)) {
+                freed += 1;
             }
-            render.remove_lod(old);
-            self.churn[6] += 1;
-            freed += 1;
         }
         self.room_freed += freed;
         if render.lod_share_after(key, quads, far) > ROOM_SHARE {
@@ -9599,20 +9593,10 @@ impl Lod {
             if enough(render) {
                 break;
             }
-            // chiacraft (ancestor drop): nor a shown stand-in whose place a coarser tile on screen would take
-            // (every setting since 12-11, as in `evict`).
-            if self.frontier.contains(&k) && !self.gap_free(&[k]).contains(&k) {
-                self.drop_counts[2] += 1;
+            if !self.evict(k, |key| render.remove_lod(key)) {
                 continue;
             }
-            self.ready.remove(&k);
-            self.remembered.remove(&k);
             self.standin.remove(&k);
-            if !self.pending.contains(&k) {
-                self.zoom_only.remove(&k);
-            }
-            render.remove_lod(k);
-            self.churn[6] += 1;
             freed.insert(k);
         }
         if !freed.is_empty() {
@@ -11596,11 +11580,15 @@ impl Lod {
         self.drop_gone_prev = std::mem::take(&mut self.drop_gone);
         self.drop_covering.clear();
         self.drop_kept.clear();
+        let now = Instant::now();
+        self.refused_at.retain(|_, t| now - *t < REFUSED_HOLD);
+        if !self.room_freed_at.is_empty() {
+            self.room_freed_at.retain(|_, t| now - *t < Duration::from_secs(5));
+        }
         if !drop_covered() || !plain {
             self.covered_since.clear();
             return;
         }
-        let now = Instant::now();
         let mut fading: FxHashSet<TileKey> = FxHashSet::default();
         for (&parent, fade) in &self.transitions {
             fading.insert(parent);
@@ -11640,7 +11628,6 @@ impl Lod {
         }
         let keep_from = self.max_level.saturating_sub(DROP_KEEP - 1);
         let refused_hold = opt_in("core:refused_keeps_parent");
-        self.refused_at.retain(|_, t| now - *t < REFUSED_HOLD);
         for &k in &split {
             if k.level >= keep_from {
                 self.drop_kept.insert(k);
