@@ -3934,9 +3934,20 @@ impl WorldRenderer {
     }
 
     pub(super) fn upload_far_lod(&mut self, gpu: &mut dyn Backend, key: super::lod::TileKey, custom: Vec<i32>, cpu_trees: bool) -> bool {
+        self.add_far_lod(gpu, key, custom, cpu_trees, None)
+    }
+
+    fn add_far_lod(
+        &mut self,
+        gpu: &mut dyn Backend,
+        key: super::lod::TileKey,
+        custom: Vec<i32>,
+        cpu_trees: bool,
+        trees: Option<Vec<[u32; 4]>>,
+    ) -> bool {
         // chiacraft (far-tree-cover, 12-07): groves from the CPU need the atlases; before them, the GPU's.
         let cpu_trees = cpu_trees && !self.forest_textures.is_empty();
-        if self.lod_bytes_except(key) + far_lod::TILE_BYTES as usize > lod_face_bytes() || !self.far_lod.add(gpu, key, custom, cpu_trees) {
+        if self.lod_bytes_except(key) + far_lod::TILE_BYTES as usize > lod_face_bytes() || !self.far_lod.add(gpu, key, custom, cpu_trees, trees) {
             return false;
         }
         self.remove_cpu_lod(key);
@@ -3977,9 +3988,8 @@ impl WorldRenderer {
                     .map_or(0, |t| t.1);
                 r[3] = tex & 0xffff | r[3] & 0xffff_0000;
             }
-            self.far_lod.set_next_trees(key, trees);
         }
-        self.upload_far_lod(gpu, key, custom, true)
+        self.add_far_lod(gpu, key, custom, true, Some(trees))
     }
 
     pub fn remove_lod(&mut self, key: super::lod::TileKey) {

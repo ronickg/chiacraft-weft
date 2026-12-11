@@ -84,10 +84,8 @@ pub(in crate::client) struct FarLod {
     /// chiacraft (gpu-land tiles, `core:terrain_check`): tiles made with check words, and how
     /// many more frames before theirs can be read.
     checks: Vec<(TileKey, Slot, usize)>,
-    /// chiacraft (far-tree-cover, 12-07): tiles whose groves the CPU writes (`set_trees`), and
-    /// groves that came before their tile.
+    /// Tiles whose groves the CPU writes.
     cpu_trees: FxHashSet<TileKey>,
-    early_trees: FxHashMap<TileKey, Vec<[u32; 4]>>,
     /// chiacraft (far-slab, 12-07): the pages and the slots let go, with the frames left before
     /// they are free (a frame in flight may still draw them).
     pages: Vec<Option<Page>>,
@@ -183,7 +181,7 @@ impl FarLod {
 
     /// A tile to make. `cpu_trees`: its groves come from the CPU (`lod::Forest::far_records`,
     /// `set_trees`), none till then, and `lod_far` leaves its trees region alone.
-    pub fn add(&mut self, gpu: &mut dyn Backend, key: TileKey, custom: Vec<i32>, cpu_trees: bool) -> bool {
+    pub fn add(&mut self, gpu: &mut dyn Backend, key: TileKey, custom: Vec<i32>, cpu_trees: bool, trees: Option<Vec<[u32; 4]>>) -> bool {
         // chiacraft (gpu-land tiles): read back too under `core:terrain_check` (its check word),
         // in a buffer of its own (a page is not read back).
         let check = crate::client::terrain_gpu::checking() && crate::client::terrain_gpu::gpu_land_tiles_on();
@@ -205,7 +203,7 @@ impl FarLod {
         if cpu_trees {
             self.cpu_trees.insert(key);
             flags = CPU_TREES;
-            match self.early_trees.remove(&key) {
+            match trees {
                 Some(trees) => self.write_trees(gpu, key, slot, &trees),
                 // Shown at the cap: canopy colour till they come (`set_trees`), never bare ground.
                 None => {
@@ -270,7 +268,7 @@ impl FarLod {
     }
 
     /// chiacraft (far-tree-cover, 12-07): tile `key`'s groves as the CPU made them (atlases as
-    /// texture indices), into its trees region; kept for it if it isn't here yet.
+    /// texture indices), into its trees region if the tile is still resident.
     pub fn set_trees(&mut self, gpu: &mut dyn Backend, key: TileKey, trees: Vec<[u32; 4]>) {
         match self.tiles.get(&key) {
             Some(&slot) if self.cpu_trees.contains(&key) => {
@@ -283,25 +281,10 @@ impl FarLod {
                     }
                 }
             }
-            Some(_) => {}
-            // Its ground is on its way (the caller checked the tile is wanted); kept till `add`,
-            // dropped by `remove`. Bounded all the same over a long flight.
-            None => {
-                if self.early_trees.len() >= 1024 {
-                    self.early_trees.clear();
-                }
-                self.early_trees.insert(key, trees);
-            }
+            // chiacraft (LOD review A, 12-11): groves that come before their ground are kept by `lod` (`GroveStore`,
+            // by job number) and go up with it in `add`; none are kept here.
+            Some(_) | None => {}
         }
-    }
-
-    /// chiacraft (TP1 remake swap, 12-11): groves for the tile's next `add`, kept aside even while the tile is
-    /// here (`set_trees` would write them into the slot shown now).
-    pub fn set_next_trees(&mut self, key: TileKey, trees: Vec<[u32; 4]>) {
-        if self.early_trees.len() >= 1024 {
-            self.early_trees.clear();
-        }
-        self.early_trees.insert(key, trees);
     }
 
     /// chiacraft (far-tree-cover, 12-07): a tile's trees region, its draw's args then the groves;
@@ -328,7 +311,6 @@ impl FarLod {
 
     pub fn remove(&mut self, key: TileKey) {
         self.cpu_trees.remove(&key);
-        self.early_trees.remove(&key);
         self.ranges.remove(&key);
         self.cpu_tree_box.remove(&key);
         self.waiting.remove(&key);
