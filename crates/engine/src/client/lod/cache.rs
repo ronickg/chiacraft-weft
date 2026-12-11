@@ -23,11 +23,7 @@ const TILE_CODE: &str = env!("WEFT_LOD_TILE_CODE");
 /// chiacraft (tile-key): the code part of the key: `TILE_CODE` with `core:lod_cache_code_rules`
 /// (on), `MESHER` at 0, as before.
 fn code() -> &'static str {
-    if crate::config::try_by_name("core:lod_cache_code_rules").is_none_or(|id| crate::config::get(id) != 0.0) {
-        TILE_CODE
-    } else {
-        MESHER
-    }
+    if crate::config::try_by_name("core:lod_cache_code_rules").is_none_or(|id| crate::config::get(id) != 0.0) { TILE_CODE } else { MESHER }
 }
 pub(super) const SLOTS: u64 = 4096;
 const MAX_FILE: usize = 128 << 10;

@@ -515,11 +515,18 @@ pub fn content_revision_of(id: &str) -> Option<u64> {
 /// library's bytes. 0 when unreadable.
 fn content_revision(path: &Path) -> u64 {
     let mut hash = DefaultHasher::new();
-    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+    {
         let Ok(file) = std::fs::File::open(path) else { return 0 };
         let Ok(mut zip) = zip::ZipArchive::new(file) else { return 0 };
         let mut files: Vec<(String, u64, u32)> = (0..zip.len())
-            .filter_map(|i| zip.by_index_raw(i).ok().map(|f| (f.name().to_string(), f.size(), f.crc32())))
+            .filter_map(|i| {
+                zip.by_index_raw(i)
+                    .ok()
+                    .map(|f| (f.name().to_string(), f.size(), f.crc32()))
+            })
             .collect();
         files.sort();
         files.hash(&mut hash);

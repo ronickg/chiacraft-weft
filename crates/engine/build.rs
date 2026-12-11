@@ -217,7 +217,11 @@ fn mesher_hash() {
         let text = std::fs::read_to_string(path)
             .unwrap_or_default()
             .replace("\r\n", "\n");
-        let name = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        let name = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
         let marker = if name.ends_with("lod_tops.rs") { "index-key" } else { "tile-key" };
         std::hash::Hash::hash(&name, &mut hash);
         std::hash::Hash::hash(&code_lines(&text, marker), &mut hash);

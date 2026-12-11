@@ -445,12 +445,10 @@ impl GameTextures {
         // The mips kept at upload: the same pixels as a fresh load, without the disk.
         let en = &i.entries[entry as usize];
         // chiacraft (cover-batch): or the mips `impostor_prefetch` kept before the upload.
-        let kept = if !en.small.is_empty() {
-            Some((en.size, &en.small))
-        } else {
-            i.prefetched.get(&entry).map(|(size, small)| (*size, small))
-        };
-        if side.is_power_of_two() && side <= SMALL as usize
+        let kept =
+            if !en.small.is_empty() { Some((en.size, &en.small)) } else { i.prefetched.get(&entry).map(|(size, small)| (*size, small)) };
+        if side.is_power_of_two()
+            && side <= SMALL as usize
             && let Some((size, small)) = kept
             && !small.is_empty()
         {
@@ -495,7 +493,10 @@ impl GameTextures {
             todo.par_iter()
                 .map(|&e| {
                     let (image, _) = load_one(entries, assets, e);
-                    let small = image.frames.first().map_or_else(Vec::new, |mips| small_mips(mips, image.size));
+                    let small = image
+                        .frames
+                        .first()
+                        .map_or_else(Vec::new, |mips| small_mips(mips, image.size));
                     (e, image.size, small)
                 })
                 .collect()
@@ -874,7 +875,11 @@ fn upload(gpu: &mut dyn Backend, i: &mut Inner, l: Loaded) {
         glows.push(g);
         mats.push(m);
     }
-    let small = l.tex.frames.first().map_or_else(Vec::new, |mips| small_mips(mips, size));
+    let small = l
+        .tex
+        .frames
+        .first()
+        .map_or_else(Vec::new, |mips| small_mips(mips, size));
     i.prefetched.remove(&l.entry);
     let en = &mut i.entries[l.entry as usize];
     en.small = small;

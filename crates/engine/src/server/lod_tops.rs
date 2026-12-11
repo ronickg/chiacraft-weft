@@ -616,35 +616,51 @@ const NATURAL_GAP: i32 = 8;
 /// caves and overhangs). Tagged `plant_soil`, `sand` or `stone_ore_replaceables`, or named as
 /// Minecraft's are (the `mc` test package's blocks have no tags).
 fn natural(c: &Content, s: u32) -> bool {
-    if c.states.get(s as usize).is_some_and(|st| st.liquid.is_some()) {
+    if c.states
+        .get(s as usize)
+        .is_some_and(|st| st.liquid.is_some())
+    {
         return true;
     }
-    let tagged = ["plant_soil", "sand", "stone_ore_replaceables"].iter().any(|t| {
-        c.components
-            .id(t)
-            .is_some_and(|tag| c.components.has(crate::components::BLOCK, s, tag))
-    });
+    let tagged = ["plant_soil", "sand", "stone_ore_replaceables"]
+        .iter()
+        .any(|t| {
+            c.components
+                .id(t)
+                .is_some_and(|tag| c.components.has(crate::components::BLOCK, s, tag))
+        });
     let name = c.block_of(s).name.as_str();
     let path = name.rsplit(':').next().unwrap_or(name);
     tagged
         || NATURAL.contains(&path)
-        || ["_ore", "terracotta", "sandstone"].iter().any(|end| path.ends_with(end))
+        || ["_ore", "terracotta", "sandstone"]
+            .iter()
+            .any(|end| path.ends_with(end))
 }
 
 /// chiacraft (lod-redesign, 12-10, N1b): natural only by its name's ending (terracotta, sandstone, an
 /// ore): the colours a build is made of too, not soil or rock (`float_ground`'s cap rule).
 fn named_natural(c: &Content, s: u32) -> bool {
-    if c.states.get(s as usize).is_some_and(|st| st.liquid.is_some()) {
+    if c.states
+        .get(s as usize)
+        .is_some_and(|st| st.liquid.is_some())
+    {
         return false;
     }
-    let tagged = ["plant_soil", "sand", "stone_ore_replaceables"].iter().any(|t| {
-        c.components
-            .id(t)
-            .is_some_and(|tag| c.components.has(crate::components::BLOCK, s, tag))
-    });
+    let tagged = ["plant_soil", "sand", "stone_ore_replaceables"]
+        .iter()
+        .any(|t| {
+            c.components
+                .id(t)
+                .is_some_and(|tag| c.components.has(crate::components::BLOCK, s, tag))
+        });
     let name = c.block_of(s).name.as_str();
     let path = name.rsplit(':').next().unwrap_or(name);
-    !tagged && !NATURAL.contains(&path) && ["_ore", "terracotta", "sandstone"].iter().any(|end| path.ends_with(end))
+    !tagged
+        && !NATURAL.contains(&path)
+        && ["_ore", "terracotta", "sandstone"]
+            .iter()
+            .any(|end| path.ends_with(end))
 }
 
 /// chiacraft (lod-redesign, 12-10, N1b): `core:far_cap_float`, on unless set off, with `natural_ground`:
@@ -677,11 +693,39 @@ fn span_join_same() -> bool {
 
 /// chiacraft (far-float): Minecraft's natural ground blocks by name (`natural`).
 const NATURAL: &[&str] = &[
-    "stone", "dirt", "grass", "grass_block", "coarse_dirt", "podzol", "mycelium", "rooted_dirt",
-    "mud", "clay", "sand", "red_sand", "gravel", "granite", "andesite", "diorite", "deepslate",
-    "tuff", "calcite", "dripstone_block", "moss_block", "snow_block", "ice", "packed_ice",
-    "blue_ice", "netherrack", "basalt", "blackstone", "end_stone", "soul_sand", "soul_soil",
-    "bedrock", "magma_block",
+    "stone",
+    "dirt",
+    "grass",
+    "grass_block",
+    "coarse_dirt",
+    "podzol",
+    "mycelium",
+    "rooted_dirt",
+    "mud",
+    "clay",
+    "sand",
+    "red_sand",
+    "gravel",
+    "granite",
+    "andesite",
+    "diorite",
+    "deepslate",
+    "tuff",
+    "calcite",
+    "dripstone_block",
+    "moss_block",
+    "snow_block",
+    "ice",
+    "packed_ice",
+    "blue_ice",
+    "netherrack",
+    "basalt",
+    "blackstone",
+    "end_stone",
+    "soul_sand",
+    "soul_soil",
+    "bedrock",
+    "magma_block",
 ];
 
 /// chiacraft (lod-leaves): an imported column's own ground (column `i` of `list`'s cubes): the top
@@ -722,15 +766,21 @@ fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize, a
         let cy = y.div_euclid(16);
         list.get(&cy).is_some_and(|tops| {
             let at = y - cy * 16;
-            tops.column(i).iter().any(|r| r.bottom <= at && at <= r.top && trunk(c, r.block))
+            tops.column(i)
+                .iter()
+                .any(|r| r.bottom <= at && at <= r.top && trunk(c, r.block))
         })
     };
     // chiacraft (lod-redesign, hox 12-10): whether a liquid's run meets `lo..=hi` (a lake over a cave never floats).
     let liquid_in = |lo: i32, hi: i32| {
         list.iter().any(|(&cy, tops)| {
-            tops.column(i)
-                .iter()
-                .any(|r| cy * 16 + r.bottom <= hi && cy * 16 + r.top >= lo && c.states.get(r.block as usize).is_some_and(|st| st.liquid.is_some()))
+            tops.column(i).iter().any(|r| {
+                cy * 16 + r.bottom <= hi
+                    && cy * 16 + r.top >= lo
+                    && c.states
+                        .get(r.block as usize)
+                        .is_some_and(|st| st.liquid.is_some())
+            })
         })
     };
     // chiacraft (lod-redesign, 12-10, `core:far_cap_float`): whether the run at `y` is natural by its name alone.
@@ -739,7 +789,9 @@ fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize, a
             let cy = y.div_euclid(16);
             list.get(&cy).is_some_and(|tops| {
                 let at = y - cy * 16;
-                tops.column(i).iter().any(|r| r.bottom <= at && at <= r.top && shows(c, r.block) && named_natural(c, r.block))
+                tops.column(i)
+                    .iter()
+                    .any(|r| r.bottom <= at && at <= r.top && shows(c, r.block) && named_natural(c, r.block))
             })
         }
     };
@@ -750,7 +802,12 @@ fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize, a
         let runs: Vec<String> = list
             .iter()
             .rev()
-            .flat_map(|(&cy, tops)| tops.column(i).iter().rev().map(move |r| (cy * 16 + r.bottom, cy * 16 + r.top, r.block)))
+            .flat_map(|(&cy, tops)| {
+                tops.column(i)
+                    .iter()
+                    .rev()
+                    .map(move |r| (cy * 16 + r.bottom, cy * 16 + r.top, r.block))
+            })
             .map(|(b, t, block)| {
                 let flags = format!(
                     "{}{}{}",
@@ -782,7 +839,12 @@ fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize, a
         let what: Vec<String> = list
             .iter()
             .rev()
-            .flat_map(|(&cy, tops)| tops.column(i).iter().rev().map(move |r| (cy * 16 + r.bottom, cy * 16 + r.top, r.block)))
+            .flat_map(|(&cy, tops)| {
+                tops.column(i)
+                    .iter()
+                    .rev()
+                    .map(move |r| (cy * 16 + r.bottom, cy * 16 + r.top, r.block))
+            })
             .filter(|&(b, _, _)| b > new)
             .map(|(b, t, block)| format!("{b}-{t} {}", c.block_of(block).name))
             .collect();
@@ -805,7 +867,11 @@ fn fit_spans_to(spans: &mut Vec<Span>, max: usize, same_first: bool) {
     while spans.len() > max {
         let gap = |i: usize| spans[i + 1].bottom - spans[i].top;
         let same = same_first
-            .then(|| (0..spans.len() - 1).filter(|&i| spans[i].block == spans[i + 1].block).min_by_key(|&i| gap(i)))
+            .then(|| {
+                (0..spans.len() - 1)
+                    .filter(|&i| spans[i].block == spans[i + 1].block)
+                    .min_by_key(|&i| gap(i))
+            })
             .flatten();
         let at = same.unwrap_or_else(|| (0..spans.len() - 1).min_by_key(|&i| gap(i)).unwrap_or(0));
         let (a, b) = (spans[at], spans[at + 1]);
@@ -838,20 +904,26 @@ fn float_probe(at: IVec2, ground: bool) -> bool {
 /// (`core:lod_float_probe_x/_z/_r`, and the second, `_x2/_z2/_r2`; a radius of 0 is off).
 pub(crate) fn probe_near(at: IVec2, margin: f64) -> bool {
     let key = |n: &str| crate::config::try_by_name(n).map_or(0.0, crate::config::get);
-    [("core:lod_float_probe_x", "core:lod_float_probe_z", "core:lod_float_probe_r"), ("core:lod_float_probe_x2", "core:lod_float_probe_z2", "core:lod_float_probe_r2")]
-        .iter()
-        .any(|(x, z, r)| {
-            let r = key(r);
-            let (dx, dz) = (f64::from(at.x) - key(x), f64::from(at.y) - key(z));
-            r > 0.0 && dx * dx + dz * dz <= (r + margin) * (r + margin)
-        })
+    [
+        ("core:lod_float_probe_x", "core:lod_float_probe_z", "core:lod_float_probe_r"),
+        ("core:lod_float_probe_x2", "core:lod_float_probe_z2", "core:lod_float_probe_r2"),
+    ]
+    .iter()
+    .any(|(x, z, r)| {
+        let r = key(r);
+        let (dx, dz) = (f64::from(at.x) - key(x), f64::from(at.y) - key(z));
+        r > 0.0 && dx * dx + dz * dz <= (r + margin) * (r + margin)
+    })
 }
 
 /// chiacraft (lod-redesign, 12-10): whether a moved column at `at` is still under its square's `FLOAT_LOG_AREA`.
 fn float_log_area(at: IVec2) -> bool {
     static AREAS: std::sync::Mutex<Option<rustc_hash::FxHashMap<(i32, i32), u32>>> = std::sync::Mutex::new(None);
     let mut areas = AREAS.lock().unwrap_or_else(|e| e.into_inner());
-    let n = areas.get_or_insert_with(Default::default).entry((at.x >> 8, at.y >> 8)).or_insert(0);
+    let n = areas
+        .get_or_insert_with(Default::default)
+        .entry((at.x >> 8, at.y >> 8))
+        .or_insert(0);
     *n += 1;
     *n <= FLOAT_LOG_AREA
 }
@@ -2137,12 +2209,17 @@ impl DimTops {
             };
             // chiacraft (lod-redesign, 12-10): the probe's columns (`float_probe`) as stored: ground and spans.
             if self.imported && float_probe(p, false) {
-                let spans: Vec<String> = now.iter().flat_map(|n| &n.spans).map(|s| format!("{}-{} {}", s.bottom, s.top, c.block_of(s.block).name)).collect();
+                let spans: Vec<String> = now
+                    .iter()
+                    .flat_map(|n| &n.spans)
+                    .map(|s| format!("{}-{} {}", s.bottom, s.top, c.block_of(s.block).name))
+                    .collect();
                 log::info!(
                     "far probe column {} {}: stored {}, spans [{}]",
                     p.x,
                     p.y,
-                    now.as_ref().map_or("none (terrain)".to_string(), |n| format!("ground {} top {}", n.y, c.block_of(n.top).name)),
+                    now.as_ref()
+                        .map_or("none (terrain)".to_string(), |n| format!("ground {} top {}", n.y, c.block_of(n.top).name)),
                     spans.join(", ")
                 );
             }
@@ -3916,7 +3993,20 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
     // FLf each rebuilt 327094 columns for 475-514 s under load, as a player's first flight after
     // such an update would. 0: the whole file, as before.
     let source_code = if index_key_rules() { env!("WEFT_LOD_INDEX_RULES") } else { env!("WEFT_LOD_INDEX") };
-    let source = part(&mut |h| (source_code, import_ground(), import_float(), natural_ground(), NATURAL_GROUND_RULES, cap_float(), max_spans(), max_runs(), span_join_same()).hash(h));
+    let source = part(&mut |h| {
+        (
+            source_code,
+            import_ground(),
+            import_float(),
+            natural_ground(),
+            NATURAL_GROUND_RULES,
+            cap_float(),
+            max_spans(),
+            max_runs(),
+            span_join_same(),
+        )
+            .hash(h)
+    });
     // chiacraft (lodjoin, 12-05): the 64 samples side by side. One by one they took 2.5 s of the
     // join on the laptop (lj_a: about 40 ms a column, far out and past the caches); hashed in
     // order, so the key is the same.
@@ -3998,7 +4088,12 @@ mod tests {
         // The old budget of 8 (the default is 16 since 12-10, and these 13 spans fit it).
         fit_spans_to(&mut spans, MAX_SPANS, false);
         assert_eq!(spans.len(), MAX_SPANS);
-        assert!(spans.windows(2).any(|w| w[0].top == 79 && w[1].bottom == 90), "the opening 80-89 stays");
+        assert!(
+            spans
+                .windows(2)
+                .any(|w| w[0].top == 79 && w[1].bottom == 90),
+            "the opening 80-89 stays"
+        );
         assert_eq!(spans[0].bottom, 70);
     }
 
@@ -4008,7 +4103,9 @@ mod tests {
     fn span_budget_and_same_block_first() {
         let s = |bottom, top, block| Span { bottom, top, block, light: 0 };
         // A window 152-167: panes of four colours between stone tracery, on a wall.
-        let window: Vec<Span> = (152..168).map(|y| s(y, y, [1, 9, 2, 9, 3, 9, 4, 9][(y - 152) as usize % 8])).collect();
+        let window: Vec<Span> = (152..168)
+            .map(|y| s(y, y, [1, 9, 2, 9, 3, 9, 4, 9][(y - 152) as usize % 8]))
+            .collect();
         let mut spans = window.clone();
         fit_spans_to(&mut spans, 16, false);
         assert_eq!(spans.len(), 16, "16 runs fit a budget of 16 untouched");
@@ -4016,7 +4113,14 @@ mod tests {
         spans.extend([s(170, 171, 9), s(175, 175, 9), s(180, 180, 9)]);
         fit_spans_to(&mut spans, 16, true);
         assert_eq!(spans.len(), 16);
-        assert!(spans[..16].iter().filter(|sp| sp.bottom >= 152 && sp.top <= 167).count() >= 13, "the panes stay apart");
+        assert!(
+            spans[..16]
+                .iter()
+                .filter(|sp| sp.bottom >= 152 && sp.top <= 167)
+                .count()
+                >= 13,
+            "the panes stay apart"
+        );
         let mut spans = window;
         fit_spans_to(&mut spans, 8, false);
         assert_eq!(spans.len(), 8);
@@ -4026,17 +4130,29 @@ mod tests {
     fn a_floating_stack_is_not_the_ground() {
         let all = |_: i32| true;
         // A flower head (two runs, 3 blocks) over air, the grass at 70.
-        assert_eq!(float_ground(&[(80, 81, false), (79, 79, false), (68, 70, true)], all, |_| false, |_, _| false, |_| false, false), Some(70));
+        assert_eq!(
+            float_ground(&[(80, 81, false), (79, 79, false), (68, 70, true)], all, |_| false, |_, _| false, |_| false, false),
+            Some(70)
+        );
         // A cap on a stem (the stem a trunk, not in `ground`): the cap floats.
         assert_eq!(float_ground(&[(75, 76, false), (60, 70, true)], all, |_| false, |_, _| false, |_| false, false), Some(70));
         // Two floating stacks over the ground.
-        assert_eq!(float_ground(&[(90, 90, false), (80, 82, false), (60, 70, true)], all, |_| false, |_, _| false, |_| false, false), Some(70));
+        assert_eq!(
+            float_ground(&[(90, 90, false), (80, 82, false), (60, 70, true)], all, |_| false, |_, _| false, |_| false, false),
+            Some(70)
+        );
         // Land over a cave, thicker than FLOAT_MAX: the ground.
         assert_eq!(float_ground(&[(60, 70, true), (40, 50, true)], all, |_| false, |_, _| false, |_| false, false), Some(70));
         // ffl (12-09): an overhang, grass on 3 dirt over a 2-block gap: natural, so the ground.
-        assert_eq!(float_ground(&[(80, 80, true), (77, 79, true), (60, 74, true)], all, |_| false, |_, _| false, |_| false, false), Some(80));
+        assert_eq!(
+            float_ground(&[(80, 80, true), (77, 79, true), (60, 74, true)], all, |_| false, |_, _| false, |_| false, false),
+            Some(80)
+        );
         // A thin built roof on a natural ledge is one stack with land in it: the ground.
-        assert_eq!(float_ground(&[(82, 82, false), (80, 81, true), (60, 70, true)], all, |_| false, |_, _| false, |_| false, false), Some(82));
+        assert_eq!(
+            float_ground(&[(82, 82, false), (80, 81, true), (60, 70, true)], all, |_| false, |_, _| false, |_| false, false),
+            Some(82)
+        );
         // Under the stack isn't saved: taken as standing on it.
         assert_eq!(float_ground(&[(80, 81, false), (68, 70, true)], |y| y != 79, |_| false, |_, _| false, |_| false, false), Some(81));
         // Nothing lower: the stack is the ground.
@@ -4044,12 +4160,24 @@ mod tests {
         assert_eq!(float_ground(&[], all, |_| false, |_, _| false, |_| false, false), None);
         // lod-redesign (12-09, PIL), `split`: a head on a stem that isn't a trunk, on the grass at 70:
         // the grass is the ground, head and stem stand on it.
-        assert_eq!(float_ground(&[(84, 86, false), (71, 83, false), (60, 70, true)], all, |_| false, |_, _| false, |_| false, true), Some(70));
+        assert_eq!(
+            float_ground(&[(84, 86, false), (71, 83, false), (60, 70, true)], all, |_| false, |_, _| false, |_| false, true),
+            Some(70)
+        );
         // The roof on the ledge: the ledge is the ground, the roof on it.
-        assert_eq!(float_ground(&[(82, 82, false), (80, 81, true), (60, 70, true)], all, |_| false, |_, _| false, |_| false, true), Some(81));
+        assert_eq!(
+            float_ground(&[(82, 82, false), (80, 81, true), (60, 70, true)], all, |_| false, |_, _| false, |_| false, true),
+            Some(81)
+        );
         // Natural on top stays as it was; a floating head still floats.
-        assert_eq!(float_ground(&[(80, 80, true), (77, 79, true), (60, 74, true)], all, |_| false, |_, _| false, |_| false, true), Some(80));
-        assert_eq!(float_ground(&[(80, 81, false), (79, 79, false), (68, 70, true)], all, |_| false, |_, _| false, |_| false, true), Some(70));
+        assert_eq!(
+            float_ground(&[(80, 80, true), (77, 79, true), (60, 74, true)], all, |_| false, |_, _| false, |_| false, true),
+            Some(80)
+        );
+        assert_eq!(
+            float_ground(&[(80, 81, false), (79, 79, false), (68, 70, true)], all, |_| false, |_, _| false, |_| false, true),
+            Some(70)
+        );
         // No natural anywhere: as before.
         assert_eq!(float_ground(&[(80, 81, false)], all, |_| false, |_, _| false, |_| false, true), Some(81));
         // A steep cap's rim, 12 blocks of cap over air, the grass at 70: floats with `split` only.
@@ -4059,7 +4187,10 @@ mod tests {
         assert_eq!(float_ground(&[(80, 81, false), (68, 70, true)], |y| y != 79, |_| false, |_, _| false, |_| false, true), Some(70));
         assert_eq!(float_ground(&[(70, 81, false), (50, 60, true)], |y| y != 69, |_| false, |_, _| false, |_| false, true), Some(81));
         // lod-redesign (hox, 12-10), `split`: natural ground over a buried build is the ground at its top.
-        assert_eq!(float_ground(&[(82, 102, true), (63, 81, false), (40, 62, true)], all, |_| false, |_, _| false, |_| false, true), Some(102));
+        assert_eq!(
+            float_ground(&[(82, 102, true), (63, 81, false), (40, 62, true)], all, |_| false, |_, _| false, |_| false, true),
+            Some(102)
+        );
         // A natural cap on a trunk floats while thin; the same over a small gap is an overhang and stays.
         assert_eq!(float_ground(&[(75, 76, true), (60, 70, true)], all, |y| y == 74, |_, _| false, |_| false, true), Some(70));
         assert_eq!(float_ground(&[(75, 76, true), (60, 70, true)], all, |_| false, |_, _| false, |_| false, true), Some(76));
@@ -4075,13 +4206,35 @@ mod tests {
         // A badlands slope: terracotta on the stone is land, its top the ground.
         assert_eq!(float_ground(&[(90, 99, true), (60, 89, true)], all, |_| false, |_, _| false, |y| y >= 90, true), Some(99));
         // Soil over a build (a buried room's crust over 6 blocks of air) stays.
-        assert_eq!(float_ground(&[(98, 101, true), (80, 91, false), (60, 79, true)], all, |_| false, |_, _| false, |_| false, true), Some(101));
+        assert_eq!(
+            float_ground(&[(98, 101, true), (80, 91, false), (60, 79, true)], all, |_| false, |_, _| false, |_| false, true),
+            Some(101)
+        );
         // hox (12-10): terracotta caps (natural by name) high over the grass float; split ones go together.
-        assert_eq!(float_ground(&[(124, 125, true), (120, 123, true), (119, 119, true), (105, 105, true), (60, 104, true)], all, |_| false, |_, _| false, |_| false, true), Some(105));
-        assert_eq!(float_ground(&[(92, 93, true), (90, 90, true), (72, 74, true)], all, |_| false, |_, _| false, |_| false, true), Some(74));
+        assert_eq!(
+            float_ground(
+                &[(124, 125, true), (120, 123, true), (119, 119, true), (105, 105, true), (60, 104, true)],
+                all,
+                |_| false,
+                |_, _| false,
+                |_| false,
+                true
+            ),
+            Some(105)
+        );
+        assert_eq!(
+            float_ground(&[(92, 93, true), (90, 90, true), (72, 74, true)], all, |_| false, |_, _| false, |_| false, true),
+            Some(74)
+        );
         // A lake over a cave never floats; a thin crust 6 over a buried room stays.
-        assert_eq!(float_ground(&[(57, 62, true), (44, 47, true)], all, |_| false, |lo, hi| lo <= 62 && hi >= 62, |_| false, true), Some(62));
-        assert_eq!(float_ground(&[(102, 105, true), (63, 95, false), (40, 62, true)], all, |_| false, |_, _| false, |_| false, true), Some(105));
+        assert_eq!(
+            float_ground(&[(57, 62, true), (44, 47, true)], all, |_| false, |lo, hi| lo <= 62 && hi >= 62, |_| false, true),
+            Some(62)
+        );
+        assert_eq!(
+            float_ground(&[(102, 105, true), (63, 95, false), (40, 62, true)], all, |_| false, |_, _| false, |_| false, true),
+            Some(105)
+        );
         // Not split: as before, natural is the ground.
         assert_eq!(float_ground(&[(124, 125, true), (105, 105, true)], all, |_| false, |_, _| false, |_| false, false), Some(125));
     }

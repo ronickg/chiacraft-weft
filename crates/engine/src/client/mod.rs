@@ -1952,7 +1952,9 @@ impl Client {
                 let whole = have.len() as u32 >= world.column_unshown(col);
                 let late = now.duration_since(*since) >= wait;
                 (rs.is_empty() || whole || late).then(|| {
-                    let d = (col - glam::IVec2::new(center.x, center.z)).abs().max_element() as i64;
+                    let d = (col - glam::IVec2::new(center.x, center.z))
+                        .abs()
+                        .max_element() as i64;
                     (d, col, whole || rs.is_empty())
                 })
             })
@@ -1969,7 +1971,8 @@ impl Client {
                 continue;
             }
             columns += 1;
-            self.col_stats.note(now.duration_since(since), whole, rs.len());
+            self.col_stats
+                .note(now.duration_since(since), whole, rs.len());
             for r in rs {
                 if self.world.current(&r) && !self.world.shown(r.pos) {
                     self.render.upload(gpu, textures, (0, r.pos), &r.mesh);
@@ -1977,7 +1980,8 @@ impl Client {
                 }
             }
         }
-        self.col_stats.frame(columns, t.elapsed(), self.col_wait.len());
+        self.col_stats
+            .frame(columns, t.elapsed(), self.col_wait.len());
         self.col_stats.log();
     }
 
@@ -3332,7 +3336,11 @@ impl Client {
                     self.meshes.push_back(r);
                 } else {
                     let col = glam::IVec2::new(r.pos.x, r.pos.z);
-                    self.col_wait.entry(col).or_insert_with(|| (Instant::now(), Vec::new())).1.push(r);
+                    self.col_wait
+                        .entry(col)
+                        .or_insert_with(|| (Instant::now(), Vec::new()))
+                        .1
+                        .push(r);
                 }
             }
         } else {
@@ -6299,7 +6307,11 @@ struct ColStats {
 impl ColStats {
     fn note(&mut self, waited: std::time::Duration, whole: bool, meshes: usize) {
         let ms = waited.as_secs_f64() * 1000.0;
-        if whole { self.whole += 1 } else { self.late += 1 }
+        if whole {
+            self.whole += 1
+        } else {
+            self.late += 1
+        }
         self.meshes += meshes as u32;
         self.wait_ms_sum += ms;
         self.wait_ms_max = self.wait_ms_max.max(ms);

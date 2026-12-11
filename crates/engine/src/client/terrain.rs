@@ -1603,7 +1603,9 @@ impl Terrain {
 
     /// chiacraft (import-edge-guess): whether cube column `col` may be made here (`guess_outside`).
     fn may_guess(&self, col: IVec2) -> bool {
-        self.guess_outside.as_ref().is_none_or(|r| super::lod::outside_import(r, col))
+        self.guess_outside
+            .as_ref()
+            .is_none_or(|r| super::lod::outside_import(r, col))
     }
 
     /// Has the cubes `list` of one cube column made: on the GPU when it can, else on a worker.

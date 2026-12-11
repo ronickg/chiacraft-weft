@@ -944,14 +944,25 @@ impl PastImport {
         // cubes, where the ghosts stood: the Manager wants it proved from numbers).
         let edge = self.ours > 0 && (self.imported + self.crown_over + self.pending) > 0
             || key.level == 0 && (self.ours + self.imported + self.crown_over + self.pending) > 0;
-        for (i, n) in [1, self.ours, self.imported, self.crown_over, self.pending, u32::from(edge), self.inside].into_iter().enumerate() {
+        for (i, n) in [1, self.ours, self.imported, self.crown_over, self.pending, u32::from(edge), self.inside]
+            .into_iter()
+            .enumerate()
+        {
             SUMS[i].fetch_add(u64::from(n), Relaxed);
         }
         if edge {
-            let b = |b: Option<(IVec2, IVec2)>| b.map_or_else(|| "none".to_string(), |(lo, hi)| format!("x {}..{} z {}..{}", lo.x, hi.x, lo.y, hi.y));
+            let b = |b: Option<(IVec2, IVec2)>| {
+                b.map_or_else(|| "none".to_string(), |(lo, hi)| format!("x {}..{} z {}..{}", lo.x, hi.x, lo.y, hi.y))
+            };
             log::info!(
                 "far trees past import: tile {key:?} ({}): {} ours at {}; {} on the import's columns at {}; {} {} over them; {} in regions on their way",
-                if key.level == 0 { "l0 blocks" } else if gpu { "gpu" } else { "cpu" },
+                if key.level == 0 {
+                    "l0 blocks"
+                } else if gpu {
+                    "gpu"
+                } else {
+                    "cpu"
+                },
                 self.ours,
                 b(self.ours_box),
                 self.imported,
@@ -965,7 +976,9 @@ impl PastImport {
         if last.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(10)) {
             *last = Some(std::time::Instant::now());
             let [t, o, i, c, p, e, w] = SUMS.each_ref().map(|v| v.load(Relaxed));
-            log::info!("far trees past import so far: {t} tiles ({w} wholly the import's, {e} at the edge): {o} sites ours, {i} on the import's columns, {c} crowns over them, {p} in regions on their way");
+            log::info!(
+                "far trees past import so far: {t} tiles ({w} wholly the import's, {e} at the edge): {o} sites ours, {i} on the import's columns, {c} crowns over them, {p} in regions on their way"
+            );
         }
     }
 }
@@ -976,7 +989,9 @@ impl Forest {
     pub(super) fn far_records(&self, c: &Content, key: TileKey, sites: Option<&super::ImportSites>) -> Vec<[u32; 4]> {
         let (scale, step) = (key.scale() as u32, 1u32 << key.level);
         GROVE_COST.with(|g| g.set(GroveCost::default()));
-        let mut out = self.instances(c, key, None, &Columns::default(), sites).instances;
+        let mut out = self
+            .instances(c, key, None, &Columns::default(), sites)
+            .instances;
         for r in &mut out {
             let (x, z) = (r[0] & 0xffff, r[0] >> 16);
             r[0] = (x * scale * 16 / step) | ((z * scale * 16 / step) << 16);

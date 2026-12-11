@@ -83,7 +83,9 @@ fn far_plant_levels() -> u32 {
     if min_px <= 0.0 || height == 0 {
         return levels;
     }
-    let fov = config::try_by_name("core:fov").map_or(70.0, config::get).clamp(10.0, 170.0);
+    let fov = config::try_by_name("core:fov")
+        .map_or(70.0, config::get)
+        .clamp(10.0, 170.0);
     // Blocks off at which one block stands `min_px` tall.
     let reach = height as f64 / (2.0 * (fov.to_radians() / 2.0).tan()) / min_px;
     // The levels whose middles lie within it: base^(L+0.5) * unit <= reach.
@@ -458,8 +460,6 @@ fn cells_past_ring() -> bool {
         && config::try_by_name("core:ho_cells_past_ring").is_some_and(|id| config::get(id) != 0.0)
         && config::try_by_name("core:ho_ring").is_some_and(|id| config::get(id) < 1.0)
 }
-
-
 
 fn coarsen_fade() -> bool {
     config::try_by_name("core:lod_coarsen_fade").is_none_or(|id| config::get(id) != 0.0)
@@ -1320,11 +1320,7 @@ impl TileTerrain {
         for m in &c.mods {
             // chiacraft (mod-rev, 12-10, `core:lod_mods_content`): the mod's revision from its content,
             // so a mod zipped or copied again unchanged keeps every cached far tile.
-            let revision = if mods_content() {
-                crate::modloader::content_revision_of(&m.id).unwrap_or(m.revision)
-            } else {
-                m.revision
-            };
+            let revision = if mods_content() { crate::modloader::content_revision_of(&m.id).unwrap_or(m.revision) } else { m.revision };
             (&m.id, &m.version, revision).hash(&mut hash);
         }
         steps[1] = hash.finish();
@@ -1725,14 +1721,21 @@ fn tile_probe(job: &LodJob, words: &[u32]) {
     }
     {
         let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-        let n = seen.get_or_insert_with(Default::default).entry(job.key).or_insert(0);
+        let n = seen
+            .get_or_insert_with(Default::default)
+            .entry(job.key)
+            .or_insert(0);
         if *n >= 2 {
             return;
         }
         *n += 1;
     }
     let c = content();
-    let name = |b: u32| c.states.get(b as usize).map_or("?", |_| c.block_of(b).name.as_str());
+    let name = |b: u32| {
+        c.states
+            .get(b as usize)
+            .map_or("?", |_| c.block_of(b).name.as_str())
+    };
     for j in 0..CELLS {
         for i in 0..CELLS {
             let at = o + IVec2::new(i * s + s / 2, j * s + s / 2);
@@ -1743,7 +1746,12 @@ fn tile_probe(job: &LodJob, words: &[u32]) {
             let (y, top) = ((words[w] as u16) as i16 as i32, words[w] >> 16);
             let col = job.columns.get(&at);
             let spans: Vec<String> = col
-                .map(|col| col.spans.iter().map(|sp| format!("{}-{} {}", sp.bottom, sp.top, name(sp.block))).collect())
+                .map(|col| {
+                    col.spans
+                        .iter()
+                        .map(|sp| format!("{}-{} {}", sp.bottom, sp.top, name(sp.block)))
+                        .collect()
+                })
                 .unwrap_or_default();
             // chiacraft (lod-redesign, 12-10): and what stands over the ground (a sea's top and block,
             // or a cave's depth), and whether a shore corner lifted a wet middle (`WET_RAISED`).
@@ -2149,7 +2157,9 @@ fn mesh(
             cover = Some(colors);
         }
     }
-    let mut forest = terrain.forest.instances(c, key, Some((words, &h)), columns, sites);
+    let mut forest = terrain
+        .forest
+        .instances(c, key, Some((words, &h)), columns, sites);
     // chiacraft (import-hold, 12-08, `core:far_import_scatter`): none in an imported world, whose land
     // carries its own trees: a level-0 tile over columns not in yet drew our scatter (saguaros, our
     // trees) on the formula's ground there (`Detail::structures` asks only the saved columns).
@@ -2204,7 +2214,10 @@ fn mesh(
                     let states = plant_states.as_ref().unwrap();
                     let stride = (s / side) as u32;
                     count = 0;
-                    for &(plant, x, z) in states[(i + 1) as usize][(j + 1) as usize].iter().take(far_plant_samples()) {
+                    for &(plant, x, z) in states[(i + 1) as usize][(j + 1) as usize]
+                        .iter()
+                        .take(far_plant_samples())
+                    {
                         if x == u8::MAX {
                             continue;
                         }
@@ -2239,9 +2252,21 @@ fn mesh(
                     // is dry (`over` above), but the ground mesh dips to the sea at a wet corner
                     // beside it, and a record reaching that corner's half stood on the water (ftc46
                     // probe: magenta dots over the sea by the islets at d2).
-                    let near_x: &[i32] = match (xs[0] < 8, xs[1] > 8) { (true, true) => &[0, 1], (true, false) => &[0], _ => &[1] };
-                    let near_z: &[i32] = match (zs[0] < 8, zs[1] > 8) { (true, true) => &[0, 1], (true, false) => &[0], _ => &[1] };
-                    if !on_bed && near_x.iter().any(|&dx| near_z.iter().any(|&dz| over(i + dx, j + dz).1 != 0)) {
+                    let near_x: &[i32] = match (xs[0] < 8, xs[1] > 8) {
+                        (true, true) => &[0, 1],
+                        (true, false) => &[0],
+                        _ => &[1],
+                    };
+                    let near_z: &[i32] = match (zs[0] < 8, zs[1] > 8) {
+                        (true, true) => &[0, 1],
+                        (true, false) => &[0],
+                        _ => &[1],
+                    };
+                    if !on_bed
+                        && near_x
+                            .iter()
+                            .any(|&dx| near_z.iter().any(|&dz| over(i + dx, j + dz).1 != 0))
+                    {
                         continue;
                     }
                     // Nor on a bar at the sea's own level beside water: its top is flush with the sea
@@ -2249,7 +2274,10 @@ fn mesh(
                     // sandbar out in the bay, pack on and off).
                     let top = column(&h, i, j);
                     let wet_guard = far_plant_wet_guard();
-                    if !on_bed && wet_guard && (-1..=1).any(|dz| (-1..=1).any(|dx| matches!(over(i + dx, j + dz), (sea, s) if s != 0 && top <= sea))) {
+                    if !on_bed
+                        && wet_guard
+                        && (-1..=1).any(|dz| (-1..=1).any(|dx| matches!(over(i + dx, j + dz), (sea, s) if s != 0 && top <= sea)))
+                    {
                         continue;
                     }
                     // A saved plant (an imported world's grass or flower), or a saved none, first. A
@@ -2264,7 +2292,10 @@ fn mesh(
                     // chiacraft (far-tree-cover, 12-09, `core:far_plant_wet_guard`): never under water: no record
                     // whose base is at or below the water's surface in its cell or one beside it, at any
                     // level, saved plants too (Ronald 12-09: "check if the plants are underwater").
-                    if !on_bed && wet_guard && (-1..=1).any(|dz| (-1..=1).any(|dx| matches!(over(i + dx, j + dz), (sea, s) if s != 0 && y <= sea))) {
+                    if !on_bed
+                        && wet_guard
+                        && (-1..=1).any(|dz| (-1..=1).any(|dx| matches!(over(i + dx, j + dz), (sea, s) if s != 0 && y <= sea)))
+                    {
                         continue;
                     }
                     if saved == 0 && col.is_some_and(|col| col.spans.iter().any(|s| s.bottom <= y && s.top >= y)) {
@@ -2286,7 +2317,17 @@ fn mesh(
                         .cover
                         .as_ref()
                         .and_then(|cv| cv.plant_color(c, state, biome as u16));
-                    let top = detail::plant_record(c, IVec2::new(i, j), y, state, biome, ground_light(i, j, y, light), color, (xs, zs), &mut plant_mesh);
+                    let top = detail::plant_record(
+                        c,
+                        IVec2::new(i, j),
+                        y,
+                        state,
+                        biome,
+                        ground_light(i, j, y, light),
+                        color,
+                        (xs, zs),
+                        &mut plant_mesh,
+                    );
                     if top > y {
                         hi = hi.max(top);
                         planted = true;
@@ -3340,7 +3381,11 @@ fn add_structures(
             || span_ao
                 && columns
                     .get(&IVec2::new(x0 + p[0] * s, z0 + p[2] * s))
-                    .is_some_and(|n| n.spans.iter().any(|sp| sp.bottom <= p[1] && p[1] <= sp.top && occludes(sp.block)))
+                    .is_some_and(|n| {
+                        n.spans
+                            .iter()
+                            .any(|sp| sp.bottom <= p[1] && p[1] <= sp.top && occludes(sp.block))
+                    })
     };
     for p in here {
         if out.len() + glass.len() >= MAX_QUADS {
@@ -3646,13 +3691,32 @@ fn add_cells(
                             let own = textures[dir] & face::TEX_MASK;
                             (if own != 0 { own } else { tex }, tint)
                         };
-                        if !col.spans.iter().any(|o| o.bottom == top + 1 && hides(block, o)) {
+                        if !col
+                            .spans
+                            .iter()
+                            .any(|o| o.bottom == top + 1 && hides(block, o))
+                        {
                             let (tex, tint) = tex_of(3);
-                            out.push(finish(block, tint, biome, quad(3, bx, top, bz, (sx, 1, sz), tex, tint, biome, ao_bits(h, i, j, 3, top), light, scale)));
+                            out.push(finish(
+                                block,
+                                tint,
+                                biome,
+                                quad(3, bx, top, bz, (sx, 1, sz), tex, tint, biome, ao_bits(h, i, j, 3, top), light, scale),
+                            ));
                         }
-                        if bottom > ground + 1 && !col.spans.iter().any(|o| o.top + 1 == bottom && hides(block, o)) {
+                        if bottom > ground + 1
+                            && !col
+                                .spans
+                                .iter()
+                                .any(|o| o.top + 1 == bottom && hides(block, o))
+                        {
                             let (tex, tint) = tex_of(2);
-                            out.push(finish(block, tint, biome, quad(2, bx, bottom, bz, (sx, 1, sz), tex, tint, biome, ao_bits(h, i, j, 2, bottom), light, scale)));
+                            out.push(finish(
+                                block,
+                                tint,
+                                biome,
+                                quad(2, bx, bottom, bz, (sx, 1, sz), tex, tint, biome, ao_bits(h, i, j, 2, bottom), light, scale),
+                            ));
                         }
                         for dir in [0usize, 1, 4, 5] {
                             let (tex, tint) = tex_of(dir);
@@ -3836,7 +3900,11 @@ fn far_import_scatter() -> bool {
 /// chiacraft (far-tree-cover, 12-09): `core:far_plant_tint` in twentieths, for the cache key and the
 /// mesh form (`cover::Cover::plant_floor` reads the setting itself).
 fn far_plant_tint() -> u8 {
-    (config::try_by_name("core:far_plant_tint").map_or(0.0, config::get).clamp(0.0, 1.0) * 20.0).round() as u8
+    (config::try_by_name("core:far_plant_tint")
+        .map_or(0.0, config::get)
+        .clamp(0.0, 1.0)
+        * 20.0)
+        .round() as u8
         + 128 * !far_plant_wet_guard() as u8
         + 64 * !far_water_plants_on_bed() as u8
 }
@@ -3855,7 +3923,9 @@ fn far_plant_wet_guard() -> bool {
 }
 
 fn far_plant_samples() -> usize {
-    config::try_by_name("core:far_plant_samples").map_or(1.0, config::get).clamp(1.0, 4.0) as usize
+    config::try_by_name("core:far_plant_samples")
+        .map_or(1.0, config::get)
+        .clamp(1.0, 4.0) as usize
 }
 
 /// chiacraft (import-hold, 12-08): `core:far_import_hold_ms`, the longest a tile waits for its
@@ -4293,7 +4363,9 @@ pub(crate) fn far_trees_past_import() -> bool {
 /// the server's list has not come.
 pub(crate) fn import_regions(dim: u32) -> Option<std::sync::Arc<FxHashSet<IVec2>>> {
     let g = IMPORT_REGIONS.lock().unwrap_or_else(|e| e.into_inner());
-    g.as_ref().filter(|(d, _)| *d == dim).map(|(_, r)| r.clone())
+    g.as_ref()
+        .filter(|(d, _)| *d == dim)
+        .map(|(_, r)| r.clone())
 }
 
 /// chiacraft (far-trees-past-import, 12-10): where our far trees may stand in an imported world, as
@@ -4327,7 +4399,11 @@ pub(crate) enum Site {
 
 impl ImportSites {
     pub(crate) fn site(&self, p: IVec2) -> Site {
-        if !self.pending.is_empty() && self.pending.contains(&p.div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS))) {
+        if !self.pending.is_empty()
+            && self
+                .pending
+                .contains(&p.div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS)))
+        {
             Site::Pending
         } else if self.columns.contains(p.x, p.y) {
             Site::Imported
@@ -4340,7 +4416,8 @@ impl ImportSites {
     /// where none of ours can stand (`forest::Forest::instances` stops there, as it did for the whole
     /// imported world before).
     pub(crate) fn all_imported(&self, lo: IVec2, hi: IVec2) -> bool {
-        self.columns.all_in(lo.x, lo.y, hi.x - lo.x + 1, hi.y - lo.y + 1)
+        self.columns
+            .all_in(lo.x, lo.y, hi.x - lo.x + 1, hi.y - lo.y + 1)
     }
 
     /// For the far tile cache's key (`cache::Entry::new`): over tile `key` and a pad round it (crowns
@@ -4355,7 +4432,9 @@ impl ImportSites {
             for x in a.x..=b.x {
                 let r = IVec2::new(x, z);
                 let (r0, r1) = ((r * IMPORT_REGION_BLOCKS).max(lo), (r * IMPORT_REGION_BLOCKS + IMPORT_REGION_BLOCKS - 1).min(hi));
-                let any = self.columns.any_in(r0.x, r0.y, r1.x - r0.x + 1, r1.y - r0.y + 1);
+                let any = self
+                    .columns
+                    .any_in(r0.x, r0.y, r1.x - r0.x + 1, r1.y - r0.y + 1);
                 (self.pending.contains(&r), any).hash(&mut h);
             }
         }
@@ -4943,7 +5022,10 @@ impl Lod {
         // both are kept: a region the client heard of only as done is the import's too.
         if !pending.is_empty() || !done.is_empty() {
             let mut g = IMPORT_REGIONS.lock().unwrap_or_else(|e| e.into_inner());
-            let old = g.as_ref().filter(|(d, _)| *d == dim).map(|(_, r)| r.clone());
+            let old = g
+                .as_ref()
+                .filter(|(d, _)| *d == dim)
+                .map(|(_, r)| r.clone());
             let mut set = old.as_deref().cloned().unwrap_or_default();
             set.extend(pending.iter().chain(done).map(|&(x, z)| IVec2::new(x, z)));
             // chiacraft (far-trees-past-import, 12-10): a list new or grown changes where our far
@@ -4994,7 +5076,13 @@ impl Lod {
                 let (a, b) = (key.origin() - pad, key.origin() + key.size() - 1 + pad);
                 a.x <= hi.x && b.x >= lo.x && a.y <= hi.y && b.y >= lo.y
             };
-            let near: Vec<TileKey> = self.ready.keys().chain(self.pending.iter()).copied().filter(meets).collect();
+            let near: Vec<TileKey> = self
+                .ready
+                .keys()
+                .chain(self.pending.iter())
+                .copied()
+                .filter(meets)
+                .collect();
             self.stale.extend(near);
         }
         if self.import_pending.is_empty() {
@@ -5300,7 +5388,10 @@ impl Lod {
         // the last bake, in a colour an atlas takes, bakes again; the table it is held against stays the
         // baked one, so slow drift adds up. Before, any change rebaked every atlas: in an imported world
         // the table is told every second (base's snow line), 506 atlases baked each time (ftr, 12-10).
-        let moved = self.forest_tints.as_ref().map_or(u32::MAX, |old| old.moved(&tints, terrain.forest.tint_kinds()));
+        let moved = self
+            .forest_tints
+            .as_ref()
+            .map_or(u32::MAX, |old| old.moved(&tints, terrain.forest.tint_kinds()));
         if moved >= forest_rebake_step().max(1) {
             self.rebake_moved = moved;
             self.rebaking = Some((terrain.forest.rebake(tints.clone()), Instant::now()));
@@ -5883,7 +5974,9 @@ impl Lod {
         // (memory used, held without spares, share, what was freed), and the share a step back up
         // when the step fits (`SOFT_CLIMB`).
         if (self.select_share < SELECT_SHARE || self.soft_freed[3] > 0)
-            && self.soft_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+            && self
+                .soft_checked
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
         {
             let used = render.lod_budget_used();
             let now = Instant::now();
@@ -6374,7 +6467,11 @@ impl Lod {
         self.soft_checked.get_or_insert_with(Instant::now);
         self.soft_calm = Some(Instant::now());
         // chiacraft (headroom climb): a failure soon after a step up: that step did not fit.
-        if self.soft_lifted.take().is_some_and(|t| t.elapsed() < SOFT_TRIAL) {
+        if self
+            .soft_lifted
+            .take()
+            .is_some_and(|t| t.elapsed() < SOFT_TRIAL)
+        {
             self.soft_wait = (self.soft_wait * 2).min(SOFT_WAIT_MAX);
         }
     }
@@ -7072,7 +7169,10 @@ impl Lod {
         let (a, b) =
             (IVec2::new(o.x.div_euclid(16), o.y.div_euclid(16)), IVec2::new((o.x + s - 1).div_euclid(16), (o.y + s - 1).div_euclid(16)));
         // chiacraft (lod-redesign, `core:ho_cells_past_ring`): past the ring's least radius no cubes are drawn.
-        let inside = |col: IVec2| self.cells_reach.is_none_or(|r| ((col - self.center).abs().max_element() * 16 + 8) <= r);
+        let inside = |col: IVec2| {
+            self.cells_reach
+                .is_none_or(|r| ((col - self.center).abs().max_element() * 16 + 8) <= r)
+        };
         (a.y..=b.y).all(|z| (a.x..=b.x).all(|x| inside(IVec2::new(x, z)) && self.column_ground_shown(IVec2::new(x, z))))
     }
 
@@ -7110,10 +7210,14 @@ impl Lod {
             *last = Some(Instant::now());
         }
         const BANDS: [f64; 8] = [0.0, 256.0, 512.0, 1024.0, 1536.0, 2048.0, 3072.0, f64::MAX];
-        let rule = self.band_rule.unwrap_or_else(|| dist_rule(reach as f64, lod_detail()));
+        let rule = self
+            .band_rule
+            .unwrap_or_else(|| dist_rule(reach as f64, lod_detail()));
         let cam = glam::DVec2::new(camera.pos.x, camera.pos.z);
         let f = camera.forward();
-        let look = glam::DVec2::new(f.x as f64, f.z as f64).try_normalize().unwrap_or(glam::DVec2::X);
+        let look = glam::DVec2::new(f.x as f64, f.z as f64)
+            .try_normalize()
+            .unwrap_or(glam::DVec2::X);
         // Per band: tiles drawn by level, coarser than wanted, frontier tiles not ready.
         let mut drawn = [[0u32; MAX_LEVEL as usize + 1]; BANDS.len() - 1];
         let mut over = [0u32; BANDS.len() - 1];
@@ -7138,10 +7242,22 @@ impl Lod {
         let bands: Vec<String> = (0..BANDS.len() - 1)
             .filter(|&b| drawn[b].iter().any(|&n| n > 0) || unmade[b] > 0)
             .map(|b| {
-                let levels: Vec<String> =
-                    drawn[b].iter().enumerate().filter(|(_, n)| **n > 0).map(|(l, n)| format!("L{l}:{n}")).collect();
+                let levels: Vec<String> = drawn[b]
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| **n > 0)
+                    .map(|(l, n)| format!("L{l}:{n}"))
+                    .collect();
                 let mid = if BANDS[b + 1] == f64::MAX { BANDS[b] } else { (BANDS[b] + BANDS[b + 1]) * 0.5 };
-                format!("{}-{} want L{} [{}] over {} unmade {}", BANDS[b], if BANDS[b + 1] == f64::MAX { "end".into() } else { format!("{}", BANDS[b + 1]) }, dist_level(mid, rule), levels.join(" "), over[b], unmade[b])
+                format!(
+                    "{}-{} want L{} [{}] over {} unmade {}",
+                    BANDS[b],
+                    if BANDS[b + 1] == f64::MAX { "end".into() } else { format!("{}", BANDS[b + 1]) },
+                    dist_level(mid, rule),
+                    levels.join(" "),
+                    over[b],
+                    unmade[b]
+                )
             })
             .collect();
         log::debug!(target: "load", "lod levels ahead at {:.0} {:.0}: {}", cam.x, cam.y, bands.join(" | "));
@@ -7163,7 +7279,9 @@ impl Lod {
         // chiacraft (lod-redesign, 12-10): where the cubes end now: part R's ring when it is pulled
         // in with speed (`core:ho_ring`), so its band out to `view * 16 - 8` is checked as far
         // tiles (the laptop's 20x slabs and sky hole sat there, unseen by this line).
-        let ring = self.ring.map_or((view * 16 - 8).max(0) as f64, |(r, _)| (r as f64).max(0.0));
+        let ring = self
+            .ring
+            .map_or((view * 16 - 8).max(0) as f64, |(r, _)| (r as f64).max(0.0));
         let reach = reach.max(0) as f64;
         let v = ahead::velocity();
         let speed = glam::DVec2::new(v.x, v.z).length();
@@ -7292,7 +7410,9 @@ impl Lod {
             // reach as a hole (nothing is drawn past the reach, by design) and one over the camera as one (the
             // cubes cover it): 261 of 261 "holes" in HP0a's 20x flight were those.
             let to_mid = mid - cam;
-            let along = to_mid.length().clamp(ring + 16.0, (reach - 16.0).max(ring + 16.0));
+            let along = to_mid
+                .length()
+                .clamp(ring + 16.0, (reach - 16.0).max(ring + 16.0));
             let p = (cam + to_mid.try_normalize().unwrap_or(dir) * along).clamp(lo, lo + k.size() as f64);
             let d = p.distance(cam);
             if d <= ring || d > reach {
@@ -7366,7 +7486,10 @@ impl Lod {
         log::info!(
             "lod hole probe: {} in view; {}",
             holes.len(),
-            by.iter().map(|(w, n)| format!("{w} {n}")).collect::<Vec<_>>().join(", ")
+            by.iter()
+                .map(|(w, n)| format!("{w} {n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         for &(near, k) in holes.iter().take(HOLE_LINES) {
             let (mut made, mut shown) = (None, None);
@@ -7380,8 +7503,16 @@ impl Lod {
                     shown = Some(up.level);
                 }
             }
-            let kids = k.children().iter().filter(|c| self.frontier.contains(c)).count();
-            let left = self.left_at.get(&k).map(|t| (now - *t).as_millis() as i64).unwrap_or(-1);
+            let kids = k
+                .children()
+                .iter()
+                .filter(|c| self.frontier.contains(c))
+                .count();
+            let left = self
+                .left_at
+                .get(&k)
+                .map(|t| (now - *t).as_millis() as i64)
+                .unwrap_or(-1);
             let lvl = |l: Option<u32>| l.map_or("none".to_string(), |l| format!("L{l}"));
             log::info!(
                 "lod hole: L{} {} {} {:.0} b ({:.0}, {:.0} from the camera): {}; left the shown set {} ms ago (-1 never); made ancestor {}, shown ancestor {}, children shown {kids}/4; cache miss {}",
@@ -7598,7 +7729,12 @@ impl Lod {
         self.ring = Some((r, now));
         // Once a second at most, and only when it moved: the ring, its target and the speed it was set by.
         let moved = (r as u32).abs_diff(self.ring_logged.0) >= 4;
-        if moved && self.ring_logged.1.is_none_or(|t| now - t >= Duration::from_secs(1)) {
+        if moved
+            && self
+                .ring_logged
+                .1
+                .is_none_or(|t| now - t >= Duration::from_secs(1))
+        {
             self.ring_logged = (r as u32, Some(now));
             log::debug!(target: "load", "ho ring: {:.0} blocks (target {:.0}, reach {:.0}, {:.0} b/s)", r, target, reach, speed);
         }
@@ -8745,7 +8881,7 @@ impl Lod {
         false
     }
 
-// tile-key: end skip
+    // tile-key: end skip
     /// Asks for the nearest wanted tiles not made yet, or made before columns changed.
     fn request(&mut self, far: bool) {
         if self.memory_retry.is_some() {
@@ -8999,7 +9135,16 @@ impl Lod {
                     terrain.signature,
                     edits_hash,
                     cells,
-                    (crowns, leaf_table(), cull_filled(), pre, far_forest_floor_on(), key.level >= canopy_level(), if key.level <= far_plant_levels() { far_plant_samples() as u8 } else { 0 }, far_plant_tint()),
+                    (
+                        crowns,
+                        leaf_table(),
+                        cull_filled(),
+                        pre,
+                        far_forest_floor_on(),
+                        key.level >= canopy_level(),
+                        if key.level <= far_plant_levels() { far_plant_samples() as u8 } else { 0 },
+                        far_plant_tint(),
+                    ),
                     past_import_sig(dim, key, sites.as_deref()),
                 );
                 cache.set_early(early);
@@ -9014,8 +9159,21 @@ impl Lod {
                 } else {
                     let custom = tile_custom(false);
                     trace::step(key, "to-gpu-queue", 0, false);
-                    let _ =
-                        jobs.send(LodJob { dim, seed, key, done, terrain, cache, columns, edits, custom, cells, prefilter: pre, alive, sites });
+                    let _ = jobs.send(LodJob {
+                        dim,
+                        seed,
+                        key,
+                        done,
+                        terrain,
+                        cache,
+                        columns,
+                        edits,
+                        custom,
+                        cells,
+                        prefilter: pre,
+                        alive,
+                        sites,
+                    });
                 }
                 timing::busy(false, busy);
             });
@@ -9189,7 +9347,7 @@ impl Lod {
             );
         }
     }
-// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+    // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 }
 // tile-key: end skip
 

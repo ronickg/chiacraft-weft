@@ -698,7 +698,9 @@ mod tests {
     #[test]
     fn all_in_needs_every_column() {
         let mut store = ColumnStore::default();
-        let cols: Vec<LodColumn> = (0..100).flat_map(|z| (0..100).map(move |x| col(x, z, 70, &[]))).collect();
+        let cols: Vec<LodColumn> = (0..100)
+            .flat_map(|z| (0..100).map(move |x| col(x, z, 70, &[])))
+            .collect();
         store.set(cols.iter().map(|c| (IVec2::new(c.x, c.z), Some(c))));
         assert!(store.all_in(0, 0, 100, 100));
         assert!(store.all_in(10, 70, 5, 30));

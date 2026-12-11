@@ -728,7 +728,10 @@ impl ClientWorld {
                 .collect();
             // chiacraft (n1-front-edge, 12-09): `b`, meshed and held in a batch till the rest of it is;
             // `q`, still to be made ready (`settle`). Without them such a cube read as nothing pending.
-            let batched = self.batches.iter().any(|b| b.results.iter().any(|r| r.pos == p));
+            let batched = self
+                .batches
+                .iter()
+                .any(|b| b.results.iter().any(|r| r.pos == p));
             out.push_str(&format!(
                 " {y}:{}{}{}{}{}{}{}",
                 if s.shown { 'S' } else { 's' },
@@ -2652,7 +2655,13 @@ pub(super) mod mesh_probe {
         }
         let Some(dir) = (lead - cam).try_normalize() else { return 1 };
         let c = to.normalize().dot(dir);
-        if c >= 0.5 { 1 } else if c >= -0.5 { 2 } else { 3 }
+        if c >= 0.5 {
+            1
+        } else if c >= -0.5 {
+            2
+        } else {
+            3
+        }
     }
     pub fn started(again: bool, zone: usize) {
         STARTED[usize::from(again)][zone].fetch_add(1, Relaxed);
@@ -2670,7 +2679,9 @@ pub(super) mod mesh_probe {
         let take = |a: &AtomicU64| a.swap(0, Relaxed);
         let mut out = String::new();
         for (i, name) in ["first", "again"].iter().enumerate() {
-            let z: Vec<String> = (0..4).map(|k| format!("{} {}", ZONES[k], take(&STARTED[i][k]))).collect();
+            let z: Vec<String> = (0..4)
+                .map(|k| format!("{} {}", ZONES[k], take(&STARTED[i][k])))
+                .collect();
             let (n, ns) = (take(&DONE[i]), take(&NS[i]));
             out += &format!("{name} started [{}], {n} done at {:.0} us each; ", z.join(" "), ns as f64 / n.max(1) as f64 / 1000.0);
         }

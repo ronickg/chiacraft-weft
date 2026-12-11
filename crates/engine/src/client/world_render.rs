@@ -4544,7 +4544,14 @@ impl WorldRenderer {
                         let o = key.origin().as_dvec2();
                         let reach = f64::from(spill) + 1.0;
                         let tile = horizon::TileBox { lo: o - reach, hi: o + f64::from(key.size()) + reach, top: f64::from(y1) };
-                        (key, tile, self.lod_occ.get(&key).filter(|_| !fades || fade > 1.0).cloned())
+                        (
+                            key,
+                            tile,
+                            self.lod_occ
+                                .get(&key)
+                                .filter(|_| !fades || fade > 1.0)
+                                .cloned(),
+                        )
                     })
                     .collect();
                 let eye = cam.pos;
@@ -5379,7 +5386,8 @@ impl WorldRenderer {
         // showed (tfallFF f127).
         if !self.trans_put.is_empty() {
             let (now, keep) = (std::time::Instant::now(), fresh_for());
-            self.trans_put.retain(|_, at| now.duration_since(*at) < keep);
+            self.trans_put
+                .retain(|_, at| now.duration_since(*at) < keep);
         }
         let put = &self.trans_put;
         for (j, d) in trans.iter().enumerate() {
