@@ -201,6 +201,65 @@ fn mesher_hash() {
         std::hash::Hash::hash(&text, &mut hash);
     }
     println!("cargo:rustc-env=WEFT_LOD_MESHER={:016x}", std::hash::Hasher::finish(&hash));
+    // chiacraft (tile-key, 12-09, `core:lod_cache_code_rules`): `WEFT_LOD_TILE_CODE`, the code that
+    // shapes a far tile, for the tile cache's key: the same files without comments, without their
+    // blocks marked `// tile-key: skip` (`lod.rs`: selection, view, probes) or `// index-key: skip`
+    // (`lod_tops.rs`), without tests and without `lod/cache_pack.rs` (storage, its own magic), and
+    // with `terrain_gpu.rs` (a GPU tile's CPU parts), which `WEFT_LOD_MESHER` left out. An update
+    // that edits only skipped code keeps every cached tile; any other code edit makes them again.
+    let mut tile = files.clone();
+    tile.retain(|p| !p.ends_with("lod/cache_pack.rs"));
+    tile.push(root.join("src/client/terrain_gpu.rs"));
+    tile.sort();
+    let mut hash = std::hash::DefaultHasher::new();
+    for path in &tile {
+        println!("cargo:rerun-if-changed={}", path.display());
+        let text = std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
+        let name = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let marker = if name.ends_with("lod_tops.rs") { "index-key" } else { "tile-key" };
+        std::hash::Hash::hash(&name, &mut hash);
+        std::hash::Hash::hash(&code_lines(&text, marker), &mut hash);
+    }
+    println!("cargo:rustc-env=WEFT_LOD_TILE_CODE={:016x}", std::hash::Hasher::finish(&hash));
+}
+
+/// chiacraft (index-keep, tile-key, 12-09): a source file's code lines for a key: each cut at `//`
+/// and trimmed, blank ones left out, without the blocks between `// <marker>: skip` and
+/// `// <marker>: end skip`, and without a last `#[cfg(test)] mod tests`.
+fn code_lines<'a>(text: &'a str, marker: &str) -> Vec<&'a str> {
+    let (skip, end) = (format!("// {marker}: skip"), format!("// {marker}: end skip"));
+    let mut skipping = false;
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with(&end) {
+            skipping = false;
+            continue;
+        }
+        if t.starts_with(&skip) {
+            skipping = true;
+            continue;
+        }
+        if t == "mod tests {" {
+            if lines.last() == Some(&"#[cfg(test)]") {
+                lines.pop();
+            }
+            break;
+        }
+        if !skipping {
+            let code = line.split("//").next().unwrap_or("").trim();
+            if !code.is_empty() {
+                lines.push(code);
+            }
+        }
+    }
+    lines
 }
 
 /// chiacraft (lod-index-key, 12-03): `WEFT_LOD_INDEX`, a hash of the source that works a saved
@@ -225,6 +284,13 @@ fn index_hash() {
     let mut hash = std::hash::DefaultHasher::new();
     std::hash::Hash::hash(&code, &mut hash);
     println!("cargo:rustc-env=WEFT_LOD_INDEX={:016x}", std::hash::Hasher::finish(&hash));
+    // chiacraft (index-keep, 12-09): the same without the blocks marked `// index-key: skip` ..
+    // `// index-key: end skip` (reads, memory, probes, counters: no column is made there) and the
+    // tests, `WEFT_LOD_INDEX_RULES` (`core:lod_index_key_rules`): an update that edits only those
+    // keeps every world's index. Any other edit still works it out again (unmarked code counts).
+    let mut hash = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&code_lines(&text, "index-key"), &mut hash);
+    println!("cargo:rustc-env=WEFT_LOD_INDEX_RULES={:016x}", std::hash::Hasher::finish(&hash));
 }
 
 fn main() {

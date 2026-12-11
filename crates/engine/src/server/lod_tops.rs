@@ -158,6 +158,7 @@ fn generated_tops(c: &Content, dim: u32, seed: u64, pos: IVec3) -> CubeTops {
     tops_of(c, &super::dim::generate(c, dim, seed, pos), &[None, None, None, None], false)
 }
 
+// index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
 /// chiacraft: where saved cubes are generated again for `DimTops::check`: one thread at low
 /// priority, so a teleport's hundreds of unloaded cubes don't hold up loading the new place on
 /// `background` (the far columns can wait).
@@ -185,6 +186,7 @@ impl Default for Checks {
     }
 }
 
+// index-key: end skip
 /// Runs kept per column of one cube, the highest. A wall is one run; the rest is trim and a roof.
 const MAX_RUNS: usize = 6;
 /// Spans sent for one column, the highest of them.
@@ -435,6 +437,14 @@ impl Columns {
         Some(m)
     }
 
+    // index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
+    /// chiacraft (wd1b, 12-11): every region `gone` names taken out whole, to free a piece at a time.
+    fn take_regions(&mut self, gone: impl Fn(IVec2) -> bool) -> Vec<FxHashMap<IVec2, LodColumn>> {
+        let rs: Vec<IVec2> = self.regions.keys().copied().filter(|&r| gone(r)).collect();
+        rs.into_iter().filter_map(|r| self.take_region(r)).collect()
+    }
+    // index-key: end skip
+
     /// Region `r`'s columns as read put in whole; those in memory already (changed this run before
     /// the region was read) stay as they are.
     fn put_region(&mut self, r: IVec2, mut read: FxHashMap<IVec2, LodColumn>) {
@@ -457,6 +467,7 @@ impl std::ops::Index<&IVec2> for Columns {
     }
 }
 
+// index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
 /// chiacraft (lodstall): a region `keep_near`'s thread read: its runs or its index.
 enum NearRead {
     Runs(IVec2, Result<Vec<(IVec2, i32, CubeTops)>, String>),
@@ -518,6 +529,7 @@ struct Rebuilt {
     resident: Option<FxHashSet<IVec2>>,
 }
 
+// index-key: end skip
 /// Solid and opaque, or a liquid: the ground from afar. A window or a stair is not.
 pub fn shows(c: &Content, s: u32) -> bool {
     let Some(st) = c.states.get(s as usize) else { return false };
@@ -534,6 +546,7 @@ fn drawn(c: &Content, s: u32) -> bool {
             && st.boxes.iter().any(|b| (0..3).all(|i| b.max[i] > b.min[i])))
 }
 
+// index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
 /// chiacraft (lodspikes 12-08): `core:near_put_split`, on unless set off: an index region read
 /// near the players is built as its own map (`Columns`) on the thread that read it and put in
 /// whole, and let go whole (`keep_near`); off, its columns go in a part a tick, as one by one.
@@ -545,6 +558,12 @@ fn near_put_split() -> bool {
 /// put in without the server thread walking its columns or freeing the old ones (`finish_rebuild`).
 fn rebuild_handover() -> bool {
     crate::config::try_by_name("core:rebuild_handover").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+// index-key: end skip
+/// chiacraft (index-keep, 12-09): `core:lod_index_key_rules`, on unless set off.
+fn index_key_rules() -> bool {
+    crate::config::try_by_name("core:lod_index_key_rules").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 /// chiacraft (lod-leaves): `core:lod_import_ground`, on unless set off.
@@ -566,16 +585,437 @@ pub(crate) fn trunk(c: &Content, s: u32) -> bool {
             .any(|end| name.ends_with(end))
 }
 
+/// chiacraft (far-float, 12-09): `core:lod_import_float`, on unless set off.
+fn import_float() -> bool {
+    crate::config::try_by_name("core:lod_import_float").is_none_or(|id| crate::config::get(id) != 0.0) && ho_look()
+}
+
+/// chiacraft (lod-redesign): the natural-ground rules' version, in the saved LOD index key: 2 (12-10) land from the
+/// foot up, natural caps on trunks float, spans fit by closing gaps; 3 (hox, 12-10) land from the foot up taken out; 4 thin natural stacks float over `NATURAL_GAP`; 5 that gap 8, never a liquid's stack; 6 (12-10, N1b) a thin terracotta stack over a build floats; 7 (12-10, N1b) in
+/// place of 6 and of 5's terracotta caps: only soil or rock makes a stack land, terracotta alone floats as a build (`core:far_cap_float`).
+const NATURAL_GROUND_RULES: u32 = 7;
+
+/// chiacraft (lod-redesign, 12-09, PIL): `core:lod_natural_ground`, on unless set off, and only with
+/// `import_float`: a stack with natural ground in it stands on that ground's top (`float_ground`).
+fn natural_ground() -> bool {
+    import_float() && crate::config::try_by_name("core:lod_natural_ground").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (lod-redesign, 12-09): `core:ho_look`, the handover redesign's part L master switch: 0
+/// turns off every "far faces lit like cubes" fix at once (`core:lod_import_float`, `core:far_span_ao`,
+/// `core:lod_canopy_level`, far-glass-cut) without touching their own keys, for the "L off" test arm.
+pub(crate) fn ho_look() -> bool {
+    crate::config::try_by_name("core:ho_look").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (far-float, 12-09): the most blocks a stack over air can be thick and still be taken
+/// for something standing on the ground (a flower head, a cap, a lantern, a roof) rather than the
+/// ground itself. A cave's roof is thicker, so the land over a cave stays the ground.
+const FLOAT_MAX: i32 = 8;
+
+/// chiacraft (lod-redesign, hox 12-10): the gap under a thin all-natural stack from which it floats
+/// (`float_ground` with `split`); a smaller gap is an overhang. 8: the garden's caps float 13-25 over the grass, and a
+/// 4-block crust over a buried room with a 6-block gap stays the ground.
+const NATURAL_GAP: i32 = 8;
+
+/// chiacraft (far-float, 12-09): natural ground (soil, sand, rock, ore, ice, a liquid): a stack
+/// with any of it is real land, never a floating thing, however thin the air under it (ffl's log:
+/// 1954 of the first 2000 columns the rule moved were grass, dirt, stone and sand over shallow
+/// caves and overhangs). Tagged `plant_soil`, `sand` or `stone_ore_replaceables`, or named as
+/// Minecraft's are (the `mc` test package's blocks have no tags).
+fn natural(c: &Content, s: u32) -> bool {
+    if c.states
+        .get(s as usize)
+        .is_some_and(|st| st.liquid.is_some())
+    {
+        return true;
+    }
+    let tagged = ["plant_soil", "sand", "stone_ore_replaceables"]
+        .iter()
+        .any(|t| {
+            c.components
+                .id(t)
+                .is_some_and(|tag| c.components.has(crate::components::BLOCK, s, tag))
+        });
+    let name = c.block_of(s).name.as_str();
+    let path = name.rsplit(':').next().unwrap_or(name);
+    tagged
+        || NATURAL.contains(&path)
+        || ["_ore", "terracotta", "sandstone"]
+            .iter()
+            .any(|end| path.ends_with(end))
+}
+
+/// chiacraft (lod-redesign, 12-10, N1b): natural only by its name's ending (terracotta, sandstone, an
+/// ore): the colours a build is made of too, not soil or rock (`float_ground`'s cap rule).
+fn named_natural(c: &Content, s: u32) -> bool {
+    if c.states
+        .get(s as usize)
+        .is_some_and(|st| st.liquid.is_some())
+    {
+        return false;
+    }
+    let tagged = ["plant_soil", "sand", "stone_ore_replaceables"]
+        .iter()
+        .any(|t| {
+            c.components
+                .id(t)
+                .is_some_and(|tag| c.components.has(crate::components::BLOCK, s, tag))
+        });
+    let name = c.block_of(s).name.as_str();
+    let path = name.rsplit(':').next().unwrap_or(name);
+    !tagged
+        && !NATURAL.contains(&path)
+        && ["_ore", "terracotta", "sandstone"]
+            .iter()
+            .any(|end| path.ends_with(end))
+}
+
+/// chiacraft (lod-redesign, 12-10, N1b): `core:far_cap_float`, on unless set off, with `natural_ground`:
+/// terracotta (or sandstone, an ore) alone doesn't make a stack land; only soil or rock does (`float_ground`).
+fn cap_float() -> bool {
+    natural_ground() && crate::config::try_by_name("core:far_cap_float").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (lod-redesign, 12-10, the rose's span budget): `core:far_max_spans`, the spans a stored column keeps
+/// (16 by default since 12-10, from 8 as `MAX_SPANS` up to 32). The cathedral's rose crosses more than 8 touching
+/// runs a column, and `fit_spans` joined its panes and tracery into one bar of one colour. In the far index's key.
+pub(crate) fn max_spans() -> usize {
+    crate::config::try_by_name("core:far_max_spans").map_or(2 * MAX_SPANS, |id| (crate::config::get(id) as usize).clamp(MAX_SPANS, 32))
+}
+
+/// chiacraft (lod-redesign, 12-10): `core:far_max_runs`, the runs a cube column keeps, the highest (6, as
+/// `MAX_RUNS`, up to 32), so a busy cube's lower runs (a window's panes under its tracery) reach the column.
+/// The runs are written with the world's cubes (the run region files), so a change acts on cubes saved or
+/// imported after it, and it must match how the world's cubes were written: `known` reads a cube column
+/// holding exactly this many runs as cut. In the far index's key.
+fn max_runs() -> usize {
+    crate::config::try_by_name("core:far_max_runs").map_or(MAX_RUNS, |id| (crate::config::get(id) as usize).clamp(MAX_RUNS, 32))
+}
+
+/// chiacraft (lod-redesign, 12-10): `core:far_span_join_same`, `fit_spans` joins neighbours of one block
+/// first (smallest gap), and a run of another block only when none are left (0: smallest gap, as before).
+fn span_join_same() -> bool {
+    crate::config::try_by_name("core:far_span_join_same").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (far-float): Minecraft's natural ground blocks by name (`natural`).
+const NATURAL: &[&str] = &[
+    "stone",
+    "dirt",
+    "grass",
+    "grass_block",
+    "coarse_dirt",
+    "podzol",
+    "mycelium",
+    "rooted_dirt",
+    "mud",
+    "clay",
+    "sand",
+    "red_sand",
+    "gravel",
+    "granite",
+    "andesite",
+    "diorite",
+    "deepslate",
+    "tuff",
+    "calcite",
+    "dripstone_block",
+    "moss_block",
+    "snow_block",
+    "ice",
+    "packed_ice",
+    "blue_ice",
+    "netherrack",
+    "basalt",
+    "blackstone",
+    "end_stone",
+    "soul_sand",
+    "soul_soil",
+    "bedrock",
+    "magma_block",
+];
+
 /// chiacraft (lod-leaves): an imported column's own ground (column `i` of `list`'s cubes): the top
 /// of its highest run that shows from afar and isn't a trunk; none if no saved cube has one.
-fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize) -> Option<i32> {
-    list.iter().rev().find_map(|(&cy, tops)| {
-        tops.column(i)
+/// chiacraft (far-float, 12-09, `core:lod_import_float`): unless that run's stack (the ground runs
+/// right under it) is at most `FLOAT_MAX` thick, stands over air, a trunk or something that doesn't
+/// show, and has ground runs lower down: then it floats, and the ground is looked for under it.
+/// It stays a span over the ground (`column_states` keeps what stands above the ground), with
+/// its own bottom face. d1c2 (12-09): the garden's giant flower heads and mushroom caps stood in
+/// the far tile as solid columns to the ground, the walls in their colours.
+fn imported_ground(c: &Content, list: &BTreeMap<i32, Arc<CubeTops>>, i: usize, at: IVec2, formula: i32) -> Option<i32> {
+    let ground: Vec<(i32, i32, bool)> = list
+        .iter()
+        .rev()
+        .flat_map(|(&cy, tops)| {
+            tops.column(i)
+                .iter()
+                .rev()
+                .filter(|r| shows(c, r.block) && !trunk(c, r.block))
+                .map(move |r| (cy * 16 + r.bottom, cy * 16 + r.top, natural(c, r.block)))
+        })
+        .collect();
+    if !import_float() {
+        return ground.first().map(|r| r.1);
+    }
+    // Whether the saved cubes say what is at `y`: its cube saved, and `y` not under the lowest run
+    // of a column that kept only its highest `MAX_RUNS`.
+    let runs_kept = max_runs();
+    let known = |y: i32| {
+        let cy = y.div_euclid(16);
+        list.get(&cy).is_some_and(|tops| {
+            let col = tops.column(i);
+            col.len() < runs_kept || col.first().is_some_and(|r| y - cy * 16 >= r.bottom)
+        })
+    };
+    // chiacraft (lod-redesign, 12-10): whether `y` is in a trunk's run (a stem the ground list leaves out).
+    let trunk_at = |y: i32| {
+        let cy = y.div_euclid(16);
+        list.get(&cy).is_some_and(|tops| {
+            let at = y - cy * 16;
+            tops.column(i)
+                .iter()
+                .any(|r| r.bottom <= at && at <= r.top && trunk(c, r.block))
+        })
+    };
+    // chiacraft (lod-redesign, hox 12-10): whether a liquid's run meets `lo..=hi` (a lake over a cave never floats).
+    let liquid_in = |lo: i32, hi: i32| {
+        list.iter().any(|(&cy, tops)| {
+            tops.column(i).iter().any(|r| {
+                cy * 16 + r.bottom <= hi
+                    && cy * 16 + r.top >= lo
+                    && c.states
+                        .get(r.block as usize)
+                        .is_some_and(|st| st.liquid.is_some())
+            })
+        })
+    };
+    // chiacraft (lod-redesign, 12-10, `core:far_cap_float`): whether the run at `y` is natural by its name alone.
+    let named_at = |y: i32| {
+        cap_float() && {
+            let cy = y.div_euclid(16);
+            list.get(&cy).is_some_and(|tops| {
+                let at = y - cy * 16;
+                tops.column(i)
+                    .iter()
+                    .any(|r| r.bottom <= at && at <= r.top && shows(c, r.block) && named_natural(c, r.block))
+            })
+        }
+    };
+    let y = float_ground(&ground, known, trunk_at, liquid_in, named_at, natural_ground());
+    // chiacraft (lod-redesign, 12-10, probe): every column near `core:lod_float_probe_*`, whatever the rule did:
+    // all its saved runs (shown, trunk, natural) and the ground chosen, to say which path drew the garden's pillars.
+    if float_probe(at, true) {
+        let runs: Vec<String> = list
             .iter()
             .rev()
-            .find(|r| shows(c, r.block) && !trunk(c, r.block))
-            .map(|r| cy * 16 + r.top)
+            .flat_map(|(&cy, tops)| {
+                tops.column(i)
+                    .iter()
+                    .rev()
+                    .map(move |r| (cy * 16 + r.bottom, cy * 16 + r.top, r.block))
+            })
+            .map(|(b, t, block)| {
+                let flags = format!(
+                    "{}{}{}",
+                    if shows(c, block) { "" } else { " hidden" },
+                    if trunk(c, block) { " trunk" } else { "" },
+                    if natural(c, block) { " natural" } else { "" }
+                );
+                format!("{b}-{t} {}{flags}", c.block_of(block).name)
+            })
+            .collect();
+        log::info!(
+            "far probe ground {} {}: {:?} (first run top {:?}, formula {formula}, split {}), runs [{}]",
+            at.x,
+            at.y,
+            y,
+            ground.first().map(|r| r.1),
+            natural_ground(),
+            runs.join(", ")
+        );
+    }
+    // chiacraft (far-float): the first `FLOAT_LOG` columns it moves logged, with what floats, so a
+    // run says where the rule acted (a garden's flowers, or a natural overhang it must leave be).
+    if let (Some(&(_, old, _)), Some(new)) = (ground.first(), y)
+        && new != old
+        && new < formula
+        && FLOATS_LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < FLOAT_LOG
+        && float_log_area(at)
+    {
+        let what: Vec<String> = list
+            .iter()
+            .rev()
+            .flat_map(|(&cy, tops)| {
+                tops.column(i)
+                    .iter()
+                    .rev()
+                    .map(move |r| (cy * 16 + r.bottom, cy * 16 + r.top, r.block))
+            })
+            .filter(|&(b, _, _)| b > new)
+            .map(|(b, t, block)| format!("{b}-{t} {}", c.block_of(block).name))
+            .collect();
+        log::info!("far float: column {} {}: ground {old} -> {new} (formula {formula}), over it {}", at.x, at.y, what.join(", "));
+    }
+    y
+}
+
+/// chiacraft (lod-redesign, 12-10, `core:lod_natural_ground`): an imported column over `MAX_SPANS` spans (sorted by
+/// bottom) keeps its shape: the two neighbours with the smallest gap between them become one, the taller one's
+/// block, until it fits. Dropping the lowest left a busy build floating, and reaching the lowest kept span down
+/// to where they began filled the cathedral portal's arch to the floor (HCCac f120-140): a wall's pieces touch
+/// and join first, an opening stays.
+fn fit_spans(spans: &mut Vec<Span>) {
+    fit_spans_to(spans, max_spans(), span_join_same());
+}
+
+/// `fit_spans` with its budget and rule given (the tests' own).
+fn fit_spans_to(spans: &mut Vec<Span>, max: usize, same_first: bool) {
+    while spans.len() > max {
+        let gap = |i: usize| spans[i + 1].bottom - spans[i].top;
+        let same = same_first
+            .then(|| {
+                (0..spans.len() - 1)
+                    .filter(|&i| spans[i].block == spans[i + 1].block)
+                    .min_by_key(|&i| gap(i))
+            })
+            .flatten();
+        let at = same.unwrap_or_else(|| (0..spans.len() - 1).min_by_key(|&i| gap(i)).unwrap_or(0));
+        let (a, b) = (spans[at], spans[at + 1]);
+        let tall = |s: &Span| s.top - s.bottom;
+        spans[at] = Span {
+            bottom: a.bottom.min(b.bottom),
+            top: a.top.max(b.top),
+            block: if tall(&b) > tall(&a) { b.block } else { a.block },
+            light: brighter(a.light, b.light),
+        };
+        spans.remove(at + 1);
+    }
+}
+
+/// chiacraft (far-float): how many moved columns `imported_ground` logs a run.
+/// lod-redesign (12-10): 20000, at most `FLOAT_LOG_AREA` in each 256-block square (`float_log_area`): 2000 were all
+/// used up around the spawn in 11 s, and the garden and the cathedral never showed.
+const FLOAT_LOG: u32 = 20000;
+const FLOAT_LOG_AREA: u32 = 24;
+
+/// chiacraft (lod-redesign, 12-10; same keys as far-float's probe): whether `at` is within `core:lod_float_probe_r`
+/// blocks of `core:lod_float_probe_x`, `_z` (r 0: off), while the run has room: 20000 lines of each kind (`ground`:
+/// `imported_ground`'s choice; else the column as stored).
+fn float_probe(at: IVec2, ground: bool) -> bool {
+    static PROBED: [std::sync::atomic::AtomicU32; 2] = [std::sync::atomic::AtomicU32::new(0), std::sync::atomic::AtomicU32::new(0)];
+    probe_near(at, 0.0) && PROBED[ground as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 40000
+}
+
+/// chiacraft (lod-redesign, 12-10): whether `at` is within `margin` blocks past either probe disc
+/// (`core:lod_float_probe_x/_z/_r`, and the second, `_x2/_z2/_r2`; a radius of 0 is off).
+pub(crate) fn probe_near(at: IVec2, margin: f64) -> bool {
+    let key = |n: &str| crate::config::try_by_name(n).map_or(0.0, crate::config::get);
+    [
+        ("core:lod_float_probe_x", "core:lod_float_probe_z", "core:lod_float_probe_r"),
+        ("core:lod_float_probe_x2", "core:lod_float_probe_z2", "core:lod_float_probe_r2"),
+    ]
+    .iter()
+    .any(|(x, z, r)| {
+        let r = key(r);
+        let (dx, dz) = (f64::from(at.x) - key(x), f64::from(at.y) - key(z));
+        r > 0.0 && dx * dx + dz * dz <= (r + margin) * (r + margin)
     })
+}
+
+/// chiacraft (lod-redesign, 12-10): whether a moved column at `at` is still under its square's `FLOAT_LOG_AREA`.
+fn float_log_area(at: IVec2) -> bool {
+    static AREAS: std::sync::Mutex<Option<rustc_hash::FxHashMap<(i32, i32), u32>>> = std::sync::Mutex::new(None);
+    let mut areas = AREAS.lock().unwrap_or_else(|e| e.into_inner());
+    let n = areas
+        .get_or_insert_with(Default::default)
+        .entry((at.x >> 8, at.y >> 8))
+        .or_insert(0);
+    *n += 1;
+    *n <= FLOAT_LOG_AREA
+}
+static FLOATS_LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// chiacraft (far-float): `imported_ground`'s choice over `ground` (the column's ground runs,
+/// highest first, as world heights `(bottom, top, natural)`); `known(y)`: whether what is at `y`
+/// is saved (where it isn't, a stack is taken as standing on something). A stack with a natural
+/// run is the ground; with `split` (`core:lod_natural_ground`) only up to its highest natural run's top,
+/// what is built or grown on that standing on it as spans.
+///
+/// chiacraft (lod-redesign, 12-09, PIL): a giant flower's head on a stem that isn't a trunk, standing
+/// on the grass, was one stack with land in it, so the whole of it was the ground: the far tile drew
+/// it as ground of the head's colour from its top down to its neighbours', a pillar a block wide under
+/// every column of the head (the garden at 20x, where the handover ring shows far tiles at 87 b; L0,
+/// without the float rule, had them under every head). By what the blocks are (natural or not), not
+/// by naming heads, caps, lanterns or stems: a house on the ground becomes spans on it too, which it is.
+/// With `split` too, a stack with no natural run in it floats over known air however thick (a steep
+/// cap's rim, one run of cap 9+ blocks tall, stood as a red wall to the ground; a cave's roof is
+/// natural, so it stays), and over what isn't known (a busy cube kept only its highest `MAX_RUNS`
+/// runs: hanging blossom and lantern strings) while it is thin, as before over known air.
+fn float_ground(
+    ground: &[(i32, i32, bool)],
+    known: impl Fn(i32) -> bool,
+    trunk_at: impl Fn(i32) -> bool,
+    liquid_in: impl Fn(i32, i32) -> bool,
+    named_at: impl Fn(i32) -> bool,
+    split: bool,
+) -> Option<i32> {
+    let mut k = 0;
+    while k < ground.len() {
+        let top = ground[k].1;
+        let mut bottom = ground[k].0;
+        let mut land = ground[k].2;
+        let mut j = k + 1;
+        while j < ground.len() && ground[j].1 + 1 == bottom {
+            bottom = ground[j].0;
+            land |= ground[j].2;
+            j += 1;
+        }
+        let thin = top - bottom < FLOAT_MAX;
+        if split {
+            let lower = j < ground.len();
+            // lod-redesign (12-10, N1b, `core:far_cap_float`): soil or rock (`natural` but not by its name alone:
+            // `named_at`, terracotta, sandstone, an ore) is what makes a stack land. Terracotta on its own over air is
+            // a cap or a build in the land's colours, and floats as any build does; touching soil or rock (a badlands
+            // slope) it is land as before. With the key off `named_at` is never true: as before.
+            let soil = |r: usize| ground[r].2 && !named_at(ground[r].1);
+            let soil_land = (k..j).any(soil);
+            // No soil or rock in it: floats over known air or while thin.
+            if !soil_land && lower && (thin || known(bottom - 1)) {
+                k = j;
+                continue;
+            }
+            // All soil or rock and thin (lod-redesign, hox 12-10): with the soil runs just under it less than
+            // `NATURAL_GAP` apart taken with it while it stays thin, it floats over a trunk or over `NATURAL_GAP` known
+            // blocks or more. Over a smaller gap it is an overhang and stays (ffl's grass on dirt over 2 blocks), and so
+            // does a crust over a buried room.
+            if soil_land && (k..j).all(soil) && thin && !liquid_in(bottom, top) {
+                let (mut c, mut cb) = (j, bottom);
+                while c < ground.len() && soil(c) && cb - 1 - ground[c].1 < NATURAL_GAP && top - ground[c].0 < FLOAT_MAX {
+                    cb = ground[c].0;
+                    c += 1;
+                }
+                if c < ground.len() && known(cb - 1) && (trunk_at(cb - 1) || cb - 1 - ground[c].1 >= NATURAL_GAP) {
+                    k = c;
+                    continue;
+                }
+            }
+            // A stack whose top isn't natural stands on its highest natural run (a head on a stem on the grass).
+            // lod-redesign (hox, 12-10): not "land from the foot up": 18% of the garden's columns are natural ground
+            // over a buried build (stone and tuff 82-102 over concrete 63-81), and their ground fell to 62.
+            if land && !ground[k].2 {
+                return ground[k..j].iter().find(|r| r.2).map(|r| r.1).or(Some(top));
+            }
+            return Some(top);
+        }
+        let floats = !land && j < ground.len() && thin && known(bottom - 1);
+        if !floats {
+            return Some(top);
+        }
+        k = j;
+    }
+    None
 }
 
 pub(crate) fn impostor_block(c: &Content, s: u32) -> bool {
@@ -678,6 +1118,7 @@ impl RunsRead {
 pub struct RunsDone(Result<Vec<(IVec2, i32, CubeTops)>, String>);
 
 fn tops_of(c: &Content, cube: &Cube, around: &Around, plants: bool) -> CubeTops {
+    let keep = max_runs();
     let mut at = Box::new([0u16; 257]);
     let mut runs = Vec::new();
     for z in 0..16 {
@@ -711,7 +1152,7 @@ fn tops_of(c: &Content, cube: &Cube, around: &Around, plants: bool) -> CubeTops 
                     light: light_by(cube, around, x, z, lo, y - 1) | biome,
                 });
             }
-            runs.extend_from_slice(&column[column.len().saturating_sub(MAX_RUNS)..]);
+            runs.extend_from_slice(&column[column.len().saturating_sub(keep)..]);
         }
     }
     at[256] = runs.len() as u16;
@@ -1239,6 +1680,16 @@ impl DimTops {
                 if w.failed == 0 {
                     let mut keep = near_regions(&centers.lock().map(|c| c.clone()).unwrap_or_default());
                     keep.extend(w.skipped.iter().copied());
+                    // index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
+                    // chiacraft (wd1b, 12-11, `core:purge_paced`): the columns let go here are freed a
+                    // region at a time with a purge every ~32 MB, on this thread, before `done` is
+                    // sent: WD1a's rebuild end dropped 1.4 GB at once and it went back to Windows in
+                    // one pass 1.1 s later (a 59.9 ms frame). Off: the retain below frees them at once.
+                    if super::let_go::purge_paced() {
+                        let gone = snapshot.columns.take_regions(|r| !keep.contains(&r));
+                        super::let_go::free_here("the rebuild's columns not kept", gone);
+                    }
+                    // index-key: end skip
                     snapshot.columns.retain(|p, _| keep.contains(&of(p)));
                     snapshot.edited_scatter.retain(|p, _| keep.contains(&of(p)));
                 }
@@ -1279,9 +1730,10 @@ impl DimTops {
         let old_marks = std::mem::replace(&mut self.edited_scatter, std::mem::take(&mut snapshot.edited_scatter));
         // chiacraft (lodspikes, `core:rebuild_handover`): what was there freed on a thread of its own.
         if rebuild_handover() {
-            let _ = std::thread::Builder::new()
-                .name("lod let go".into())
-                .spawn(move || drop((old_columns, old_marks)));
+            // chiacraft (rf2): timed, and paced with `core:lod_let_go_paced` (`let_go`).
+            let items = old_columns.len + old_marks.len();
+            let cols = old_columns.regions.into_values().flat_map(|m| m.into_iter().map(drop));
+            super::let_go::let_go("the index before the rebuild", items, cols.chain(old_marks.into_iter().map(drop)));
         } else {
             drop((old_columns, old_marks));
         }
@@ -1463,7 +1915,7 @@ impl DimTops {
         start.lod_blocks(preview).iter().any(|&(p, state)| {
             let Some(runs) = self.saved_runs(p) else { return false };
             let y = p.y.rem_euclid(16);
-            if runs.len() == MAX_RUNS && y < runs[0].bottom {
+            if runs.len() == max_runs() && y < runs[0].bottom {
                 return false;
             }
             impostor_block(snap.c, state)
@@ -1606,7 +2058,7 @@ impl DimTops {
             // Elsewhere nothing changes (a castle's roof never becomes its ground).
             if self.imported
                 && import_ground()
-                && let Some(y) = imported_ground(c, list, i)
+                && let Some(y) = imported_ground(c, list, i, p, fy)
                 && y < fy
             {
                 // `ftop` 0: never the formula's own ground, so the column is always kept.
@@ -1665,7 +2117,12 @@ impl DimTops {
                     }
                 });
             }
-            spans.drain(..spans.len().saturating_sub(MAX_SPANS));
+            if self.imported && natural_ground() {
+                fit_spans(&mut spans);
+            } else {
+                let dropped = spans.len().saturating_sub(max_spans());
+                spans.drain(..dropped);
+            }
             // The ground under them: from the highest saved cube down, what shows in it; where
             // one isn't saved above the terrain's ground, air; at or under it, the terrain.
             let limit = fy;
@@ -1769,6 +2226,22 @@ impl DimTops {
                 }
                 None => None,
             };
+            // chiacraft (lod-redesign, 12-10): the probe's columns (`float_probe`) as stored: ground and spans.
+            if self.imported && float_probe(p, false) {
+                let spans: Vec<String> = now
+                    .iter()
+                    .flat_map(|n| &n.spans)
+                    .map(|s| format!("{}-{} {}", s.bottom, s.top, c.block_of(s.block).name))
+                    .collect();
+                log::info!(
+                    "far probe column {} {}: stored {}, spans [{}]",
+                    p.x,
+                    p.y,
+                    now.as_ref()
+                        .map_or("none (terrain)".to_string(), |n| format!("ground {} top {}", n.y, c.block_of(n.top).name)),
+                    spans.join(", ")
+                );
+            }
             out.push((p, now));
         }
         out
@@ -1986,6 +2459,7 @@ impl DimTops {
         n
     }
 
+    // index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
     /// chiacraft (cubesave): `resident` gains `r`, counted when it is new (`resident_changes`).
     fn resident_insert(&mut self, r: IVec2) {
         if self.resident.insert(r) {
@@ -1993,6 +2467,7 @@ impl DimTops {
         }
     }
 
+    // index-key: end skip
     /// chiacraft (cubesave, 12-08): what reading the run region of chunk column `col` before a
     /// save takes (`ensure`), done without the storage lock; none when it is in memory or has no
     /// file. Put in with `put_runs_read`.
@@ -2032,6 +2507,7 @@ impl DimTops {
         }
     }
 
+    // index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
     /// chiacraft (lodstall, 12-05): takes the columns of the regions let go (`letting_go`) out of
     /// `columns` for up to `budget`, and frees them on a thread of their own.
     fn let_go_some(&mut self, budget: std::time::Duration) {
@@ -2062,9 +2538,7 @@ impl DimTops {
             self.letting_go_at = 0;
         }
         if !out.is_empty() {
-            let _ = std::thread::Builder::new()
-                .name("lod let go".into())
-                .spawn(move || drop(out));
+            super::let_go::let_go("index columns let go a few a tick", out.len(), out.into_iter());
         }
     }
 
@@ -2091,6 +2565,7 @@ impl DimTops {
         }
         let t0 = std::time::Instant::now();
         let mut wanted = near_regions(centers);
+        let ring_only = wanted.len();
         // chiacraft (lodspikes): and those the cubes saved during a rebuild wait for.
         let later: Vec<IVec2> = self.refresh_regions().collect();
         wanted.extend(later);
@@ -2099,7 +2574,12 @@ impl DimTops {
         // the laptop (lfs_a3).
         let (read, read_cols) = (0, 0);
         let _ = runtime_id;
-        self.read_near(&wanted);
+        // chiacraft (rf2, `core:lod_region_pool`): the index regions read into pooled maps.
+        if super::lod_pool::on() && near_put_split() {
+            self.read_near_pooled(&wanted);
+        } else {
+            self.read_near(&wanted);
+        }
         // chiacraft (lodspikes 12-08): each part timed for the log line (0.07-0.32 s on the x20 leg).
         let t_read = t0.elapsed();
         let mut t_marks = std::time::Duration::ZERO;
@@ -2113,6 +2593,25 @@ impl DimTops {
                 .copied()
                 .collect()
         };
+        // chiacraft (rf2, 12-11, pool loop probe): with the pool on, the regions let go and why they
+        // were wanted (the post-flight loop: 8-12 regions in and out per 10 s standing).
+        if super::lod_pool::on() && !index_going.is_empty() {
+            log::info!(
+                target: "load",
+                "lod pool regions: going {:?}; wanted {} ({} by the players, {} for {} cubes saved during a rebuild), resident {}, reading {}",
+                index_going,
+                wanted.len(),
+                ring_only,
+                wanted.len().saturating_sub(ring_only),
+                self.refresh_later.len(),
+                self.index_resident.len(),
+                self.reading_index.len()
+            );
+        }
+        // chiacraft (rf2, `core:lod_region_pool`): the ring's size, what stays in memory, the line.
+        if super::lod_pool::on() {
+            super::lod_pool::ring(wanted.len(), self.index_resident.len().saturating_sub(index_going.len()));
+        }
         if !index_going.is_empty() {
             let going: FxHashSet<IVec2> = index_going.iter().copied().collect();
             let of = |p: &IVec2| p.div_euclid(IVec2::splat(REGION_BLOCKS));
@@ -2130,10 +2629,13 @@ impl DimTops {
                 for r in &index_going {
                     self.stop_letting_go(*r);
                 }
-                if !out.is_empty() {
-                    let _ = std::thread::Builder::new()
-                        .name("lod let go".into())
-                        .spawn(move || drop(out));
+                if !out.is_empty() && super::lod_pool::on() {
+                    // chiacraft (rf2, `core:lod_region_pool`): kept for the next regions read.
+                    super::lod_pool::give("index regions away from the players", out);
+                } else if !out.is_empty() {
+                    // chiacraft (rf2): timed, and paced with `core:lod_let_go_paced` (`let_go`).
+                    let items = out.iter().map(|m| m.len()).sum();
+                    super::let_go::let_go("index regions away from the players", items, out.into_iter().flat_map(|m| m.into_iter()));
                 }
             } else if going.len() * 2 > self.index_resident.len() {
                 let mut old = std::mem::take(&mut self.columns);
@@ -2152,9 +2654,8 @@ impl DimTops {
                         }
                     }
                 }
-                let _ = std::thread::Builder::new()
-                    .name("lod let go".into())
-                    .spawn(move || drop(old));
+                let items = old.len;
+                super::let_go::let_go("the index map but its staying regions", items, old.regions.into_values().flat_map(|m| m.into_iter()));
             } else {
                 // The few going taken out by key, a little each tick (`let_go_some`), and freed on
                 // their own thread: a retain over the 4 million columns of 16 regions held the
@@ -2207,9 +2708,8 @@ impl DimTops {
             self.resident.remove(r);
         }
         if !freed.is_empty() && near_put_split() {
-            let _ = std::thread::Builder::new()
-                .name("lod let go".into())
-                .spawn(move || drop(freed));
+            // chiacraft (rf2): timed, and paced with `core:lod_let_go_paced` (`let_go`).
+            super::let_go::let_go("run regions away from the players", freed.len(), freed.into_iter());
         } else {
             drop(freed);
         }
@@ -2241,6 +2741,7 @@ impl DimTops {
         );
     }
 
+    // index-key: end skip
     /// chiacraft (lodstall): starts reading the run and index regions of `wanted` not in memory
     /// on a thread (`near_reads`), unless one still reads; regions with no index file are in
     /// memory at once (nothing to read).
@@ -2307,6 +2808,71 @@ impl DimTops {
         }
     }
 
+    // index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
+    /// chiacraft (rf2, 12-11, `core:lod_region_pool`): `read_near` with the index regions read
+    /// into maps and columns kept from those let go (`lod_pool`) and their files into kept
+    /// buffers, so a read frees nothing: no list of 262,144 columns dropped after it was made a
+    /// map, no file buffers. The columns are the same (`parse_index_pooled`).
+    fn read_near_pooled(&mut self, wanted: &FxHashSet<IVec2>) {
+        let none: Vec<IVec2> = wanted
+            .iter()
+            .filter(|r| !self.index_resident.contains(r) && !self.index_files.contains(r))
+            .copied()
+            .collect();
+        self.index_resident.extend(none);
+        if self.near_reads.is_some() {
+            return;
+        }
+        let runs: Vec<IVec2> = wanted
+            .iter()
+            .filter(|r| self.on_disk.contains_key(r) && !self.resident.contains(r) && !self.unreadable.contains(r))
+            .copied()
+            .collect();
+        let index: Vec<IVec2> = wanted
+            .iter()
+            .filter(|r| self.index_files.contains(r) && !self.index_resident.contains(r))
+            .copied()
+            .collect();
+        if runs.is_empty() && index.is_empty() {
+            return;
+        }
+        // chiacraft (rf2, 12-11, pool loop probe): the regions read into pooled maps.
+        if !index.is_empty() {
+            log::info!(target: "load", "lod pool regions: reading {:?} ({} run regions too)", index, runs.len());
+        }
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (dir, table, biomes) = (self.lod_dir.clone(), self.runtime.clone(), self.biome_runtime.clone());
+        self.reading_runs = runs.iter().copied().collect();
+        self.reading_index = index.iter().copied().collect();
+        self.near_read_from = Some((std::time::Instant::now(), runs.len(), index.len()));
+        let spawned = std::thread::Builder::new()
+            .name("lod near read".into())
+            .spawn(move || {
+                let id = |w: u32| if table.is_empty() { w } else { table.get(w as usize).copied().unwrap_or(0) };
+                for r in runs {
+                    if tx
+                        .send(NearRead::Runs(r, read_runs_file(&dir, r, &id, &biomes)))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                for r in index {
+                    if tx.send(NearRead::IndexMap(r, read_index_pooled(&dir, r, &table, &biomes))).is_err() {
+                        return;
+                    }
+                }
+            });
+        match spawned {
+            Ok(_) => self.near_reads = Some(rx),
+            Err(e) => {
+                log::error!("saved LOD: no thread to read the regions near the players ({e})");
+                self.reading_runs.clear();
+                self.reading_index.clear();
+            }
+        }
+    }
+
     /// chiacraft (lodstall): what `read_near`'s thread read, put in memory for up to `budget`
     /// (a region at least), each as `load` and `load_index` would have. A region read in by
     /// other means since is left as it is.
@@ -2351,6 +2917,7 @@ impl DimTops {
         }
     }
 
+    // index-key: end skip
     /// `apply_near_reads`' work; true when the budget ran out with more waiting.
     fn near_reads_some(&mut self, budget: std::time::Duration) -> bool {
         self.let_go_some(budget / 2);
@@ -2466,6 +3033,7 @@ impl DimTops {
         rx
     }
 
+    // index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
     /// chiacraft (lodstall): index region `r` is on disk and not in memory.
     pub fn on_file_only(&self, r: IVec2) -> bool {
         !self.index_resident.contains(&r) && self.index_files.contains(&r)
@@ -2482,6 +3050,7 @@ impl DimTops {
         self.index_read_at.get(&r).is_some_and(|&k| k > n)
     }
 
+    // index-key: end skip
     /// chiacraft: reads the index regions of `regions` on disk and not in memory yet into
     /// `columns` and `edited_scatter`. One that cannot be read is said so and the index is
     /// worked out whole at the next load (`index.bin` removed). The columns read.
@@ -3297,6 +3866,11 @@ fn near_regions(centers: &[(IVec2, i32)]) -> FxHashSet<IVec2> {
 /// chiacraft: one run region's file (`r.<x>.<z>.bin` in `lod`), its ids made this run's with
 /// `runtime_id`; why not, if it can't be read whole.
 fn read_runs_file(lod: &Path, r: IVec2, runtime_id: &impl Fn(u32) -> u32, biomes: &[u16]) -> Result<Vec<(IVec2, i32, CubeTops)>, String> {
+    // index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
+    if crate::reuse::on() {
+        return read_runs_reuse(lod, r, runtime_id, biomes);
+    }
+    // index-key: end skip
     let path = lod.join(format!("r.{}.{}.bin", r.x, r.y));
     std::fs::read(&path)
         .map_err(|e| e.to_string())
@@ -3421,6 +3995,129 @@ fn parse_runs(mut r: &[u8], runtime_id: &impl Fn(u32) -> u32, biomes: &[u16]) ->
     Some(out)
 }
 
+// index-key: skip (bookkeeping: no column is made here; `build.rs` `index_hash`)
+/// chiacraft (rf2, 12-11, `core:alloc_reuse`): `read_runs_file` with the file and its unpacked
+/// bytes in kept buffers (`reuse::take_bytes`, bounded), not two new ones freed after each region
+/// (RF8: 12 and 70 MB frees a run region read). The same cubes, the same errors.
+fn read_runs_reuse(lod: &Path, r: IVec2, runtime_id: &impl Fn(u32) -> u32, biomes: &[u16]) -> Result<Vec<(IVec2, i32, CubeTops)>, String> {
+    use std::io::Read;
+    use crate::reuse::{FILE, UNPACKED};
+    let (mut raw, mut b) = (crate::reuse::take_bytes(FILE), crate::reuse::take_bytes(UNPACKED));
+    let out = (|| {
+        std::fs::File::open(lod.join(format!("r.{}.{}.bin", r.x, r.y)))
+            .and_then(|mut f| f.read_to_end(&mut raw))
+            .map_err(|e| e.to_string())?;
+        let (size, rest) = lz4_flex::block::uncompressed_size(&raw).map_err(|e| format!("unpacking: {e}"))?;
+        b.resize(size, 0);
+        let n = lz4_flex::block::decompress_into(rest, &mut b).map_err(|e| format!("unpacking: {e}"))?;
+        if n != size {
+            return Err(format!("unpacking: {n} bytes of {size}"));
+        }
+        let body = b.strip_prefix(MAGIC).ok_or("another layout")?;
+        parse_runs(body, runtime_id, biomes).ok_or_else(|| "cut short".to_string())
+    })();
+    crate::reuse::put_bytes(FILE, raw);
+    crate::reuse::put_bytes(UNPACKED, b);
+    out
+}
+
+/// chiacraft (rf2, 12-11, `core:lod_region_pool`): `read_index_file` into kept buffers and a kept
+/// map (`lod_pool`), the columns filled in place (`parse_index_pooled`); none as there.
+fn read_index_pooled(dir: &Path, reg: IVec2, table: &[u32], biomes: &[u16]) -> Option<(FxHashMap<IVec2, LodColumn>, Marks)> {
+    use std::io::Read;
+    let id = |s: u32| if s == u32::MAX { s } else { table.get(s as usize).copied().unwrap_or(0) };
+    use crate::reuse::{FILE, UNPACKED};
+    let (mut raw, mut b) = (super::lod_pool::take_bytes(FILE), super::lod_pool::take_bytes(UNPACKED));
+    let unpacked = (|| {
+        std::fs::File::open(dir.join(format!("i.{}.{}.bin", reg.x, reg.y)))
+            .ok()?
+            .read_to_end(&mut raw)
+            .ok()?;
+        let (size, rest) = lz4_flex::block::uncompressed_size(&raw).ok()?;
+        b.resize(size, 0);
+        let n = lz4_flex::block::decompress_into(rest, &mut b).ok()?;
+        b.truncate(n);
+        Some(())
+    })();
+    let out = unpacked.and_then(|()| parse_index_pooled(b.strip_prefix(INDEX_MAGIC)?, &id, biomes));
+    super::lod_pool::put_bytes(FILE, raw);
+    super::lod_pool::put_bytes(UNPACKED, b);
+    out
+}
+
+/// chiacraft (rf2, `core:lod_region_pool`): `parse_index` into a map and columns taken from the
+/// pool: each column's fields set and its span lists refilled in place. It must read exactly what
+/// `parse_index` reads (the test `pooled_parse_reads_as_parse_index` holds them together; this
+/// block is outside the index key, so a change to the layout goes into both).
+fn parse_index_pooled(mut r: &[u8], id: &impl Fn(u32) -> u32, biomes: &[u16]) -> Option<(FxHashMap<IVec2, LodColumn>, Marks)> {
+    let (mut map, mut cols) = super::lod_pool::take();
+    let read = (|| {
+        let (n_cols, n_marks) = (take_u64(&mut r)?, take_u64(&mut r)?);
+        map.reserve((n_cols.min(1 << 20) as usize).saturating_sub(map.capacity()));
+        for _ in 0..n_cols {
+            let mut c = cols.pop().unwrap_or_else(|| LodColumn {
+                x: 0,
+                z: 0,
+                y: 0,
+                top: 0,
+                under: 0,
+                light: 0,
+                spans: Vec::new(),
+                removed_scatter: Vec::new(),
+                plant: 0,
+                water: 0,
+                water_y: 0,
+            });
+            (c.x, c.z, c.y) = (take_u32(&mut r)? as i32, take_u32(&mut r)? as i32, take_u32(&mut r)? as i32);
+            (c.top, c.under, c.light) = (id(take_u32(&mut r)?), id(take_u32(&mut r)?), map_light_biome(take_u32(&mut r)?, biomes));
+            c.spans.clear();
+            for _ in 0..take_u8(&mut r)? {
+                let (bottom, top) = (take_u32(&mut r)? as i32, take_u32(&mut r)? as i32);
+                c.spans.push(Span { bottom, top, block: id(take_u32(&mut r)?), light: map_light_biome(take_u32(&mut r)?, biomes) });
+            }
+            c.removed_scatter.clear();
+            for _ in 0..take_u8(&mut r)? {
+                c.removed_scatter.push(take_u32(&mut r)?);
+            }
+            c.plant = match take_u32(&mut r)? {
+                p @ (0 | NO_PLANT) => p,
+                s => id(s),
+            };
+            c.water = match take_u32(&mut r)? {
+                w @ (0 | NO_WATER) => w,
+                s => id(s),
+            };
+            c.water_y = take_u32(&mut r)? as i32;
+            if let Some(mut old) = map.insert(IVec2::new(c.x, c.z), c) {
+                // A column twice in a file: the last stands, as `collect` into a map keeps it.
+                old.spans.clear();
+                old.removed_scatter.clear();
+                cols.push(old);
+            }
+        }
+        let mut marks = Vec::with_capacity(n_marks.min(1 << 20) as usize);
+        for _ in 0..n_marks {
+            let p = IVec2::new(take_u32(&mut r)? as i32, take_u32(&mut r)? as i32);
+            let mut ids = Vec::new();
+            for _ in 0..take_u8(&mut r)? {
+                ids.push(take_u32(&mut r)?);
+            }
+            marks.push((p, ids));
+        }
+        r.is_empty().then_some(marks)
+    })();
+    match read {
+        Some(marks) => {
+            super::lod_pool::put_back(cols);
+            Some((map, marks))
+        }
+        None => {
+            super::lod_pool::put_back_map(map, cols);
+            None
+        }
+    }
+}
+
 /// chiacraft (measuring only): WEFT_LOD_SCATTER_PROBE=<n> times the scatter walk over n×n chunk
 /// columns round 0,0 once, in the background: each start found and its blocks made, as a
 /// rebuild does for every saved chunk column, so what a world with that many saved columns pays.
@@ -3484,6 +4181,7 @@ fn scatter_probe(c: &'static Content, dim: u32, seed: u64) {
     });
 }
 
+// index-key: end skip
 /// chiacraft: a file's length and modified time (nanoseconds), what `runs_hash` goes by.
 fn file_meta(path: &Path) -> Option<(u64, u64)> {
     let m = std::fs::metadata(path).ok()?;
@@ -3524,7 +4222,25 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
     // columns out (`WEFT_LOD_INDEX`, hashed at build time), the settings it reads, and the
     // terrain's formula at sample columns: a column is kept only where the saved cubes differ from
     // the formula's, and an imported one stands on the lower of the two grounds.
-    let source = part(&mut |h| (env!("WEFT_LOD_INDEX"), import_ground()).hash(h));
+    // chiacraft (index-keep, 12-09, `core:lod_index_key_rules`): the source without its marked
+    // bookkeeping blocks (`build.rs`), so an update that edits only those keeps the index: PK2 and
+    // FLf each rebuilt 327094 columns for 475-514 s under load, as a player's first flight after
+    // such an update would. 0: the whole file, as before.
+    let source_code = if index_key_rules() { env!("WEFT_LOD_INDEX_RULES") } else { env!("WEFT_LOD_INDEX") };
+    let source = part(&mut |h| {
+        (
+            source_code,
+            import_ground(),
+            import_float(),
+            natural_ground(),
+            NATURAL_GROUND_RULES,
+            cap_float(),
+            max_spans(),
+            max_runs(),
+            span_join_same(),
+        )
+            .hash(h)
+    });
     // chiacraft (lodjoin, 12-05): the 64 samples side by side. One by one they took 2.5 s of the
     // join on the laptop (lj_a: about 40 ms a column, far out and past the caches); hashed in
     // order, so the key is the same.
@@ -3576,8 +4292,10 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
         }
     });
     log::info!(
-        "saved LOD index key of dimension {dim}: base {base:016x}, source {source:016x} (import ground {}), terrain {terrain:016x} (first {first:?}), mods {mods:016x} ({:?}), blocks {blocks:016x} ({}), features {features:016x}",
+        "saved LOD index key of dimension {dim}: base {base:016x}, source {source:016x} (import ground {}, float {}, natural ground {}, code {source_code}), terrain {terrain:016x} (first {first:?}), mods {mods:016x} ({:?}), blocks {blocks:016x} ({}), features {features:016x}",
         import_ground(),
+        import_float(),
+        natural_ground(),
         c.mods
             .iter()
             .map(|m| (&m.id, &m.version, &m.package))
@@ -3590,6 +4308,220 @@ pub fn index_key(c: &Content, dim: u32, seed: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// rf2 (12-11, `core:lod_region_pool`): the pooled reader reads a region's file as
+    /// `parse_index` does, into fresh columns and into columns kept from a region before.
+    #[test]
+    fn pooled_parse_reads_as_parse_index() {
+        let col = |x: i32, z: i32, n: usize| LodColumn {
+            x,
+            z,
+            y: 60 + x,
+            top: 3,
+            under: 2,
+            light: 15,
+            spans: (0..n).map(|i| Span { bottom: 70 + i as i32 * 3, top: 71 + i as i32 * 3, block: 4, light: 7 }).collect(),
+            removed_scatter: if n % 2 == 0 { vec![9, 10] } else { Vec::new() },
+            plant: if x % 2 == 0 { NO_PLANT } else { 5 },
+            water: if z % 3 == 0 { NO_WATER } else { 0 },
+            water_y: 61,
+        };
+        let id = |s: u32| -> Result<u32, u32> { Ok(s) };
+        let body = |cols: &[LodColumn]| {
+            let mut b = Vec::new();
+            for c in cols {
+                index_col_bytes(c, &mut b, &id, &[]).unwrap();
+            }
+            let mut marks = Vec::new();
+            marks.extend_from_slice(&1u32.to_le_bytes());
+            marks.extend_from_slice(&2u32.to_le_bytes());
+            marks.push(1);
+            marks.extend_from_slice(&8u32.to_le_bytes());
+            index_file_body(&b, cols.len() as u64, &marks, 1)
+        };
+        let same = |b: &[u8]| {
+            let r = b.strip_prefix(INDEX_MAGIC).unwrap();
+            let (list, marks) = parse_index(r, &|s| s, &[]).unwrap();
+            let (map, pooled_marks) = parse_index_pooled(r, &|s| s, &[]).unwrap();
+            let want: FxHashMap<IVec2, LodColumn> = list.into_iter().collect();
+            assert_eq!(map, want);
+            assert_eq!(pooled_marks, marks);
+            map
+        };
+        let first: Vec<LodColumn> = (0..40).map(|i| col(i % 8, i / 8, (i % 5) as usize)).collect();
+        let map = same(&body(&first));
+        // Its columns kept (cleared) as a let-go gives them, then another region read into them.
+        crate::server::lod_pool::put_back_map(map, Vec::new());
+        let second: Vec<LodColumn> = (0..50).map(|i| col(100 + i % 10, i / 10, (4 - i % 5) as usize)).collect();
+        same(&body(&second));
+        // Cut short: none, as `parse_index` says.
+        let b = body(&first);
+        assert!(parse_index_pooled(&b[INDEX_MAGIC.len()..b.len() - 3], &|s| s, &[]).is_none());
+    }
+
+    /// far-float (12-09): a thin stack over air with ground lower down isn't the ground; a thick
+    /// one (land over a cave), one with natural ground in it (an overhang), one on unsaved blocks,
+    /// or the lowest stack is.
+    /// lod-redesign (12-10): too many spans merge where the gaps are smallest; the portal's opening stays.
+    #[test]
+    fn too_many_spans_close_the_smallest_gaps() {
+        let s = |bottom, top, block| Span { bottom, top, block, light: 0 };
+        // A wall of touching pieces 70-79, the portal's opening 80-89, an arch 90-91 and more on it.
+        let mut spans: Vec<Span> = (70..80).map(|y| s(y, y, y as u32 % 2 + 1)).collect();
+        spans.extend([s(90, 90, 3), s(91, 91, 4), s(95, 96, 5)]);
+        // The old budget of 8 (the default is 16 since 12-10, and these 13 spans fit it).
+        fit_spans_to(&mut spans, MAX_SPANS, false);
+        assert_eq!(spans.len(), MAX_SPANS);
+        assert!(
+            spans
+                .windows(2)
+                .any(|w| w[0].top == 79 && w[1].bottom == 90),
+            "the opening 80-89 stays"
+        );
+        assert_eq!(spans[0].bottom, 70);
+    }
+
+    /// lod-redesign (12-10, the rose): with a bigger budget a window's panes keep their own spans, and
+    /// joining one block's neighbours first keeps a run of another block apart.
+    #[test]
+    fn span_budget_and_same_block_first() {
+        let s = |bottom, top, block| Span { bottom, top, block, light: 0 };
+        // A window 152-167: panes of four colours between stone tracery, on a wall.
+        let window: Vec<Span> = (152..168)
+            .map(|y| s(y, y, [1, 9, 2, 9, 3, 9, 4, 9][(y - 152) as usize % 8]))
+            .collect();
+        let mut spans = window.clone();
+        fit_spans_to(&mut spans, 16, false);
+        assert_eq!(spans.len(), 16, "16 runs fit a budget of 16 untouched");
+        let mut spans = window.clone();
+        spans.extend([s(170, 171, 9), s(175, 175, 9), s(180, 180, 9)]);
+        fit_spans_to(&mut spans, 16, true);
+        assert_eq!(spans.len(), 16);
+        assert!(
+            spans[..16]
+                .iter()
+                .filter(|sp| sp.bottom >= 152 && sp.top <= 167)
+                .count()
+                >= 13,
+            "the panes stay apart"
+        );
+        let mut spans = window;
+        fit_spans_to(&mut spans, 8, false);
+        assert_eq!(spans.len(), 8);
+    }
+
+    #[test]
+    fn a_floating_stack_is_not_the_ground() {
+        let all = |_: i32| true;
+        // A flower head (two runs, 3 blocks) over air, the grass at 70.
+        assert_eq!(
+            float_ground(&[(80, 81, false), (79, 79, false), (68, 70, true)], all, |_| false, |_, _| false, |_| false, false),
+            Some(70)
+        );
+        // A cap on a stem (the stem a trunk, not in `ground`): the cap floats.
+        assert_eq!(float_ground(&[(75, 76, false), (60, 70, true)], all, |_| false, |_, _| false, |_| false, false), Some(70));
+        // Two floating stacks over the ground.
+        assert_eq!(
+            float_ground(&[(90, 90, false), (80, 82, false), (60, 70, true)], all, |_| false, |_, _| false, |_| false, false),
+            Some(70)
+        );
+        // Land over a cave, thicker than FLOAT_MAX: the ground.
+        assert_eq!(float_ground(&[(60, 70, true), (40, 50, true)], all, |_| false, |_, _| false, |_| false, false), Some(70));
+        // ffl (12-09): an overhang, grass on 3 dirt over a 2-block gap: natural, so the ground.
+        assert_eq!(
+            float_ground(&[(80, 80, true), (77, 79, true), (60, 74, true)], all, |_| false, |_, _| false, |_| false, false),
+            Some(80)
+        );
+        // A thin built roof on a natural ledge is one stack with land in it: the ground.
+        assert_eq!(
+            float_ground(&[(82, 82, false), (80, 81, true), (60, 70, true)], all, |_| false, |_, _| false, |_| false, false),
+            Some(82)
+        );
+        // Under the stack isn't saved: taken as standing on it.
+        assert_eq!(float_ground(&[(80, 81, false), (68, 70, true)], |y| y != 79, |_| false, |_, _| false, |_| false, false), Some(81));
+        // Nothing lower: the stack is the ground.
+        assert_eq!(float_ground(&[(80, 81, false)], all, |_| false, |_, _| false, |_| false, false), Some(81));
+        assert_eq!(float_ground(&[], all, |_| false, |_, _| false, |_| false, false), None);
+        // lod-redesign (12-09, PIL), `split`: a head on a stem that isn't a trunk, on the grass at 70:
+        // the grass is the ground, head and stem stand on it.
+        assert_eq!(
+            float_ground(&[(84, 86, false), (71, 83, false), (60, 70, true)], all, |_| false, |_, _| false, |_| false, true),
+            Some(70)
+        );
+        // The roof on the ledge: the ledge is the ground, the roof on it.
+        assert_eq!(
+            float_ground(&[(82, 82, false), (80, 81, true), (60, 70, true)], all, |_| false, |_, _| false, |_| false, true),
+            Some(81)
+        );
+        // Natural on top stays as it was; a floating head still floats.
+        assert_eq!(
+            float_ground(&[(80, 80, true), (77, 79, true), (60, 74, true)], all, |_| false, |_, _| false, |_| false, true),
+            Some(80)
+        );
+        assert_eq!(
+            float_ground(&[(80, 81, false), (79, 79, false), (68, 70, true)], all, |_| false, |_, _| false, |_| false, true),
+            Some(70)
+        );
+        // No natural anywhere: as before.
+        assert_eq!(float_ground(&[(80, 81, false)], all, |_| false, |_, _| false, |_| false, true), Some(81));
+        // A steep cap's rim, 12 blocks of cap over air, the grass at 70: floats with `split` only.
+        assert_eq!(float_ground(&[(71, 82, false), (60, 70, true)], all, |_| false, |_, _| false, |_| false, false), Some(82));
+        assert_eq!(float_ground(&[(72, 83, false), (60, 70, true)], all, |_| false, |_, _| false, |_| false, true), Some(70));
+        // Blossom over a cut-off cube (not known under it): thin floats with `split`, thick stays.
+        assert_eq!(float_ground(&[(80, 81, false), (68, 70, true)], |y| y != 79, |_| false, |_, _| false, |_| false, true), Some(70));
+        assert_eq!(float_ground(&[(70, 81, false), (50, 60, true)], |y| y != 69, |_| false, |_, _| false, |_| false, true), Some(81));
+        // lod-redesign (hox, 12-10), `split`: natural ground over a buried build is the ground at its top.
+        assert_eq!(
+            float_ground(&[(82, 102, true), (63, 81, false), (40, 62, true)], all, |_| false, |_, _| false, |_| false, true),
+            Some(102)
+        );
+        // A natural cap on a trunk floats while thin; the same over a small gap is an overhang and stays.
+        assert_eq!(float_ground(&[(75, 76, true), (60, 70, true)], all, |y| y == 74, |_, _| false, |_| false, true), Some(70));
+        assert_eq!(float_ground(&[(75, 76, true), (60, 70, true)], all, |_| false, |_, _| false, |_| false, true), Some(76));
+        // lod-redesign (12-10, N1b): a terracotta cap 7 over a mushroom block on a concrete tower floats; the tower's
+        // stone top is the ground. Soil over the same build (a buried room) stays.
+        let tower = [(134, 134, true), (126, 126, false), (98, 98, false), (72, 97, true), (65, 71, true)];
+        assert_eq!(float_ground(&tower, all, |_| false, |_, _| false, |y| y == 134, true), Some(97));
+        assert_eq!(float_ground(&tower, all, |_| false, |_, _| false, |_| false, true), Some(134));
+        // The garden's striped cap (12-10, N1b: HK1c kept it): 11 blocks of terracotta with a notch, on a stem (a
+        // trunk, out of the list) ringed with terracotta, over the grass at 107. All of it floats.
+        let cap = [(131, 134, true), (124, 129, true), (118, 119, true), (100, 107, true)];
+        assert_eq!(float_ground(&cap, all, |_| false, |_, _| false, |y| y >= 118, true), Some(107));
+        // A badlands slope: terracotta on the stone is land, its top the ground.
+        assert_eq!(float_ground(&[(90, 99, true), (60, 89, true)], all, |_| false, |_, _| false, |y| y >= 90, true), Some(99));
+        // Soil over a build (a buried room's crust over 6 blocks of air) stays.
+        assert_eq!(
+            float_ground(&[(98, 101, true), (80, 91, false), (60, 79, true)], all, |_| false, |_, _| false, |_| false, true),
+            Some(101)
+        );
+        // hox (12-10): terracotta caps (natural by name) high over the grass float; split ones go together.
+        assert_eq!(
+            float_ground(
+                &[(124, 125, true), (120, 123, true), (119, 119, true), (105, 105, true), (60, 104, true)],
+                all,
+                |_| false,
+                |_, _| false,
+                |_| false,
+                true
+            ),
+            Some(105)
+        );
+        assert_eq!(
+            float_ground(&[(92, 93, true), (90, 90, true), (72, 74, true)], all, |_| false, |_, _| false, |_| false, true),
+            Some(74)
+        );
+        // A lake over a cave never floats; a thin crust 6 over a buried room stays.
+        assert_eq!(
+            float_ground(&[(57, 62, true), (44, 47, true)], all, |_| false, |lo, hi| lo <= 62 && hi >= 62, |_| false, true),
+            Some(62)
+        );
+        assert_eq!(
+            float_ground(&[(102, 105, true), (63, 95, false), (40, 62, true)], all, |_| false, |_, _| false, |_| false, true),
+            Some(105)
+        );
+        // Not split: as before, natural is the ground.
+        assert_eq!(float_ground(&[(124, 125, true), (105, 105, true)], all, |_| false, |_, _| false, |_| false, false), Some(125));
+    }
 
     /// The biome in a saved light word goes through the save's biome table both ways (lod-ab,
     /// 11-28: a world's saved oceans read as mangrove swamp once biomes were added before them).

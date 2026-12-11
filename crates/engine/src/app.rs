@@ -745,8 +745,18 @@ impl App {
         let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
         let size = window.inner_size();
         // chiacraft (host-alloc, 12-07): mimalloc's purge delay 0 for the run (`core:alloc_purge`).
-        if crate::settings::alloc_purge() {
-            crate::diag::purge_at_once_always();
+        match crate::settings::alloc_purge() {
+            1 => crate::diag::purge_at_once_always(),
+            2 => crate::diag::purge_never_always(),
+            _ => {}
+        }
+        // chiacraft (rf2, 12-11): `core:churn_probe` (a diagnostic, read at start).
+        if crate::config::try_by_name("core:churn_probe").is_some_and(|id| crate::config::get(id) != 0.0) {
+            crate::churn_probe::start();
+        }
+        // chiacraft (rf2, 12-11): `core:stall_watchdog` (a diagnostic, read at start).
+        if crate::config::try_by_name("core:stall_watchdog").is_some_and(|id| crate::config::get(id) != 0.0) {
+            crate::diag::start_stall_watchdog();
         }
         let desc = BackendDesc {
             window: &*window,
@@ -2466,6 +2476,8 @@ impl Running {
         }
         log::info!("opening world '{}' (seed {})", meta.name, meta.seed);
         crate::chiacraft::join_timeline::start(&format!("opening world '{}'", meta.name));
+        // chiacraft (jh1, 12-11, `core:purge_paced`): the opening's frees handed back in small slices.
+        crate::server::let_go::pump_for("world opening", crate::server::let_go::JOIN_PUMP);
         if meta.format != saves::SAVE_FORMAT {
             log::error!("world '{}' was saved in format {}, this build reads {}", meta.name, meta.format, saves::SAVE_FORMAT);
             self.entering = None;
@@ -4349,10 +4361,14 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     r.prof[2] = t2.duration_since(t).as_secs_f32() * 1000.0;
     // chiacraft (lod-ab, 12-02): far tiles are picked for the window's pixels (`core:lod_screen_size`).
     crate::client::lod::screen::set(info.width, info.height);
+    // chiacraft (rf2, 12-11): the record's steps outside the spans it had, timed for a slow record's line
+    // (tfallRF3off: 35-38 ms records off the CPU with 0.15 ms in spans).
+    let rec_part = crate::diag::span("rec/world frame");
     let world = match upscale_frame(r, &info) {
         Some(w) => w,
         None => world_frame(r, &info),
     };
+    drop(rec_part);
     if (r.depth.1, r.depth.2) != (world.width, world.height) {
         log::info!(
             "world drawn at {}x{} of the window's {}x{} (render scale {:.2}, density {:.1})",
@@ -5311,6 +5327,8 @@ fn read_avatar(run_dir: &std::path::Path) -> Option<crate::net::AvatarData> {
 
 /// `info` is the screen's frame, `world` the size the 3D world is drawn at (`world_frame`).
 fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &weft_render::FrameInfo, scale: f32) {
+    // chiacraft (rf2, 12-11): its steps outside the older spans timed too (`rec/...`).
+    let rec_part = crate::diag::span("rec/priority, previews");
     // chiacraft (prehelp, 12-08): the frame thread above the global pool's meshing (`core:frame_thread_highest`).
     crate::frame_thread_priority(crate::config::try_by_name("core:frame_thread_highest").is_none_or(|id| crate::config::get(id) != 0.0));
     // chiacraft (noboost, 12-08): no wake boosts lifting the pools to the frame's priority (`core:priority_boost_off`).
@@ -5399,6 +5417,8 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
             }
         }
     }
+    drop(rec_part);
+    let rec_part = crate::diag::span("rec/targets");
     let clear = r.game.as_ref().map_or([0.02, 0.02, 0.03, 1.0], |g| {
         let [r, g, b, _rain] = g.client.fog_color();
         [r, g, b, 1.0]
@@ -5439,6 +5459,7 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
     } else {
         Target::Surface
     };
+    drop(rec_part);
     if let Some(g) = &mut r.game {
         let s = crate::diag::span("terrain gpu");
         // chiacraft (lodall, 12-07): in parts (`terrain gpu/ready`, `/cubes`, `/tiles`), as sbX1's cold 20x had one 30 ms frame here.
@@ -5477,10 +5498,14 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         g.client
             .render
             .finish_reload(&mut *r.gpu, &r.textures, &r.assets);
+        let part = crate::diag::span("rec/compose, prewarm");
         g.client.render.compose_calm(&mut *r.gpu, &r.assets);
         g.client.render.prewarm(&mut *r.gpu, &r.assets);
+        drop(part);
         // The sun's light for shadow maps (packs that use them), which the world's scene samples.
+        let part = crate::diag::span("rec/prepare shadows");
         g.client.prepare_shadows(&mut *r.gpu);
+        drop(part);
         // A copy of the world for what is seen through it (`water_behind` packs, with post on).
         drop(s);
         g.client.behind = [0.0; 4];
@@ -5561,6 +5586,7 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
     // nothing there. It ends the GPU part "world" (`bench::GPU_PARTS`); `after` ends with the
     // client's mark, which ends "translucent".
     r.list.push(Cmd::Mark);
+    let rec_part = crate::diag::span("rec/depth, behind");
     if let Some(g) = &mut r.game {
         // The solid world's depth: clouds and the hand would hide chunks behind them in the next frame.
         g.client
@@ -5591,6 +5617,8 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         r.list.push(Cmd::EndPass);
     }
     (r.world_list, r.after_list) = (world, after);
+    drop(rec_part);
+    let rec_part = crate::diag::span("rec/trace, effects");
     // Path traced lighting over the world's image (`core:path_traced`), before the effects read it:
     // the trace, then the denoiser writing its light into the tracer's image (`pt_light`), the
     // tracer's finish putting it into the world's, and the G-buffer for Ray Reconstruction.
@@ -5692,6 +5720,7 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
         r.list
             .push(Cmd::BeginPass { motion: None, color: Some((Target::Surface, None)), depth: None });
     }
+    drop(rec_part);
     let s = crate::diag::span("ui draw");
     r.ui.draw(&mut *r.gpu, &mut r.list, info, scale);
     drop(s);

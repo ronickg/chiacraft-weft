@@ -431,9 +431,9 @@ pub fn vk_host_alloc() -> bool {
 }
 
 /// chiacraft (host-alloc, 12-07): mimalloc's purge delay 0 for the run (`core:alloc_purge`,
-/// Windows only, off; read at start).
-pub fn alloc_purge() -> bool {
-    number("core:alloc_purge") > 0.5
+/// Windows only, off; read at start): 1 at once, 2 never (rf2, a diagnostic), 0 its own.
+pub fn alloc_purge() -> u32 {
+    number("core:alloc_purge").round().clamp(0.0, 2.0) as u32
 }
 
 /// The world's opaque depth prepass while it traces (`core:depth_prepass`), live.

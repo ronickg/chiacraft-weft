@@ -522,6 +522,19 @@ fn tile_land_tables(
         }
         ends.push((flat.len() / 2) as u32);
     }
+    // tile-key: skip (no tile's words change: the same tables, kept memory; `build.rs` `code_lines`)
+    // chiacraft (rf2, 12-11, `core:alloc_reuse`): the tables in this thread's kept buffer
+    // (bounded), not one made at the largest size asked so far (~4 MB) and freed each tile; `out`
+    // grown once to its size.
+    if crate::reuse::on() {
+        crate::reuse::with_i32(|tables| {
+            let room = g.tables_groups_into(f, &flat, &ends, tables);
+            put_land_tables(&group, words, tables, out);
+            room
+        });
+        return;
+    }
+    // tile-key: end skip
     let tables = g.tables_groups(f, &flat, &ends);
     let at = out.len();
     out.extend((0..words).map(|k| {
@@ -532,6 +545,22 @@ fn tile_land_tables(
     debug_assert_eq!(out.len() - at, words);
     out.extend_from_slice(&tables);
 }
+
+// tile-key: skip (no tile's words change: `tile_land_tables`' own end, into kept memory)
+/// chiacraft (rf2, `core:alloc_reuse`): `tile_land_tables`' words and tables appended to `out` as
+/// it appends them, `out` grown once.
+fn put_land_tables(group: &[u32], words: usize, tables: &[i32], out: &mut Vec<i32>) {
+    let at = out.len();
+    out.reserve(words + tables.len());
+    out.extend((0..words).map(|k| {
+        group
+            .get(k)
+            .map_or(-1, |&gi| tables.get(gi as usize).copied().unwrap_or(-1))
+    }));
+    debug_assert_eq!(out.len() - at, words);
+    out.extend_from_slice(tables);
+}
+// tile-key: end skip
 
 /// Appends the steps of `e` (the noise seeds made from `seed`); returns where they start and how many.
 fn steps(w: &mut Vec<i32>, e: &Expr, seed: u64) -> (i32, i32) {
@@ -965,7 +994,9 @@ impl GpuTerrain {
             let o = j.key.origin();
             let r = i * stride;
             // chiacraft (lod-morph): the fourth word, its cells' ground the highest of five columns.
-            jobs[r..r + 4].copy_from_slice(&[o.x, o.y, j.key.level as i32, j.prefilter as i32]);
+            // chiacraft (lod-redesign, 12-10): bit 1, `core:lod_prefilter_wet`.
+            let wet = j.prefilter && super::lod::prefilter_wet();
+            jobs[r..r + 4].copy_from_slice(&[o.x, o.y, j.key.level as i32, j.prefilter as i32 | (wet as i32) << 1]);
             place_job(&mut jobs, r + 4, stride - 4, if land != 0 { LOD_CUSTOM_WORDS } else { 0 }, &j.custom);
         }
         let words = batch[0].description().1;

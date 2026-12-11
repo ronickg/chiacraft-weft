@@ -18,6 +18,7 @@ mod controller;
 mod controller_screen;
 pub mod dedicated;
 pub mod denoise;
+pub mod churn_probe;
 pub mod diag;
 pub mod editor;
 pub mod entries;
@@ -44,6 +45,7 @@ pub mod physics;
 pub mod post;
 pub mod refs;
 pub mod registry;
+pub mod reuse;
 pub mod saves;
 pub mod screens;
 pub mod server;
@@ -100,8 +102,10 @@ pub fn export_models(opts: &Options, out: &std::path::Path) -> Result<usize, Str
 pub fn init_workers() {
     // The frame's own parallel work (culling, taking terrain) runs here and the main thread
     // waits for it: above the bulk pools, which keep every core busy while loading.
+    // chiacraft (rf2, 12-11): named, so the churn probe can tell its threads from others unnamed.
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(workers())
+        .thread_name(|i| format!("frame workers {i}"))
         .start_handler(|_| set_priority(PRIORITY_ABOVE_NORMAL))
         .build_global();
     set_priority(PRIORITY_ABOVE_NORMAL);

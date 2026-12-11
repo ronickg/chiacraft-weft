@@ -181,6 +181,7 @@ impl Server {
             for r in &mut d.regions {
                 for space in std::iter::once(&mut r.space).chain(r.bodies.values_mut()) {
                     space.resend.clear();
+                    space.resend_load.clear();
                     space.light_sent.clear();
                     space.lit = false;
                     space.changes.clear();
@@ -242,7 +243,7 @@ fn send_changed_own(p: &mut Player, dim: &DimSet) {
     let mut changed = Vec::new();
     for reg in &dim.regions {
         let s = &reg.space;
-        for (pos, _) in &s.resend {
+        for (pos, _) in s.resend.iter().chain(&s.resend_load) {
             p.own.remove(pos);
         }
         changed.extend(s.changes.iter().map(|(q, _)| cube_of(*q)));
@@ -270,6 +271,16 @@ fn send_changed_own(p: &mut Player, dim: &DimSet) {
 /// same are not sent to it; off sends every simulated cube, as before (A/B).
 fn skip_generated() -> bool {
     crate::config::try_by_name("core:skip_generated_cubes").map_or(true, |id| crate::config::get(id) > 0.5)
+}
+
+/// chiacraft (import-edge-send, 12-10): `core:import_send_formula` (on). In an imported world the
+/// client makes no cubes of its own (`core:import_guesses` 0), so a cube the server made from our
+/// formula (past the import's edge: a region with no file, or a chunk the import never saved) is
+/// sent like any other; skipped as "the client's own" (`skip_generated`) it was drawn by no one:
+/// at view 8 a teleport past the edge (ffr_o1/o2) left 15 cubes on the client for 60 s and the
+/// near ring empty at every view. 0 = skipped as before.
+fn import_send_formula(dim: u32) -> bool {
+    crate::saves::imported_dim(dim) && crate::config::try_by_name("core:import_send_formula").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 /// chiacraft (fast-flight-server): simulated cubes sent, not sent (the client's own), and sent later
@@ -304,6 +315,12 @@ fn send_space_changes(conn: &mut crate::net::ServerConn, dim: u32, frame: u64, s
                 whole_bytes += crate::net::codec::encode_client(&m).len();
             }
             conn.send(m);
+        }
+    }
+    // chiacraft (NU1): whole cubes only a load relit, not an edit.
+    for (pos, cube) in &space.resend_load {
+        if sent(*pos) {
+            conn.send(ToClient::Cube { dim, frame, pos: *pos, cube: cube.clone(), edit: false });
         }
     }
     let light: Option<Vec<_>> = space.lit.then(|| {
@@ -812,7 +829,7 @@ fn send_cubes(p: &mut Player, dim: &DimSet, def: &crate::content::DimensionDef, 
         .collect();
     to_send.sort_by_key(|t| t.0);
     let unsent = to_send.len().saturating_sub(SEND_PER_TICK) as u64;
-    let skip = skip_generated();
+    let skip = skip_generated() && !import_send_formula(p.dim);
     for &(_, pos) in to_send.iter().take(SEND_PER_TICK) {
         if let Some(cube) = dim.snapshot(pos) {
             // chiacraft (fast-flight-server): a cube the client generates the same is not sent:

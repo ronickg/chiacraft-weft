@@ -12,6 +12,9 @@ const LOD_TINTED: u32 = 1u;
 const LOD_BOX: u32 = 32u;
 const LOD_CUTOUT: u32 = 64u;
 const LOD_LEAVES: u32 = 128u;
+// chiacraft (far-glass, 12-09): how lit the room behind a far window reads, of the wall's own light
+// (`lod_face_color`, `core:far_glass_dark`).
+const FAR_GLASS_ROOM: f32 = 0.3;
 const COVER_SIZE_SHIFT: u32 = 8u;
 
 struct VOut {
@@ -1112,6 +1115,10 @@ fn shown_by_cubes(pos: vec3<f32>, part: u32) -> bool {
 // only its sea's top: a deep sea's ground is below the cubes' reach, and the wall stood over the
 // near water as a solid face from a pier's deck down (the far column's ground at the deck).
 fn shown_beside(pos: vec3<f32>) -> bool {
+    // chiacraft (lod-redesign, 12-09): no longer forced false past where the cubes start to fade.
+    // That kept every far wall in the band standing beside cube-drawn columns, and a far column
+    // whose ground is a cap (imported mushrooms, flower heads) stood as a pillar there in every
+    // hored arm (PIL, ho1). The band's dither already complements per pixel (`cubes_have`).
     return shown_by_cubes(pos, 0u) || shown_by_cubes(pos, 1u);
 }
 
@@ -1385,12 +1392,31 @@ fn lod_face_color(v: LodOut, in: VOut, du: vec2<f32>, dv: vec2<f32>, filled: boo
                 return vec4(0.0);
             }
             albedo = vec4(textureSampleLevel(textures[in.layer], linear_mipped, vec2(0.5), 16.0).rgb, 1.0);
+        } else if albedo.a < 0.99 {
+            // chiacraft (far-glass-cut, 12-09): a cut-out box's see-through texels (a glass pane's,
+            // a window in a partial cell) took this way and skipped `core:far_glass_dark` below, so
+            // they drew at their own full light: the cathedral's rose a pale blob in the cold Run 4
+            // arm (R4C f126-131, rose box luma 80-83 against 64-69 in the other arms). The same mix.
+            let cdir = (v.flags >> LOD_DIR_SHIFT) & FACE_DIR_MASK;
+            if (u32(scene.behind.w) & 2048u) != 0u && (v.flags & LOD_TINTED) == 0u && cdir != 2u && cdir != 3u {
+                albedo = vec4(albedo.rgb * mix(FAR_GLASS_ROOM, 1.0, albedo.a), 1.0);
+            }
         }
         return vec4(shade(in, albedo).rgb, 1.0);
     }
     let cover = smoothstep(0.1, 0.6, albedo.a);
     let tinted = (v.flags & LOD_TINTED) != 0u;
+    let alpha = albedo.a;
     albedo = vec4(mix(select(albedo.rgb, vec3(1.0), tinted), albedo.rgb, cover), 1.0);
+    // chiacraft (far-glass, 12-09, `core:far_glass_dark`, `scene.behind.w` bit 1024): a far wall of
+    // see-through texels (glass, stained glass: untinted, alpha under 1) is opaque, so it drew its
+    // own bright texels where the cubes show them over the dim room behind: the cathedral's rose
+    // window a bright blob until its cubes came (Ronald, 12-09). Mixed toward that room by the
+    // texel's alpha, as the cubes' blend over a dark inside. Walls only: a far ice top stays as it was.
+    let dir = (v.flags >> LOD_DIR_SHIFT) & FACE_DIR_MASK;
+    if (u32(scene.behind.w) & 1024u) != 0u && !tinted && dir != 2u && dir != 3u && alpha < 0.99 {
+        albedo = vec4(albedo.rgb * mix(FAR_GLASS_ROOM, 1.0, alpha), 1.0);
+    }
     if (v.flags & COVER_WALL) != 0u {
         let leaf_uv = nearest_uv(f32(v.flags >> COVER_SIZE_SHIFT), uv, du, dv);
         let plant = textureSampleGrad(textures[v.pattern & 0xffffu], linear_mipped, leaf_uv, du, dv);

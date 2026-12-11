@@ -319,6 +319,12 @@ fn near_frame_helpers() -> bool {
     crate::config::try_by_name("core:near_frame_helpers").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
+/// chiacraft (lod-redesign, 12-10): `core:trans_sort_frame`, the world draw's translucent records sorted on the
+/// frame thread (on), never waiting on the global pool; off: rayon's parallel sort, as before.
+fn trans_sort_frame() -> bool {
+    crate::config::try_by_name("core:trans_sort_frame").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
 /// chiacraft (farhelp, 12-08): `core:far_frame_helpers`, the parallel far work (`core:far_records_parallel`)
 /// on `crate::frame_par`, the frame thread taking chunks itself and never sleeping (on); off: on `far_records`
 /// with the frame thread waiting asleep, as before (it woke 10-40 ms late with meshing on every core).
@@ -685,7 +691,7 @@ fn fades_settled(mask: &[u32], half: i32, first: IVec2, last: IVec2) -> bool {
     })
 }
 
-fn fade_band() -> u32 {
+pub(crate) fn fade_band() -> u32 {
     crate::config::by_name("core:cube_fade_band")
         .map_or(32, |id| crate::config::get(id).max(0.0) as u32)
         .min(255)
@@ -1025,6 +1031,61 @@ impl HorizonRun {
     }
 }
 
+/// chiacraft (rf2, 12-11, `core:horizon_worker`, off until proven): the horizon runs on one long-lived
+/// thread, not a thread each: at 20x flight a run starts most frames (RF10: ~1200 threads made and ended
+/// in 10 s), and each thread's making, its first allocations and its end cost on their own (more on the
+/// laptop). Read live; the run in flight finishes where it started.
+fn horizon_worker_on() -> bool {
+    crate::config::try_by_name("core:horizon_worker").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+type HorizonWork = Box<dyn FnOnce() + Send>;
+
+/// The long-lived horizon thread's queue (made on first use; none if it could not start).
+fn horizon_worker() -> Option<&'static std::sync::mpsc::Sender<HorizonWork>> {
+    static W: std::sync::OnceLock<Option<std::sync::mpsc::Sender<HorizonWork>>> = std::sync::OnceLock::new();
+    W.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<HorizonWork>();
+        std::thread::Builder::new()
+            .name("horizon".into())
+            .spawn(move || {
+                for work in rx {
+                    work();
+                }
+            })
+            .ok()
+            .map(|_| tx)
+    })
+    .as_ref()
+}
+
+/// chiacraft (rf2): horizon runs started and threads made for them, for the line every 10 s.
+static HORIZON_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static HORIZON_SPAWNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (rf2): every 10 s, "horizon runs: N started, M threads made for them (worker on|off)".
+fn horizon_runs_line() {
+    use std::sync::atomic::Ordering::Relaxed;
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    match *last {
+        None => *last = Some(now),
+        Some(t) if now - t >= std::time::Duration::from_secs(10) => {
+            *last = Some(now);
+            log::info!(
+                target: "load",
+                "horizon runs: last {:.0} s {} started, {} threads made for them (core:horizon_worker {})",
+                (now - t).as_secs_f64(),
+                HORIZON_RUNS.swap(0, Relaxed),
+                HORIZON_SPAWNS.swap(0, Relaxed),
+                if horizon_worker_on() { "on" } else { "off" }
+            );
+        }
+        Some(_) => {}
+    }
+}
+
 /// chiacraft (horizon-nojoin, 12-08): `core:horizon_no_join` (on), see `HorizonRun`.
 fn horizon_no_join() -> bool {
     crate::config::try_by_name("core:horizon_no_join").is_none_or(|id| crate::config::get(id) != 0.0)
@@ -1246,8 +1307,14 @@ pub struct WorldRenderer {
     trans: Vec<DrawRecord>,
     /// Translucent quads by cube, to keep them in order.
     sorted: FxHashMap<MeshKey, SortedQuads>,
+    /// chiacraft (NU1, 12-11, `core:remesh_same`): the hash of each drawn cube's mesh, where it had one.
+    mesh_hashes: FxHashMap<MeshKey, u64>,
     /// The block the camera was in at the last sort, unless there is more to sort since.
     sorted_from: Option<IVec3>,
+    /// chiacraft (n3-glass, 12-09, `core:trans_fresh`): the world's cubes with see-through draws put
+    /// lately, and when: their translucent records skip the last frame's depth test for
+    /// `core:cube_fresh_ms`, as `CubeTable`'s `FRESH` places do (`occlusion.wgsl`'s `test`).
+    trans_put: FxHashMap<IVec3, std::time::Instant>,
     /// chiacraft (frame-passes, 12-07): `draw_shadow` calls so far, and the near cascade's
     /// see-through records with what made them (call, light, camera cube, leaning ones), for the
     /// tint pass right after it to take instead of walking every region again
@@ -1620,7 +1687,9 @@ impl WorldRenderer {
             runs: Vec::new(),
             trans: Vec::new(),
             sorted: FxHashMap::default(),
+            mesh_hashes: FxHashMap::default(),
             sorted_from: None,
+            trans_put: FxHashMap::default(),
             shadow_calls: 0,
             shadow_share: None,
             translucent: 0,
@@ -3447,6 +3516,7 @@ impl WorldRenderer {
     }
 
     pub fn remove(&mut self, key: MeshKey) {
+        self.mesh_hashes.remove(&key);
         self.terrain_epoch += 1;
         if key.0 == 0 && self.cube_lights.remove(&key.1).is_some() {
             self.lights_dirty = true;
@@ -3472,6 +3542,9 @@ impl WorldRenderer {
         } else {
             let Some(i) = self.meshes.remove(&key) else { return };
             self.sorted.remove(&key);
+            if key.0 == 0 {
+                self.trans_put.remove(&key.1);
+            }
             let r = region_of(key);
             let list = self.regions.get_mut(&r).unwrap();
             let (_, m) = list.swap_remove(i);
@@ -3534,6 +3607,7 @@ impl WorldRenderer {
         }
         self.drop_calm(gpu);
         self.meshes.clear();
+        self.mesh_hashes.clear();
         self.regions.clear();
         self.table_only.clear();
         self.table_only_regions.clear();
@@ -3885,6 +3959,29 @@ impl WorldRenderer {
         self.far_lod.set_trees(gpu, key, trees);
     }
 
+    /// chiacraft (TP1 remake swap, 12-11): a far tile made again, uploaded with its groves in the same `add`, so the
+    /// new slot replaces the shown one with ground and groves from the same frame. False: not uploaded, the old
+    /// slot still shown.
+    pub(super) fn upload_far_lod_with_trees(
+        &mut self,
+        gpu: &mut dyn Backend,
+        key: super::lod::TileKey,
+        custom: Vec<i32>,
+        mut trees: Vec<[u32; 4]>,
+    ) -> bool {
+        if !self.forest_textures.is_empty() {
+            for r in &mut trees {
+                let tex = self
+                    .forest_textures
+                    .get((r[3] & 0xffff) as usize)
+                    .map_or(0, |t| t.1);
+                r[3] = tex & 0xffff | r[3] & 0xffff_0000;
+            }
+            self.far_lod.set_next_trees(key, trees);
+        }
+        self.upload_far_lod(gpu, key, custom, true)
+    }
+
     pub fn remove_lod(&mut self, key: super::lod::TileKey) {
         self.far_lod.remove(key);
         self.remove_cpu_lod(key);
@@ -4031,12 +4128,39 @@ impl WorldRenderer {
         self.lights_dirty = true;
     }
 
+    /// chiacraft (NU1, 12-11): a cube's finished mesh, counted against the one drawn by its hash
+    /// (`core:remesh_same` 1) and, at 2, not uploaded again when it is the same.
+    pub fn upload_cube(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, r: &super::world::MeshResult) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let key = (0, r.pos);
+        if r.hash != 0 {
+            super::world::SAME[0].fetch_add(1, Relaxed);
+            // Only against what is drawn: an empty mesh is drawn as nothing.
+            let drawn = r.mesh.is_empty() || self.meshes.contains_key(&key) || self.table_only.contains_key(&key);
+            if drawn && self.mesh_hashes.get(&key) == Some(&r.hash) {
+                super::world::SAME[1].fetch_add(1, Relaxed);
+                if super::world::remesh_same() >= 2 {
+                    super::world::SAME[2].fetch_add(1, Relaxed);
+                    return;
+                }
+            }
+        }
+        self.upload(gpu, textures, key, &r.mesh);
+        if r.hash != 0 {
+            self.mesh_hashes.insert(key, r.hash);
+        }
+    }
+
     pub fn upload(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, key: MeshKey, mesh: &Mesh) {
         let part = crate::diag::part("upload: remove old");
         self.remove(key);
         drop(part);
         if mesh.is_empty() {
             return;
+        }
+        // chiacraft (n3-glass, 12-09, `core:trans_fresh`): a cube with see-through draws just put.
+        if key.0 == 0 && (!mesh.faces[2].is_empty() || !mesh.quads[2].is_empty()) && trans_fresh() && !fresh_for().is_zero() {
+            self.trans_put.insert(key.1, std::time::Instant::now());
         }
         if key.0 == 0 && !mesh.lights.is_empty() {
             self.cube_lights.insert(key.1, mesh.lights.clone());
@@ -4377,7 +4501,16 @@ impl WorldRenderer {
         }
         // Far first; distances are positive, so their bits order like them. Inside a cube
         // `sort_translucent` has seen to it.
-        trans.par_sort_unstable_by_key(|d| std::cmp::Reverse(d.5.length_squared().to_bits()));
+        // chiacraft (lod-redesign, 12-10): on the frame thread with `core:trans_sort_frame` (on). Past 2000
+        // records rayon's sort joins, and a join from the frame thread waits on the global pool, which
+        // loading holds: one 41 ms record (HCCac t 540.8) sat in `world/draw` outside its named parts.
+        let span = crate::diag::span("world/trans sort");
+        if trans_sort_frame() {
+            trans.sort_unstable_by_key(|d| std::cmp::Reverse(d.5.length_squared().to_bits()));
+        } else {
+            trans.par_sort_unstable_by_key(|d| std::cmp::Reverse(d.5.length_squared().to_bits()));
+        }
+        drop(span);
 
         // Distant terrain after the cubes (nearer, they hide most of it), a run per page: the tiles
         // that reach into the cubes' mask first (kind 3), then the rest without its discard (kind 6,
@@ -4505,23 +4638,35 @@ impl WorldRenderer {
             let t_check = at.elapsed();
             let spawned = !near && self.lod_job.is_none();
             if spawned {
+                // chiacraft (lod-redesign, 12-09, part F `core:ho_fades`): a tile mid-fade (dithered, see-through)
+                // hides nothing: it may be hidden but is no occluder, or the sky showed through its dither
+                // where the land behind it was left out.
+                let fades = super::lod::ho_fades();
                 let boxes: Vec<_> = self
                     .lod_draw
                     .iter()
-                    .map(|&(key, _)| {
+                    .map(|&(key, fade)| {
                         let (y1, spill) = self.lod.get(&key).map_or((i32::MAX, 0), |e| (e.2.1, e.3));
                         let o = key.origin().as_dvec2();
                         let reach = f64::from(spill) + 1.0;
                         let tile = horizon::TileBox { lo: o - reach, hi: o + f64::from(key.size()) + reach, top: f64::from(y1) };
-                        (key, tile, self.lod_occ.get(&key).cloned())
+                        (
+                            key,
+                            tile,
+                            self.lod_occ
+                                .get(&key)
+                                .filter(|_| !fades || fade > 1.0)
+                                .cloned(),
+                        )
                     })
                     .collect();
                 let eye = cam.pos;
-                let chan = horizon_no_join().then(std::sync::mpsc::channel);
+                // chiacraft (rf2, 12-11, `core:horizon_worker`): on the one long-lived horizon thread, the
+                // result always over a channel.
+                let use_worker = horizon_worker_on();
+                let chan = (use_worker || horizon_no_join()).then(std::sync::mpsc::channel);
                 let (tx, rx) = chan.map_or((None, None), |(tx, rx)| (Some(tx), Some(rx)));
-                let run = std::thread::Builder::new()
-                    .name("horizon".into())
-                    .spawn(move || {
+                let work = move || {
                         let at = std::time::Instant::now();
                         let refs: Vec<_> = boxes
                             .iter()
@@ -4549,14 +4694,31 @@ impl WorldRenderer {
                             }
                             None => Some(out),
                         }
-                    });
-                if let Ok(run) = run {
-                    let run = match rx {
-                        Some(rx) => HorizonRun::Chan(rx),
-                        None => HorizonRun::Join(run),
                     };
+                // The worker thread is made only once the setting is on.
+                let run = match use_worker.then(horizon_worker).flatten() {
+                    Some(w) => w
+                        .send(Box::new(move || drop(work())))
+                        .ok()
+                        .and(rx)
+                        .map(HorizonRun::Chan),
+                    None => {
+                        HORIZON_SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        std::thread::Builder::new()
+                            .name("horizon".into())
+                            .spawn(work)
+                            .ok()
+                            .map(|run| match rx {
+                                Some(rx) => HorizonRun::Chan(rx),
+                                None => HorizonRun::Join(run),
+                            })
+                    }
+                };
+                if let Some(run) = run {
+                    HORIZON_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     self.lod_job = Some(HorizonJob { run, epoch: self.lod_occ_epoch, touched: Vec::new() });
                 }
+                horizon_runs_line();
             }
             let took = at.elapsed();
             // chiacraft (horizon-nojoin, 12-08): which part of a slow pass held the frame.
@@ -4633,6 +4795,8 @@ impl WorldRenderer {
             let span = crate::diag::span("world/far table");
             let sig = &self.far_signals;
             let table = &mut self.far_table;
+            // chiacraft (rf2, 12-11): its parts timed, for a slow record's line (208.5 s, 33 ms off the CPU).
+            let part = crate::diag::span("far table/forget");
             if sig.globals_changed || sig.cover_all {
                 table.clear();
                 self.far_table_behind.clear();
@@ -4641,6 +4805,8 @@ impl WorldRenderer {
                     table.remove(k);
                 }
             }
+            drop(part);
+            let part = crate::diag::span("far table/behind");
             if self.far_table_hidden_gen != sig.hidden_gen {
                 self.far_table_hidden_gen = sig.hidden_gen;
                 for k in self.far_table_behind.drain(..) {
@@ -4655,6 +4821,8 @@ impl WorldRenderer {
                     }
                 }
             }
+            drop(part);
+            let part = crate::diag::span("far table/held");
             let mut held = Vec::new();
             for &(key, fade) in &self.lod_draw {
                 match table.slot(key).filter(|_| fade >= 2.0) {
@@ -4667,7 +4835,10 @@ impl WorldRenderer {
                     None => far_walk.push((key, fade)),
                 }
             }
+            drop(part);
+            let part = crate::diag::span("far table/active");
             table.set_active(held);
+            drop(part);
             let mut flags = 0;
             for (on, flag) in [
                 (open, crate::gpu_layout::FAR_OPEN),
@@ -4747,7 +4918,11 @@ impl WorldRenderer {
                     let c = glam::DVec2::new(cam.pos.x, cam.pos.z);
                     (c.clamp(lo, hi) - c).length() >= end + 1.0
                 });
-            let ground_kind = if in_mask && !past_cubes || !open {
+            // chiacraft (lod-redesign, 12-09, part F `core:ho_fades`): a tile mid-fade (a level change,
+            // a first fade) goes to `fs_lod`, which dithers it; `fs_lod_open` and `fs_lod_end` draw it
+            // whole, so parent and children both stood whole for the fade, then one went in a frame.
+            let fading = fade <= 1.0 && super::lod::ho_fades();
+            let ground_kind = if in_mask && !past_cubes || !open || fading {
                 3
             } else if end && far > end_from {
                 7
@@ -5337,8 +5512,20 @@ impl WorldRenderer {
             put(opaque + lods + j as u32, d);
         }
         let boxes = &mut gpu.mapped(obuf)[(n + 2 * lods) as usize * 16..(n + 2 * lods + trans.len() as u32) as usize * 16];
+        // chiacraft (n3-glass, 12-09, `core:trans_fresh`): the box's third word set for a world cube put
+        // lately: its see-through draws skip the last frame's depth (`occlusion.wgsl`'s `test`). The
+        // opaque cubes had that since 11-29 (`FRESH`), these not: where a cube took over from a far
+        // tile, the tile's depth over it hid a cathedral's rose window for a frame while its stone
+        // showed (tfallFF f127).
+        if !self.trans_put.is_empty() {
+            let (now, keep) = (std::time::Instant::now(), fresh_for());
+            self.trans_put
+                .retain(|_, at| now.duration_since(*at) < keep);
+        }
+        let put = &self.trans_put;
         for (j, d) in trans.iter().enumerate() {
-            let b = [crate::gpu_layout::pack_corner(&d.6[..3]), crate::gpu_layout::pack_corner(&d.6[3..]), 0, 0];
+            let fresh = d.4[3] == 0 && !put.is_empty() && put.contains_key(&(cam_cube + IVec3::new(d.4[0], d.4[1], d.4[2])));
+            let b = [crate::gpu_layout::pack_corner(&d.6[..3]), crate::gpu_layout::pack_corner(&d.6[3..]), fresh as u32, 0];
             boxes[j * 16..j * 16 + 16].copy_from_slice(bytemuck::cast_slice(&b));
         }
         let mut start = 0;
@@ -5805,6 +5992,13 @@ const FADING: u32 = 8;
 /// 0: never fresh (tested at once, as upstream).
 fn fresh_for() -> std::time::Duration {
     std::time::Duration::from_millis(crate::config::by_name("core:cube_fresh_ms").map_or(500, |id| crate::config::get(id).max(0.0) as u64))
+}
+
+/// chiacraft (n3-glass, 12-09): `core:trans_fresh` (on; 0 = as before): a world cube's see-through
+/// draws skip the last frame's depth test for `core:cube_fresh_ms` after it is put. Read once.
+fn trans_fresh() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::try_by_name("core:trans_fresh").is_none_or(|id| crate::config::get(id) != 0.0))
 }
 
 /// chiacraft (turn-stutter, 12-06): `core:turn_bound`, whether a frame drawn without the cap (a turn or

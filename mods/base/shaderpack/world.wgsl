@@ -3152,14 +3152,19 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
         // ground could only darken their own cell: at a slant Bliss's tufts hide the lit ground
         // behind them (hv66: a third more of the far hill in shade with 5 % of its cells planted).
         let cell = lod_pos(w0, w2);
-        let spot = far_cover_corner(cell, vec2(0.5));
+        // chiacraft (far-tree-cover, 12-09, the engine's `core:far_plant_samples`): a coarse cell's
+        // record may hold one of its samples (its x and z edges, sixteenths of the cell, round the
+        // sample's block): stood there, as wide as its share of the cell. A whole-cell record as before.
+        let edge = vec4<f32>(vec4<u32>(w3, w3 >> 5u, w3 >> 10u, w3 >> 15u) & vec4(31u)) / 16.0;
+        let share = max(edge.y - edge.x, 1.0 / 16.0);
+        let spot = select(0.5 * (edge.xz + edge.yw), far_cover_corner(cell, vec2(0.5)), share >= 1.0);
         let foot = (cell + vec3(spot.x, 0.0, spot.y)) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
         let eye = finish(foot, vec4<i32>(origin.xyz, 0)).xyz;
         // Turned so the top face's corners (x across, z up) keep their winding toward the eye.
         let side = normalize(vec2(eye.z, -eye.x) + vec2(1e-4, 0.0));
         let up = corner.z;
         let tall = lod_corner(w0, w2, w3, vec3(0.0, 1.0, 0.0)).y * FAR_TUFT_HEIGHT;
-        let half = 0.5 * FAR_TUFT_WIDTH * sqrt(scale) * mix(1.0, FAR_TUFT_TAPER, up) * (corner.x * 2.0 - 1.0);
+        let half = 0.5 * FAR_TUFT_WIDTH * pow(scale * share, FAR_TUFT_SPREAD) * mix(1.0, FAR_TUFT_TAPER, up) * (corner.x * 2.0 - 1.0);
         local = foot + vec3(side.x * half, up * tall, side.y * half);
         // Lit as an upright blade facing the eye, tipped a little up (`FAR_TUFT_TIP`): a high sun
         // barely reaches it, so at noon it stands dark against its lit ground as Bliss's do (hv69:
@@ -3645,6 +3650,12 @@ const FAR_COVER_SIDE: vec2<f32> = vec2(0.7, 0.9);
 // that at its top, its colour this dark, and its foot this much darker again than its top.
 const FAR_TUFT_HEIGHT: f32 = 1.0;
 const FAR_TUFT_WIDTH: f32 = 0.9;
+// chiacraft (far-tree-cover, 12-08): how a coarser cell's one tuft widens with its side (`scale`):
+// 1, as wide as the cell's plants together, so a far level keeps its ground's cover in coarser
+// shapes. It was 0.5 (the square root): the cover thinned by half each two levels, and at
+// lod_detail 2 and 1 (the same land a level or two coarser) a savanna bank stood bare that 4
+// drew dark with scrub (ftc39own1 against ftc25own1, right bank).
+const FAR_TUFT_SPREAD: f32 = 1.0;
 const FAR_TUFT_TAPER: f32 = 0.35;
 const FAR_TUFT_SHADE: f32 = 0.7;
 const FAR_TUFT_BASE: f32 = 0.6;

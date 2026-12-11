@@ -17,6 +17,9 @@ pub struct MeshResult {
     pub pos: IVec3,
     pub version: u32,
     pub mesh: Mesh,
+    /// chiacraft (NU1, 12-11, `core:remesh_same`): the mesh's hash, made on the mesh worker; 0 when the
+    /// key is off (`WorldRenderer::upload_cube`).
+    pub hash: u64,
 }
 
 /// What the client keeps per cube, in one record: a lookup found it all (it was five maps, each
@@ -133,6 +136,9 @@ pub struct ClientWorld {
     /// next to old ones open holes for a few frames otherwise (a crater showing the caves
     /// under it before its walls, a block at a cube's edge).
     batches: Vec<Batch>,
+    /// chiacraft (NU1, 12-11): how many of the last `take_meshes`' meshes to show now came from
+    /// completed batches (the rest are the cubes near the player), for `core:near_probe`.
+    pub(super) took_batched: usize,
     /// The batch being collected (`begin_batch` .. `end_batch`).
     open: Option<Batch>,
     /// chiacraft (turnback-eye, 12-07): `core:pit_floor` and `core:pit_open` as read at the last
@@ -169,6 +175,9 @@ struct Batch {
     touched: Vec<(IVec3, u32)>,
     /// Held until all of it is meshed when it changes cubes shown (`begin_batch`).
     whole: bool,
+    /// chiacraft (n1-front-edge, 12-09): it waits for the first mesh of a cube not drawn yet
+    /// (`core:batch_first_now`): its drawn cubes marked again don't wait out `core:remesh_settle_ms`.
+    first: bool,
 }
 
 /// A batch waits no longer than this for its slowest cube.
@@ -281,6 +290,8 @@ impl LiquidSampler<'_> {
 struct Column {
     biomes: Option<crate::world::cube::Biomes>,
     cubes: u32,
+    /// chiacraft (lod-redesign part G, `core:ho_column`): its cubes not drawn yet (`Slot::shown`).
+    unshown: u32,
 }
 
 /// Biome colors are averaged over (2 BLEND + 1)^2 blocks.
@@ -392,7 +403,7 @@ impl ClientWorld {
             .map(|k| format!("{} {}", BUMP_CAUSES[k], MARKS[k].load(Relaxed)))
             .collect();
         log::info!(
-            "mesh marks since the start: {}; resent with only light changed {} cubes, asking {} marks; meshes back: {} stale, {} first, {} again ({} cubes now); jobs near {} ({} drawn), edit batches {} ({}), queue {} ({}), settled quiet {}, capped {}",
+            "mesh marks since the start: {}; resent with only light changed {} cubes, asking {} marks; meshes back: {} stale, {} first, {} again ({} cubes now); jobs near {} ({} drawn), edit batches {} ({}), queue {} ({}), settled quiet {}, capped {}; uploads hashed {}, the same as drawn {}, skipped {}",
             marks.join(", "),
             LIGHT_ONLY[0].load(Relaxed),
             LIGHT_ONLY[1].load(Relaxed),
@@ -408,6 +419,9 @@ impl ClientWorld {
             JOBS[5].load(Relaxed),
             JOBS[6].load(Relaxed),
             JOBS[7].load(Relaxed),
+            SAME[0].load(Relaxed),
+            SAME[1].load(Relaxed),
+            SAME[2].load(Relaxed),
         );
     }
 
@@ -458,6 +472,7 @@ impl ClientWorld {
             glow: Default::default(),
             bounds: None,
             batches: Vec::new(),
+            took_batched: 0,
             open: None,
             pit_switches: None,
             range: (0, -1),
@@ -557,6 +572,9 @@ impl ClientWorld {
         if let Some(s) = self.cubes.get_mut(&pos).filter(|s| !s.shown) {
             s.shown = true;
             super::cube_times::shown(pos);
+            if let Some(c) = self.columns.get_mut(&IVec2::new(pos.x, pos.z)) {
+                c.unshown = c.unshown.saturating_sub(1);
+            }
             self.changed_columns.insert(IVec2::new(pos.x, pos.z));
         }
     }
@@ -698,7 +716,8 @@ impl ClientWorld {
 
     /// chiacraft (coarsepatch, 12-06, `core:hole_log`): column `col` from the top of the view down to
     /// its first drawn ground, each cube `y:` `-` missing, else `S` drawn / `s` not, `d` dirty, `r`
-    /// ready to mesh, `f` meshing, `a` air, then `wN@x,y,z` when it waits on N cubes around it that
+    /// ready to mesh, `f` meshing, `b` meshed and held in a batch, `q` queued to be made ready, `a`
+    /// air (a cube meshed and waiting for an upload's budget still shows no letter), then `wN@x,y,z` when it waits on N cubes around it that
     /// are neither here nor never coming (the first of them named).
     pub fn hole_report(&self, col: IVec2) -> String {
         let (lo, hi) = self.range;
@@ -717,12 +736,20 @@ impl ClientWorld {
                 .map(|i| p + crate::world::cube::around(i))
                 .filter(|n| n.y >= def.min_cube_y && n.y <= def.max_cube_y && !self.cubes.contains_key(n))
                 .collect();
+            // chiacraft (n1-front-edge, 12-09): `b`, meshed and held in a batch till the rest of it is;
+            // `q`, still to be made ready (`settle`). Without them such a cube read as nothing pending.
+            let batched = self
+                .batches
+                .iter()
+                .any(|b| b.results.iter().any(|r| r.pos == p));
             out.push_str(&format!(
-                " {y}:{}{}{}{}{}",
+                " {y}:{}{}{}{}{}{}{}",
                 if s.shown { 'S' } else { 's' },
                 if s.dirty { "d" } else { "" },
                 if self.ready.contains(&p) { "r" } else { "" },
                 if self.in_flight.contains(&p) { "f" } else { "" },
+                if batched { "b" } else { "" },
+                if self.batch_settling.contains(&p) { "q" } else { "" },
                 if air { "a" } else { "" },
             ));
             if let Some(n) = waits.first() {
@@ -817,6 +844,12 @@ impl ClientWorld {
         self.columns.get(&col).map_or(0, |c| c.cubes)
     }
 
+    /// chiacraft (lod-redesign part G, `core:ho_column`): how many of column `col`'s cubes here have
+    /// not been drawn yet.
+    pub fn column_unshown(&self, col: IVec2) -> u32 {
+        self.columns.get(&col).map_or(0, |c| c.unshown)
+    }
+
     /// Whether every cube around `p` is present or never coming.
     fn neighbors_known(&self, p: IVec3) -> bool {
         if self.bounded {
@@ -852,7 +885,7 @@ impl ClientWorld {
                 self.ready.remove(&p);
                 let _ = self
                     .tx
-                    .send(MeshResult { pos: p, version, mesh: Mesh::default() });
+                    .send(MeshResult { pos: p, version, mesh: Mesh::default(), hash: 0 });
                 return;
             }
             // chiacraft (mesh wait M0, `core:load_times`): what it waited on, once it is meshable.
@@ -902,6 +935,7 @@ impl ClientWorld {
             fresh: Vec::new(),
             touched: Vec::new(),
             whole,
+            first: false,
         });
     }
 
@@ -980,6 +1014,7 @@ impl ClientWorld {
             self.set_ready(p, known);
             if b.update && b.whole {
                 b.members.insert(p);
+                b.first |= !self.cubes[&p].shown;
             }
         }
         if b.update && b.whole && !b.members.is_empty() {
@@ -1074,7 +1109,7 @@ impl ClientWorld {
         let mut fresh = false;
         let column = self.columns.entry(col).or_insert_with(|| {
             fresh = true;
-            Column { biomes: None, cubes: 0 }
+            Column { biomes: None, cubes: 0, unshown: 0 }
         });
         if fresh && tints_cleared() {
             self.tints_new.push(col);
@@ -1098,7 +1133,9 @@ impl ClientWorld {
                 if let Some(b) = &mut self.open {
                     b.fresh.push(pos);
                 }
-                self.columns.get_mut(&col).unwrap().cubes += 1;
+                let c = self.columns.get_mut(&col).unwrap();
+                c.cubes += 1;
+                c.unshown += 1;
                 cause(1, || self.touch(pos, ALL_AROUND));
             }
             std::collections::hash_map::Entry::Occupied(mut e) => {
@@ -1181,10 +1218,12 @@ impl ClientWorld {
         self.held.remove(&pos);
         if let Some(slot) = self.cubes.remove(&pos) {
             self.next_rev += 1;
+            let was_shown = slot.shown;
             self.unloaded.push(slot);
             let col = IVec2::new(pos.x, pos.z);
             if let Some(c) = self.columns.get_mut(&col) {
                 c.cubes -= 1;
+                c.unshown = c.unshown.saturating_sub(u32::from(!was_shown));
                 if c.cubes == 0 {
                     self.columns.remove(&col);
                 }
@@ -1660,12 +1699,19 @@ impl ClientWorld {
                     .get(p)
                     .is_some_and(|&(first, last)| now - last < settle && now - first < settle * 4)
         };
+        // chiacraft (n1-front-edge, 12-09, `core:batch_first_now`): not in a batch holding a cube's first
+        // mesh. A round with a server block change and a cube sent again is held whole, and it carries
+        // the cubes ahead of a flight too; its new cubes' finished meshes waited there for neighbours
+        // marked again to settle (up to 4 x 200 ms), and the far tile stood in for those columns
+        // (tfallFF f84-112: 4 columns 110 b ahead drawn by the far tile, 161 cubes held in batches).
+        let first_now = batch_first_now();
         'batches: for b in &self.batches {
+            let hurry = first_now && b.first;
             for p in &b.members {
                 if take == 0 {
                     break 'batches;
                 }
-                if self.ready.contains(p) && !self.in_flight.contains(p) && !waits(p) && start.insert(*p) {
+                if self.ready.contains(p) && !self.in_flight.contains(p) && (hurry || !waits(p)) && start.insert(*p) {
                     take -= 1;
                 }
             }
@@ -1760,6 +1806,12 @@ impl ClientWorld {
 
     /// `urgent`: around the player or edits, meshed apart from the loading queue (thousands long).
     fn start_jobs(&mut self, start: Vec<IVec3>, urgent: bool) {
+        // chiacraft (remesh probe, 12-10): each job by first mesh or again, and where it lies.
+        let probe_points = super::lod::ahead::points();
+        for pos in &start {
+            let again = self.cubes.get(pos).is_some_and(|s| s.shown);
+            mesh_probe::started(again, mesh_probe::zone(*pos, probe_points));
+        }
         for pos in &start {
             self.settling.remove(pos);
             self.held.remove(pos);
@@ -1794,7 +1846,9 @@ impl ClientWorld {
             let ctm = super::ctm::current();
             let pool = if urgent { crate::meshing_urgent() } else { crate::meshing() };
             let busy = if urgent { super::cube_times::MESH_URGENT } else { super::cube_times::MESH };
+            let again = self.cubes.get(&pos).is_some_and(|s| s.shown);
             let run = move || {
+                let _timed = mesh_probe::Timed(std::time::Instant::now(), again);
                 super::cube_times::busy(busy, || {
                     super::cube_times::stamp(pos, super::cube_times::Stage::MeshStart);
                     let t = std::time::Instant::now();
@@ -1810,7 +1864,8 @@ impl ClientWorld {
                     crate::diag::MESHED.add(1);
                     crate::diag::MESH_NS.add(t.elapsed().as_nanos() as u64);
                     super::cube_times::stamp(pos, super::cube_times::Stage::Meshed);
-                    let _ = tx.send(MeshResult { pos, version, mesh });
+                    let hash = if remesh_same() > 0 { mesh_hash(&mesh) } else { 0 };
+                    let _ = tx.send(MeshResult { pos, version, mesh, hash });
                 })
             };
             // chiacraft (near-order, LOD code review #3, `core:mesh_lead_order`): the loading
@@ -1887,6 +1942,7 @@ impl ClientWorld {
             );
             false
         });
+        self.took_batched = now.len();
         let (near, rest): (Vec<MeshResult>, Vec<MeshResult>) = out
             .into_iter()
             .partition(|r| (r.pos - center).abs().max_element() <= URGENT);
@@ -1945,6 +2001,26 @@ impl ClientWorld {
         [self.settle.len(), self.ready.len(), self.held.len(), self.in_flight.len(), batched]
     }
 
+    /// chiacraft (remesh probe, 12-10): first meshes not started yet ahead of the flight (in `ready`,
+    /// not drawn): how many within 128 and within the ring, and the nearest; for `mesh_probe::line`.
+    pub fn first_waiting_ahead(&self, ring: f64) -> (usize, usize, f64) {
+        let pts = super::lod::ahead::points();
+        let (mut near, mut in_ring, mut nearest) = (0, 0, f64::MAX);
+        for p in &self.ready {
+            if self.cubes.get(p).is_some_and(|s| s.shown) || mesh_probe::zone(*p, pts) == 3 {
+                continue;
+            }
+            let c = glam::DVec2::new(p.x as f64 * 16.0 + 8.0, p.z as f64 * 16.0 + 8.0);
+            let d = c.distance(pts.0);
+            if d <= ring {
+                in_ring += 1;
+                near += usize::from(d <= 128.0);
+                nearest = nearest.min(d);
+            }
+        }
+        (near, in_ring, nearest)
+    }
+
     /// chiacraft: `pending_meshes` in its parts (cubes waiting to mesh, meshing), with up to
     /// three of the waiting ones, for the slow-load log (`Running::log_slow_load`).
     pub fn mesh_backlog(&self) -> (usize, usize, Vec<IVec3>) {
@@ -1978,6 +2054,12 @@ pub const BUMP_CAUSES: [&str; 13] = [
     "server unloaded a cube",
 ];
 
+/// chiacraft (n1-front-edge, 12-09): `core:batch_first_now` (on; 0 = as before), read once.
+fn batch_first_now() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::try_by_name("core:batch_first_now").is_none_or(|id| crate::config::get(id) != 0.0))
+}
+
 /// chiacraft (mesh-once, 12-06): `core:remesh_settle_ms` (`ClientWorld::settling`; 0: at once, as before).
 fn remesh_settle() -> std::time::Duration {
     let ms = crate::config::try_by_name("core:remesh_settle_ms").map_or(200.0, crate::config::get);
@@ -2003,6 +2085,36 @@ fn count_jobs(cubes: &FxHashMap<IVec3, Slot>, start: &[IVec3], path: usize) {
         .count();
     JOBS[3 + path].fetch_add(shown as u64, Relaxed);
 }
+/// chiacraft (NU1, 12-11): `core:remesh_same`, read live: 1 hashes each finished mesh on its worker and
+/// counts uploads of a cube whose new mesh is the one drawn already (`SAME`); 2 also skips them (the
+/// GPU holds those very faces, quads, lights and bounds). 0, off: no hash.
+pub(super) fn remesh_same() -> u32 {
+    crate::config::try_by_name("core:remesh_same").map_or(0, |id| crate::config::get(id) as u32)
+}
+
+/// A finished mesh's hash over all it uploads, never 0 (0: none made).
+fn mesh_hash(m: &Mesh) -> u64 {
+    use std::hash::Hasher;
+    let mut h = rustc_hash::FxHasher::default();
+    for v in &m.faces {
+        h.write_usize(v.len());
+        h.write(bytemuck::cast_slice(v));
+    }
+    for v in &m.quads {
+        h.write_usize(v.len());
+        h.write(bytemuck::cast_slice(v));
+    }
+    h.write_usize(m.lights.len());
+    h.write(bytemuck::cast_slice(&m.lights));
+    for b in &m.bounds {
+        h.write(bytemuck::cast_slice(b));
+    }
+    h.finish().max(1)
+}
+
+/// `core:remesh_same`'s counts since the start: cube uploads with a hash, of those the same as the
+/// mesh drawn, and of those skipped (`mesh marks` line).
+pub static SAME: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 pub static LIGHT_ONLY: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 fn note_light_only(now: &Cube, old: &Cube, mask: u32) {
@@ -2567,6 +2679,58 @@ fn blend_tints(around: &TintAround, tints: Option<&[u32]>) -> Box<ColumnTints> {
     out
 }
 
+/// chiacraft (remesh probe, 12-10, log only): near mesh jobs counted per second by first mesh or
+/// again (a cube already drawn) and where they lie: within 32 blocks of the camera, ahead of the
+/// flight (within 60 degrees of camera -> lead point), beside, behind; and their worker time. Printed
+/// by `lod ahead`'s caller as `near mesh:` with `--log load=debug`.
+pub(super) mod mesh_probe {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    pub const ZONES: [&str; 4] = ["near32", "ahead", "side", "behind"];
+    static STARTED: [[AtomicU64; 4]; 2] = [const { [const { AtomicU64::new(0) }; 4] }; 2];
+    static DONE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    static NS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+    pub fn zone(p: glam::IVec3, (cam, lead): (glam::DVec2, glam::DVec2)) -> usize {
+        let to = glam::DVec2::new(p.x as f64 * 16.0 + 8.0, p.z as f64 * 16.0 + 8.0) - cam;
+        if to.length() < 32.0 {
+            return 0;
+        }
+        let Some(dir) = (lead - cam).try_normalize() else { return 1 };
+        let c = to.normalize().dot(dir);
+        if c >= 0.5 {
+            1
+        } else if c >= -0.5 {
+            2
+        } else {
+            3
+        }
+    }
+    pub fn started(again: bool, zone: usize) {
+        STARTED[usize::from(again)][zone].fetch_add(1, Relaxed);
+    }
+    /// Counts one job's worker time when dropped (at the end of the job).
+    pub struct Timed(pub std::time::Instant, pub bool);
+    impl Drop for Timed {
+        fn drop(&mut self) {
+            DONE[usize::from(self.1)].fetch_add(1, Relaxed);
+            NS[usize::from(self.1)].fetch_add(self.0.elapsed().as_nanos() as u64, Relaxed);
+        }
+    }
+    /// The counts since the last call, as one line's text.
+    pub fn line() -> String {
+        let take = |a: &AtomicU64| a.swap(0, Relaxed);
+        let mut out = String::new();
+        for (i, name) in ["first", "again"].iter().enumerate() {
+            let z: Vec<String> = (0..4)
+                .map(|k| format!("{} {}", ZONES[k], take(&STARTED[i][k])))
+                .collect();
+            let (n, ns) = (take(&DONE[i]), take(&NS[i]));
+            out += &format!("{name} started [{}], {n} done at {:.0} us each; ", z.join(" "), ns as f64 / n.max(1) as f64 / 1000.0);
+        }
+        out + &format!("mesh heap {}", super::MESH_QUEUE.lock().unwrap().len())
+    }
+}
+
 /// chiacraft (near-order, review #3): a loading-queue mesh job waiting for a meshing task, best
 /// (lowest score, then oldest) first.
 struct MeshQueued {
@@ -2597,6 +2761,12 @@ impl Ord for MeshQueued {
 static MESH_QUEUE: std::sync::Mutex<std::collections::BinaryHeap<MeshQueued>> = std::sync::Mutex::new(std::collections::BinaryHeap::new());
 static MESH_SCORED: std::sync::Mutex<Option<super::terrain_gpu::Stretch>> = std::sync::Mutex::new(None);
 static MESH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (lod-redesign part G, 12-09): `core:ho_column`, read live: a column's first meshes are
+/// uploaded together, once every cube of it here has one (`Running::column_uploads`).
+pub(super) fn ho_column() -> bool {
+    crate::config::try_by_name("core:ho_column").is_some_and(|id| crate::config::get(id) != 0.0)
+}
 
 /// chiacraft (near-order, review #3): `core:mesh_lead_order`, on unless set off, read once.
 pub(super) fn mesh_lead_order() -> bool {

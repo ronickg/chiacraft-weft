@@ -249,18 +249,53 @@ fn each_bin(span: (usize, usize), mut f: impl FnMut(usize)) {
 /// z in blocks). `margin`: blocks a tile may reach under or over its records (drawn a little lower,
 /// walls pushed back).
 pub(in crate::client) fn hidden(eye: glam::DVec3, tiles: &[(TileKey, TileBox, Option<&Occluder>)], margin: f64) -> Vec<bool> {
+    // chiacraft (rf2, 12-11, `core:alloc_reuse`): the scratch kept for the next run, bounded to its
+    // usual use (RF8: ~4 MB of cells made and freed each run). Kept in one shared slot, not on the
+    // thread: each run has a thread of its own (`world_render` horizon runs), so a thread's own
+    // went with it (RF10: 4 MB thread-local frees at each run's thread exit).
+    static KEPT: std::sync::Mutex<Option<Scratch>> = std::sync::Mutex::new(None);
+    if crate::reuse::on() {
+        let mut k = KEPT.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+        let out = hidden_in(&mut k, eye, tiles, margin);
+        k.settle();
+        *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some(k);
+        out
+    } else {
+        hidden_in(&mut Scratch::default(), eye, tiles, margin)
+    }
+}
+
+/// `hidden`'s working lists.
+#[derive(Default)]
+struct Scratch {
+    order: Vec<(f64, usize)>,
+    cells: Vec<(f64, (usize, usize), f64)>,
+    horizon: Vec<f64>,
+    bounds: [crate::reuse::Bound; 3],
+}
+
+impl Scratch {
+    /// Each list shrunk back when kept far over its usual use.
+    fn settle(&mut self) {
+        let (o, c, h) = (self.order.len(), self.cells.len(), self.horizon.len());
+        let [bo, bc, bh] = &mut self.bounds;
+        bo.settle(&mut self.order, o);
+        bc.settle(&mut self.cells, c);
+        bh.settle(&mut self.horizon, h);
+    }
+}
+
+fn hidden_in(k: &mut Scratch, eye: glam::DVec3, tiles: &[(TileKey, TileBox, Option<&Occluder>)], margin: f64) -> Vec<bool> {
     let flat = DVec2::new(eye.x, eye.z);
-    let mut order: Vec<(f64, usize)> = tiles
-        .iter()
-        .enumerate()
-        .map(|(i, t)| (reach(flat, t.1.lo, t.1.hi).0, i))
-        .collect();
+    let Scratch { order, cells, horizon, .. } = k;
+    order.clear();
+    order.extend(tiles.iter().enumerate().map(|(i, t)| (reach(flat, t.1.lo, t.1.hi).0, i)));
     order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     // A cell farther than every tile's nearest point hides none of them.
     let last = order.last().map_or(0.0, |o| o.0);
     let per_radian = BINS as f64 / std::f64::consts::TAU;
     // Each cell to come, nearest far edge first: (its far distance, its bins, the slope it blocks).
-    let mut cells: Vec<(f64, (usize, usize), f64)> = Vec::new();
+    cells.clear();
     for t in tiles {
         let Some(occ) = t.2 else { continue };
         let size = f64::from(t.0.size());
@@ -283,10 +318,11 @@ pub(in crate::client) fn hidden(eye: glam::DVec3, tiles: &[(TileKey, TileBox, Op
         }
     }
     cells.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-    let mut horizon = vec![f64::NEG_INFINITY; BINS];
+    horizon.clear();
+    horizon.resize(BINS, f64::NEG_INFINITY);
     let mut next = 0;
     let mut out = vec![false; tiles.len()];
-    for (near, i) in order {
+    for &(near, i) in order.iter() {
         while next < cells.len() && cells[next].0 <= near {
             let (_, span, slope) = cells[next];
             each_bin(span, |b| horizon[b] = horizon[b].max(slope));

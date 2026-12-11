@@ -12,6 +12,9 @@ use crate::content::Content;
 use crate::gpu_layout::lod_color_gain;
 
 pub(super) type Colors = [[Option<Cell>; GRID]; GRID];
+/// chiacraft (far-tree-cover, 12-09): a far cell's sampled plants (`Cover::colors`), each its state
+/// (0 none) and its block's x and z offset in the cell.
+pub(super) type PlantSamples = [(u32, u8, u8); 4];
 
 #[derive(Clone, Copy)]
 pub(super) struct Cell {
@@ -47,6 +50,13 @@ impl Material {
         let tint = c.kind_color(self.tint, Some(biome));
         self.rgb * Vec3::from_array([16, 8, 0].map(|s| ((tint >> s) & 255) as f32 / 255.0))
     }
+}
+
+/// chiacraft (cover-batch, 12-10): `core:cover_texels_batch`, on unless set off: the far cover's
+/// texels for textures not yet uploaded decoded at once in parallel (`impostor_prefetch`), and the
+/// distant terrain made after the join's texture preload (`client::lod`). 0: as before.
+pub(super) fn texels_batch() -> bool {
+    crate::config::try_by_name("core:cover_texels_batch").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 pub(super) struct Cover {
@@ -92,41 +102,24 @@ impl Cover {
         for biome in &c.biomes {
             biome.tints.hash(signature);
         }
-        let mut cache = FxHashMap::default();
-        let mut material = |(tex, tint)| {
-            let (rgb, opacity) = *cache.entry(tex).or_insert_with(|| {
-                let pixels = textures.impostor_texels(tex, 4);
-                pixels.hash(signature);
-                let mut rgb = Vec3::ZERO;
-                let mut alpha = 0.0;
-                for [r, g, b, a] in pixels {
-                    rgb += Vec3::new(r as f32, g as f32, b as f32) * a as f32;
-                    alpha += a as f32;
-                }
-                (rgb / (255.0 * alpha.max(1.0)), alpha / (16.0 * 255.0))
-            });
-            Material { texture: tex, rgb, opacity, tint: tint as u8, height: 0.0 }
-        };
-        let mut ground = FxHashMap::default();
-        for state in std::iter::once(terrain.stone).chain(
-            terrain
-                .rules
-                .iter()
-                .flat_map(|r| [r.top, r.deep_top.map(|v| v.0)].into_iter().flatten()),
-        ) {
-            ground
-                .entry(state)
-                .or_insert_with(|| material(faces[state as usize][3]));
-        }
-        let floors = c
+        // chiacraft (cover-batch, 12-10): the faces each part needs, picked before any texel is read.
+        let ground_states: Vec<u32> = std::iter::once(terrain.stone)
+            .chain(
+                terrain
+                    .rules
+                    .iter()
+                    .flat_map(|r| [r.top, r.deep_top.map(|v| v.0)].into_iter().flatten()),
+            )
+            .collect();
+        let floor_faces: Vec<Option<(u32, u32)>> = c
             .states
             .iter()
             .enumerate()
-            .map(|(id, state)| (id != 0 && state.solid() && state.layer == RenderLayer::Opaque).then(|| material(faces[id][3])))
+            .map(|(id, state)| (id != 0 && state.solid() && state.layer == RenderLayer::Opaque).then(|| faces[id][3]))
             .collect();
         let looks = looks::current();
         let projection = c.components.id(weft_abi::comp::feature::SURFACE_PROJECTION);
-        let plants = c
+        let plant_faces: Vec<Option<(f32, (u32, u32))>> = c
             .states
             .iter()
             .enumerate()
@@ -148,10 +141,93 @@ impl Cover {
                     })
                     .max_by(|a, b| a.0.total_cmp(&b.0))?;
                 let first = mesher::face_layers(c, state, tex & crate::gpu_layout::face::TEX_MASK, dir)[0];
-                Some(Material { height: height.clamp(0.0, 3.0), ..material((first.tex, first.tint as u32)) })
+                Some((height, (first.tex, first.tint as u32)))
             })
             .collect();
+        // chiacraft (cover-batch, `core:cover_texels_batch`): every texture not yet uploaded decoded
+        // at once in parallel, only its small mips kept, so the reads below all hit them.
+        let t0 = std::time::Instant::now();
+        let (hits0, misses0) = crate::client::textures::impostor_counts();
+        let faults0 = crate::diag::page_faults();
+        let commit0 = crate::diag::commit_now();
+        let prefetched = if texels_batch() {
+            textures.impostor_prefetch(
+                ground_states
+                    .iter()
+                    .map(|&st| faces[st as usize][3].0)
+                    .chain(floor_faces.iter().flatten().map(|f| f.0))
+                    .chain(plant_faces.iter().flatten().map(|p| p.1.0)),
+            )
+        } else {
+            0
+        };
+        let t_prefetch = t0.elapsed();
+        let mut cache = FxHashMap::default();
+        let mut material = |(tex, tint)| {
+            let (rgb, opacity) = *cache.entry(tex).or_insert_with(|| {
+                let pixels = textures.impostor_texels(tex, 4);
+                pixels.hash(signature);
+                let mut rgb = Vec3::ZERO;
+                let mut alpha = 0.0;
+                for [r, g, b, a] in pixels {
+                    rgb += Vec3::new(r as f32, g as f32, b as f32) * a as f32;
+                    alpha += a as f32;
+                }
+                (rgb / (255.0 * alpha.max(1.0)), alpha / (16.0 * 255.0))
+            });
+            Material { texture: tex, rgb, opacity, tint: tint as u8, height: 0.0 }
+        };
+        let mut ground = FxHashMap::default();
+        for state in ground_states {
+            ground
+                .entry(state)
+                .or_insert_with(|| material(faces[state as usize][3]));
+        }
+        let floors = floor_faces
+            .into_iter()
+            .map(|f| f.map(&mut material))
+            .collect();
+        let plants = plant_faces
+            .into_iter()
+            .map(|p| p.map(|(height, face)| Material { height: height.clamp(0.0, 3.0), ..material(face) }))
+            .collect();
+        let (hits, misses) = crate::client::textures::impostor_counts();
+        log::info!(
+            target: "load",
+            "far cover: {:.0} ms ({:.0} ms prefetching {prefetched} textures, core:cover_texels_batch {}); texel reads {} from kept mips, {} decoded whole; page faults {}; committed {} MB (+{} MB, peak {} MB); free RAM {} MB",
+            t0.elapsed().as_secs_f64() * 1e3,
+            t_prefetch.as_secs_f64() * 1e3,
+            texels_batch() as u8,
+            hits - hits0,
+            misses - misses0,
+            crate::diag::page_faults().saturating_sub(faults0),
+            crate::diag::commit_now() >> 20,
+            crate::diag::commit_now().saturating_sub(commit0) >> 20,
+            crate::diag::commit_peak() >> 20,
+            crate::diag::free_ram() >> 20,
+        );
         Some(Self { hooks, ground, plants, floors, crowns: Vec::new() })
+    }
+
+    /// chiacraft (far-tree-cover, 12-09, `core:far_plant_tint`): `samples`' plants as floor: their
+    /// colour times the share of the ground they cover (a crossed plant's, as the tint below), scaled
+    /// by the setting; zero with it at 0, the default.
+    fn plant_floor<'a>(&self, c: &Content, samples: impl Iterator<Item = &'a SurfaceCoverSample>) -> (Vec3, f32) {
+        let strength = crate::config::try_by_name("core:far_plant_tint")
+            .map_or(0.0, crate::config::get)
+            .clamp(0.0, 1.0) as f32;
+        let (mut rgb, mut share) = (Vec3::ZERO, 0.0);
+        if strength <= 0.0 {
+            return (rgb, share);
+        }
+        for sample in samples {
+            if let Some(plant) = self.plants.get(sample.plant as usize).copied().flatten() {
+                let w = (plant.opacity * 1.6).min(0.8) * strength;
+                rgb += plant.color(c, sample.biome as u16) * w;
+                share += w;
+            }
+        }
+        (rgb, share)
     }
 
     /// chiacraft (forest-floor, 12-07): each biome's tree cover (`forest::Forest::cover`'s share).
@@ -161,6 +237,8 @@ impl Cover {
 
     /// chiacraft (far-cover, 12-04): with `states` (a level-0 tile, one sample a cell) also each
     /// cell's plant state, so the tile's far plants are read without generating its cubes.
+    /// (far-tree-cover, 12-09) Coarser cells give each of their samples' plants (up to four) and its
+    /// block's offset in the cell; the slots past a cell's samples stay none.
     /// chiacraft (forest-floor, 12-07): each biome's floor for the GPU-made tiles (`far_description`):
     /// the hooks asked over a grid of columns on the biome's top ground, the mean colour of the
     /// floor they lay (its tint in the biome) and the share of the ground it covers. None where
@@ -200,6 +278,10 @@ impl Cover {
                         share += w;
                     }
                 }
+                // chiacraft (far-tree-cover, 12-09): and its plants, as `colors`' floor does.
+                let (prgb, pshare) = self.plant_floor(c, samples.iter());
+                rgb += prgb;
+                share += pshare;
                 let mean = share / samples.len() as f32;
                 if share > 0.0 {
                     log::info!(
@@ -225,7 +307,7 @@ impl Cover {
         key: TileKey,
         words: &[u32],
         columns: &Columns,
-        mut states: Option<&mut [[u32; GRID]; GRID]>,
+        mut states: Option<&mut [[PlantSamples; GRID]; GRID]>,
         floor: bool,
     ) -> Colors {
         let mut colors = [[None; GRID]; GRID];
@@ -298,7 +380,13 @@ impl Cover {
             .zip(own.chunks_exact(n))
         {
             if let Some(states) = states.as_deref_mut() {
-                states[(i + 1) as usize][(j + 1) as usize] = samples[0].plant;
+                // chiacraft (far-tree-cover, 12-09): every sample's plant, at its block in the cell
+                // (`far_plant_samples`), the first as before.
+                let corner = origin + IVec2::new(i * s, j * s);
+                let cell = &mut states[(i + 1) as usize][(j + 1) as usize];
+                for (slot, sample) in cell.iter_mut().zip(samples) {
+                    *slot = (sample.plant, (sample.surface.x - corner.x) as u8, (sample.surface.z - corner.y) as u8);
+                }
             }
             if floor {
                 // The floor's own colour (untinted by the ground's biome: the shader tints the
@@ -319,6 +407,20 @@ impl Cover {
                     rgb += f.color(c, sample.biome as u16) * w;
                     share += w;
                 }
+                // chiacraft (far-tree-cover, 12-09, `core:far_plant_tint`): the samples' plants on the
+                // ground beside the floor, as much as they cover it, so cover past the tufts' levels
+                // reads as grass and scrub darkening the ground, not bare (ftc47: records past level 2
+                // are under a pixel tall).
+                let (prgb, pshare) = self.plant_floor(
+                    c,
+                    samples
+                        .iter()
+                        .zip(own)
+                        .filter(|&(_, &own)| own)
+                        .map(|(s, _)| s),
+                );
+                rgb += prgb;
+                share += pshare;
                 if share > 0.0 {
                     let gain = rgb / share / material.rgb.max(Vec3::splat(1.0 / 255.0));
                     colors[(i + 1) as usize][(j + 1) as usize] = Some(Cell {

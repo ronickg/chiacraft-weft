@@ -286,18 +286,40 @@ impl FarTable {
     fn upload(&mut self, gpu: &mut dyn Backend) {
         let n = self.entries.len() as u32;
         if self.buffer.is_none_or(|b| b.1 < n.max(1)) {
+            // chiacraft (rf2, 12-11): each GPU call timed for a slow record's line, the grow logged with
+            // `core:stall_watchdog`.
+            let t = std::time::Instant::now();
+            let old = self.buffer.map(|b| b.1);
+            let span = crate::diag::span("far table/grow: destroy");
             if let Some((b, _)) = self.buffer.take() {
                 gpu.destroy_buffer(b);
             }
+            drop(span);
             let cap = n.max(1024).next_power_of_two();
+            let span = crate::diag::span("far table/grow: create");
             let b = gpu.create_buffer(cap as u64 * ENTRY_BYTES, usage::STORAGE, "far table");
+            drop(span);
+            let span = crate::diag::span("far table/grow: write");
             if n > 0 {
                 gpu.write_buffer(b, 0, bytemuck::cast_slice(&self.entries));
+            }
+            drop(span);
+            if crate::diag::watchdog_on() {
+                log::info!(
+                    target: "load",
+                    "far table grow: {} -> {cap} places ({} KB), {n} written, {:.2} ms",
+                    old.map_or("none".into(), |o| o.to_string()),
+                    (cap as u64 * ENTRY_BYTES) >> 10,
+                    t.elapsed().as_secs_f64() * 1000.0
+                );
             }
             self.buffer = Some((b, cap));
             self.dirty.clear();
             return;
         }
+        let t = std::time::Instant::now();
+        let _span = crate::diag::span("far table/writes");
+        let (mut writes, mut bytes) = (0u32, 0u64);
         let Some((buffer, _)) = self.buffer else { return };
         self.dirty.sort_unstable();
         self.dirty.dedup();
@@ -310,9 +332,14 @@ impl FarTable {
             }
             let run = &self.entries[first as usize..first as usize + (end - i)];
             gpu.write_buffer(buffer, first as u64 * ENTRY_BYTES, bytemuck::cast_slice(run));
+            (writes, bytes) = (writes + 1, bytes + run.len() as u64 * ENTRY_BYTES);
             i = end;
         }
         self.dirty.clear();
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        if crate::diag::watchdog_on() && (ms >= 5.0 || bytes >= 1 << 20) {
+            log::info!(target: "load", "far table writes: {writes} ranges, {} KB, {ms:.2} ms", bytes >> 10);
+        }
     }
 
     /// The buckets' first records and room: each page's places times the most runs a tile writes there.
@@ -342,7 +369,9 @@ impl FarTable {
         depths: Option<BufferId>,
         mut params: FarParams,
     ) {
+        let span = crate::diag::span("far table/upload");
         self.upload(gpu);
+        drop(span);
         // This frame's growth joins the last frames' (as many as are in flight, and this one): a slot's count is
         // that many frames old.
         self.grown.push_back(std::mem::take(&mut self.grow_now));
@@ -351,6 +380,15 @@ impl FarTable {
         }
         let needed = self.layout();
         if self.out.as_ref().is_none_or(|o| o.capacity < needed) {
+            let _span = crate::diag::span("far table/grow out");
+            if crate::diag::watchdog_on() {
+                log::info!(
+                    target: "load",
+                    "far table out grow: {} -> {} records",
+                    self.out.as_ref().map_or("none".into(), |o| o.capacity.to_string()),
+                    needed.next_power_of_two().max(4096)
+                );
+            }
             if let Some(o) = self.out.take() {
                 gpu.destroy_buffer(o.draws);
                 gpu.destroy_buffer(o.origins);
@@ -364,6 +402,7 @@ impl FarTable {
         }
         let Some((out_draws, out_origins)) = self.out.as_ref().map(|o| (o.draws, o.origins)) else { return };
         let nb = self.groups.len();
+        let frame_bufs = crate::diag::span("far table/frame buffers");
         let before = self.buckets.get(slot).map(|b| b.0);
         let buckets = crate::gpu_layout::frame_buffer(
             gpu,
@@ -430,6 +469,7 @@ impl FarTable {
             "far table params",
         );
         gpu.mapped(pbuf)[..size_of::<FarParams>()].copy_from_slice(bytemuck::bytes_of(&params));
+        drop(frame_bufs);
         let Some((table, _)) = self.buffer else { return };
         use crate::gpu_layout::bind::far_cull as b;
         // Drawn by count draws (`DrawIndexedIndirectCount`), which a backend without them compacts

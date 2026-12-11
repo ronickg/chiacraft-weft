@@ -295,6 +295,15 @@ impl FarLod {
         }
     }
 
+    /// chiacraft (TP1 remake swap, 12-11): groves for the tile's next `add`, kept aside even while the tile is
+    /// here (`set_trees` would write them into the slot shown now).
+    pub fn set_next_trees(&mut self, key: TileKey, trees: Vec<[u32; 4]>) {
+        if self.early_trees.len() >= 1024 {
+            self.early_trees.clear();
+        }
+        self.early_trees.insert(key, trees);
+    }
+
     /// chiacraft (far-tree-cover, 12-07): a tile's trees region, its draw's args then the groves;
     /// chiacraft (far-slab): and how high, low and wide out they reach (as `lod_far`'s).
     fn write_trees(&mut self, gpu: &mut dyn Backend, key: TileKey, slot: Slot, trees: &[[u32; 4]]) {
@@ -326,6 +335,16 @@ impl FarLod {
         if let Some(old) = self.tiles.remove(&key) {
             self.retire(old);
         }
+    }
+
+    /// chiacraft (rf1, `core:lod_desc_early`): the far description is on the GPU already.
+    pub fn has_description(&self) -> bool {
+        self.description.is_some()
+    }
+
+    /// chiacraft (rf1): tiles wait to be made (`prepare` would dispatch).
+    pub fn has_build(&self) -> bool {
+        !self.build.is_empty()
     }
 
     pub fn invalidate_description(&mut self, gpu: &mut dyn Backend) {
