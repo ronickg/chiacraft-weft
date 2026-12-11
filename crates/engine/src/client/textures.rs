@@ -658,11 +658,9 @@ impl GameTextures {
             let from = i.background_from.as_ref().expect("set above").1.clone();
             let (tx, rx) = std::sync::mpsc::channel();
             let job = ids.clone();
-            let spawned = std::thread::Builder::new()
-                .name("join textures".into())
-                .spawn(move || {
-                    let _ = tx.send(load(&from.0, &from.1, &job));
-                });
+            let spawned = std::thread::Builder::new().name("join textures".into()).spawn(move || {
+                let _ = tx.send(load(&from.0, &from.1, &job));
+            });
             match spawned {
                 Ok(_) => {
                     let preload = std::mem::take(&mut i.preload_waiting);
