@@ -35,6 +35,9 @@ mod intake;
 mod detail;
 mod forest;
 mod merge;
+// tile-key: skip
+pub mod replay;
+// tile-key: end skip
 
 /// Columns that differ from the terrain, as the server said.
 type Columns = FxHashMap<IVec2, Arc<LodColumn>>;
@@ -522,7 +525,7 @@ fn keep_spares() -> bool {
 const CAVE_LIGHT_REACH: i32 = 15;
 
 /// A tile: its level and place in the grid of its level's tiles.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TileKey {
     pub level: u32,
     pub x: i32,
@@ -5588,6 +5591,7 @@ pub struct Lod {
     miss_cleared: bool,
     heights_dirty: bool,
     pick_frame: u64,
+    recorder: Option<Box<replay::Recorder>>,
     pick_epoch: u64,
     thread_probe: [u64; 5],
     thread_ages: Vec<u32>,
@@ -6348,6 +6352,7 @@ impl Lod {
             miss_cleared: false,
             heights_dirty: false,
             pick_frame: 0,
+            recorder: None,
             pick_epoch: 0,
             thread_probe: [0; 5],
             thread_ages: Vec::new(),
@@ -7466,6 +7471,9 @@ impl Lod {
             self.soft_wait = SOFT_CLIMB;
             self.soft_lifted = None;
             self.cover_held.clear();
+            if let Some(r) = &mut self.recorder {
+                r.reset();
+            }
             self.refused_at.clear();
             self.freed_shown.clear();
             self.room_freed_at.clear();
@@ -8146,6 +8154,9 @@ impl Lod {
                 self.cut(5, key, Instant::now());
             }
             self.ready.insert(key, tile);
+            if let Some(r) = &mut self.recorder {
+                r.events.uploaded.push(key);
+            }
             self.standin_uploaded(key);
             if far_built >= FAR_TILES_PER_FRAME || upload_start.elapsed() >= upload_budget {
                 break;
@@ -8393,6 +8404,9 @@ impl Lod {
             && self.owed_refresh;
         // chiacraft (pick thread, `core:lod_pick_thread`): a result in hand is taken in on this frame.
         self.pick_thread_sync();
+        if self.pick_frame == 0 {
+            self.recorder = replay::Recorder::open();
+        }
         self.pick_frame += 1;
         let thread_done = self.pick_thread.as_ref().and_then(|t| t.take());
         // A settings change can arrive while nothing else is dirty.
@@ -8580,6 +8594,11 @@ impl Lod {
             for &root in needed.iter().filter(|k| k.level == self.max_level) {
                 self.cover(root, &needed, &mut next);
             }
+            if let Some(mut r) = self.recorder.take() {
+                if r.capture(self, selection, &needed, &next) {
+                    self.recorder = Some(r);
+                }
+            }
             // chiacraft (merge hold fix): a tile not held in this pass is forgotten (it or its children showed).
             {
                 let times = self.hold_times.get_mut().unwrap();
@@ -8659,6 +8678,9 @@ impl Lod {
             drop(p);
             let p = crate::diag::part("lod request");
             self.request(far_compute.is_some());
+            if let Some(r) = &mut self.recorder && !r.write() {
+                self.recorder = None;
+            }
             drop(p);
             frame_all_ms = pick_start.elapsed().as_secs_f32() * 1000.0;
             log::debug!(target: "load", "lod fov {:.2}, range {}, tiles {}, levels {}..{}, shown {} (finest {:?}), zoom-only resident {}, far GPU {}",
@@ -8821,6 +8843,9 @@ impl Lod {
     fn memory_pressure(&mut self, key: TileKey, mut remove: impl FnMut(TileKey)) {
         self.settled_plan = None;
         self.refused_at.insert(key, Instant::now());
+        if let Some(r) = &mut self.recorder {
+            r.events.refused.push(key);
+        }
         self.churn[7] += 1;
         self.memory_retry = Some(Instant::now() + Duration::from_secs(1));
         self.dirty = true;
@@ -8865,6 +8890,9 @@ impl Lod {
     fn memory_soft_fail(&mut self, key: TileKey, quads: usize, far: bool, render: &mut super::world_render::WorldRenderer) {
         self.settled_plan = None;
         self.refused_at.insert(key, Instant::now());
+        if let Some(r) = &mut self.recorder {
+            r.events.refused.push(key);
+        }
         self.soft_freed[3] += 1;
         self.churn[7] += 1;
         self.dirty = true;
@@ -9035,6 +9063,9 @@ impl Lod {
             if shown {
                 self.freed_shown.insert(k, now);
             }
+        }
+        if let Some(r) = &mut self.recorder {
+            r.events.evicted.push(k);
         }
         self.ready.remove(&k);
         self.remembered.remove(&k);
@@ -11938,6 +11969,9 @@ impl Lod {
             &built
         };
         let ready = &self.ready;
+        if let Some(r) = &mut self.recorder {
+            r.events.lost_cover.extend(self.cover_held.keys().filter(|k| !ready.contains_key(k)).copied());
+        }
         self.cover_held.retain(|up, (at, tiles)| {
             tiles.retain(|t| !ready.contains_key(t) && wanted.contains(t));
             !tiles.is_empty() && at.elapsed() < COVER_HOLD && ready.contains_key(up)
@@ -12258,12 +12292,18 @@ impl Lod {
             self.grove_wait.remove(&key);
             self.groves_missing.remove(&key);
             self.ready.insert(key, tile);
+            if let Some(r) = &mut self.recorder {
+                r.events.uploaded.push(key);
+            }
         } else {
             self.remake_refused(key);
         }
     }
 
     fn remake_refused(&mut self, key: TileKey) {
+        if let Some(r) = &mut self.recorder {
+            r.events.rejected.push(key);
+        }
         self.remake_counts[3] += 1;
         if self.pending.contains(&key) {
             return; // A newer replacement is already on its way.
@@ -12297,6 +12337,9 @@ impl Lod {
         }
         self.grove_wait.remove(&key);
         self.ready.insert(key, tile);
+        if let Some(r) = &mut self.recorder {
+            r.events.uploaded.push(key);
+        }
         if !grove_jobs().lock().contains_key(&key)
             && let Some(terrain) = self.terrain.clone()
         {
@@ -12375,7 +12418,7 @@ impl Lod {
                     if self.held_under(child) {
                         missing_held += 1;
                     }
-                    if !self.frontier.contains(&child) && !child.children().iter().any(|k| self.frontier.contains(k)) {
+                    if !self.frontier.contains(&child) && (child.level == 0 || !child.children().iter().any(|k| self.frontier.contains(k))) {
                         missing_new += 1;
                     }
                 }
@@ -13095,6 +13138,9 @@ impl Lod {
                 s.swap_asked = true;
             }
             self.pending.insert(key);
+            if let Some(r) = &mut self.recorder {
+                r.events.asked.push(key);
+            }
             self.asked_at.insert(key, Instant::now());
             trace::asked(key, rank, self.pending.len(), wanted_len);
             timing::stamp(key, timing::Stage::Asked);
