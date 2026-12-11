@@ -94,7 +94,16 @@ struct Inner {
     /// chiacraft (join-textures): `load_all`'s textures asked for and not loaded yet: `preloaded`
     /// waits for them (the distant terrain waits for `preloaded`, cover-batch).
     preload_waiting: bool,
+    /// chiacraft (join-textures, 12-11): a batch read off the main thread that came in after the
+    /// opening, uploaded a slice a frame (`UPLOAD_SLICE`), and whether it holds `load_all`'s
+    /// (`preloaded` once its last is up).
+    upload_queue: std::collections::VecDeque<Loaded>,
+    upload_preload: bool,
 }
+
+/// chiacraft (join-textures, 12-11): the time a frame gives to uploading a batch that came after
+/// the opening (`upload_queue`).
+const UPLOAD_SLICE: std::time::Duration = std::time::Duration::from_millis(3);
 
 /// chiacraft (join-textures, 12-10): the entries' names and sources and the assets a background
 /// batch reads.
@@ -282,6 +291,8 @@ impl GameTextures {
                 background: None,
                 background_from: None,
                 preload_waiting: false,
+                upload_queue: std::collections::VecDeque::new(),
+                upload_preload: false,
                 preloaded: false,
             }),
             blank,
@@ -588,22 +599,29 @@ impl GameTextures {
         let opening = crate::chiacraft::join_timeline::active() && join_textures_async();
         let mut came: Option<(Vec<Loaded>, std::time::Instant)> = None;
         if let Some(bg) = &i.background {
-            let got = if opening {
-                match bg.rx.try_recv() {
-                    Ok(v) => Some(Some(v)),
-                    Err(std::sync::mpsc::TryRecvError::Empty) => None,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
-                }
-            } else {
-                // Out of the opening: waited for, so the world never draws them blank.
-                let t = std::time::Instant::now();
-                let v = bg.rx.recv().ok();
-                log::info!("join textures: waited {:.1} ms for the last batch read off the main thread", t.elapsed().as_secs_f64() * 1e3);
-                Some(v)
+            // 12-11: never waited for, in the opening or after it. Waited for once the world was
+            // open, the join's preload (`load_all`, 1958 textures, out when the screens closed)
+            // held the first frame in the world 179 and 515 ms on the laptop (tlJT1ac, tlJT1bc).
+            // Its textures are those not drawn yet: until in, one drawn is blank, as any texture
+            // before it has loaded.
+            let got = match bg.rx.try_recv() {
+                Ok(v) => Some(Some(v)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
             };
             if let Some(got) = got {
                 let bg = i.background.take().expect("checked above");
                 match got {
+                    Some(v) if !opening => {
+                        // After the opening: up a slice a frame (below).
+                        log::info!(
+                            "join textures: {} read off the main thread came {:.0} ms after it was asked, after the opening; up a slice a frame",
+                            v.len(),
+                            bg.started.elapsed().as_secs_f64() * 1e3
+                        );
+                        i.upload_queue.extend(v);
+                        i.upload_preload |= bg.preload;
+                    }
                     Some(v) => {
                         if bg.preload {
                             i.preloaded = true;
@@ -628,9 +646,11 @@ impl GameTextures {
             let from = i.background_from.as_ref().expect("set above").1.clone();
             let (tx, rx) = std::sync::mpsc::channel();
             let job = ids.clone();
-            let spawned = std::thread::Builder::new().name("join textures".into()).spawn(move || {
-                let _ = tx.send(load(&from.0, &from.1, &job));
-            });
+            let spawned = std::thread::Builder::new()
+                .name("join textures".into())
+                .spawn(move || {
+                    let _ = tx.send(load(&from.0, &from.1, &job));
+                });
             match spawned {
                 Ok(_) => {
                     let preload = std::mem::take(&mut i.preload_waiting);
@@ -642,6 +662,22 @@ impl GameTextures {
         if !opening && i.background_from.is_some() && i.background.is_none() {
             i.background_from = None;
         }
+        // chiacraft (join-textures, 12-11): a slice of a batch that came after the opening.
+        let mut sliced = 0;
+        if !i.upload_queue.is_empty() {
+            let _p = crate::diag::part("textures: upload a slice");
+            let t = std::time::Instant::now();
+            while let Some(l) = i.upload_queue.pop_front() {
+                upload(gpu, &mut i, l);
+                sliced += 1;
+                if t.elapsed() >= UPLOAD_SLICE {
+                    break;
+                }
+            }
+            if i.upload_queue.is_empty() && std::mem::take(&mut i.upload_preload) {
+                i.preloaded = true;
+            }
+        }
         // While a batch is out, the rest wait for the next (the opening's frame goes on).
         let now = if opening { Vec::new() } else { std::mem::take(&mut i.requests) };
         // `load_all`'s all read here, or it asked for none.
@@ -649,6 +685,12 @@ impl GameTextures {
             i.preloaded = true;
         }
         if now.is_empty() && came.is_none() {
+            if sliced > 0 {
+                i.generation = next_generation();
+                i.glow_dirty = true;
+                drop(i);
+                self.flush_glow(gpu);
+            }
             return;
         }
         let t = std::time::Instant::now();
