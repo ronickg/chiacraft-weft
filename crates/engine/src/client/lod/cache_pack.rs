@@ -140,8 +140,6 @@ static PACKS: Mutex<Option<Packs>> = Mutex::new(None);
 impl Pack {
     fn open(dir: &Path) -> std::io::Result<Arc<Pack>> {
         fs::create_dir_all(dir)?;
-        let (generation, end, index) = read_index(dir).unwrap_or((0, 0, FxHashMap::default()));
-        let path = pack_path(dir, generation);
         // One game writes a cache: it holds `tiles.lock` (a file of its own: on Windows a lock on
         // the pack itself would stop the others' reads of it). chiacraft (pack-share, 12-09): a
         // second one in the same folder (two copies of the game, or a server and a client on one
@@ -153,7 +151,11 @@ impl Pack {
             .create(true)
             .truncate(false)
             .open(dir.join("tiles.lock"))?;
-        if lock.try_lock().is_err() {
+        // A previous writer can publish a new generation right up to releasing the lock.
+        let shared = lock.try_lock().is_err();
+        let (generation, end, index) = read_index(dir).unwrap_or_default();
+        let path = pack_path(dir, generation);
+        if shared {
             return Self::open_shared(dir, generation, end, index);
         }
         let file = OpenOptions::new()
@@ -330,6 +332,7 @@ impl Pack {
         let mut slow_since: Option<Instant> = None;
         let mut held_since: Option<Instant> = None;
         let mut logged = Instant::now();
+        let mut retry_compact = None;
         // Hits, misses and stale tiles over the run, for the line's running hit rate.
         let mut run = [0u64; 3];
         loop {
@@ -398,13 +401,23 @@ impl Pack {
                 self.stats[1].fetch_add(total, Ordering::Relaxed);
                 self.stats[2].fetch_add(1, Ordering::Relaxed);
                 drop(s);
-                self.compact_if_due();
+                if retry_compact.is_none_or(|retry| Instant::now() >= retry) {
+                    retry_compact = match self.compact_if_due() {
+                        Ok(()) => None,
+                        Err(e) => {
+                            log::warn!("far tile cache pack: compacting: {e}, retry on a write after {INDEX_EVERY:?}");
+                            Some(Instant::now() + INDEX_EVERY)
+                        }
+                    };
+                }
                 s = self.state.lock();
             }
             let flushing = s.flush && s.pending.is_empty();
             if s.index_dirty && (flushing || (settled && s.index_saved.elapsed() >= INDEX_EVERY)) {
-                save_index(&s);
-                s.index_dirty = false;
+                match save_index(&s.dir, s.generation, s.end, &s.index) {
+                    Ok(()) => s.index_dirty = false,
+                    Err(e) => log::warn!("far tile cache pack: saving index: {e}"),
+                }
                 s.index_saved = Instant::now();
             }
             if flushing {
@@ -459,12 +472,12 @@ impl Pack {
 
     /// Past `pack_max`, the most recently used tiles up to half of it copied to a new generation's
     /// file, which takes over; the old one is removed (or at the next start, if still open).
-    fn compact_if_due(&self) {
+    fn compact_if_due(&self) -> std::io::Result<()> {
         let (old_file, old_generation, dir, mut keep) = {
             let s = self.state.lock();
             let max = pack_max();
             if s.end <= max {
-                return;
+                return Ok(());
             }
             let mut all: Vec<(u64, Spot)> = s.index.iter().map(|(&a, &sp)| (a, sp)).collect();
             all.sort_unstable_by_key(|(_, sp)| std::cmp::Reverse(sp.used));
@@ -496,6 +509,9 @@ impl Pack {
                 at += sp.len as u64;
             }
             out.flush()?;
+            // Publish while the old file and index still agree. Only this thread writes the pack.
+            // A failed rename leaves both the on-disk generation and the live state unchanged.
+            save_index(&dir, generation, at, &index)?;
             Ok((out, index, at))
         })();
         match copied {
@@ -508,7 +524,6 @@ impl Pack {
                 s.generation = generation;
                 s.end = end;
                 s.index = index;
-                save_index(&s);
                 s.index_dirty = false;
                 s.index_saved = Instant::now();
                 drop(s);
@@ -517,9 +532,10 @@ impl Pack {
             }
             Err(e) => {
                 let _ = fs::remove_file(&path);
-                log::warn!("far tile cache pack: compacting: {e}");
+                return Err(e);
             }
         }
+        Ok(())
     }
 }
 
@@ -529,13 +545,13 @@ fn pack_path(dir: &Path, generation: u32) -> PathBuf {
 
 /// `tiles.idx`: magic, generation, the pack's end, the tile count, then address, place, length,
 /// last use of each; a checksum over all of it last.
-fn save_index(s: &State) {
-    let mut out = Vec::with_capacity(28 + s.index.len() * 24 + 8);
+fn save_index(dir: &Path, generation: u32, end: u64, index: &FxHashMap<u64, Spot>) -> std::io::Result<()> {
+    let mut out = Vec::with_capacity(28 + index.len() * 24 + 8);
     out.extend_from_slice(&INDEX_MAGIC);
-    out.extend_from_slice(&s.generation.to_le_bytes());
-    out.extend_from_slice(&s.end.to_le_bytes());
-    out.extend_from_slice(&(s.index.len() as u64).to_le_bytes());
-    for (address, sp) in &s.index {
+    out.extend_from_slice(&generation.to_le_bytes());
+    out.extend_from_slice(&end.to_le_bytes());
+    out.extend_from_slice(&(index.len() as u64).to_le_bytes());
+    for (address, sp) in index {
         out.extend_from_slice(&address.to_le_bytes());
         out.extend_from_slice(&sp.at.to_le_bytes());
         out.extend_from_slice(&sp.len.to_le_bytes());
@@ -543,14 +559,13 @@ fn save_index(s: &State) {
     }
     let sum = super::cache::checksum(&out);
     out.extend_from_slice(&sum.to_le_bytes());
-    let path = s.dir.join("tiles.idx");
-    let tmp = s.dir.join(format!("tiles.idx.{}", std::process::id()));
-    if fs::write(&tmp, &out)
-        .and_then(|_| fs::rename(&tmp, &path))
-        .is_err()
-    {
+    let path = dir.join("tiles.idx");
+    let tmp = dir.join(format!("tiles.idx.{}", std::process::id()));
+    let result = fs::write(&tmp, &out).and_then(|_| fs::rename(&tmp, &path));
+    if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
+    result
 }
 
 fn read_index(dir: &Path) -> Option<(u32, u64, FxHashMap<u64, Spot>)> {
