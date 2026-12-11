@@ -1119,6 +1119,11 @@ pub struct Client {
     rest: f64,
     /// Finished meshes not uploaded yet (the frame's budget ran out).
     meshes: std::collections::VecDeque<world::MeshResult>,
+    /// chiacraft (lod-redesign part G, `core:ho_column`): first meshes held by column until every
+    /// cube of the column here has one (`column_uploads`), and since when the column waits.
+    col_wait: FxHashMap<glam::IVec2, (Instant, Vec<world::MeshResult>)>,
+    /// chiacraft (part G): what `column_uploads` did since its last log line.
+    col_stats: ColStats,
     pub fov: f32,
     /// Share of the widening by sprinting and flying that shows (`core:fov_effects`).
     pub fov_effects: f32,
@@ -1643,6 +1648,8 @@ impl Client {
             terrain_resets: 0,
             terrain_view: (IVec3::MAX, 0),
             meshes: std::collections::VecDeque::new(),
+            col_wait: FxHashMap::default(),
+            col_stats: ColStats::default(),
             terrain_left: None,
             budget: std::time::Duration::from_secs_f64(MIN_BUDGET),
             upload_budget: std::time::Duration::from_secs_f64(MIN_BUDGET),
@@ -1906,6 +1913,78 @@ impl Client {
         crate::content::in_off_hand(content(), self.me.kind, &self.inventory)
     }
 
+    /// chiacraft (lod-redesign part G, 12-09, `core:ho_column`): the columns whose first meshes are
+    /// all here (every cube of the column this client has, `ClientWorld::column_unshown`), or that
+    /// waited `core:ho_column_ms`, are uploaded whole this frame, past the upload budget, nearest
+    /// first, at most `core:ho_column_cap` columns and `core:ho_column_frame_ms` a frame (0: all). So a tree's ground, trunk and
+    /// crown cubes appear in one frame, not one by one as the budget let them (family (f), near
+    /// build-up). Off: what waits goes back to the budgeted queue.
+    fn column_uploads(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, center: IVec3) {
+        if self.col_wait.is_empty() {
+            self.col_stats.log();
+            return;
+        }
+        if !world::ho_column() {
+            for (_, (_, rs)) in self.col_wait.drain() {
+                self.meshes.extend(rs);
+            }
+            return;
+        }
+        let wait = std::time::Duration::from_millis(
+            crate::config::try_by_name("core:ho_column_ms").map_or(250.0, |id| crate::config::get(id).max(0.0)) as u64,
+        );
+        let cap = crate::config::try_by_name("core:ho_column_cap").map_or(0.0, |id| crate::config::get(id).max(0.0)) as usize;
+        // chiacraft (lod-redesign, 12-10): at most this long a frame (0: no limit); a column started goes up whole, the
+        // rest wait for the next frame, nearest first still (HCCbw f429: 47 columns at once, 8.9 ms, a repeated frame).
+        let budget = std::time::Duration::from_secs_f64(
+            crate::config::try_by_name("core:ho_column_frame_ms").map_or(2.0, |id| crate::config::get(id).max(0.0)) / 1000.0,
+        );
+        let now = Instant::now();
+        let world = &self.world;
+        let mut due: Vec<(i64, glam::IVec2, bool)> = self
+            .col_wait
+            .iter_mut()
+            .filter_map(|(&col, (since, rs))| {
+                rs.retain(|r| world.current(r) && !world.shown(r.pos));
+                let mut have: Vec<IVec3> = rs.iter().map(|r| r.pos).collect();
+                have.sort_unstable_by_key(|p| (p.y, p.x, p.z));
+                have.dedup();
+                let whole = have.len() as u32 >= world.column_unshown(col);
+                let late = now.duration_since(*since) >= wait;
+                (rs.is_empty() || whole || late).then(|| {
+                    let d = (col - glam::IVec2::new(center.x, center.z))
+                        .abs()
+                        .max_element() as i64;
+                    (d, col, whole || rs.is_empty())
+                })
+            })
+            .collect();
+        due.sort_unstable_by_key(|d| d.0);
+        let t = Instant::now();
+        let mut columns = 0usize;
+        for (_, col, whole) in due {
+            if cap > 0 && columns >= cap || !budget.is_zero() && columns > 0 && t.elapsed() >= budget {
+                break;
+            }
+            let Some((since, rs)) = self.col_wait.remove(&col) else { continue };
+            if rs.is_empty() {
+                continue;
+            }
+            columns += 1;
+            self.col_stats
+                .note(now.duration_since(since), whole, rs.len());
+            for r in rs {
+                if self.world.current(&r) && !self.world.shown(r.pos) {
+                    self.render.upload(gpu, textures, (0, r.pos), &r.mesh);
+                    self.world.mark_shown(r.pos);
+                }
+            }
+        }
+        self.col_stats
+            .frame(columns, t.elapsed(), self.col_wait.len());
+        self.col_stats.log();
+    }
+
     /// Starts the terrain over for dimension `dim` (joined, or moved to another dimension).
     fn reset_terrain(&mut self, dim: u32, fwd: &mut Vec<terrain::In>) {
         self.grabbed_body = None;
@@ -1913,6 +1992,7 @@ impl Client {
         self.world.clear();
         self.wires.clear();
         self.meshes.clear();
+        self.col_wait.clear();
         self.landings.clear();
         self.weather_override = None;
         self.lightning.clear();
@@ -3249,7 +3329,26 @@ impl Client {
                 .upload(gpu, textures, (0, result.pos), &result.mesh);
             self.world.mark_shown(result.pos);
         }
-        self.meshes.extend(later);
+        if world::ho_column() {
+            // chiacraft (lod-redesign part G): a cube's first mesh waits with its column's.
+            for r in later {
+                if self.world.shown(r.pos) {
+                    self.meshes.push_back(r);
+                } else {
+                    let col = glam::IVec2::new(r.pos.x, r.pos.z);
+                    self.col_wait
+                        .entry(col)
+                        .or_insert_with(|| (Instant::now(), Vec::new()))
+                        .1
+                        .push(r);
+                }
+            }
+        } else {
+            self.meshes.extend(later);
+        }
+        drop(p);
+        let p = crate::diag::part("uploads by column");
+        self.column_uploads(gpu, textures, center);
         drop(p);
         let p = crate::diag::part("pit log");
         // chiacraft (lod-ab, 12-01, `core:pit_log`): the sky rectangles at view 32. Every 6th frame,
@@ -4736,7 +4835,12 @@ impl Client {
                     + 128 * (far_water_debug() == 2) as u32
                     + 256 * (far_water_debug() == 3) as u32
                     // bit 512, `core:far_water_blend` (`world.wgsl` `lod_vertex`'s `water_mix`).
-                    + 512 * lod::water_blend() as u32) as f32,
+                    + 512 * lod::water_blend() as u32
+                    // chiacraft (far-glass, 12-09): bit 1024, `core:far_glass_dark` (`world.wgsl` `lod_face_color`).
+                    + 1024 * lod::glass_dark() as u32
+                    // chiacraft (lod-redesign, 12-09): bit 2048, far-glass-cut's mix on cut-out cells
+                    // (`core:far_glass_dark` and `core:ho_look`).
+                    + 2048 * lod::glass_cut() as u32) as f32,
             ],
             clouds: self.sky.cloud_shade[0],
             cloud_cells: self.sky.cloud_shade[1],
@@ -6181,4 +6285,68 @@ fn far_water_behind() -> u32 {
 /// chiacraft (far-water-match, 12-08, checks only): `core:far_water_debug` (`world.wgsl` `water_debug`).
 fn far_water_debug() -> u32 {
     crate::config::try_by_name("core:far_water_debug").map_or(0, |id| crate::config::get(id) as u32)
+}
+
+/// chiacraft (lod-redesign part G, 12-09): `Running::column_uploads` counted for a once-a-second
+/// `ho column:` line under the `load` target (`--log load=debug`): the cube delay it adds (how long
+/// columns waited) and the frame time its past-budget uploads took.
+#[derive(Default)]
+struct ColStats {
+    whole: u32,
+    late: u32,
+    meshes: u32,
+    wait_ms_sum: f64,
+    wait_ms_max: f64,
+    cols_frame_max: usize,
+    up_ms_max: f64,
+    up_ms_sum: f64,
+    waiting_max: usize,
+    last: Option<Instant>,
+}
+
+impl ColStats {
+    fn note(&mut self, waited: std::time::Duration, whole: bool, meshes: usize) {
+        let ms = waited.as_secs_f64() * 1000.0;
+        if whole {
+            self.whole += 1
+        } else {
+            self.late += 1
+        }
+        self.meshes += meshes as u32;
+        self.wait_ms_sum += ms;
+        self.wait_ms_max = self.wait_ms_max.max(ms);
+    }
+
+    fn frame(&mut self, columns: usize, took: std::time::Duration, waiting: usize) {
+        let ms = took.as_secs_f64() * 1000.0;
+        self.cols_frame_max = self.cols_frame_max.max(columns);
+        self.up_ms_max = self.up_ms_max.max(ms);
+        self.up_ms_sum += ms;
+        self.waiting_max = self.waiting_max.max(waiting);
+    }
+
+    fn log(&mut self) {
+        let now = Instant::now();
+        let last = *self.last.get_or_insert(now);
+        if now.duration_since(last).as_secs_f32() < 1.0 {
+            return;
+        }
+        let n = self.whole + self.late;
+        if n > 0 {
+            log::debug!(
+                target: "load",
+                "ho column: {} columns whole, {} by time ({} meshes); waited {:.0} ms avg, {:.0} max; past-budget uploads {:.2} ms a second, worst frame {:.2} ms ({} columns); {} columns waiting at most",
+                self.whole,
+                self.late,
+                self.meshes,
+                self.wait_ms_sum / n as f64,
+                self.wait_ms_max,
+                self.up_ms_sum,
+                self.up_ms_max,
+                self.cols_frame_max,
+                self.waiting_max
+            );
+        }
+        *self = ColStats { last: Some(now), ..ColStats::default() };
+    }
 }

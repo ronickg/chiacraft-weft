@@ -1837,7 +1837,11 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
     // are those corners; else this group's (`LOD_GROUP_SIDE` + 1 a side, `cell_corners`), their
     // CPU-made heights after the samples', `LOD_SIDE` + 1 a row.
     let cave_corners = caves && s < 8;
-    let prefilter = jobs[job + 3u] != 0;
+    let prefilter = (u32(jobs[job + 3u]) & 1u) != 0u;
+    // chiacraft (lod-redesign, 12-10, `core:lod_prefilter_wet`, the fourth word's bit 1): a cell
+    // whose middle column lies under the sea keeps its own ground, so a shore corner cannot lift it
+    // over the water the finer tiles draw there.
+    let prefilter_wet = (u32(jobs[job + 3u]) & 2u) != 0u;
     let cell_corners = prefilter && !cave_corners;
     let cell_side = LOD_GROUP_SIDE + 1u;
     var corners_n = select(0u, u32(span.x * span.y), cave_corners);
@@ -1890,6 +1894,7 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
     // chiacraft (lod-morph): the prefiltered ground (see `prefilter` above); the caves below
     // still look from the middle column's own, and an opening they find keeps theirs.
     var high = c.height;
+    var wet_raised = false;
     if prefilter {
         var n0 = (id.y % LOD_GROUP_SIDE) * cell_side + id.x % LOD_GROUP_SIDE;
         var row = cell_side;
@@ -1898,7 +1903,14 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
             n0 = u32(cell.y * span.x + cell.x);
             row = u32(span.x);
         }
-        high = max(high, max(max(lod_corners[n0], lod_corners[n0 + 1u]), max(lod_corners[n0 + row], lod_corners[n0 + row + 1u])));
+        let corners_high = max(max(lod_corners[n0], lod_corners[n0 + 1u]), max(lod_corners[n0 + row], lod_corners[n0 + row + 1u]));
+        // chiacraft (lod-redesign, 12-10): a wet middle a shore corner would lift to the sea or over
+        // it, marked in the fourth word's top bit (`lod::WET_RAISED`, the far wet probe), whichever rule draws it.
+        let wet = desc[D_HAS_SEA] != 0 && c.height < desc[D_SEA];
+        wet_raised = wet && corners_high >= desc[D_SEA];
+        if !(prefilter_wet && wet) {
+            high = max(high, corners_high);
+        }
     }
     var y = high;
     let biome = c.biome;
@@ -1954,7 +1966,7 @@ fn lod(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) la
     outp[o] = (u32(y) & 65535u) | (u32(top) << 16u);
     outp[o + 1u] = (u32(biome) & 65535u) | (u32(under) << 16u);
     outp[o + 2u] = over;
-    outp[o + 3u] = (soil << LOD_SOIL_DEPTH_SHIFT) | open_floor;
+    outp[o + 3u] = (min(soil, 32767u) << LOD_SOIL_DEPTH_SHIFT) | open_floor | select(0u, 0x80000000u, wet_raised);
     if caves && s <= i32(LOD_CAVE_REACH) {
         let scratch = lod_scratch(tile, k);
         outp[scratch] = bitcast<u32>(y);

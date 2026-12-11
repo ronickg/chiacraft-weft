@@ -378,6 +378,10 @@ struct Slot {
     mask: Box<[u64; MASK_WORDS]>,
     block: Mutex<Option<Arc<Block>>>,
     used: AtomicU64,
+    /// chiacraft (rf1, 12-11, `core:lod_merge_versions`): the client's columns version when this block
+    /// last changed (`ColumnStore::set_at`, `stamp`): a merged cell over it made before is made again
+    /// (`client::lod::merge`), with no per-cell mark. 0: not kept.
+    changed: AtomicU64,
 }
 
 impl Slot {
@@ -406,6 +410,7 @@ impl Slot {
                     .as_ref()
                     .map_or(0, |p| p.tick.fetch_add(1, Ordering::Relaxed)),
             ),
+            changed: AtomicU64::new(0),
         });
         if let Some(p) = &slot.pager {
             p.hold(&slot);
@@ -534,6 +539,29 @@ impl ColumnStore {
         false
     }
 
+    /// chiacraft (far-trees-past-import, 12-10): whether every column in `x0..x0 + w` by `z0..z0 + h` is
+    /// saved (never reads the disk): a far tile wholly over an imported world's land.
+    pub fn all_in(&self, x0: i32, z0: i32, w: i32, h: i32) -> bool {
+        let (bx0, bz0, bx1, bz1) = (x0 >> SHIFT, z0 >> SHIFT, (x0 + w - 1) >> SHIFT, (z0 + h - 1) >> SHIFT);
+        for bz in bz0..=bz1 {
+            for bx in bx0..=bx1 {
+                let Some(slot) = self.blocks.get(&IVec2::new(bx, bz)) else { return false };
+                if slot.columns == (SIDE * SIDE) as usize {
+                    continue;
+                }
+                let o = IVec2::new(bx << SHIFT, bz << SHIFT);
+                let (lx0, lz0) = ((x0 - o.x).max(0), (z0 - o.y).max(0));
+                let (lx1, lz1) = ((x0 + w - o.x).min(SIDE), (z0 + h - o.y).min(SIDE));
+                for lz in lz0..lz1 {
+                    if !(lx0..lx1).all(|lx| slot.has((lz * SIDE + lx) as usize)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// Every saved column in `x0..=x1` by `z0..=z1`.
     pub fn each_in(&self, x0: i32, z0: i32, x1: i32, z1: i32, mut f: impl FnMut(LodColumn)) {
         for bz in (z0 >> SHIFT)..=(z1 >> SHIFT) {
@@ -561,6 +589,12 @@ impl ColumnStore {
     /// Sets the columns given (`None`: gone), each block they touch made again once. Returns
     /// which of them changed.
     pub fn set<'a>(&mut self, cols: impl IntoIterator<Item = (IVec2, Option<&'a LodColumn>)>) -> Vec<IVec2> {
+        self.set_at(cols, None)
+    }
+
+    /// chiacraft (rf1, 12-11, `core:lod_merge_versions`): `set`, with each block it makes again stamped
+    /// `version` (`changed_at`); a block left with no column is kept, empty, so its stamp stays.
+    pub fn set_at<'a>(&mut self, cols: impl IntoIterator<Item = (IVec2, Option<&'a LodColumn>)>, version: Option<u64>) -> Vec<IVec2> {
         let mut by_block: FxHashMap<IVec2, FxHashMap<usize, Option<&LodColumn>>> = FxHashMap::default();
         let mut held: FxHashMap<IVec2, Arc<Block>> = FxHashMap::default();
         let mut changed = Vec::new();
@@ -588,13 +622,33 @@ impl ColumnStore {
             let empty = Block { index: vec![0; COLUMNS], ..Block::default() };
             let new = old.as_deref().unwrap_or(&empty).rebuilt(origin, &changes);
             self.len = self.len + new.records.len() - before;
-            if new.records.is_empty() {
+            if new.records.is_empty() && version.is_none() {
                 self.blocks.remove(&b);
             } else {
-                self.blocks.insert(b, Slot::new(&self.pager, new));
+                let slot = Slot::new(&self.pager, new);
+                if let Some(v) = version {
+                    slot.changed.store(v, Ordering::Relaxed);
+                }
+                self.blocks.insert(b, slot);
             }
         }
         changed
+    }
+
+    /// chiacraft (rf1, `core:lod_merge_versions`): the version block `b` (`block_of`) last changed at
+    /// (0: none kept, or no such block).
+    pub fn changed_at(&self, b: IVec2) -> u64 {
+        self.blocks.get(&b).map_or(0, |s| s.changed.load(Ordering::Relaxed))
+    }
+
+    /// chiacraft (rf1, `core:lod_column_intake`): blocks `blocks` changed at `version` (made on the intake
+    /// thread, stamped by the frame as it takes them).
+    pub fn stamp(&self, blocks: &[IVec2], version: u64) {
+        for b in blocks {
+            if let Some(s) = self.blocks.get(b) {
+                s.changed.store(version, Ordering::Relaxed);
+            }
+        }
     }
 
     /// Blocks, columns, spans, bytes held and bytes on disk (the lod memory log).
@@ -670,6 +724,22 @@ mod tests {
             assert_eq!(store.get(c.x, c.z).as_ref(), Some(c));
         }
         assert!(store.stats().4 > 0, "written to disk");
+    }
+
+    #[test]
+    fn all_in_needs_every_column() {
+        let mut store = ColumnStore::default();
+        let cols: Vec<LodColumn> = (0..100)
+            .flat_map(|z| (0..100).map(move |x| col(x, z, 70, &[])))
+            .collect();
+        store.set(cols.iter().map(|c| (IVec2::new(c.x, c.z), Some(c))));
+        assert!(store.all_in(0, 0, 100, 100));
+        assert!(store.all_in(10, 70, 5, 30));
+        assert!(!store.all_in(0, 0, 101, 100));
+        assert!(!store.all_in(-1, 0, 2, 2));
+        store.set([(IVec2::new(50, 50), None)]);
+        assert!(!store.all_in(40, 40, 20, 20));
+        assert!(store.all_in(51, 40, 20, 20));
     }
 
     #[test]

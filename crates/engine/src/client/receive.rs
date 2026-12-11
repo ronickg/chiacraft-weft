@@ -59,6 +59,20 @@ impl Client {
         if self.joined && self.far_fill.is_none() && !self.far_fill_logged {
             self.far_fill = Some(t);
         }
+        // chiacraft (rf1, 12-11, `core:lod_column_intake`): whole messages to the intake thread, which makes
+        // the store; the frame takes in what it made (a store copy and each slice's bookkeeping) for at most
+        // the budget. The key is read once a session (`Lod::column_intake`, LOD review F2).
+        if self.lod.column_intake() {
+            while self.lod_inbox.front().is_some_and(|m| m.4 == 0) {
+                let (dim, all, part, cols, _) = self.lod_inbox.pop_front().expect("front");
+                self.lod.intake_send(dim, all, part, cols);
+            }
+            let (n, firsts) = self.lod.intake_take(budget);
+            if !self.joined && crate::chiacraft::join_timeline::active() {
+                self.join_lod_columns.0 += n;
+                self.join_lod_columns.1 += firsts;
+            }
+        }
         while t.elapsed() < budget {
             let Some((dim, all, part, cols, done)) = self.lod_inbox.front_mut() else { break };
             let block = |c: &crate::server::lod_tops::LodColumn| crate::server::lod_store::block_of(c.x, c.z);
@@ -116,7 +130,7 @@ impl Client {
                 self.join_lod_columns.1 += first as usize;
             }
         }
-        self.lod_spent_ms = if self.lod_inbox.is_empty() { 0.0 } else { t.elapsed().as_secs_f32() * 1000.0 };
+        self.lod_spent_ms = if self.lod_inbox.is_empty() && !self.lod.intake_busy() { 0.0 } else { t.elapsed().as_secs_f32() * 1000.0 };
         if !self.joined && crate::chiacraft::join_timeline::active() {
             self.join_lod_columns.2 += t.elapsed().as_secs_f64();
         }
@@ -124,6 +138,7 @@ impl Client {
         // far tile the view wants made (`lod::settled`).
         if let Some(entered) = self.far_fill
             && self.lod_inbox.is_empty()
+            && !self.lod.intake_busy()
             && crate::client::lod::settled()
         {
             log::info!(target: "join", "far view complete {:.2} s after the entry", entered.elapsed().as_secs_f64());

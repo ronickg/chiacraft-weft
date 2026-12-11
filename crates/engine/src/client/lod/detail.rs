@@ -68,6 +68,7 @@ impl<'a> Detail<'a> {
         saved: &Columns,
         heights: &[[i32; GRID]; GRID],
         grove: &mut forest::TileForest,
+        sites: Option<&super::ImportSites>,
     ) -> Structures {
         let snap = self.snapshot;
         let def = snap.def();
@@ -75,6 +76,9 @@ impl<'a> Detail<'a> {
         let end = origin + IVec2::splat(CELLS - 1);
         let margin = forest::shadow_margin(1);
         let mut generated = FxHashMap::<IVec2, Vec<Span>>::default();
+        // chiacraft (far-trees-past-import): roots ours, on the import's columns, in regions on their way;
+        // blocks of ours cut over the import's columns (`forest::PastImport`).
+        let mut tally = forest::PastImport::default();
         for (fi, feature) in def.features.iter().enumerate() {
             let Some((spacing, _)) = feature.impostor_grid() else { continue };
             let s = IVec2::splat(spacing);
@@ -95,8 +99,30 @@ impl<'a> Detail<'a> {
                     {
                         continue;
                     }
+                    // chiacraft (far-trees-past-import, 12-10): in an imported world, only past its edge
+                    // (`super::ImportSites`): a root on the import's columns or in a region on its way, none.
+                    if let Some(s) = sites {
+                        match s.site(root) {
+                            super::Site::Ours => {}
+                            super::Site::Imported => {
+                                if root.cmpge(origin).all() && root.cmple(end).all() {
+                                    tally.imported += 1;
+                                    tally.imported_box = Some(forest::grow(tally.imported_box, root));
+                                }
+                                continue;
+                            }
+                            super::Site::Pending => {
+                                tally.pending += 1;
+                                continue;
+                            }
+                        }
+                    }
                     let Some(start) = start_at(snap.c, def, snap.dim, snap.seed, fi, (x, z)) else { continue };
                     let own = root.cmpge(origin).all() && root.cmple(end).all();
+                    if sites.is_some() && own {
+                        tally.ours += 1;
+                        tally.ours_box = Some(forest::grow(tally.ours_box, root));
+                    }
                     let top = start.hi.y + 1;
                     let middle = start.pos.y + (top - start.pos.y).max(0) / 2;
                     let mut canopy = FxHashSet::default();
@@ -110,10 +136,16 @@ impl<'a> Detail<'a> {
                         }
                         let here = if split { at.cmpge(origin).all() && at.cmple(end).all() } else { own };
                         let local = at - origin;
+                        if here && sites.is_some_and(|s| s.site(at) != super::Site::Ours) {
+                            tally.crown_over += 1;
+                        }
                         if here
                             && local.min_element() >= -(lod_face::DETAIL_PAD as i32)
                             && local.max_element() <= (lod_face::POS_MASK - lod_face::DETAIL_PAD) as i32
                             && self.block(p, false) == state
+                            // chiacraft (far-trees-past-import): its blocks over the import's columns stay
+                            // the import's, as the cubes keep a saved cube's blocks.
+                            && sites.is_none_or(|s| s.site(at) == super::Site::Ours)
                             && !saved.get(&at).is_some_and(|col| {
                                 col.top != 0 && p.y <= col.y || col.spans.iter().any(|s| s.bottom <= p.y && p.y <= s.top)
                             })
@@ -136,6 +168,9 @@ impl<'a> Detail<'a> {
                     }
                 }
             }
+        }
+        if sites.is_some() {
+            tally.log(key, false);
         }
         let mut columns = saved.clone();
         let mut outside = FxHashMap::default();
@@ -188,6 +223,7 @@ impl<'a> Detail<'a> {
 /// block over the ground: all the pack's far cover needs (`vs_lod` lays its own square on the
 /// ground from it; the plant's own planes never showed past the tufts). Returns the plant's top
 /// (`y` for none).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn plant_record(
     c: &crate::content::Content,
     cell: IVec2,
@@ -196,6 +232,7 @@ pub(super) fn plant_record(
     biome: u32,
     light: u32,
     color: Option<glam::Vec3>,
+    (xs, zs): ([u32; 2], [u32; 2]),
     out: &mut Vec<[u32; 4]>,
 ) -> i32 {
     let info = &c.states[state as usize];
@@ -219,7 +256,9 @@ pub(super) fn plant_record(
     // The model's height in sixteenths (the pack stands an upright tuft this tall: `vs_lod`).
     let top = drawn.boxes.iter().map(|b| b.max[1]).fold(0.0f32, f32::max);
     let top = if top <= 1.0 { top * 16.0 } else { top };
-    q = lod_plant_box(q, [0, 0, 0], [16, (top.round() as u32).clamp(4, 16), 16]);
+    // (far-tree-cover, 12-09) Its x and z edges: the whole cell, or a coarse cell's sample's share of it
+    // around the sample's block (`far_plant_samples`), where its plane or tuft stands.
+    q = lod_plant_box(q, [xs[0], 0, zs[0]], [xs[1], (top.round() as u32).clamp(4, 16), zs[1]]);
     // Its texture's mean in its tint (`Cover`'s plant colour) where known: the tint alone left a
     // grass tuft whose texture holds its colour white (hv68: far tufts pink-beige, luma 191).
     let tinted = [16, 8, 0].map(|n| ((rgb >> n) & 255) as f32 / 255.0);

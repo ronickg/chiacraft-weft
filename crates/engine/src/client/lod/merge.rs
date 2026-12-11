@@ -140,8 +140,9 @@ fn any_saved(saved: &SavedColumns, level: u32, cx: i32, cz: i32) -> bool {
 }
 
 enum Entry {
-    /// Made from the columns as they were then, with what each span covers.
-    Made(Option<Arc<LodColumn>>, Cover),
+    /// Made from the columns as they were then, with what each span covers, and (rf1) the columns
+    /// version it was made at (`core:lod_merge_versions`: made again once a block under it changed later).
+    Made(Option<Arc<LodColumn>>, Cover, u64),
     /// A column under it changed at this version: made again by a job that saw it.
     Stale(u64),
 }
@@ -154,12 +155,39 @@ type Shard = Mutex<FxHashMap<(u32, i32, i32), Entry>>;
 /// The merged cells of every level, kept between tiles.
 pub(super) struct Merged {
     cells: Box<[Shard; SHARDS]>,
+    /// chiacraft (rf1, 12-11, `core:lod_merge_versions`, set by `Lod` each frame): a cell is stale when a
+    /// store block under it changed after it was made (`ColumnStore::changed_at`), so a change marks no
+    /// cell (`forget`, `forget_area` unused). Before, every change wrote a `Stale` entry into the shards
+    /// for every cell over it, on the frame: ~7M of them over an imported world's intake, the shards'
+    /// growth (a ~10 MB rehash each) in 25-32 ms frames (tfallCAPn1 186-205 s); and `forget_area` missed
+    /// the crown cells (`CROWNS_BIT`), which kept a crowns cell over a later slice as it was.
+    versions: std::sync::atomic::AtomicBool,
 }
 
 impl Default for Merged {
     fn default() -> Self {
-        Merged { cells: Box::new(std::array::from_fn(|_| Mutex::default())) }
+        Merged { cells: Box::new(std::array::from_fn(|_| Mutex::default())), versions: std::sync::atomic::AtomicBool::new(false) }
     }
+}
+
+/// chiacraft (rf1, `core:lod_merge_versions`): whether a store block under the cell `cx`, `cz` of `level`
+/// changed after version `at` (a cell of level 7 or less lies over at most 2 x 2 blocks).
+fn changed_after(saved: &SavedColumns, level: u32, cx: i32, cz: i32, at: u64) -> bool {
+    let side = crate::server::lod_store::BLOCK_SIDE;
+    let (x0, z0) = (cx << level, cz << level);
+    let (x1, z1) = (((cx + 1) << level) - 1, ((cz + 1) << level) - 1);
+    for bz in blocks_over(z0, z1, side) {
+        for bx in blocks_over(x0, x1, side) {
+            if saved.changed_at(glam::IVec2::new(bx, bz)) > at {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn blocks_over(a: i32, b: i32, side: i32) -> std::ops::RangeInclusive<i32> {
+    a.div_euclid(side)..=b.div_euclid(side)
 }
 
 fn shard(cells: &[Shard; SHARDS], key: (u32, i32, i32)) -> std::sync::MutexGuard<'_, FxHashMap<(u32, i32, i32), Entry>> {
@@ -177,7 +205,7 @@ impl Merged {
             let shard = shard.lock().unwrap();
             cells += shard.capacity();
             for entry in shard.values() {
-                if let Entry::Made(Some(col), _) = entry {
+                if let Entry::Made(Some(col), _, _) = entry {
                     columns += 1;
                     spans += col.spans.capacity();
                     scatter += col.removed_scatter.capacity();
@@ -187,6 +215,16 @@ impl Merged {
         let entry = size_of::<((u32, i32, i32), Entry)>() + 1;
         let bytes = cells * entry + columns * (size_of::<LodColumn>() + 16) + spans * size_of::<Span>() + scatter * 4;
         (cells, columns, spans, bytes)
+    }
+
+    /// chiacraft (rf1): `core:lod_merge_versions` as it is now (`Lod`, each frame).
+    pub(super) fn set_versions(&self, on: bool) {
+        self.versions.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// chiacraft (rf1): whether cells go stale by their blocks' versions (no per-cell marks).
+    pub(super) fn versions(&self) -> bool {
+        self.versions.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Everything again (a new dimension or a whole new set of columns).
@@ -262,10 +300,18 @@ impl Merged {
         // Cells made with and without the crowns rule are kept apart: a job still running with
         // the setting's old value never leaves its cells for the new one.
         let key = (level | u32::from(crowns) << CROWNS_BIT, cx, cz);
-        if level >= KEPT
-            && let Some(Entry::Made(col, cover)) = shard(&self.cells, key).get(&key)
-        {
-            return col.clone().map(|c| (c, Some(*cover)));
+        let versions = self.versions();
+        if level >= KEPT {
+            let kept = match shard(&self.cells, key).get(&key) {
+                Some(Entry::Made(col, cover, at)) => Some((col.clone(), *cover, *at)),
+                _ => None,
+            };
+            // chiacraft (rf1, `core:lod_merge_versions`): a cell made before a block under it changed is made again.
+            if let Some((col, cover, at)) = kept
+                && !(versions && changed_after(saved, level, cx, cz, at))
+            {
+                return col.map(|c| (c, Some(cover)));
+            }
         }
         if level < EMPTY_KEPT && !any_saved(saved, level, cx, cz) {
             return None;
@@ -294,11 +340,13 @@ impl Merged {
         match cells.get(&key) {
             // Changed after this job's columns were taken: left for a job that has the change.
             Some(Entry::Stale(v)) if *v > version => {}
+            // chiacraft (rf1): one made from later columns stays.
+            Some(Entry::Made(_, _, at)) if versions && *at > version => {}
             _ => {
                 let (col, cover) = made
                     .clone()
                     .map_or((None, [0; MAX_SPANS]), |(c, cover)| (Some(c), cover));
-                cells.insert(key, Entry::Made(col, cover));
+                cells.insert(key, Entry::Made(col, cover, version));
             }
         }
         made.map(|(c, cover)| (c, Some(cover)))
@@ -594,7 +642,36 @@ mod tests {
         );
         assert!(matches!(shard(&merged.cells, (2, 0, 0)).get(&(2, 0, 0)), Some(Entry::Stale(5))));
         merged.get(&saved, &Parts::default(), 5, 2, 0, 0, false);
-        assert!(matches!(shard(&merged.cells, (2, 0, 0)).get(&(2, 0, 0)), Some(Entry::Made(Some(_), _))));
+        assert!(matches!(shard(&merged.cells, (2, 0, 0)).get(&(2, 0, 0)), Some(Entry::Made(Some(_), _, _))));
+    }
+
+    /// chiacraft (rf1, `core:lod_merge_versions`): a kept cell, crowns and not, is made again once a block
+    /// under it changed later, with nothing marked in the cells; and a block left empty keeps its stamp.
+    #[test]
+    fn a_block_changed_later_makes_its_cells_again_crowns_too() {
+        let mut saved = SavedColumns::default();
+        saved.set_at([(glam::IVec2::new(0, 0), Some(&*col(0, 0, 64, &[(65, 66, 3)])))], Some(1));
+        let merged = Merged::default();
+        merged.set_versions(true);
+        for crowns in [false, true] {
+            let a = merged.get(&saved, &Parts::default(), 1, 2, 0, 0, crowns).unwrap();
+            assert_eq!(a.spans[0].block, 3);
+        }
+        // The column changes at version 2: no mark written, both cells made again from it.
+        saved.set_at([(glam::IVec2::new(0, 0), Some(&*col(0, 0, 64, &[(65, 66, 4)])))], Some(2));
+        for crowns in [false, true] {
+            let b = merged.get(&saved, &Parts::default(), 2, 2, 0, 0, crowns).unwrap();
+            assert_eq!(b.spans[0].block, 4, "crowns {crowns}");
+        }
+        // A job still on version 1 makes it from its older columns but never replaces the newer cell.
+        let mut old = SavedColumns::default();
+        old.set_at([(glam::IVec2::new(0, 0), Some(&*col(0, 0, 64, &[(65, 66, 3)])))], Some(1));
+        merged.get(&old, &Parts::default(), 1, 2, 0, 0, false);
+        assert!(matches!(shard(&merged.cells, (2, 0, 0)).get(&(2, 0, 0)), Some(Entry::Made(_, _, 2))));
+        // The column gone at version 3: the block stays, empty, and the cell is none.
+        saved.set_at([(glam::IVec2::new(0, 0), None)], Some(3));
+        assert_eq!(saved.changed_at(glam::IVec2::ZERO), 3);
+        assert!(merged.get(&saved, &Parts::default(), 3, 2, 0, 0, false).is_none());
     }
 
     #[test]

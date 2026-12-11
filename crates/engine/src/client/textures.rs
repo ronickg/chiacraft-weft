@@ -80,6 +80,30 @@ struct Inner {
     looks_full: bool,
     /// Texture id of each stack's `layers` made so far, by its text.
     layered: FxHashMap<String, u32>,
+    /// chiacraft (cover-batch, 12-10): an entry's side and its first frame's mips of `SMALL` px and
+    /// less, decoded for `impostor_texels` before it is uploaded (`impostor_prefetch`).
+    prefetched: FxHashMap<u32, (u32, Vec<Vec<u8>>)>,
+    /// chiacraft (cover-batch): `load_all` has run.
+    preloaded: bool,
+}
+
+/// chiacraft (cover-batch, 12-10): `impostor_texels` calls answered from kept mips (`HITS`) and
+/// those that read and decoded the whole picture (`MISSES`), for the join's cover line.
+static IMPOSTOR_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static IMPOSTOR_MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (cover-batch, 12-10): `impostor_texels`' (hits, misses) so far.
+pub(super) fn impostor_counts() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (IMPOSTOR_HITS.load(Relaxed), IMPOSTOR_MISSES.load(Relaxed))
+}
+
+/// The mips of `SMALL` px and less of `mips`, a picture `size` wide (its first frame's chain).
+fn small_mips(mips: &[Vec<u8>], size: u32) -> Vec<Vec<u8>> {
+    mips.iter()
+        .skip(size.max(1).ilog2().saturating_sub(SMALL.ilog2()) as usize)
+        .cloned()
+        .collect()
 }
 
 pub struct GameTextures {
@@ -101,6 +125,16 @@ const MAX_LOOKS: usize = 4096;
 
 /// Generations count up across reloads, so a table built from an older set never looks current.
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// chiacraft (pack-reload, 12-10): how many times the textures were built again for other assets
+/// (`GameTextures::reload`: a resource pack turned on or off). The far terrain's description reads
+/// the textures' colours, so it is made again when this moves (`client::lod`, `core:lod_pack_reload`).
+static RELOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (pack-reload, 12-10): `RELOADS`.
+pub(crate) fn reloads() -> u64 {
+    RELOADS.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 fn next_generation() -> u64 {
     GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
@@ -194,6 +228,8 @@ impl GameTextures {
                 looks: FxHashMap::default(),
                 looks_full: false,
                 layered: FxHashMap::default(),
+                prefetched: FxHashMap::default(),
+                preloaded: false,
             }),
             blank,
         };
@@ -392,7 +428,14 @@ impl GameTextures {
             todo.len()
         };
         self.load_requested(gpu);
+        self.inner.borrow_mut().preloaded = true;
         n
+    }
+
+    /// chiacraft (cover-batch, 12-10): whether every texture was loaded once (`load_all`, the
+    /// join's preload), so `impostor_texels` finds their small mips kept.
+    pub(super) fn preloaded(&self) -> bool {
+        self.inner.borrow().preloaded
     }
 
     /// A small face image for distant silhouettes, from the same resolved asset as the mesh.
@@ -401,18 +444,69 @@ impl GameTextures {
         let Some(&entry) = i.ids.get(id as usize) else { return vec![[255, 0, 255, 255]; side * side].into_boxed_slice() };
         // The mips kept at upload: the same pixels as a fresh load, without the disk.
         let en = &i.entries[entry as usize];
-        if side.is_power_of_two() && side <= SMALL as usize && !en.small.is_empty() {
-            let level = en.size.ilog2().saturating_sub(side.ilog2());
-            let skip = en.size.ilog2().saturating_sub(SMALL.ilog2());
-            if let Some(mip) = en.small.get((level - skip) as usize) {
-                let width = (en.size >> level) as usize;
+        // chiacraft (cover-batch): or the mips `impostor_prefetch` kept before the upload.
+        let kept =
+            if !en.small.is_empty() { Some((en.size, &en.small)) } else { i.prefetched.get(&entry).map(|(size, small)| (*size, small)) };
+        if side.is_power_of_two()
+            && side <= SMALL as usize
+            && let Some((size, small)) = kept
+            && !small.is_empty()
+        {
+            let level = size.ilog2().saturating_sub(side.ilog2());
+            let skip = size.ilog2().saturating_sub(SMALL.ilog2());
+            if let Some(mip) = small.get(level.saturating_sub(skip) as usize) {
+                let width = (size >> level) as usize;
+                IMPOSTOR_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return sample(mip, width, side);
             }
         }
+        IMPOSTOR_MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (image, _) = load_one(&i.entries, &i.assets, entry);
         let level = image.size.ilog2().saturating_sub(side.ilog2());
         let width = (image.size >> level) as usize;
         sample(&image.frames[0][level as usize], width, side)
+    }
+
+    /// chiacraft (cover-batch, 12-10, `core:cover_texels_batch`): the small mips `impostor_texels`
+    /// will want for `ids`, decoded at once for every one not yet uploaded: in parallel, each whole
+    /// picture dropped as soon as its mips of `SMALL` px and less are kept. Read one at a time,
+    /// each a whole read and decode thrown away, the far cover's join step took 92-376 ms, and
+    /// 29-34 s on a 5090 short of memory (1.6M page faults). Returns how many were decoded.
+    pub(super) fn impostor_prefetch(&self, ids: impl IntoIterator<Item = u32>) -> usize {
+        let todo: Vec<u32> = {
+            let i = self.inner.borrow();
+            let mut todo: Vec<u32> = ids
+                .into_iter()
+                .filter_map(|id| i.ids.get(id as usize).copied())
+                .filter(|&e| i.entries[e as usize].small.is_empty() && !i.prefetched.contains_key(&e))
+                .collect();
+            todo.sort_unstable();
+            todo.dedup();
+            todo
+        };
+        if todo.is_empty() {
+            return 0;
+        }
+        let decoded: Vec<(u32, u32, Vec<Vec<u8>>)> = {
+            let i = self.inner.borrow();
+            let (entries, assets) = (&i.entries, &i.assets);
+            todo.par_iter()
+                .map(|&e| {
+                    let (image, _) = load_one(entries, assets, e);
+                    let small = image
+                        .frames
+                        .first()
+                        .map_or_else(Vec::new, |mips| small_mips(mips, image.size));
+                    (e, image.size, small)
+                })
+                .collect()
+        };
+        let n = decoded.len();
+        let mut i = self.inner.borrow_mut();
+        for (e, size, small) in decoded {
+            i.prefetched.insert(e, (size, small));
+        }
+        n
     }
 
     /// Block textures `ids` loaded now: a mesh about to be drawn uses them.
@@ -606,6 +700,7 @@ impl GameTextures {
         gpu.destroy_texture(blank);
         self.load_requested(gpu);
         self.flush_glow(gpu);
+        RELOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         log::info!("textures reloaded: {redo} changed, {kept} kept");
     }
 }
@@ -780,12 +875,12 @@ fn upload(gpu: &mut dyn Backend, i: &mut Inner, l: Loaded) {
         glows.push(g);
         mats.push(m);
     }
-    let small = l.tex.frames.first().map_or_else(Vec::new, |mips| {
-        mips.iter()
-            .skip(size.max(1).ilog2().saturating_sub(SMALL.ilog2()) as usize)
-            .cloned()
-            .collect()
-    });
+    let small = l
+        .tex
+        .frames
+        .first()
+        .map_or_else(Vec::new, |mips| small_mips(mips, size));
+    i.prefetched.remove(&l.entry);
     let en = &mut i.entries[l.entry as usize];
     en.small = small;
     for t in std::mem::replace(&mut en.images, images) {

@@ -498,6 +498,45 @@ pub fn restart_pending() -> bool {
         .is_some_and(|s| s.wanted != s.at_start)
 }
 
+/// chiacraft (mod-rev, 12-10): each loaded mod's revision from what it holds, not its file's size
+/// and time (`LoadedMod::revision`): the far terrain's signature reads it under
+/// `core:lod_mods_content` (`client::lod`). TKb3: allik's mod libraries copied into allikb with
+/// their times, its mods zipped again, gave a third revision and every cached far tile stale.
+static CONTENT_REVISIONS: std::sync::Mutex<Option<rustc_hash::FxHashMap<String, u64>>> = std::sync::Mutex::new(None);
+
+/// chiacraft (mod-rev, 12-10): mod `id`'s revision from its content (`CONTENT_REVISIONS`), None
+/// for one not loaded from a file (a data package).
+pub fn content_revision_of(id: &str) -> Option<u64> {
+    CONTENT_REVISIONS.lock().unwrap().as_ref()?.get(id).copied()
+}
+
+/// chiacraft (mod-rev, 12-10): a zipped mod's files by name, size and checksum (the zip's own CRC32s,
+/// read from its directory without unpacking; not the times it stores); a mod in a folder, its
+/// library's bytes. 0 when unreadable.
+fn content_revision(path: &Path) -> u64 {
+    let mut hash = DefaultHasher::new();
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+    {
+        let Ok(file) = std::fs::File::open(path) else { return 0 };
+        let Ok(mut zip) = zip::ZipArchive::new(file) else { return 0 };
+        let mut files: Vec<(String, u64, u32)> = (0..zip.len())
+            .filter_map(|i| {
+                zip.by_index_raw(i)
+                    .ok()
+                    .map(|f| (f.name().to_string(), f.size(), f.crc32()))
+            })
+            .collect();
+        files.sort();
+        files.hash(&mut hash);
+    } else {
+        let Ok(bytes) = std::fs::read(path) else { return 0 };
+        bytes.hash(&mut hash);
+    }
+    hash.finish()
+}
+
 /// What a mod has to be built against to load (`weft --mod-abi`).
 pub const ABI_VERSION: u64 = abi::ABI_VERSION;
 
@@ -598,6 +637,11 @@ pub fn load(
         if let Ok(file) = std::fs::metadata(versioned) {
             (file.len(), file.modified().ok()).hash(&mut revision);
         }
+        CONTENT_REVISIONS
+            .lock()
+            .unwrap()
+            .get_or_insert_with(Default::default)
+            .insert(id.clone(), content_revision(if source.is_file() { &source } else { &lib_path }));
         mods.push(LoadedMod {
             id,
             assets: dir.join("assets"),

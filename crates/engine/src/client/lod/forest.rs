@@ -84,6 +84,25 @@ pub(super) struct TintTable {
 }
 
 impl TintTable {
+    /// chiacraft (far-trees-past-import, 12-10): the most any 8-bit channel of `now` moved from this
+    /// (the baked table), over the tint kinds in `kinds` (bit k - 1: kind k; bit 63 also every kind
+    /// past it) only: the table carries kinds no atlas face takes (base's snow line, a packed snow
+    /// profile told every second in an imported world). `u32::MAX` when its shape changed.
+    pub(super) fn moved(&self, now: &TintTable, kinds: u64) -> u32 {
+        if self.kinds != now.kinds || self.table.len() != now.table.len() {
+            return u32::MAX;
+        }
+        let used = |i: usize| kinds >> (i % self.kinds.max(1)).min(63) & 1 != 0;
+        self.table
+            .iter()
+            .zip(&now.table)
+            .enumerate()
+            .filter(|&(i, _)| used(i))
+            .flat_map(|(_, (&a, &b))| [16, 8, 0].map(|s| ((a >> s) & 255).abs_diff((b >> s) & 255)))
+            .max()
+            .unwrap_or(0)
+    }
+
     fn get(&self, kind: u8, biome: u32) -> u32 {
         let Some(i) = (kind as usize).checked_sub(1) else { return 0xFF_FFFF };
         let row = if self.table.len() == self.kinds { 0 } else { biome as usize * self.kinds };
@@ -117,6 +136,9 @@ struct Scatter {
 pub(super) struct Forest {
     /// chiacraft: kept for `rebake`.
     input: std::sync::Arc<BakeInput>,
+    /// chiacraft (far-trees-past-import, 12-10): the tint kinds the atlases' faces take (bit k - 1:
+    /// kind k; bit 63 also every kind past it), so only their colours bake again (`TintTable::moved`).
+    kinds: u64,
     dim: u32,
     scatter: Vec<Scatter>,
     /// chiacraft (far-tree-cover): `Shapes`'s sample sites (`cover`).
@@ -184,7 +206,8 @@ impl Shapes {
 
     fn new(c: &Content, dim: u32, seed: u64) -> Self {
         // An imported world's land carries its own trees and draws none of ours (`instances`).
-        if super::imported(dim) {
+        // chiacraft (far-trees-past-import, 12-10): but past its edge it does: the shapes are made.
+        if super::imported(dim) && !super::far_trees_past_import() {
             return Shapes(Vec::new(), Vec::new(), Vec::new());
         }
         let def = &c.dims[dim as usize];
@@ -428,7 +451,13 @@ impl Forest {
             }
         }
         let input = std::sync::Arc::new(BakeInput { models, raw });
-        let forest = Self { input, dim, scatter, sites, kept };
+        let kinds = input
+            .raw
+            .values()
+            .flatten()
+            .filter_map(|f| f.tint.checked_sub(1))
+            .fold(0u64, |m, k| m | 1 << k.min(63));
+        let forest = Self { input, kinds, dim, scatter, sites, kept };
         let rx = forest.rebake(tints);
         (forest, rx)
     }
@@ -445,6 +474,11 @@ impl Forest {
     /// just load in way too late"). As Distant Horizons' coarse columns (a leaf beats air when it
     /// merges four columns into one), a forest is a canopy at its crowns' height there.
     pub(super) fn cover(&self, c: &Content) -> Vec<TreeCover> {
+        // chiacraft (far-trees-past-import, 12-10): an imported world's coarse tiles keep no canopy of
+        // ours, as when its shapes were none (`Shapes::new`); our trees past its edge are groves only.
+        if super::imported(self.dim) {
+            return Vec::new();
+        }
         // How far a block of height hides the ground behind it, seen from the coarse tiles'
         // distances (1-4 km, from a few to a hundred blocks up: a view under 20 degrees).
         const FAR_VIEW_RUN: f32 = 3.0;
@@ -568,6 +602,11 @@ impl Forest {
         })
     }
 
+    /// chiacraft (far-trees-past-import, 12-10): the tint kinds the atlases take (`TintTable::moved`).
+    pub(super) fn tint_kinds(&self) -> u64 {
+        self.kinds
+    }
+
     pub(super) fn rebake(&self, tints: TintTable) -> crossbeam_channel::Receiver<Atlases> {
         let input = self.input.clone();
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -586,15 +625,35 @@ impl Forest {
         key: TileKey,
         tile: Option<(&[u32], &[[i32; super::GRID]; super::GRID])>,
         columns: &Columns,
+        sites: Option<&super::ImportSites>,
     ) -> TileForest {
         let mut result = TileForest { instances: Vec::new(), shadow: [[0; super::GRID]; super::GRID], y: (i32::MAX, i32::MIN) };
         // chiacraft (lod-ab fb1): an imported world's land carries its own trees, none of ours.
-        if key.level == 0 || super::imported(self.dim) {
+        // chiacraft (far-trees-past-import, 12-10, `core:far_trees_past_import`): past its edge ours
+        // stand, as the cubes' there do: a tree whose site and crown stand on no saved column, in
+        // regions whose columns are all in (`ImportSites`); none till the server's list has come.
+        if key.level == 0 {
             return result;
         }
         let origin = key.origin();
         let step = 1 << key.level;
         let margin = shadow_margin(step);
+        let import = if super::imported(self.dim) {
+            if !super::far_trees_past_import() {
+                return result;
+            }
+            let Some(sites) = sites else { return result };
+            // Wholly over the import's columns (its tile and the crowns' margin): none of ours.
+            let end = origin + IVec2::splat(key.size() - 1);
+            if sites.all_imported(origin - IVec2::splat(margin), end + IVec2::splat(margin)) {
+                PastImport { inside: 1, ..PastImport::default() }.log(key, tile.is_none());
+                return result;
+            }
+            Some(sites)
+        } else {
+            None
+        };
+        let mut tally = PastImport::default();
         let def = &c.dims[self.dim as usize];
         for rule in &self.scatter {
             if !rule.template
@@ -678,6 +737,20 @@ impl Forest {
                 let local = site - origin;
                 if local.min_element() < -margin || local.max_element() >= key.size() + margin {
                     continue;
+                }
+                if let Some(sites) = import {
+                    match sites.site(site) {
+                        super::Site::Ours => {}
+                        super::Site::Imported => {
+                            tally.imported += 1;
+                            tally.imported_box = Some(grow(tally.imported_box, site));
+                            continue;
+                        }
+                        super::Site::Pending => {
+                            tally.pending += 1;
+                            continue;
+                        }
+                    }
                 }
                 let cell = local
                     .div_euclid(IVec2::splat(step))
@@ -780,6 +853,18 @@ impl Forest {
                 let radius = model.radius as f32 * magnification;
                 let offset = model.canopy_center.as_vec2() * magnification;
                 let canopy = (model.canopy_radius as f32 * magnification).min(margin as f32 - offset.abs().max_element());
+                // chiacraft (far-trees-past-import): nor where its crown reaches over the import's columns
+                // (or a region still on its way) a radius out along x and z, as its ground is read below.
+                if let Some(sites) = import {
+                    let r = radius.ceil() as i32;
+                    if [(r, 0), (-r, 0), (0, r), (0, -r)]
+                        .into_iter()
+                        .any(|(dx, dz)| sites.site(site + IVec2::new(dx, dz)) != super::Site::Ours)
+                    {
+                        tally.crown_over += 1;
+                        continue;
+                    }
+                }
                 if canopy > 0.0
                     && let Some((_, heights)) = tile
                 {
@@ -805,6 +890,10 @@ impl Forest {
                 if local.min_element() < 0 || local.max_element() >= key.size() || result.instances.len() >= super::MAX_QUADS {
                     continue;
                 }
+                if import.is_some() {
+                    tally.ours += 1;
+                    tally.ours_box = Some(grow(tally.ours_box, site));
+                }
                 let p = local / key.scale();
                 result.instances.push([
                     p.x as u32 | (p.y as u32) << 16,
@@ -816,17 +905,93 @@ impl Forest {
                 result.y.1 = result.y.1.max(base + model.height);
             }
         }
+        if import.is_some() {
+            tally.log(key, tile.is_none());
+        }
         result
+    }
+}
+
+/// chiacraft (far-trees-past-import, 12-10): a far tile's tree sites in an imported world: ours, on the
+/// import's columns, with a crown over them, in regions on their way; and where the ours and the
+/// import's stood (min, max x/z).
+#[derive(Default)]
+pub(super) struct PastImport {
+    /// The tile lies wholly over the import's columns (none of ours looked for).
+    pub(super) inside: u32,
+    pub(super) ours: u32,
+    pub(super) imported: u32,
+    /// Trees whose crown reaches over the import's columns: left out (levels 1+), or (level 0) the
+    /// blocks of ours cut there.
+    pub(super) crown_over: u32,
+    pub(super) pending: u32,
+    pub(super) ours_box: Option<(IVec2, IVec2)>,
+    pub(super) imported_box: Option<(IVec2, IVec2)>,
+}
+
+pub(super) fn grow(b: Option<(IVec2, IVec2)>, p: IVec2) -> (IVec2, IVec2) {
+    b.map_or((p, p), |(lo, hi)| (lo.min(p), hi.max(p)))
+}
+
+impl PastImport {
+    /// A line for a tile at the import's edge (ours and the import's, or ours and a region on its way),
+    /// and every 10 s the totals so far: the proof the rule holds is in the numbers (the Manager, 12-10).
+    pub(super) fn log(&self, key: TileKey, gpu: bool) {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static SUMS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        // chiacraft (far-trees-past-import): every level-0 tile with any of it too (the band past the
+        // cubes, where the ghosts stood: the Manager wants it proved from numbers).
+        let edge = self.ours > 0 && (self.imported + self.crown_over + self.pending) > 0
+            || key.level == 0 && (self.ours + self.imported + self.crown_over + self.pending) > 0;
+        for (i, n) in [1, self.ours, self.imported, self.crown_over, self.pending, u32::from(edge), self.inside]
+            .into_iter()
+            .enumerate()
+        {
+            SUMS[i].fetch_add(u64::from(n), Relaxed);
+        }
+        if edge {
+            let b = |b: Option<(IVec2, IVec2)>| {
+                b.map_or_else(|| "none".to_string(), |(lo, hi)| format!("x {}..{} z {}..{}", lo.x, hi.x, lo.y, hi.y))
+            };
+            log::info!(
+                "far trees past import: tile {key:?} ({}): {} ours at {}; {} on the import's columns at {}; {} {} over them; {} in regions on their way",
+                if key.level == 0 {
+                    "l0 blocks"
+                } else if gpu {
+                    "gpu"
+                } else {
+                    "cpu"
+                },
+                self.ours,
+                b(self.ours_box),
+                self.imported,
+                b(self.imported_box),
+                self.crown_over,
+                if key.level == 0 { "blocks cut" } else { "crowns" },
+                self.pending
+            );
+        }
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(10)) {
+            *last = Some(std::time::Instant::now());
+            let [t, o, i, c, p, e, w] = SUMS.each_ref().map(|v| v.load(Relaxed));
+            log::info!(
+                "far trees past import so far: {t} tiles ({w} wholly the import's, {e} at the edge): {o} sites ours, {i} on the import's columns, {c} crowns over them, {p} in regions on their way"
+            );
+        }
     }
 }
 
 impl Forest {
     /// chiacraft (far-tree-cover, 12-07): a GPU-made far tile's groves by `instances`' own rule, its
     /// ground from the terrain formula, as `vs_forest_far` reads them (x/z in sixteenths of a step).
-    pub(super) fn far_records(&self, c: &Content, key: TileKey) -> Vec<[u32; 4]> {
+    pub(super) fn far_records(&self, c: &Content, key: TileKey, sites: Option<&super::ImportSites>) -> Vec<[u32; 4]> {
         let (scale, step) = (key.scale() as u32, 1u32 << key.level);
         GROVE_COST.with(|g| g.set(GroveCost::default()));
-        let mut out = self.instances(c, key, None, &Columns::default()).instances;
+        let mut out = self
+            .instances(c, key, None, &Columns::default(), sites)
+            .instances;
         for r in &mut out {
             let (x, z) = (r[0] & 0xffff, r[0] >> 16);
             r[0] = (x * scale * 16 / step) | ((z * scale * 16 / step) << 16);
@@ -1101,6 +1266,19 @@ fn keep_coverage(mips: &mut [Vec<u8>], atlas: u32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tint_moves_by_channel() {
+        let t = |table: Vec<u32>| super::TintTable { table, kinds: 2 };
+        // Two biomes of two kinds; the atlases take kind 1 only (bit 0).
+        assert_eq!(t(vec![0x10_20_30, 0, 0, 0]).moved(&t(vec![0x10_20_30, 0, 0, 0]), 1), 0);
+        assert_eq!(t(vec![0x10_20_30, 0, 0, 0]).moved(&t(vec![0x11_20_30, 0, 0, 0]), 1), 1);
+        assert_eq!(t(vec![0, 0, 0x10_20_30, 0]).moved(&t(vec![0, 0, 0x10_20_33, 0]), 1), 3);
+        // Kind 2 (a packed snow profile, say) moving does not count unless taken.
+        assert_eq!(t(vec![0, 0, 0, 0]).moved(&t(vec![0, 0xff_ff_ff, 0, 0]), 1), 0);
+        assert_eq!(t(vec![0, 0, 0, 0]).moved(&t(vec![0, 0xff_ff_ff, 0, 0]), 3), 255);
+        assert_eq!(t(vec![0, 0, 0, 0]).moved(&t(vec![0, 0, 0, 0, 0, 0]), 1), u32::MAX);
+    }
+
     use super::*;
 
     /// chiacraft (far-tree-cover #9): the coarse tiles' tree layer magnifies a grove model as these

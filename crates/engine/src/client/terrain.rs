@@ -752,6 +752,9 @@ struct Terrain {
     wanted_at: Option<std::time::Instant>,
     /// `visibility_on()` for this round.
     vis_on: bool,
+    /// chiacraft (import-edge-guess, 12-10): with `core:import_guesses` 0 in an imported world, the
+    /// saved index regions outside which columns are still made here (`lod::import_edge_regions`).
+    guess_outside: Option<Arc<FxHashSet<IVec2>>>,
     /// The GPU made the last cubes asked for.
     gpu_on: bool,
     /// What goes out this round carries edits (`Batch::whole`).
@@ -818,6 +821,7 @@ impl Terrain {
             wanted: Vec::new(),
             wanted_at: None,
             vis_on: false,
+            guess_outside: None,
             gpu_on: false,
             whole: false,
             inserted_at: std::time::Instant::now(),
@@ -912,8 +916,8 @@ impl Terrain {
             crate::diag::TERRAIN_BUSY_NS.add(busy.elapsed().as_nanos() as u64);
             // chiacraft (cube-ground, 12-08): with `core:import_guesses` 0 in an imported world
             // nothing is scanned (request() stops), so nothing counts as left: scripts' `loaded`.
-            let scanning =
-                import_guesses(self.dim) && if self.vis_on { !self.wanted.is_empty() } else { self.rest_cursor < self.offsets.len() };
+            let scanning = (import_guesses(self.dim) || self.guess_outside.is_some())
+                && if self.vis_on { !self.wanted.is_empty() } else { self.rest_cursor < self.offsets.len() };
             let left = self.generating.len() + self.waiting.len() + scanning as usize;
             self.pending.store(left as u64, Ordering::Relaxed);
             CUBES_IN_FLIGHT.store(self.generating.len() as u64, Ordering::Relaxed);
@@ -1291,8 +1295,14 @@ impl Terrain {
                 self.generating.len() + self.waiting.len()
             );
         }
+        // chiacraft (import-edge-guess, 12-10, `core:import_edge_guess`): without guesses, still
+        // the columns past the import's edge (outside every saved index region listed).
+        self.guess_outside = None;
         if !import_guesses(self.dim) {
-            return;
+            match super::lod::import_edge_regions(self.dim) {
+                Some(regions) => self.guess_outside = Some(regions),
+                None => return,
+            }
         }
         // The GPU answers a few frames later whatever the count: it needs far more asked at once
         // to stay busy than the workers do.
@@ -1499,6 +1509,9 @@ impl Terrain {
     /// Asks for the missing cubes of a column between two heights, from the top down, up to a
     /// total of `limit` being made. Returns whether it got to the bottom.
     fn ask_down(&mut self, col: IVec2, lo: i32, hi: i32, limit: usize) -> bool {
+        if !self.may_guess(col) {
+            return true;
+        }
         let mut complete = true;
         let mut list = Vec::new();
         for y in (lo..=hi).rev() {
@@ -1572,7 +1585,7 @@ impl Terrain {
         crate::diag::terrain_part(7, &mut t);
         while self.generating.len() + self.waiting.len() < budget {
             let Some(pos) = self.wanted.pop() else { break };
-            if self.missing(pos) {
+            if self.missing(pos) && self.may_guess(IVec2::new(pos.x, pos.z)) {
                 self.ask_column(vec![pos]);
             }
         }
@@ -1586,6 +1599,13 @@ impl Terrain {
         let described = super::terrain_gpu::describe_with(content(), self.dim, self.seed, super::terrain_gpu::gpu_land_on());
         self.gpu_land = described.as_ref().and_then(|d| d.2);
         self.gpu_custom = described.map(|(_, custom, _)| Arc::new(custom));
+    }
+
+    /// chiacraft (import-edge-guess): whether cube column `col` may be made here (`guess_outside`).
+    fn may_guess(&self, col: IVec2) -> bool {
+        self.guess_outside
+            .as_ref()
+            .is_none_or(|r| super::lod::outside_import(r, col))
     }
 
     /// Has the cubes `list` of one cube column made: on the GPU when it can, else on a worker.

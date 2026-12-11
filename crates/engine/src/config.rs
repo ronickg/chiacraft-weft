@@ -701,6 +701,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (prehelp, 12-08): the world draw's near cull, run counts and writes on `frame_par` as the far
         // work is (off: on the global pool, the frame asleep until done). The same draws either way.
         number("core:near_frame_helpers", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign, 12-10): the world draw's translucent sort on the frame thread (on); off: rayon's
+        // parallel sort, whose join waited on the global pool when it passed 2000 records.
+        number("core:trans_sort_frame", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (prehelp, 12-08): the frame thread at the highest priority, above the global pool's meshing,
         // which shares its "above normal" and starved its serial shadow lists 19 ms in a frame (moPA1); off:
         // above normal, as before.
@@ -749,6 +752,56 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // (`client::lod::water_blend_of`), as the cubes blend theirs; off: one biome's a cell, a hard
         // step between two seas' colours. Far tiles made after a change (far cache cleared, for an A/B).
         number("core:far_water_blend", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-glass, 12-09): a far tile's windows (glass, stained glass) mixed toward the dim
+        // room behind them by their texels' alpha, as the cubes draw them, not opaque and fully lit
+        // (the cathedral's rose window a bright blob until its cubes came). Live; 0: as before.
+        number("core:far_glass_dark", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign stage 2, 12-10): a near far tile's glass and stained glass drawn
+        // see-through, blended over the room and the land behind as the cubes draw them, not as opaque
+        // walls (the cathedral's rose window). Far tiles made after a change (in the far cache's key);
+        // 0 (default until tested): as before.
+        number("core:far_glass_see", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-relief, 12-09): a level-0 far tile's buildings shaded at their faces' corners
+        // by their own blocks beside them, as the cubes are, not by the ground's height alone (which
+        // left every face above the ground unshaded: a facade flat and light until its cubes came).
+        // Far tiles made after a change (it is in the far cache's key); 0: as before.
+        number("core:far_span_ao", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign, 12-09, reports/lod-handover-redesign-1209.md): the far tile to cube
+        // handover redesign, one key a part so test arms switch any part off. Part L, far faces lit like
+        // cubes: a master switch over `core:lod_import_float`, `core:far_span_ao`, `core:lod_canopy_level`
+        // and far-glass-cut (0: all of them off at once, their own keys untouched; far tiles made after a
+        // change, as each is in the far cache's key).
+        number("core:ho_look", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // Part R, the handover ring: where cubes give way to far tiles (`lod_fade`, its 32-block dither
+        // band `core:cube_fade_band`) is pulled in with speed, as Distant Horizons' near clip: the whole
+        // reach at 10 blocks a second or less, this share of it at 100 or more (1: always the whole
+        // reach, as before). Live.
+        number("core:ho_ring", ck::FLOAT, 0.35, 0.1, 1.0, 0.05),
+        // How fast the ring moves, blocks a second: in (the camera speeding up) and out (slowing down),
+        // so the band sweeps and no column switches in one frame. Live.
+        number("core:ho_ring_in", ck::INT, 160.0, 10.0, 2000.0, 10.0),
+        number("core:ho_ring_out", ck::INT, 60.0, 10.0, 2000.0, 10.0),
+        // chiacraft (lod-redesign, 12-10, part R): with the ring on, a far tile is made one column a cell
+        // (its structures a box a column, for the cubes to stand in front) only inside the ring's least
+        // radius, not the cubes' whole load reach: between them the ring draws no cubes, and the one-column
+        // tiles stood as a bed of nails (the laptop's grey pole field). Far tiles made after a change.
+        // On by default since 12-10 (decided); 0: as before.
+        number("core:ho_cells_past_ring", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // Part F, one fade rule: every far path dithers a fading tile alike (`fs_lod_open` too), the
+        // horizon cull takes only tiles done fading as occluders, and the far draw list is remade while
+        // first fades run so they finish. 0: as before. Live.
+        number("core:ho_fades", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign part G, 12-09): a column's first meshes are uploaded together, past
+        // the upload budget, once every cube of it here has one (`Running::column_uploads`), not one
+        // cube at a time (trees near the camera built up over frames). Off by default until measured.
+        number("core:ho_column", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (part G): the longest a column's first meshes wait for the rest of it (ms).
+        number("core:ho_column_ms", ck::INT, 250.0, 0.0, 2000.0, 50.0),
+        // chiacraft (part G): at most this many whole columns uploaded a frame (0: all that are ready).
+        number("core:ho_column_cap", ck::INT, 0.0, 0.0, 4096.0, 1.0),
+        // chiacraft (lod-redesign, 12-10): part G's whole-column uploads stop for the frame once they took this many ms
+        // (a column started finishes); 0: no limit. One frame took 8.9 ms for 47 columns (HCCbw).
+        number("core:ho_column_frame_ms", ck::FLOAT, 2.0, 0.0, 20.0, 0.5),
         // chiacraft (ringbudget, 12-03): the share of the far-tile memory the selection fills, in quads,
         // before the block ring (`core:lod_block_ring`) splits no further (`client::lod::ring_share`).
         number("core:lod_ring_share", ck::FLOAT, 0.75, 0.3, 1.0, 0.05),
@@ -770,6 +823,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // block by block: fewer quads, a coarser picture there. Off as made; a preset may take it
         // on Ronald's word. Far tiles made again on a change.
         number("core:lod_cells_l1", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-thin, 12-10): a thin block (a pane, bars, a fence, a rod: its boxes cover
+        // under half its footprint) in a merged far cell is drawn as its own boxes scaled into the
+        // cell, not a whole cell; a model of many boxes keeps its largest, not one box around them
+        // (`client::lod::far_thin`). Off: as before. Far tiles made again on a change.
+        number("core:far_thin", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft: MB of saved far columns held in memory, the rest paged to a swap file
         // (`server::lod_store`); 0 holds them all. Taken when a world's columns arrive.
         number("core:lod_memory", ck::INT, if phone { 128.0 } else { 512.0 }, 0.0, 16384.0, 64.0),
@@ -1070,6 +1128,21 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (fast-flight-server): simulated cubes a client generates the same are not sent
         // to it (its own copy stays); off sends them all, as upstream (A/B).
         number("core:skip_generated_cubes", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (import-edge-send, 12-10): in an imported world formula cubes are sent, never
+        // skipped as the client's own (it makes none there); 0 = skipped as before.
+        number("core:import_send_formula", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (import-edge-guess, 12-10): in an imported world the client still makes the
+        // columns outside every saved index region (past the edge); 0 = none, as before.
+        number("core:import_edge_guess", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-trees-past-import, 12-10): in an imported world our far trees stand past the
+        // import's edge (outside its saved index regions), as the cubes' there do; 0 = none, as before.
+        number("core:far_trees_past_import", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-trees-past-import, 12-10): the far forests' atlases are baked again with the
+        // biome colours (the seasons) only once a colour they take has moved by this much (8-bit, any
+        // channel) since the last bake. Before, any change of the table rebaked every atlas, and in an
+        // imported world it is told every second (506 atlases in hv8full, 250-700 ms a bake, all run).
+        // 0 or 1 = any move of a colour they take.
+        number("core:forest_rebake_step", ck::INT, 2.0, 0.0, 32.0, 1.0),
         // chiacraft (fast-flight-server): flying faster than this (blocks a second) in creative or
         // spectator, the server simulates only the cubes right round the player; 0: never (A/B).
         number("core:fast_flight_speed", ck::INT, 40.0, 0.0, 1000.0, 1.0),
@@ -1237,6 +1310,40 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-leaves): an imported world's distant columns stand on their own ground (the
         // highest block that shows and isn't a trunk) where the formula's is higher (`server::lod_tops`); off as before.
         number("core:lod_import_ground", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-float, 12-09): and a thin stack over air there (a flower head, a cap, a
+        // lantern) isn't that ground but stands on it (`server::lod_tops` `imported_ground`); off as before.
+        number("core:lod_import_float", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign, 12-09, PIL): and a stack of built or grown things standing on natural ground
+        // (a giant flower's head on its stem on the grass, a cap on a stem not named a trunk, a house)
+        // stands on that ground as spans in its own blocks' colours, not as ground of its top block's
+        // colour down to its neighbours' (the garden's pillars at 20x). With `core:lod_import_float`.
+        number("core:lod_natural_ground", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign, 12-10, N1b): a thin terracotta (sandstone, ore) stack over known air with a build
+        // right under it floats whatever the gap, not only over 8 (a concrete tower's mushroom cap stood as the
+        // ground, a box in its colour to the land). Soil or rock over a build stays. In the saved far index's key.
+        number("core:far_cap_float", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign, 12-10, the rose window): the spans a stored far column keeps, 8 (as before)
+        // to 32. A column through a window crosses more touching runs than 8 and its panes joined into one
+        // bar of one colour. The far index is made again after a change. 16 by default since 12-10 (the rose
+        // drawn round; the spc pair: memory, mesh time and frames as at 8, 3% more saved spans).
+        number("core:far_max_spans", ck::INT, 16.0, 8.0, 32.0, 8.0),
+        // chiacraft (lod-redesign, 12-10): the runs a cube column keeps in the world's run files, 6 (as before)
+        // to 32. Written when cubes are saved or imported, so set it at the import and keep it for that world.
+        number("core:far_max_runs", ck::INT, 6.0, 6.0, 32.0, 2.0),
+        // chiacraft (lod-redesign, 12-10): a far column over its span budget joins neighbours of one block
+        // first, and only then a run of another block (0: the smallest gap, as before). Far index key.
+        number("core:far_span_join_same", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign, 12-10; far-float's probe keys, no page, for runs): every imported column within
+        // `core:lod_float_probe_r` blocks of x, z logged twice, its ground choice with all its runs and the column as
+        // stored (`server::lod_tops` `float_probe`); r 0 off.
+        number("core:lod_float_probe_x", ck::INT, 0.0, -30000000.0, 30000000.0, 1.0),
+        number("core:lod_float_probe_z", ck::INT, 0.0, -30000000.0, 30000000.0, 1.0),
+        number("core:lod_float_probe_r", ck::INT, 0.0, 0.0, 2048.0, 1.0),
+        // chiacraft (lod-redesign, 12-10): a second probe disc (`_x2`, `_z2`, `_r2`; r2 0 off), so one run
+        // probes two spots.
+        number("core:lod_float_probe_x2", ck::INT, 0.0, -30000000.0, 30000000.0, 1.0),
+        number("core:lod_float_probe_z2", ck::INT, 0.0, -30000000.0, 30000000.0, 1.0),
+        number("core:lod_float_probe_r2", ck::INT, 0.0, 0.0, 2048.0, 1.0),
         // Near cubes made nearest the view's centre now first, and jobs for places left behind
         // dropped on the way (`client::terrain` `left_behind`), live.
         number("core:cube_queue_near", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
@@ -1257,6 +1364,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // no mark came for this long (at most four times it), so neighbours arriving one by one
         // make one new mesh (`client::world` `settling`; 0: at once, as before), live.
         number("core:remesh_settle_ms", ck::INT, 200.0, 0.0, 2000.0, 50.0),
+        // chiacraft (n1-front-edge, 12-09): a batch held whole that waits for a cube's first mesh meshes
+        // its drawn cubes marked again at once, not after `core:remesh_settle_ms`: the new cubes' meshes
+        // waited in it up to 800 ms and the far tile stood in for their columns ahead of a flight
+        // (`client::world` `Batch::first`). 0 = as before. Read once.
+        number("core:batch_first_now", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-send, 12-08): ms a server tick may spend reading a player's saved cubes
         // from storage to send them (`server::load::send_far`, at most 4096 a tick). An imported
         // world's near cubes come only this way, and the old 256 a tick (5120/s) held a 20x flight
@@ -1295,10 +1407,30 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // came is not stored and may show its place's last tile meanwhile (`client::lod` `cache_early`);
         // PP: such tiles overwrote the whole ones. 0: stored and looked up as any other, as before.
         number("core:lod_cache_early", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (pack-reload, 12-10): textures built again (a resource pack on or off) make the
+        // far terrain again (`client::lod` `pack_reload`); tfall: a pack that came after it was
+        // described left the far land in the old colours all run, and split the tile cache's key.
+        // 0: made once a world, as before.
+        number("core:lod_pack_reload", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (mod-rev, 12-10): the far terrain's signature (the tile cache's key) takes each
+        // mod's revision from its content: a zip's file names, sizes and checksums, a folder mod's
+        // library (`modloader::content_revision_of`). TKb3: the same mods zipped again gave another
+        // revision and every cached tile stale. 0: the mod file's size and time, as before.
+        number("core:lod_mods_content", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (pack-form, 12-09): a far tile made in merged cells has its own place in the tile
         // pack, beside the same tile made a column wide (`client::lod::cache::form_place`); PE: the two
         // replaced each other near the camera on the leg. 0: one place a tile, as before.
         number("core:lod_cache_form_place", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (index-keep, 12-09): the saved LOD index is keyed by the code that makes its
+        // columns, not by edits to `server/lod_tops.rs`'s marked bookkeeping blocks
+        // (`server::lod_tops::index_key`): an update touching only those keeps every world's index
+        // (an import's rebuild took 475-514 s under load). 0: by the whole file, as before.
+        number("core:lod_index_key_rules", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (tile-key, 12-09): the far tile cache is keyed by the code that shapes a tile
+        // (`client::lod::cache` `TILE_CODE`: `lod.rs` without its marked selection, view and probe
+        // blocks, the lod modules, `terrain_gpu.rs`, comments left out), not every byte of `lod.rs`.
+        // 0: by `WEFT_LOD_MESHER`, as before.
+        number("core:lod_cache_code_rules", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-readers, 12-08): far reader threads above normal priority, as the pools beside
         // them (`server::load::far_readers_above`); at normal, Windows runs a thread under busy
         // above-normal ones only on its starvation boost (about every 4 s). 0 = normal, as before.
@@ -1339,6 +1471,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // column and its four corners, not its middle alone, so crests don't sink at coarse levels
         // and jump at a level change (`client::lod` `prefilter`; LOD study #5a); tiles made after.
         number("core:lod_prefilter", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign, 12-10): with the prefilter, a far cell (level 2 up) whose middle lies
+        // under the sea keeps its own ground, so a shore corner cannot lift it to dry land over the
+        // water the finer tiles draw. Far tiles made after a change; 0 (default until tested): as before.
+        number("core:lod_prefilter_wet", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (lod-redesign, 12-10): a debug `load` line per far tile (level 2 up) with cells a
+        // shore corner lifts over the sea, and whether they were kept wet ("far wet ..."). 0: none.
+        number("core:lod_wet_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-morph, 12-07): a far tile fading in over its parent (or out to it) slides its ground
         // from the parent's instead of swapping it at the dither (`client::lod` `morph_on`, the world
         // shaders' `lod_morph`; LOD study #5b), live.
@@ -1433,6 +1572,15 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (forest-floor, 12-07): far tiles' ground takes the floor patches decorations lay
         // over it (a forest's leaf litter, moss, dirt), mixed by their share (`client::lod` `far_forest_floor_on`).
         number("core:far_forest_floor", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (farwalls, 12-09): far tiles from this level up draw a riser's foot as grass over it
+        // (the "grass canopy" band, `client::lod` `canopy_level`); finer ones draw it as the cubes do, the top
+        // block's side over dirt with its shading; only under a grass top, others keep the band at every level.
+        // 0: every level (as before). Far tiles made again on a change.
+        number("core:lod_canopy_level", ck::INT, 2.0, 0.0, 8.0, 1.0),
+        // chiacraft (cover-batch, 12-10): the far cover's texels for textures not yet uploaded decoded at
+        // once in parallel, only their small mips kept, and the distant terrain made after the join's
+        // texture preload (at most 20 s). 0: as before, each read and decoded whole on its own.
+        number("core:cover_texels_batch", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-tree-cover #9, 12-07): with the cover on, the coarsest far tiles also draw their
         // trees as groves (`client::lod::far_tree_layer_on`); off, only the canopy's colour. New tiles.
         number("core:far_tree_layer", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
@@ -1466,6 +1614,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-ab, 11-29): how long a cube just meshed skips the GPU cull's test against the
         // last frame's depth (`client::world_render::fresh_for`; 0: tested at once), live.
         number("core:cube_fresh_ms", ck::INT, 500.0, 0.0, 2000.0, 100.0),
+        // chiacraft (n3-glass, 12-09): a world cube's see-through draws skip that test too for
+        // `core:cube_fresh_ms` after it is put (`client::world_render` `trans_put`): a rose window's
+        // glass was culled for a frame by the far tile's depth while its stone showed. 0 = as before. Read once.
+        number("core:trans_fresh", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (turn-stutter, 12-06): a frame drawn without the draw cap (a turn) issues only what the
         // cubes in its frustum could write (`client::world_render::turn_bound`), live.
         number("core:turn_bound", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
@@ -1485,6 +1637,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (farstart): the far start and far mesh pools at normal priority, above the cube pools
         // (`client::lod::far_priority`); read when the pools start (a restart to change).
         number("core:lod_far_priority", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-job-priority, 12-09, review L3): the far meshes and starts wait in one queue in front of
+        // their pools, each free thread taking the best job now: meshes first, then starts in view, then the rest,
+        // nearest the lead point first (`client::lod::jobs`); off: each pool first-in-first-out, as before. Live.
+        number("core:lod_job_priority", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-flight, 12-07, review #7): a change of the eye's cube re-checks only the columns it
         // can change for the far tiles' mask, not every loaded one (`client::world::eye_marks_few`), live.
         number("core:eye_marks_few", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
@@ -1549,6 +1705,26 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // tiles (`client::lod` `far_import_scatter`): the import's land carries its own trees, and
         // over columns not in yet ours stood on the formula's ground (the shore's posts). 1 = as before.
         number("core:far_import_scatter", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-tree-cover, 12-09): far plant records a coarse cell (level 1 and up) may
+        // carry, one at each of the cover hooks' samples with a plant, at its own block
+        // (`client::lod` `far_plant_samples`): a coarse cell's single plant halved the ground's cover
+        // at each level (ftc43: d2 and d1 banks bare). 1 = one at the cell's middle, as before.
+        number("core:far_plant_samples", ck::INT, 1.0, 1.0, 4.0, 1.0),
+        // chiacraft (far-tree-cover, 12-09): no far plant record at or under the water beside it
+        // (`client::lod` `far_plant_wet_guard`); off only to show where they were.
+        number("core:far_plant_wet_guard", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-tree-cover, 12-09): a saved plant over a water bed (an imported world's seagrass,
+        // kelp) stands on the bed under the water, past the water checks (`client::lod`
+        // `far_water_plants_on_bed`); off, on the water's top as before. Ronald 12-09: "Under the water".
+        number("core:far_water_plants_on_bed", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-tree-cover, 12-09): no far plant records on a level whose plants stand under
+        // this many pixels tall in the middle of its distance band (`client::lod` `far_plant_levels`);
+        // 0 off. Ronald 12-09: a plant under a pixel isn't drawn.
+        number("core:far_plant_min_px", ck::FLOAT, 1.0, 0.0, 4.0, 0.25),
+        // chiacraft (far-tree-cover, 12-09): how much the cover hooks' plants tint the far ground as
+        // floor (`client::lod::cover` `plant_floor`), so cover past the tufts' levels reads as grass
+        // and scrub (ftc47: records past level 2 are under a pixel). 0 = off, the default for now.
+        number("core:far_plant_tint", ck::FLOAT, 0.0, 0.0, 1.0, 0.05),
         // chiacraft (import-hold, 12-08): in an imported world, the longest (ms) a far tile over a
         // saved index region still on its way waits for it while something else is drawn there
         // (`client::lod` `request`). 0 = made at once from the formula, as before.
@@ -1580,7 +1756,110 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-handover, 12-07): a far tile shown for the first time, with no coarser or
         // finer tile of its own to fade from (the reach's edge, after a /tp), comes out of the fog
         // colour over this many ms (`Lod::draw_frontier`). 0 = at once, as before.
-        number("core:lod_first_fade_ms", ck::INT, 500.0, 0.0, 3000.0, 50.0),
+        // chiacraft (firstfade150, 12-09): 150 ms, Ronald's pick (FD2 clip); was 500.
+        number("core:lod_first_fade_ms", ck::INT, 150.0, 0.0, 3000.0, 50.0),
+        // chiacraft (firstfog, 12-09): a far tile's first fade starts fully fogged in its first frame
+        // (`client::lod` `first_frame_fogged`); off, that frame drew the tile whole and unfogged (the
+        // one-frame towns over the horizon at 20x).
+        number("core:lod_first_frame_fogged", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (memsoft, 12-10): a failed far-tile upload frees spares and tiles off screen and
+        // lowers the pick's share, instead of raising the memory floor for the whole view
+        // (`client::lod` `memory_soft_fail`). On by default since 12-10 (decided). Off: the floor, as before.
+        number("core:lod_memory_soft", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (pickcost, 12-10): the far-tile pick counts each tile at its real cost (a GPU-made
+        // far tile its fixed buffer) and leaves room for stand-ins and fades (`client::lod` `pick_cap`).
+        // Off: the level-mean guess and the share alone, as before.
+        number("core:lod_pick_real_cost", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (split order, 12-10): the distance pick splits tiles nearest first by their near edge
+        // (`client::lod` `select_by_distance`), so a large tile reaching to just ahead is split before
+        // smaller ones with nearer centres. Off: by the tile's centre, as before.
+        number("core:lod_split_near_edge", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (rf1, 12-11): each biome's floor for the far description made at set-up on a thread
+        // of its own (`client::lod` `TileTerrain::make_floors_early`); the first far dispatch waits for it
+        // instead of making it on the frame (tfallCAPn1 187.4 s, a 66 ms `record`). Off: as before.
+        // On since the fold (claude/lod-fold, 12-11: 5090 on1/on2 and RFLK1/2, laptop tlRD1ac/bc/x3, all four rf1 keys together).
+        number("core:lod_desc_early", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (rf1, 12-11): the far merged cells go stale by their store blocks' change versions
+        // (`client::lod::merge` `changed_after`), not by a mark written into the cells for every change
+        // (~7M over an imported world's intake, the cell maps' growth in 25-32 ms frames; it also missed
+        // the crown cells). Off: marks, as before.
+        // On since the fold (claude/lod-fold, 12-11: 5090 on1/on2 and RFLK1/2, laptop tlRD1ac/bc/x3, all four rf1 keys together).
+        number("core:lod_merge_versions", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (rf1, 12-11): the saved far columns made into the store (block rebuilds, the swap's
+        // writes, the pager) on a thread of their own (`client::lod::intake`); the frame swaps its copy
+        // of the store in and does the bookkeeping (13-31 ms frames every second of an imported world's
+        // intake before). Off: on the frame, as before.
+        // On since the fold (claude/lod-fold, 12-11: 5090 on1/on2 and RFLK1/2, laptop tlRD1ac/bc/x3, all four rf1 keys together).
+        number("core:lod_column_intake", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (rf1 D, 12-11): a far tile a whole list of saved columns marks stale, slice by slice, is
+        // held with its old mesh shown and made again once the list has passed its columns, after 300 ms
+        // with no new hit (2 s at most) or when the list is done (`client::lod` `release_list_holds`);
+        // tfallTP1f1: L7 0 1 made 133 times over one 17 s list. Off: a make each slice, as before.
+        // On since the fold (claude/lod-fold, 12-11: 5090 on1/on2 and RFLK1/2, laptop tlRD1ac/bc/x3, all four rf1 keys together).
+        number("core:lod_list_remake_hold", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (ancestor drop, 12-10): the far-tile pick lets go of a split tile's mesh once its
+        // children have all been shown 2 s (`client::lod` `pick`, the roots and their children kept), charges
+        // a split with its parent while it still covers, and climbs the share back by its own estimate.
+        // Off: every ancestor of every shown tile stays resident and a split is charged children less parent.
+        number("core:lod_drop_covered", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (standin-local, 12-10): a far root the pick needs that isn't ready gets stand-ins over its own
+        // quad only, and memsoft never frees a root (`client::lod` `pick`, `gap_free`). Off: one missing root put
+        // stand-ins over the whole view and its arrival rebuilt the whole shown set in one frame.
+        number("core:lod_standin_local", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (landrate, 12-10): four times a second with `load` debug, the far tiles drawn ahead
+        // by distance band and level beside the level the distance rule wants (`client::lod`
+        // `log_levels`, "lod levels ahead"). Off: no line.
+        number("core:lod_level_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (holeprobe, 12-09): a far tile's first fade comes in by the dither of a fade in, not
+        // out of the fog colour (`client::lod` `first_fade_dither`). On (Ronald 12-09); 0: from the fog, as before.
+        number("core:lod_first_fade_dither", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (holeprobe, 12-09): with the `load` debug log, once a second the far tiles in view with
+        // nothing shown where they go, and why (`client::lod` `log_holes`). Log only.
+        number("core:lod_hole_probe", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (reachflap, 12-09): a far group drawn by its children keeps them while a child new to
+        // the picture is made, instead of falling back to the parent (which drew land past the reach for a
+        // few frames: towns popping in and out at 20x; `client::lod` `cover`). Off: as before.
+        number("core:lod_keep_partial", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (TP1, 12-11): a shown far tile made again stays as it is till the new one's ground and groves
+        // are both in, then swaps in one frame (`client::lod` `remake_hold`). Off: the new ground went in at once and
+        // waited for its groves hidden, and its whole group fell back to a coarser tile meanwhile (tfallTP1d1 197.2 s).
+        number("core:lod_remake_swap", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (TP1, 12-11): `core:lod_keep_partial` also holds a group drawn within the last 2 s, not only last
+        // frame (`client::lod` `cover`). Off: after one frame's fallback the group waited for its missing tile (10 s+).
+        // Off by default since tfallTP1sA/sB (12-11, Manager): A alone is clean, B alone changed nothing, and A+B showed
+        // f3b's near checkerboard.
+        number("core:lod_keep_recent", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (merge hold, 12-11): a tile the pick merged to that isn't made yet keeps last frame's finer tiles
+        // under it till it is (`client::lod` `cover`). Off: its first made ancestor took every shown tile under it
+        // (tlHYac 646.035 s: 442 tiles, 103 within 512 b).
+        // Off by default since tlMHac (x10 cold slabs; the fix, 017351c10, is still to prove).
+        number("core:lod_merge_hold", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (pick cost, 12-11): a far tile made covers again on the last pick's tree; the whole pick runs
+        // again for tiles made at most every 250 ms, and its parts are leaner (`client::lod` `pick`). Off: every tile
+        // made picked the whole tree again (tlHYac at rest: a pick nearly every frame, 1.5-1.7 ms).
+        // Off by default since tlPC1ac/tlPC8ac (near tiles later, 10x coverage worse); refresh_ms 0 to judge.
+        number("core:lod_pick_lean", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (pick cost, 12-11): blocks the camera moves before the far tiles are picked again (2: as before;
+        // an L0 tile is 32 b). Judged on film: it changes when splits come in motion (`client::lod` `update`).
+        number("core:lod_pick_step", ck::INT, 2.0, 1.0, 32.0, 1.0),
+        // chiacraft (pick cost, 12-11): under `core:lod_pick_lean`, the longest the far tree trails tiles made (ms);
+        // 0: a tile made picks the whole tree at once as before, the leaner parts kept. tlPC1ac: 250 made near tiles
+        // later (asked-to-shown p50 26 -> 44 ms at 3x) and 10x coverage worse (`client::lod` `pick_refresh`).
+        number("core:lod_pick_refresh_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),
+        // chiacraft (pick thread, 12-11): the far tree chosen and ordered on a thread of its own, used a frame or two
+        // later; till its tree comes the last one covers again. Off: on the frame thread, as before
+        // (`client::lod` `pick_thread`). tlPC0/1/8ac: a pick 1.5-2 ms, lod pick p95 1.5-2.6 ms at 3x.
+        number("core:lod_pick_thread", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (column settle, 12-11): a made far tile stale by newly saved columns only is asked again once no
+        // column under it changed for this long (ms), its old copy shown meanwhile; 0: at once, as before
+        // (`client::lod` `column_settle`). tfallTP1sA/sB: an L6 made 7-11 times in 6-9 s as columns landed under it.
+        number("core:lod_column_settle_ms", ck::INT, 0.0, 0.0, 2000.0, 100.0),
+        // chiacraft (column settle, 12-11): the longest such a tile waits from its first column mark (ms), so one
+        // under columns that never settle (20x flight) is still made every this often.
+        number("core:lod_column_settle_cap_ms", ck::INT, 4000.0, 500.0, 15000.0, 500.0),
+        // chiacraft (free cover, 12-11): memory frees' margin for the camera's move grows with its speed and the
+        // tiles' asked-to-shown time (64 b to 512 b; `client::lod` `gap_free`). Off: 64 b at any speed.
+        number("core:lod_free_cover", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:hide_reach", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (turnback-eye, lod code review 12-07 #6): the far pick's `hide` held (shrinks at once,
         // grows by 64 blocks or after 0.5 s) and kept out of the turn-back tiles' clearing

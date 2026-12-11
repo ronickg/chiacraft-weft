@@ -319,6 +319,12 @@ fn near_frame_helpers() -> bool {
     crate::config::try_by_name("core:near_frame_helpers").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
+/// chiacraft (lod-redesign, 12-10): `core:trans_sort_frame`, the world draw's translucent records sorted on the
+/// frame thread (on), never waiting on the global pool; off: rayon's parallel sort, as before.
+fn trans_sort_frame() -> bool {
+    crate::config::try_by_name("core:trans_sort_frame").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
 /// chiacraft (farhelp, 12-08): `core:far_frame_helpers`, the parallel far work (`core:far_records_parallel`)
 /// on `crate::frame_par`, the frame thread taking chunks itself and never sleeping (on); off: on `far_records`
 /// with the frame thread waiting asleep, as before (it woke 10-40 ms late with meshing on every core).
@@ -685,7 +691,7 @@ fn fades_settled(mask: &[u32], half: i32, first: IVec2, last: IVec2) -> bool {
     })
 }
 
-fn fade_band() -> u32 {
+pub(crate) fn fade_band() -> u32 {
     crate::config::by_name("core:cube_fade_band")
         .map_or(32, |id| crate::config::get(id).max(0.0) as u32)
         .min(255)
@@ -1248,6 +1254,10 @@ pub struct WorldRenderer {
     sorted: FxHashMap<MeshKey, SortedQuads>,
     /// The block the camera was in at the last sort, unless there is more to sort since.
     sorted_from: Option<IVec3>,
+    /// chiacraft (n3-glass, 12-09, `core:trans_fresh`): the world's cubes with see-through draws put
+    /// lately, and when: their translucent records skip the last frame's depth test for
+    /// `core:cube_fresh_ms`, as `CubeTable`'s `FRESH` places do (`occlusion.wgsl`'s `test`).
+    trans_put: FxHashMap<IVec3, std::time::Instant>,
     /// chiacraft (frame-passes, 12-07): `draw_shadow` calls so far, and the near cascade's
     /// see-through records with what made them (call, light, camera cube, leaning ones), for the
     /// tint pass right after it to take instead of walking every region again
@@ -1621,6 +1631,7 @@ impl WorldRenderer {
             trans: Vec::new(),
             sorted: FxHashMap::default(),
             sorted_from: None,
+            trans_put: FxHashMap::default(),
             shadow_calls: 0,
             shadow_share: None,
             translucent: 0,
@@ -3472,6 +3483,9 @@ impl WorldRenderer {
         } else {
             let Some(i) = self.meshes.remove(&key) else { return };
             self.sorted.remove(&key);
+            if key.0 == 0 {
+                self.trans_put.remove(&key.1);
+            }
             let r = region_of(key);
             let list = self.regions.get_mut(&r).unwrap();
             let (_, m) = list.swap_remove(i);
@@ -3885,6 +3899,29 @@ impl WorldRenderer {
         self.far_lod.set_trees(gpu, key, trees);
     }
 
+    /// chiacraft (TP1 remake swap, 12-11): a far tile made again, uploaded with its groves in the same `add`, so the
+    /// new slot replaces the shown one with ground and groves from the same frame. False: not uploaded, the old
+    /// slot still shown.
+    pub(super) fn upload_far_lod_with_trees(
+        &mut self,
+        gpu: &mut dyn Backend,
+        key: super::lod::TileKey,
+        custom: Vec<i32>,
+        mut trees: Vec<[u32; 4]>,
+    ) -> bool {
+        if !self.forest_textures.is_empty() {
+            for r in &mut trees {
+                let tex = self
+                    .forest_textures
+                    .get((r[3] & 0xffff) as usize)
+                    .map_or(0, |t| t.1);
+                r[3] = tex & 0xffff | r[3] & 0xffff_0000;
+            }
+            self.far_lod.set_next_trees(key, trees);
+        }
+        self.upload_far_lod(gpu, key, custom, true)
+    }
+
     pub fn remove_lod(&mut self, key: super::lod::TileKey) {
         self.far_lod.remove(key);
         self.remove_cpu_lod(key);
@@ -4037,6 +4074,10 @@ impl WorldRenderer {
         drop(part);
         if mesh.is_empty() {
             return;
+        }
+        // chiacraft (n3-glass, 12-09, `core:trans_fresh`): a cube with see-through draws just put.
+        if key.0 == 0 && (!mesh.faces[2].is_empty() || !mesh.quads[2].is_empty()) && trans_fresh() && !fresh_for().is_zero() {
+            self.trans_put.insert(key.1, std::time::Instant::now());
         }
         if key.0 == 0 && !mesh.lights.is_empty() {
             self.cube_lights.insert(key.1, mesh.lights.clone());
@@ -4377,7 +4418,16 @@ impl WorldRenderer {
         }
         // Far first; distances are positive, so their bits order like them. Inside a cube
         // `sort_translucent` has seen to it.
-        trans.par_sort_unstable_by_key(|d| std::cmp::Reverse(d.5.length_squared().to_bits()));
+        // chiacraft (lod-redesign, 12-10): on the frame thread with `core:trans_sort_frame` (on). Past 2000
+        // records rayon's sort joins, and a join from the frame thread waits on the global pool, which
+        // loading holds: one 41 ms record (HCCac t 540.8) sat in `world/draw` outside its named parts.
+        let span = crate::diag::span("world/trans sort");
+        if trans_sort_frame() {
+            trans.sort_unstable_by_key(|d| std::cmp::Reverse(d.5.length_squared().to_bits()));
+        } else {
+            trans.par_sort_unstable_by_key(|d| std::cmp::Reverse(d.5.length_squared().to_bits()));
+        }
+        drop(span);
 
         // Distant terrain after the cubes (nearer, they hide most of it), a run per page: the tiles
         // that reach into the cubes' mask first (kind 3), then the rest without its discard (kind 6,
@@ -4505,15 +4555,26 @@ impl WorldRenderer {
             let t_check = at.elapsed();
             let spawned = !near && self.lod_job.is_none();
             if spawned {
+                // chiacraft (lod-redesign, 12-09, part F `core:ho_fades`): a tile mid-fade (dithered, see-through)
+                // hides nothing: it may be hidden but is no occluder, or the sky showed through its dither
+                // where the land behind it was left out.
+                let fades = super::lod::ho_fades();
                 let boxes: Vec<_> = self
                     .lod_draw
                     .iter()
-                    .map(|&(key, _)| {
+                    .map(|&(key, fade)| {
                         let (y1, spill) = self.lod.get(&key).map_or((i32::MAX, 0), |e| (e.2.1, e.3));
                         let o = key.origin().as_dvec2();
                         let reach = f64::from(spill) + 1.0;
                         let tile = horizon::TileBox { lo: o - reach, hi: o + f64::from(key.size()) + reach, top: f64::from(y1) };
-                        (key, tile, self.lod_occ.get(&key).cloned())
+                        (
+                            key,
+                            tile,
+                            self.lod_occ
+                                .get(&key)
+                                .filter(|_| !fades || fade > 1.0)
+                                .cloned(),
+                        )
                     })
                     .collect();
                 let eye = cam.pos;
@@ -4747,7 +4808,11 @@ impl WorldRenderer {
                     let c = glam::DVec2::new(cam.pos.x, cam.pos.z);
                     (c.clamp(lo, hi) - c).length() >= end + 1.0
                 });
-            let ground_kind = if in_mask && !past_cubes || !open {
+            // chiacraft (lod-redesign, 12-09, part F `core:ho_fades`): a tile mid-fade (a level change,
+            // a first fade) goes to `fs_lod`, which dithers it; `fs_lod_open` and `fs_lod_end` draw it
+            // whole, so parent and children both stood whole for the fade, then one went in a frame.
+            let fading = fade <= 1.0 && super::lod::ho_fades();
+            let ground_kind = if in_mask && !past_cubes || !open || fading {
                 3
             } else if end && far > end_from {
                 7
@@ -5337,8 +5402,20 @@ impl WorldRenderer {
             put(opaque + lods + j as u32, d);
         }
         let boxes = &mut gpu.mapped(obuf)[(n + 2 * lods) as usize * 16..(n + 2 * lods + trans.len() as u32) as usize * 16];
+        // chiacraft (n3-glass, 12-09, `core:trans_fresh`): the box's third word set for a world cube put
+        // lately: its see-through draws skip the last frame's depth (`occlusion.wgsl`'s `test`). The
+        // opaque cubes had that since 11-29 (`FRESH`), these not: where a cube took over from a far
+        // tile, the tile's depth over it hid a cathedral's rose window for a frame while its stone
+        // showed (tfallFF f127).
+        if !self.trans_put.is_empty() {
+            let (now, keep) = (std::time::Instant::now(), fresh_for());
+            self.trans_put
+                .retain(|_, at| now.duration_since(*at) < keep);
+        }
+        let put = &self.trans_put;
         for (j, d) in trans.iter().enumerate() {
-            let b = [crate::gpu_layout::pack_corner(&d.6[..3]), crate::gpu_layout::pack_corner(&d.6[3..]), 0, 0];
+            let fresh = d.4[3] == 0 && !put.is_empty() && put.contains_key(&(cam_cube + IVec3::new(d.4[0], d.4[1], d.4[2])));
+            let b = [crate::gpu_layout::pack_corner(&d.6[..3]), crate::gpu_layout::pack_corner(&d.6[3..]), fresh as u32, 0];
             boxes[j * 16..j * 16 + 16].copy_from_slice(bytemuck::cast_slice(&b));
         }
         let mut start = 0;
@@ -5805,6 +5882,13 @@ const FADING: u32 = 8;
 /// 0: never fresh (tested at once, as upstream).
 fn fresh_for() -> std::time::Duration {
     std::time::Duration::from_millis(crate::config::by_name("core:cube_fresh_ms").map_or(500, |id| crate::config::get(id).max(0.0) as u64))
+}
+
+/// chiacraft (n3-glass, 12-09): `core:trans_fresh` (on; 0 = as before): a world cube's see-through
+/// draws skip the last frame's depth test for `core:cube_fresh_ms` after it is put. Read once.
+fn trans_fresh() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::config::try_by_name("core:trans_fresh").is_none_or(|id| crate::config::get(id) != 0.0))
 }
 
 /// chiacraft (turn-stutter, 12-06): `core:turn_bound`, whether a frame drawn without the cap (a turn or
