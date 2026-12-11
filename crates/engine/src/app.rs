@@ -5908,11 +5908,6 @@ fn enter_world(r: &mut Running) {
     let now = Instant::now();
     if g.client.joined {
         r.hud_since.get_or_insert(now);
-        // chiacraft (join-textures, 12-11): the screens stay up while the opening's textures are
-        // read off the main thread, so the first frame in the world doesn't wait for them.
-        if g.client.preparing_since.is_some() && r.textures.hold_entry(g.client.textures_preload_asked()) {
-            return;
-        }
         if g.client.preparing_since.take().is_some() {
             crate::chiacraft::join_timeline::end("in the world: the entry screens closed");
             weft_render::crumb::set_world_open();

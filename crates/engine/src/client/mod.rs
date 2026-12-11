@@ -3260,11 +3260,6 @@ impl Client {
     /// loading its own mid-play decoded with the frame waiting (15-35 ms frames in a new biome,
     /// budgeted uploads overrunning to 30 ms; perf review #9). About 0.2 ms a texture, decoded in
     /// parallel. A pack's own looks still load when first drawn.
-    /// chiacraft (join-textures, 12-11): the join's texture preload was asked for (`hold_entry`).
-    pub fn textures_preload_asked(&self) -> bool {
-        self.blocks_preloaded
-    }
-
     fn preload_block_textures(&mut self, gpu: &mut dyn Backend, textures: &GameTextures) {
         if self.blocks_preloaded || !self.joined {
             return;

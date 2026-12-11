@@ -94,9 +94,6 @@ struct Inner {
     /// chiacraft (join-textures): `load_all`'s textures asked for and not loaded yet: `preloaded`
     /// waits for them (the distant terrain waits for `preloaded`, cover-batch).
     preload_waiting: bool,
-    /// chiacraft (join-textures, 12-11): since when the entry screens are held for a batch still
-    /// out (`hold_entry`).
-    hold_since: Option<std::time::Instant>,
 }
 
 /// chiacraft (join-textures, 12-10): the entries' names and sources and the assets a background
@@ -117,7 +114,7 @@ struct Background {
 /// thread of their own and uploaded when in; the frame goes on meanwhile. Read and decoded on the
 /// main thread, one frame of the opening took 3.3 s ("textures: load", kX3 on the 5090, 12-10). In
 /// the world they load as before, at once, so nothing is drawn blank. 0: as before.
-pub(crate) fn join_textures_async() -> bool {
+fn join_textures_async() -> bool {
     crate::config::try_by_name("core:join_textures_async").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
@@ -285,7 +282,6 @@ impl GameTextures {
                 background: None,
                 background_from: None,
                 preload_waiting: false,
-                hold_since: None,
                 preloaded: false,
             }),
             blank,
@@ -488,32 +484,6 @@ impl GameTextures {
         };
         self.load_requested(gpu);
         n
-    }
-
-    /// chiacraft (join-textures, 12-11, `core:join_textures_async`): whether the entry screens stay
-    /// up a frame more for the textures of the opening: the join's preload not asked for yet
-    /// (`asked` false), or a batch still out. The first frame in the world otherwise waited for
-    /// it on the main thread: 179 and 515 ms on the laptop (tlJT1ac, tlJT1bc, 12-11). At most
-    /// `HOLD_MAX`, then the world opens and that frame waits as before.
-    pub fn hold_entry(&self, asked: bool) -> bool {
-        const HOLD_MAX: std::time::Duration = std::time::Duration::from_secs(5);
-        let mut i = self.inner.borrow_mut();
-        let want = join_textures_async() && (!asked || i.background.is_some());
-        let since = match (want, i.hold_since) {
-            (false, None) => return false,
-            (true, None) => *i.hold_since.insert(std::time::Instant::now()),
-            (_, Some(t)) => t,
-        };
-        if want && since.elapsed() < HOLD_MAX {
-            return true;
-        }
-        i.hold_since = None;
-        crate::chiacraft::join_timeline::mark(format_args!(
-            "join textures: entry screens held {:.0} ms for the textures read off the main thread{}",
-            since.elapsed().as_secs_f64() * 1e3,
-            if want { " (limit reached)" } else { "" }
-        ));
-        false
     }
 
     /// chiacraft (cover-batch, 12-10): whether every texture was loaded once (`load_all`, the
