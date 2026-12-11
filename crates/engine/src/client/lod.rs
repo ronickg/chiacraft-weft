@@ -5180,6 +5180,8 @@ pub struct Lod {
     /// chiacraft (LOD review A, F13): held remakes ready to go up (ground and groves in, or past `GROVE_WAIT`),
     /// taken under the frame's far upload budget with the inbox, not all in the frame their groves came.
     remake_swaps: Vec<TileKey>,
+    // A refused replacement keeps its old picture. Only that tile waits before requesting again.
+    remake_retry: FxHashMap<TileKey, Instant>,
     /// chiacraft (LOD review A): groves kept for their ground, and each tile's newest grove job (`GroveStore`).
     groves: GroveStore,
     /// Grove results dropped as stale (an older job's, or the last world's) since the last `lod remake swap` line.
@@ -5816,6 +5818,7 @@ impl Lod {
             grove_wait: FxHashMap::default(),
             remake_hold: FxHashMap::default(),
             remake_swaps: Vec::new(),
+            remake_retry: FxHashMap::default(),
             groves: GroveStore::default(),
             groves_stale: 0,
             remake_counts: [0; 4],
@@ -6994,6 +6997,7 @@ impl Lod {
             self.groves.reset(GROVE_SEQ.load(std::sync::atomic::Ordering::Relaxed));
             self.remake_hold.clear();
             self.remake_swaps.clear();
+            self.remake_retry.clear();
             self.grove_wait.clear();
             self.stale.clear();
             self.column_stale.clear();
@@ -7682,6 +7686,12 @@ impl Lod {
         // chiacraft (far-job-priority): the far job queue's picks follow this frame's view and lead point.
         let ahead = (ahead::velocity() * (self.arrive_ms / 1000.0)).clamp_length_max(2048.0);
         jobs::set_view(cam, cam + ahead, super::world_render::projection_planes(selection.projection), self.heights_at);
+        if !self.remake_retry.is_empty() {
+            let now = Instant::now();
+            let waiting = self.remake_retry.len();
+            self.remake_retry.retain(|k, at| *at > now && self.ready.contains_key(k));
+            self.dirty |= self.remake_retry.len() != waiting;
+        }
         if self.memory_retry.is_some_and(|t| t <= Instant::now()) {
             self.memory_retry = None;
             self.dirty = true;
@@ -11316,8 +11326,7 @@ impl Lod {
     }
 
     /// chiacraft (TP1 remake swap, 12-11): a held remake's ground and groves into a new slot in one `add`; the old
-    /// slot is retired in the same frame (`far_lod::add`), so the tile never leaves the picture. A failed upload
-    /// leaves the old slot shown (its groves for the next `add` kept in `far_lod`) and is counted as dropped.
+    /// slot is retired in the same frame (`far_lod::add`). A refusal keeps the old tile until a fresh job lands.
     #[allow(clippy::too_many_arguments)]
     fn remake_swap_now(
         &mut self,
@@ -11336,9 +11345,23 @@ impl Lod {
             self.groves_missing.remove(&key);
             self.ready.insert(key, tile);
         } else {
-            self.remake_counts[3] += 1;
-            log::info!("lod remake swap: {key:?} not uploaded (far memory); the shown slot stays");
+            self.remake_refused(key);
         }
+    }
+
+    fn remake_refused(&mut self, key: TileKey) {
+        self.remake_counts[3] += 1;
+        if self.pending.contains(&key) {
+            return; // A newer replacement is already on its way.
+        }
+        // A late grove result for the rejected ground must never paint the retained slot.
+        self.groves.ground(key, GROVE_SEQ.load(std::sync::atomic::Ordering::Relaxed));
+        self.groves.take_any(key);
+        self.stale.insert(key);
+        self.column_stale.remove(&key);
+        self.remake_retry.insert(key, Instant::now() + Duration::from_secs(1));
+        self.dirty = true;
+        log::info!("lod remake swap: {key:?} not uploaded (far memory), keeping old slot and retrying in 1 s if wanted");
     }
 
     /// chiacraft (LOD review A, F12): a held remake past `GROVE_WAIT` goes up without its groves: the canopy's
@@ -11355,8 +11378,7 @@ impl Lod {
         tile: ReadyTile,
     ) {
         if !render.upload_far_lod(gpu, key, custom, true) {
-            self.remake_counts[3] += 1;
-            log::info!("lod remake swap: {key:?} not uploaded at the cap (far memory); the shown slot stays");
+            self.remake_refused(key);
             return;
         }
         self.grove_wait.remove(&key);
@@ -12013,6 +12035,9 @@ impl Lod {
             }
             // Leave the mark: the one in flight still has the old columns.
             if self.pending.contains(&key) || key.level < self.memory_min_level.min(self.max_level) {
+                continue;
+            }
+            if self.remake_retry.contains_key(&key) {
                 continue;
             }
             let again = self.stale.contains(&key);
