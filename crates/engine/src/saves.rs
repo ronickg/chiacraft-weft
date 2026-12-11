@@ -723,7 +723,11 @@ impl Region {
             return Ok(());
         }
         count_open(REGION_OPEN_WRITE);
-        let mut file = OpenOptions::new().read(true).write(true).truncate(false).open(path)?;
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(path)?;
         if file.metadata()?.len() < (ENTRIES * 8) as u64 {
             file.write_all(&vec![0u8; ENTRIES * 8])?;
         }
@@ -1990,7 +1994,10 @@ impl Storage {
             {
                 return ReadPlan::Wait(o.clone());
             }
-            if let Some(old) = self.opening.insert((dim, r), std::sync::Arc::new(OpeningRegion::new())) {
+            if let Some(old) = self
+                .opening
+                .insert((dim, r), std::sync::Arc::new(OpeningRegion::new()))
+            {
                 old.finish();
             }
         }
@@ -2004,7 +2011,11 @@ impl Storage {
         if self.regions.contains_key(&(dim, r)) || !self.region_exists(dim, r) {
             return None;
         }
-        if self.opening.get(&(dim, r)).is_some_and(|o| o.since.elapsed() < OPENING_STALE) {
+        if self
+            .opening
+            .get(&(dim, r))
+            .is_some_and(|o| o.since.elapsed() < OPENING_STALE)
+        {
             return None;
         }
         match self.plan_open(dim, r) {
@@ -2023,7 +2034,11 @@ impl Storage {
         if !self.region_exists(dim, r) {
             return HeaderPlan::Known([0; ENTRIES / 64]);
         }
-        if self.opening.get(&(dim, r)).is_some_and(|o| o.since.elapsed() < OPENING_STALE) {
+        if self
+            .opening
+            .get(&(dim, r))
+            .is_some_and(|o| o.since.elapsed() < OPENING_STALE)
+        {
             return HeaderPlan::Alone;
         }
         match self.plan_open(dim, r) {
@@ -2083,7 +2098,9 @@ impl Storage {
     /// chiacraft (import-guards, 12-09): whether dimension `dim` is an imported world's (its
     /// `far.bin` was read), as the clients are told (`ToClient::LodFar`).
     pub fn imported(&self, dim: u32) -> bool {
-        self.far.get(dim as usize).is_some_and(|f| f.as_ref().is_some_and(|f| !f.is_empty()))
+        self.far
+            .get(dim as usize)
+            .is_some_and(|f| f.as_ref().is_some_and(|f| !f.is_empty()))
     }
 
     /// chiacraft (import-guards, 12-09): why cube `pos` came back from no load
@@ -2097,7 +2114,11 @@ impl Storage {
         if self.saved_mask(dim, r)[i / 64] & (1 << (i % 64)) == 0 {
             return Miss::NotInHeader;
         }
-        if self.regions.get(&(dim, r)).is_some_and(|reg| reg.header[i].1 == 0) {
+        if self
+            .regions
+            .get(&(dim, r))
+            .is_some_and(|reg| reg.header[i].1 == 0)
+        {
             return Miss::NotInHeader;
         }
         Miss::Unreadable
@@ -2479,7 +2500,15 @@ impl Storage {
     }
 
     /// `save_write`, its parts timed (`SaveParts`).
-    fn save_write_parts(&mut self, c: &Content, dim: u32, pos: IVec3, done: SaveDone, around: Option<&crate::server::lod_tops::Around>, parts: &mut SaveParts) {
+    fn save_write_parts(
+        &mut self,
+        c: &Content,
+        dim: u32,
+        pos: IVec3,
+        done: SaveDone,
+        around: Option<&crate::server::lod_tops::Around>,
+        parts: &mut SaveParts,
+    ) {
         let SaveDone { hash, packed, cube, cells } = done;
         if let Some(cells) = cells {
             self.unknown.insert((dim, pos), cells);
@@ -2617,7 +2646,10 @@ impl Storage {
     /// chiacraft (region-ro): also when it is open only to read, for its write handles.
     fn save_open_plan(&self, dim: u32, pos: IVec3) -> Option<(IVec3, PathBuf, u64)> {
         let (r, _) = region_of(pos);
-        let open = self.regions.get(&(dim, r)).is_some_and(|reg| !reg.read_only());
+        let open = self
+            .regions
+            .get(&(dim, r))
+            .is_some_and(|reg| !reg.read_only());
         (!open && self.region_exists(dim, r)).then(|| (r, self.region_path(dim, r), self.writes_of(dim, r)))
     }
 
@@ -2657,7 +2689,12 @@ impl Storage {
     /// `biomes.txt` if they changed, and `world.txt` (the world's folder and its text).
     fn rest_files(&mut self) -> (Vec<(PathBuf, String)>, PathBuf, String) {
         let dir = self.meta.dir.clone();
-        let list = self.ids.take_dirty(&dir).into_iter().chain(self.biomes.take_dirty(&dir)).collect();
+        let list = self
+            .ids
+            .take_dirty(&dir)
+            .into_iter()
+            .chain(self.biomes.take_dirty(&dir))
+            .collect();
         self.meta.last_played = now_secs();
         let text = self.meta.text();
         (list, dir, text)

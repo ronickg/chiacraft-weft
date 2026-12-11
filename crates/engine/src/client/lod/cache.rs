@@ -23,11 +23,7 @@ const TILE_CODE: &str = env!("WEFT_LOD_TILE_CODE");
 /// chiacraft (tile-key): the code part of the key: `TILE_CODE` with `core:lod_cache_code_rules`
 /// (on), `MESHER` at 0, as before.
 fn code() -> &'static str {
-    if crate::config::try_by_name("core:lod_cache_code_rules").is_none_or(|id| crate::config::get(id) != 0.0) {
-        TILE_CODE
-    } else {
-        MESHER
-    }
+    if crate::config::try_by_name("core:lod_cache_code_rules").is_none_or(|id| crate::config::get(id) != 0.0) { TILE_CODE } else { MESHER }
 }
 pub(super) const SLOTS: u64 = 4096;
 const MAX_FILE: usize = 128 << 10;
@@ -86,6 +82,14 @@ impl Entry {
         // imported world (`super::past_import_sig`: the regions on their way, those with saved columns
         // there); 0 outside one.
         (VERSION, code(), terrain, columns, cells, imported, form, past).hash(&mut hash);
+        // chiacraft (far-relief, 12-09): `core:far_span_ao`, a structure's corner shade from its spans.
+        super::span_ao().hash(&mut hash);
+        // chiacraft (far-thin, 12-10): `core:far_thin`, thin blocks' own boxes in merged cells.
+        super::far_thin().hash(&mut hash);
+        // chiacraft (lod-redesign stage 2, 12-10): `core:far_glass_see`, far glass in the see-through part.
+        super::far_glass_see().hash(&mut hash);
+        // chiacraft (lod-redesign, 12-10): `core:lod_prefilter_wet`, where the tile is prefiltered.
+        (super::prefilter(key.level) && super::prefilter_wet()).hash(&mut hash);
         // chiacraft (pack-form, 12-09, `core:lod_cache_form_place`): in the pack a tile made in
         // merged cells and the same tile made a column wide have places of their own. PE: near the
         // camera on and after the 20x leg one replaced the other (stale by flags, 60-210 a 10 s
@@ -344,7 +348,10 @@ fn writer(rx: crossbeam_channel::Receiver<WriteJob>) {
             let written = WRITES[0].swap(0, Ordering::Relaxed);
             let dropped = WRITES[1].swap(0, Ordering::Relaxed);
             if written + dropped > 0 {
-                log::info!("lod cache: {written} tile files written, {dropped} dropped in 10 s (at most {} a second, core:lod_cache_write_rate)", write_rate().unwrap_or(0));
+                log::info!(
+                    "lod cache: {written} tile files written, {dropped} dropped in 10 s (at most {} a second, core:lod_cache_write_rate)",
+                    write_rate().unwrap_or(0)
+                );
             }
         }
     }

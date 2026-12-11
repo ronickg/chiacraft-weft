@@ -1234,7 +1234,9 @@ impl WorldRenderer {
                 && let Some((draws, origins, counts)) = self.far_table.out(self.far_table_slot)
             {
                 for (kind, layer, page, bucket, base, room) in self.far_table.groups() {
-                    let Some(k) = super::lod_depth_slot(kind).filter(|&k| layer == 0 && self.lod_pre_kinds & (1 << k) != 0) else { continue };
+                    let Some(k) = super::lod_depth_slot(kind).filter(|&k| layer == 0 && self.lod_pre_kinds & (1 << k) != 0) else {
+                        continue;
+                    };
                     self.bind_run(list, p[k], self.pipe_of(kind, layer, page).1, origins);
                     list.push(Cmd::DrawIndexedIndirectCount {
                         buffer: draws,

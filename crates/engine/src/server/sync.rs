@@ -279,8 +279,7 @@ fn skip_generated() -> bool {
 /// at view 8 a teleport past the edge (ffr_o1/o2) left 15 cubes on the client for 60 s and the
 /// near ring empty at every view. 0 = skipped as before.
 fn import_send_formula(dim: u32) -> bool {
-    crate::saves::imported_dim(dim)
-        && crate::config::try_by_name("core:import_send_formula").is_none_or(|id| crate::config::get(id) != 0.0)
+    crate::saves::imported_dim(dim) && crate::config::try_by_name("core:import_send_formula").is_none_or(|id| crate::config::get(id) != 0.0)
 }
 
 /// chiacraft (fast-flight-server): simulated cubes sent, not sent (the client's own), and sent later

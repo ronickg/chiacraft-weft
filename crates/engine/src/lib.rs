@@ -277,7 +277,10 @@ mod frame_helpers {
                 std::thread::park();
                 continue;
             }
-            if STATE.compare_exchange(s, s + 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            if STATE
+                .compare_exchange(s, s + 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
                 continue;
             }
             seen = s >> GEN;
@@ -343,7 +346,11 @@ mod frame_helpers {
         }
         slots
             .into_iter()
-            .map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner()).expect("every item was made"))
+            .map(|s| {
+                s.into_inner()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .expect("every item was made")
+            })
             .collect()
     }
 }

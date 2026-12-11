@@ -183,7 +183,10 @@ impl Cover {
                 .entry(state)
                 .or_insert_with(|| material(faces[state as usize][3]));
         }
-        let floors = floor_faces.into_iter().map(|f| f.map(&mut material)).collect();
+        let floors = floor_faces
+            .into_iter()
+            .map(|f| f.map(&mut material))
+            .collect();
         let plants = plant_faces
             .into_iter()
             .map(|p| p.map(|(height, face)| Material { height: height.clamp(0.0, 3.0), ..material(face) }))
@@ -210,7 +213,9 @@ impl Cover {
     /// colour times the share of the ground they cover (a crossed plant's, as the tint below), scaled
     /// by the setting; zero with it at 0, the default.
     fn plant_floor<'a>(&self, c: &Content, samples: impl Iterator<Item = &'a SurfaceCoverSample>) -> (Vec3, f32) {
-        let strength = crate::config::try_by_name("core:far_plant_tint").map_or(0.0, crate::config::get).clamp(0.0, 1.0) as f32;
+        let strength = crate::config::try_by_name("core:far_plant_tint")
+            .map_or(0.0, crate::config::get)
+            .clamp(0.0, 1.0) as f32;
         let (mut rgb, mut share) = (Vec3::ZERO, 0.0);
         if strength <= 0.0 {
             return (rgb, share);
@@ -406,7 +411,14 @@ impl Cover {
                 // ground beside the floor, as much as they cover it, so cover past the tufts' levels
                 // reads as grass and scrub darkening the ground, not bare (ftc47: records past level 2
                 // are under a pixel tall).
-                let (prgb, pshare) = self.plant_floor(c, samples.iter().zip(own).filter(|&(_, &own)| own).map(|(s, _)| s));
+                let (prgb, pshare) = self.plant_floor(
+                    c,
+                    samples
+                        .iter()
+                        .zip(own)
+                        .filter(|&(_, &own)| own)
+                        .map(|(s, _)| s),
+                );
                 rgb += prgb;
                 share += pshare;
                 if share > 0.0 {

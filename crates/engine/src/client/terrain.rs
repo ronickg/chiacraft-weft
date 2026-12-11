@@ -947,7 +947,9 @@ impl Terrain {
             return;
         }
         let now = std::time::Instant::now();
-        let (due, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.test_stalled).into_iter().partition(|(t, _, _)| *t <= now);
+        let (due, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.test_stalled)
+            .into_iter()
+            .partition(|(t, _, _)| *t <= now);
         self.test_stalled = kept;
         self.test_releasing = true;
         for (_, pos, cube) in due {
@@ -1601,7 +1603,9 @@ impl Terrain {
 
     /// chiacraft (import-edge-guess): whether cube column `col` may be made here (`guess_outside`).
     fn may_guess(&self, col: IVec2) -> bool {
-        self.guess_outside.as_ref().is_none_or(|r| super::lod::outside_import(r, col))
+        self.guess_outside
+            .as_ref()
+            .is_none_or(|r| super::lod::outside_import(r, col))
     }
 
     /// Has the cubes `list` of one cube column made: on the GPU when it can, else on a worker.

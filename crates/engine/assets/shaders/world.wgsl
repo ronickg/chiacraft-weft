@@ -1115,6 +1115,10 @@ fn shown_by_cubes(pos: vec3<f32>, part: u32) -> bool {
 // only its sea's top: a deep sea's ground is below the cubes' reach, and the wall stood over the
 // near water as a solid face from a pier's deck down (the far column's ground at the deck).
 fn shown_beside(pos: vec3<f32>) -> bool {
+    // chiacraft (lod-redesign, 12-09): no longer forced false past where the cubes start to fade.
+    // That kept every far wall in the band standing beside cube-drawn columns, and a far column
+    // whose ground is a cap (imported mushrooms, flower heads) stood as a pillar there in every
+    // hored arm (PIL, ho1). The band's dither already complements per pixel (`cubes_have`).
     return shown_by_cubes(pos, 0u) || shown_by_cubes(pos, 1u);
 }
 
@@ -1388,6 +1392,15 @@ fn lod_face_color(v: LodOut, in: VOut, du: vec2<f32>, dv: vec2<f32>, filled: boo
                 return vec4(0.0);
             }
             albedo = vec4(textureSampleLevel(textures[in.layer], linear_mipped, vec2(0.5), 16.0).rgb, 1.0);
+        } else if albedo.a < 0.99 {
+            // chiacraft (far-glass-cut, 12-09): a cut-out box's see-through texels (a glass pane's,
+            // a window in a partial cell) took this way and skipped `core:far_glass_dark` below, so
+            // they drew at their own full light: the cathedral's rose a pale blob in the cold Run 4
+            // arm (R4C f126-131, rose box luma 80-83 against 64-69 in the other arms). The same mix.
+            let cdir = (v.flags >> LOD_DIR_SHIFT) & FACE_DIR_MASK;
+            if (u32(scene.behind.w) & 2048u) != 0u && (v.flags & LOD_TINTED) == 0u && cdir != 2u && cdir != 3u {
+                albedo = vec4(albedo.rgb * mix(FAR_GLASS_ROOM, 1.0, albedo.a), 1.0);
+            }
         }
         return vec4(shade(in, albedo).rgb, 1.0);
     }
