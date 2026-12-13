@@ -9045,6 +9045,24 @@ impl Lod {
         self.churn[7] += 1;
         self.dirty = true;
         self.memory_retry = Some(Instant::now() + Duration::from_secs(1));
+        self.reclaim_soft_room(key, quads, far, render);
+        self.select_share = (self.select_share - SOFT_SHARE_STEP).max(SOFT_SHARE_MIN);
+        self.soft_checked.get_or_insert_with(Instant::now);
+        self.soft_calm = Some(Instant::now());
+        // chiacraft (headroom climb): a failure soon after a step up: that step did not fit.
+        if self
+            .soft_lifted
+            .take()
+            .is_some_and(|t| t.elapsed() < SOFT_TRIAL)
+        {
+            self.soft_wait = (self.soft_wait * 2).min(SOFT_WAIT_MAX);
+        }
+    }
+
+    // Reuse the failure path's visibility and transition protections before an upload
+    // that cannot fit. A successful reclaim need not discard a finished mesh or force
+    // a coarser selection. Never remove the tile being replaced.
+    fn reclaim_soft_room(&mut self, key: TileKey, quads: usize, far: bool, render: &mut super::world_render::WorldRenderer) {
         let enough = |r: &super::world_render::WorldRenderer| r.lod_share_after(key, quads, far) <= ROOM_SHARE;
         let mut fading: FxHashSet<TileKey> = FxHashSet::default();
         for (&parent, fade) in &self.transitions {
@@ -9101,17 +9119,6 @@ impl Lod {
                 self.wanted.retain(|k| !freed.contains(k));
                 self.wanted_set.retain(|k| !freed.contains(k));
             }
-        }
-        self.select_share = (self.select_share - SOFT_SHARE_STEP).max(SOFT_SHARE_MIN);
-        self.soft_checked.get_or_insert_with(Instant::now);
-        self.soft_calm = Some(Instant::now());
-        // chiacraft (headroom climb): a failure soon after a step up: that step did not fit.
-        if self
-            .soft_lifted
-            .take()
-            .is_some_and(|t| t.elapsed() < SOFT_TRIAL)
-        {
-            self.soft_wait = (self.soft_wait * 2).min(SOFT_WAIT_MAX);
         }
     }
 
@@ -10201,6 +10208,9 @@ impl Lod {
         self.room_freed += freed;
         if render.lod_share_after(key, quads, far) > ROOM_SHARE {
             self.free_standins(Some(key), render, |r| r.lod_share_after(key, quads, far) <= ROOM_SHARE);
+        }
+        if memory_soft() && render.lod_share_after(key, quads, far) > 1.0 {
+            self.reclaim_soft_room(key, quads, far, render);
         }
     }
 
