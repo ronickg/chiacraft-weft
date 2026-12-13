@@ -629,13 +629,12 @@ fn fs_cloud_resolve(in: CloudOut) -> @location(0) vec4<f32> {
 // the trace's texel under the pixel and its four diagonal neighbours, each kept only where the world
 // at it stands as far as here (sky with sky, land within a tenth of the distance), averaged. In place
 // of one bilinear read, which left the half-size march's grain and smeared cloud over land edges.
-fn bliss_cloud_gather(clip: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
+fn bliss_cloud_gather(clip: vec2<f32>, size: vec2<f32>, ref_d: f32) -> vec4<f32> {
     let ti = u32(scene.soft_clouds.x - 1.0);
     let tsize = vec2<i32>(textureDimensions(textures[ti]));
     let ratio = size / vec2<f32>(tsize);
     let dsize = vec2<i32>(textureDimensions(textures[u32(scene.behind.y)]));
     let home = vec2<i32>(clip / ratio);
-    let ref_d = cloud_view_depth(dsize, clip);
     let taps = array<vec2<i32>, 5>(vec2(0, 0), vec2(-1, -1), vec2(1, 1), vec2(-1, 1), vec2(1, -1));
     var sum = vec4(0.0);
     var weight = 0.0;
@@ -668,9 +667,15 @@ fn cloud_view_depth(dsize: vec2<i32>, p: vec2<f32>) -> f32 {
 // The full picture from the resolved clouds (`fs_clouds` with soft clouds on).
 fn soft_pixel(in: CloudOut, s: Sky, dir: vec3<f32>) -> CloudPixel {
     let size = vec2<f32>(textureDimensions(textures[u32(scene.behind.x)]));
-    var c = textureSampleLevel(textures[u32(scene.soft_clouds.x - 1.0)], linear_clamp, in.clip.xy / size, 0.0);
+    // The bilateral gather also needs the exact land distance used for
+    // cloud depth below. Reuse it and skip the unused bilinear sample.
+    var land = 0.0;
+    var c: vec4<f32>;
     if land_from_sky() && scene.behind.z > 0.5 {
-        c = bliss_cloud_gather(in.clip.xy, size);
+        land = cloud_view_depth(vec2<i32>(textureDimensions(textures[u32(scene.behind.y)])), in.clip.xy);
+        c = bliss_cloud_gather(in.clip.xy, size, land);
+    } else {
+        c = textureSampleLevel(textures[u32(scene.soft_clouds.x - 1.0)], linear_clamp, in.clip.xy / size, 0.0);
     }
     let alpha_cloud = c.a;
     // The faint-cover cut, as made (`base:look_cloud_cut` 2): under 0.4 % opacity no cloud. It
@@ -697,11 +702,8 @@ fn soft_pixel(in: CloudOut, s: Sky, dir: vec3<f32>) -> CloudPixel {
         let yd = dir.y + 0.025 * clamp(1.0 - max(scene.eye.y - BC_L0, 0.0) / 100.0, 0.0, 1.0);
         let t = (mid - scene.eye.y) / yd;
         var seen_b = select(SOFT_REACH, clamp(t, 30.0, SOFT_REACH), t > 0.0 && abs(yd) > 1e-4);
-        if scene.behind.z > 0.5 {
-            let land = cloud_view_depth(vec2<i32>(textureDimensions(textures[u32(scene.behind.y)])), in.clip.xy);
-            if land > 0.0 {
-                seen_b = min(seen_b, max(land - 1.0, 1.0));
-            }
+        if land > 0.0 {
+            seen_b = min(seen_b, max(land - 1.0, 1.0));
         }
         let clip_b = scene.view_proj * vec4(dir * seen_b, 1.0);
         return CloudPixel(vec4(color * alpha_cloud, alpha_cloud), clip_b.z / clip_b.w);

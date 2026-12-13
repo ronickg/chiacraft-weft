@@ -3345,9 +3345,24 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
     let base = max(lo + 15.5 - w.y, 0.0) / 50.0;
     return max(l - top * top - base * (1.0 - r), 0.0);
 }
+fn bc_erosion(p: vec3<f32>, cell: vec2<f32>, fractal: bool) -> f32 {
+    // A select evaluates both noise functions, including three octaves
+    // which the coarser light and shadow taps never use.
+    if fractal {
+        return bc_r3f(p, cell);
+    }
+    return bc_r3(p, cell);
+}
+
 // Its density there (GetCumulusDensity, cloudVol): the cover worn by fine grain where it is thin,
 // the tops leaning with height; `lod` 0 the light taps' and the shadows' (one octave), 1 the view's.
 fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
+    // Both coverage ramps are identically zero outside this range,
+    // including light taps outside the cloud and the one-block lower skirt.
+    let base_y = select(BC_L1, BC_L0, layer == 0u);
+    if w.y >= base_y + BC_WIDTH || w.y <= base_y - 1.0 {
+        return 0.0;
+    }
     let cov = bc_coverage(layer, w);
     if cov <= 0.001 {
         return 0.0;
@@ -3378,11 +3393,11 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
         nb = nb * nb;
         return max(cov - nb * nb * 0.5, 0.0);
     }
-    var n = (1.0 - select(bc_r3(p, c1), bc_r3f(p, c1), frac)) * sqrt(1.0 - cov);
+    var n = (1.0 - bc_erosion(p, c1, frac)) * sqrt(1.0 - cov);
     if lod > 0u {
         let c2 = select(vec2(9.6, 7.7), vec2(7.2, 5.8), layer == 0u);
         let q = p + vec3(71.0, 0.0, 37.0);
-        n += abs(select(bc_r3(q, c2), bc_r3f(q, c2), frac) - (1.0 - clamp((hi - w.y) / 100.0, 0.0, 1.0))) * 0.75 * (1.0 - cov);
+        n += abs(bc_erosion(q, c2, frac) - (1.0 - clamp((hi - w.y) / 100.0, 0.0, 1.0))) * 0.75 * (1.0 - cov);
     }
     n = n * n;
     return max(cov - n * n * 0.5, 0.0);
@@ -3692,9 +3707,14 @@ fn bc_layer(layer: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32
     }
     let lo = select(BC_L1, BC_L0, layer == 0u);
     let hi = lo + BC_WIDTH;
+    let cam = vec3(0.0, scene.eye.y, 0.0);
+    // The march is monotone in height. Avoid even the upper-layer shadow
+    // sample if the first tap is past the depth limit or leaving the slab.
+    if (start.y <= lo && step.y <= 0.0) || (start.y >= hi && step.y >= 0.0) || length(start - cam) > far {
+        return vec4(color, through);
+    }
     let dens = bc_density(layer);
     let eye = atmosphere_eye() * vec3(1.0, 0.0, 1.0);
-    let cam = vec3(0.0, scene.eye.y, 0.0);
     let l = light_dir();
     // The high layer's shade on the low one's sky light, from straight above where the look enters.
     var occlusion = 1.0;
@@ -3704,7 +3724,7 @@ fn bc_layer(layer: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32
     }
     var pos = start;
     for (var i = 0; i < rolled(steps); i++) {
-        if length(pos - cam) > far {
+        if (i > 0 && length(pos - cam) > far) || (pos.y >= hi && step.y > 0.0) || (pos.y <= lo && step.y < 0.0) {
             break;
         }
         if pos.y > lo && pos.y < hi {

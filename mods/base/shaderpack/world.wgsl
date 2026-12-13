@@ -2300,8 +2300,11 @@ fn water_biome_tint(c: vec3<f32>) -> vec3<f32> {
 }
 
 fn water_body_bliss(rel: vec3<f32>, way: f32, shadow: f32, sky_light: f32, px: vec2<f32>, tint: vec3<f32>) -> vec3<f32> {
+    return water_scattering(rel, way, shadow, sky_light, px, water_medium(way, tint));
+}
+
+fn water_scattering(rel: vec3<f32>, way: f32, shadow: f32, sky_light: f32, px: vec2<f32>, medium: WaterMedium) -> vec3<f32> {
     let p = palette();
-    let medium = water_medium(way, tint);
     let eps = medium.eps;
     let scatter = medium.scatter;
     let look = normalize(rel);
@@ -2310,15 +2313,18 @@ fn water_body_bliss(rel: vec3<f32>, way: f32, shadow: f32, sky_light: f32, px: v
     let sun_depth = end_depth / max(abs(light_dir().y), 0.05);
     let lm = clamp(sky_light, 0.0, 1.0);
     let ambient = max(p.ambient * pow(1.0 - pow(1.0 - lm, 0.5), 3.0) * (look.y * 0.3 + 0.7), vec3(0.0));
+    // The same positive extinction multiplies both ambient terms at each tap.
+    let sky = max(ambient, vec3(0.01, 0.2, 0.4) * 0.03 / BLISS_UNITS);
     let sun = p.sun * light_strength() * shadow * bank_phase(dot(look, light_dir()));
     let dither = fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
     var out = vec3(0.0);
     var through = vec3(1.0);
     for (var i = 0; i < 2; i++) {
         let u = (f32(i) + dither) / 2.0;
-        let d = (pow(11.0, u) / 11.0 - 1.0 / 11.0) / (1.0 - 1.0 / 11.0);
-        let dd = pow(11.0, u) * log(11.0) / 2.0 / 10.0;
-        let indirect = max(ambient * exp(-end_depth * d * eps), vec3(0.01, 0.2, 0.4) * 0.03 / BLISS_UNITS * exp(-end_depth * d * eps));
+        let growth = pow(11.0, u);
+        let d = (growth / 11.0 - 1.0 / 11.0) / (1.0 - 1.0 / 11.0);
+        let dd = growth * log(11.0) / 2.0 / 10.0;
+        let indirect = sky * exp(-end_depth * d * eps);
         let direct = sun * exp(-sun_depth * d * eps * 1.1);
         let light = (indirect + direct) * scatter;
         let step = exp(-eps * dd * len);
@@ -2371,9 +2377,6 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
     if !lod_taken(fb.xyz + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz, 0u, at * size) {
         bottom *= far_bed_light(max(in.rel.y - fb.y, 0.0));
     }
-    var gone = exp(-vec3(0.42, 0.11, 0.07) * through);
-    let deep = display(scatter);
-    var fill = deep;
     // Bliss's: the floor absorbed (below) and the body's own light added (`water_body_bliss`).
     if land_from_sky() {
         // (A style's own medium, `water_medium`, for both: its clearer water shows more floor.)
@@ -2387,7 +2390,7 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
         let body_eps = medium.eps;
         let body_t = dot(exp(-body_eps * min(2.0 * through, 12.0)), vec3(0.335));
         let floor_t = mix(exp(-2.0 * coef * d), exp(-8.0 * coef), 1.0 - exp(-0.1 * d)) * body_t;
-        var seen_b = bottom * floor_t + display(water_body_bliss(in.rel, through, shadow, in.light.x, in.clip.xy, water_biome_tint(in.color)));
+        var seen_b = bottom * floor_t + display(water_scattering(in.rel, through, shadow, in.light.x, in.clip.xy, medium));
         // Bliss's caustics scale only the floor's direct light, by mix(1, C + 0.25, depth) with its
         // depth estimate (2 x through x |v.y| outdoors, the `d` above). The floor here is the screen's
         // copy, light already in, so its direct share is told from the palette: sun x n.y x shadow
@@ -2396,10 +2399,16 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
         let pal = palette();
         let direct = bliss_luma(pal.sun) * max(light_dir().y, 0.0) * shadow;
         let share = direct / max(direct + bliss_luma(pal.ambient) * clamp(in.light.x, 0.0, 1.0), 1e-6);
-        let k = mix(1.0, caustics_bliss(floor_world_b) + 0.25, clamp(d, 0.0, 1.0));
-        seen_b += bottom * floor_t * share * (k - 1.0);
+        // The caustic pattern modulates direct sunlight only.
+        if share != 0.0 && d > 0.0 {
+            let k = mix(1.0, caustics_bliss(floor_world_b) + 0.25, clamp(d, 0.0, 1.0));
+            seen_b += bottom * floor_t * share * (k - 1.0);
+        }
         return vec4(seen_b, through);
     }
+    var gone = exp(-vec3(0.42, 0.11, 0.07) * through);
+    let deep = display(scatter);
+    var fill = deep;
     // As Bliss's (`OPT_WATER_ABSORB`): water's own coefficients and its dirt's, per block, over
     // twice the depth the view goes down (outdoors), never darker than a floor of eight blocks'
     // worth; the body's own light only as much as the water held (up to 12 blocks of it).
@@ -3343,11 +3352,10 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
     out.dist = length(pos.xyz);
     out.rel = pos.xyz;
     out.uv = pos.xz;
-    let fr = texture_frame(w1 & FACE_TEX_MASK);
-    out.size = fr.size;
-    out.layer = fr.a;
-    out.layer2 = fr.b;
-    out.blend = fr.blend;
+    // LOD passes carry one flat texture ID. Depth, shadows and physical
+    // water never need animation frames. Resolve them in lod_material only
+    // for surviving color fragments, leaving interpolated biome tint here.
+    out.layer = w1 & FACE_TEX_MASK;
     out.glow = 0xffffffffu;
     // No block shader; its biome for the snow lying (`snow_cover`), unless a merged far cell's
     // colour holds its place (`covered`).
@@ -3969,7 +3977,7 @@ fn fs_lod(in: VOut) -> @location(0) vec4<f32> {
     if (lod_hidden(in) && !faded(in)) || lod_faded(in) || lod_quad_cut(in) {
         discard;
     }
-    return pass_tint(lod_color(in), vec3(0.15, 1.0, 0.15), false);
+    return pass_tint(lod_color(lod_material(in)), vec3(0.15, 1.0, 0.15), false);
 }
 
 // chiacraft (farcost, 12-04): `fs_lod`'s depth alone, cut where it cuts, laid before the world's
@@ -3989,7 +3997,7 @@ fn fs_lod_depth(in: VOut) {
 fn fs_lod_open(in: VOut) -> @location(0) vec4<f32> {
     look_init();
     // (No `lod_faded` here either: a tile fading between detail levels is drawn whole for its moment.)
-    return pass_tint(lod_color(in), vec3(0.15, 1.0, 0.15), false);
+    return pass_tint(lod_color(lod_material(in)), vec3(0.15, 1.0, 0.15), false);
 }
 
 // The tiles reaching toward where distant terrain ends (the engine's `lod_end_pipe`, past
@@ -4021,7 +4029,7 @@ fn fs_lod_end(in: VOut) -> @location(0) vec4<f32> {
     if lod_end_cut(in) {
         discard;
     }
-    return pass_tint(lod_color(in), vec3(0.15, 1.0, 0.15), false);
+    return pass_tint(lod_color(lod_material(in)), vec3(0.15, 1.0, 0.15), false);
 }
 
 // chiacraft (farcost): `fs_lod_end`'s depth alone (as `fs_lod_depth`).
@@ -4050,13 +4058,14 @@ fn fs_lod_surface(in: VOut) -> @location(0) vec4<f32> {
     if in.kind.x == TINT_WATER {
         far_bed_seen(in);
     }
-    let c = lod_color(in);
+    let surface = lod_material(in);
+    let c = lod_color(surface);
     if in.kind.x == TINT_WATER {
         return pass_tint(vec4(c.rgb + far_below_veiled(in), 1.0), vec3(0.1, 1.0, 1.0), false);
     }
-    var a = textureSampleLevel(textures[in.layer], linear_mipped, vec2(0.5), 16.0).a;
-    if in.blend > 0.0 {
-        a = mix(a, textureSampleLevel(textures[in.layer2], linear_mipped, vec2(0.5), 16.0).a, in.blend);
+    var a = textureSampleLevel(textures[surface.layer], linear_mipped, vec2(0.5), 16.0).a;
+    if surface.blend > 0.0 {
+        a = mix(a, textureSampleLevel(textures[surface.layer2], linear_mipped, vec2(0.5), 16.0).a, surface.blend);
     }
     return pass_tint(vec4(c.rgb, a), vec3(0.1, 1.0, 1.0), false);
 }
@@ -4422,6 +4431,18 @@ fn fs_forest(in_forest: VOut) -> @location(0) vec4<f32> {
     }
     let pre = shade_soft_lit(in, albedo, 0.0).rgb;
     return pass_tint(vec4(display(haze_lit(pre, in.rel, in.light.x)), SOLID_ALPHA), vec3(1.0, 1.0, 0.1), false);
+}
+
+fn lod_material(face: VOut) -> VOut {
+    var surface = face;
+    if face.kind.x != TINT_WATER || scene.rt.x > 2.5 {
+        let fr = texture_frame(face.layer);
+        surface.layer = fr.a;
+        surface.layer2 = fr.b;
+        surface.blend = fr.blend;
+        surface.size = fr.size;
+    }
+    return surface;
 }
 
 fn lod_color(in_lod: VOut) -> vec4<f32> {
