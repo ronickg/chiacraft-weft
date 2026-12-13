@@ -659,6 +659,9 @@ impl GameTextures {
                         oe.stamp,
                         oe.size,
                     );
+                    // Keep the CPU mips with the unchanged GPU images. The far
+                    // terrain atlases can reuse them immediately after a reload.
+                    ne.small = std::mem::take(&mut oe.small);
                     let pairs: Vec<(u32, u32)> = ne
                         .frames
                         .iter()

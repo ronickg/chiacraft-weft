@@ -975,8 +975,6 @@ pub struct Client {
     pub entity_render: EntityRenderer,
     pub player: LocalPlayer,
     pub joined: bool,
-    /// Every block's textures were loaded once after joining (`preload_block_textures`).
-    blocks_preloaded: bool,
     /// The world is available before the player can act. Kept through the welcome
     /// so the app can hand off the loading screen on that frame.
     pub(crate) preparing_since: Option<Instant>,
@@ -1590,7 +1588,6 @@ impl Client {
                 on_rope: false,
             },
             joined: false,
-            blocks_preloaded: false,
             preparing_since: None,
             join_marks: [false; 4],
             join_lod_columns: (0, 0, 0.0),
@@ -3285,10 +3282,11 @@ impl Client {
     /// budgeted uploads overrunning to 30 ms; perf review #9). About 0.2 ms a texture, decoded in
     /// parallel. A pack's own looks still load when first drawn.
     fn preload_block_textures(&mut self, gpu: &mut dyn Backend, textures: &GameTextures) {
-        if self.blocks_preloaded || !self.joined {
+        // A pack reload replaces the texture table even during join. The distant
+        // terrain builder waits on this table's preload, so use the same flag here.
+        if !self.joined || textures.preloaded() {
             return;
         }
-        self.blocks_preloaded = true;
         let t = Instant::now();
         // All of them, not only the blocks': items, entities, particles, the GUI and connected
         // tiles otherwise loaded inside a mesh upload when first shown (about 80 at a join).

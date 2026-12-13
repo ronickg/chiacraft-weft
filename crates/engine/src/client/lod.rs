@@ -9044,6 +9044,9 @@ impl Lod {
         self.soft_freed[3] += 1;
         self.churn[7] += 1;
         self.reclaim_soft_room(key, quads, far, render);
+        // Only stall new requests on an actual refusal. When make_room saved
+        // the upload, the smaller pick can start filling in on this frame.
+        self.memory_retry = Some(Instant::now() + Duration::from_secs(1));
         self.soft_backoff();
     }
 
@@ -9051,7 +9054,6 @@ impl Lod {
     // same tiles on the next pick. Back off even when we saved the upload.
     fn soft_backoff(&mut self) {
         self.dirty = true;
-        self.memory_retry = Some(Instant::now() + Duration::from_secs(1));
         self.select_share = (self.select_share - SOFT_SHARE_STEP).max(SOFT_SHARE_MIN);
         self.soft_checked.get_or_insert_with(Instant::now);
         self.soft_calm = Some(Instant::now());
