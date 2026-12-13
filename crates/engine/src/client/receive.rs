@@ -771,7 +771,8 @@ impl Client {
         // chiacraft (lod-flight, `core:end_batch_budget`): cubes earlier batches left to make
         // ready go first, then new batches carry theirs over too.
         let carry = end_batch_budget();
-        if carry {
+        // Drain outstanding work even if the player just disabled the budget.
+        if self.world.has_pending_batch() {
             let _p = crate::diag::part("end batch: settle");
             self.world
                 .settle(self.budget.saturating_sub(start.elapsed()).max(SETTLE_MIN));
@@ -863,8 +864,7 @@ impl Client {
 }
 
 /// chiacraft (lod-flight, 12-07): a loading batch's cubes are made ready a budget at a time
-/// (`ClientWorld::settle`), not all in the frame the batch ends (`core:end_batch_budget`, off
-/// until measured), live.
+/// (`ClientWorld::settle`), not all in the frame the batch ends (`core:end_batch_budget`), live.
 fn end_batch_budget() -> bool {
     crate::config::by_name("core:end_batch_budget").is_some_and(|id| crate::config::get(id) != 0.0)
 }

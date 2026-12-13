@@ -1740,8 +1740,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // display's refresh, not a fixed 16 ms (`client::frame_target`), live.
         number("core:frame_target_auto", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-flight, 12-07): a loading batch's cubes are made ready a budget at a time, not all
-        // at its end (`client::world::ClientWorld::settle`); off until measured, live.
-        number("core:end_batch_budget", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // at its end (`client::world::ClientWorld::settle`), live.
+        number("core:end_batch_budget", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // How long a made near cube waits for a neighbour still to come before it is shown without
         // it, the neighbour's side drawn as open for now (`client::terrain` `release_held`; 0: waits
         // until it comes), live.

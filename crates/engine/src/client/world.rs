@@ -155,8 +155,8 @@ pub struct ClientWorld {
     /// chiacraft (lod-flight, 12-07, `core:end_batch_budget`): a loading batch's cubes still to be
     /// made ready (with whether each is new air), taken a budget at a time (`settle`): one batch's
     /// thousands, all in its frame, made the longest cold-flight frames. In `batch_settling` while queued.
-    settle: std::collections::VecDeque<(IVec3, bool)>,
-    batch_settling: FxHashSet<IVec3>,
+    settle: std::collections::VecDeque<IVec3>,
+    batch_settling: FxHashMap<IVec3, bool>,
 }
 
 struct Batch {
@@ -479,7 +479,7 @@ impl ClientWorld {
             eye: 0,
             changed_columns: FxHashSet::default(),
             settle: Default::default(),
-            batch_settling: FxHashSet::default(),
+            batch_settling: FxHashMap::default(),
             fast_leaves: crate::app::api::fast_leaves(),
         }
     }
@@ -749,7 +749,7 @@ impl ClientWorld {
                 if self.ready.contains(&p) { "r" } else { "" },
                 if self.in_flight.contains(&p) { "f" } else { "" },
                 if batched { "b" } else { "" },
-                if self.batch_settling.contains(&p) { "q" } else { "" },
+                if self.batch_settling.contains_key(&p) { "q" } else { "" },
                 if air { "a" } else { "" },
             ));
             if let Some(n) = waits.first() {
@@ -953,51 +953,51 @@ impl ClientWorld {
         // reach far more cubes than the edit does.
         let resent = std::mem::take(&mut b.resent);
         let cubes = &self.cubes;
-        let masks: Vec<(IVec3, u32)> = resent
-            .par_iter()
-            .with_min_len(PAR_MIN)
-            .filter_map(|(p, old)| {
-                cubes
-                    .get(p)
-                    .and_then(|now| {
-                        now.cube
-                            .changed_around(old)
-                            .inspect(|&m| note_light_only(&now.cube, old, m))
-                    })
-                    .map(|m| (*p, m))
-            })
-            .collect();
-        b.touched.extend(masks);
-        let mut members: Vec<IVec3> = std::mem::take(&mut b.touched)
-            .into_par_iter()
-            .with_min_len(PAR_MIN)
-            .flat_map_iter(|(p, mask)| around(p, mask))
-            .filter(|p| self.cubes.contains_key(p))
-            .collect();
+        // Keep small streaming batches on this thread. A parallel iterator can
+        // wait behind unrelated work even when the slice cannot split.
+        let changed = |(p, old): &(IVec3, Arc<Cube>)| {
+            let now = &cubes.get(p)?.cube;
+            now.changed_around(old)
+                .inspect(|&m| note_light_only(now, old, m))
+                .map(|m| (*p, m))
+        };
+        if resent.len() < 2 * PAR_MIN {
+            b.touched.extend(resent.iter().filter_map(changed));
+        } else {
+            b.touched.par_extend(resent.par_iter().with_min_len(PAR_MIN).filter_map(changed));
+        }
+        let touched = std::mem::take(&mut b.touched);
+        let mut members: Vec<IVec3> = if touched.len() < 2 * PAR_MIN {
+            touched.into_iter().flat_map(|(p, mask)| around(p, mask)).filter(|p| cubes.contains_key(p)).collect()
+        } else {
+            touched.into_par_iter().with_min_len(PAR_MIN).flat_map_iter(|(p, mask)| around(p, mask))
+                .filter(|p| cubes.contains_key(p)).collect()
+        };
         members.par_sort_unstable_by_key(|p| p.to_array());
         members.dedup();
-        // Air that was not there before had no mesh and never has one: nothing to do (half of
-        // what loads is sky).
         let mut fresh = std::mem::take(&mut b.fresh);
         fresh.par_sort_unstable_by_key(|p| p.to_array());
-        let cubes = &self.cubes;
-        let tagged: Vec<(IVec3, bool)> = members
-            .par_iter()
-            .with_min_len(PAR_MIN)
-            .map(|&p| {
-                let new_air = cubes[&p].cube.uniform_state() == Some(AIR)
-                    && fresh
-                        .binary_search_by_key(&p.to_array(), |f| f.to_array())
-                        .is_ok();
-                (p, new_air)
-            })
-            .collect();
+        let tag = |p: IVec3| {
+            let new_air = cubes[&p].cube.uniform_state() == Some(AIR)
+                && fresh.binary_search_by_key(&p.to_array(), |f| f.to_array()).is_ok();
+            (p, new_air)
+        };
+        let tagged: Vec<_> = if members.len() < 2 * PAR_MIN {
+            members.into_iter().map(tag).collect()
+        } else {
+            members.into_par_iter().with_min_len(PAR_MIN).map(tag).collect()
+        };
         drop(p);
         let carry = carry && !(b.update && b.whole);
         if carry {
             for (p, new_air) in tagged {
-                if self.batch_settling.insert(p) {
-                    self.settle.push_back((p, new_air));
+                // A second update can replace fresh air with a solid cube
+                // before the queue drains. Never skip that cube's mesh.
+                if let Some(air) = self.batch_settling.get_mut(&p) {
+                    *air &= new_air;
+                } else {
+                    self.batch_settling.insert(p, new_air);
+                    self.settle.push_back(p);
                 }
             }
             return;
@@ -1006,6 +1006,7 @@ impl ClientWorld {
         // Each looks at the 26 around it: on every core, a batch while loading has thousands.
         let todo = self.knowns(tagged);
         for (p, known) in todo {
+            self.batch_settling.remove(&p);
             let Some(known) = known else {
                 self.mark_shown(p);
                 continue;
@@ -1024,23 +1025,29 @@ impl ClientWorld {
 
     /// Whether the 26 around each are known, on every core; `None` for new air.
     fn knowns(&self, tagged: Vec<(IVec3, bool)>) -> Vec<(IVec3, Option<bool>)> {
-        tagged
-            .into_par_iter()
-            .with_min_len(PAR_MIN)
-            .map(|(p, new_air)| (p, (!new_air).then(|| self.neighbors_known(p))))
-            .collect()
+        let known = |(p, new_air): (IVec3, bool)| (p, (!new_air).then(|| self.neighbors_known(p)));
+        if tagged.len() < 2 * PAR_MIN {
+            tagged.into_iter().map(known).collect()
+        } else {
+            tagged.into_par_iter().with_min_len(PAR_MIN).map(known).collect()
+        }
+    }
+
+    pub fn has_pending_batch(&self) -> bool {
+        !self.settle.is_empty()
     }
 
     /// Makes queued cubes ready (`settle`) for `budget`, a slice at a time; true once none wait.
     pub fn settle(&mut self, budget: Duration) -> bool {
-        const SLICE: usize = 512;
+        const SLICE: usize = 128;
         let start = Instant::now();
         while !self.settle.is_empty() && start.elapsed() < budget {
             let n = SLICE.min(self.settle.len());
             let slice: Vec<(IVec3, bool)> = self
                 .settle
                 .drain(..n)
-                .filter(|(p, _)| self.batch_settling.remove(p) && self.cubes.contains_key(p))
+                .filter_map(|p| self.batch_settling.remove(&p).map(|air| (p, air)))
+                .filter(|(p, _)| self.cubes.contains_key(p))
                 .collect();
             for (p, known) in self.knowns(slice) {
                 let Some(known) = known else {
@@ -1210,6 +1217,7 @@ impl ClientWorld {
     }
 
     pub fn remove(&mut self, pos: IVec3) {
+        self.batch_settling.remove(&pos);
         self.exhaust.remove(&pos);
         if self.wire_around(pos) {
             self.wire_dirty.insert(pos);

@@ -416,6 +416,8 @@ pub(crate) struct Running {
     /// leave still points into it.
     retired: Option<Game>,
     last: Instant,
+    // Separate the frame limiter deadline from measured simulation time.
+    cap_base: Instant,
     shot_pending: bool,
     fps: f32,
     frame_ms: f32,
@@ -954,6 +956,7 @@ impl App {
             came_from: None,
             retired: None,
             last: Instant::now(),
+            cap_base: Instant::now(),
             shot_pending: false,
             fps: 0.0,
             frame_ms: 0.0,
@@ -4035,7 +4038,7 @@ impl ApplicationHandler for App {
                 let now = Instant::now();
                 if r.applied
                     .frame_interval
-                    .is_some_and(|interval| now < r.last + interval)
+                    .is_some_and(|interval| now < r.cap_base + interval)
                     && !r.quit
                 {
                     return;
@@ -4075,7 +4078,7 @@ impl ApplicationHandler for App {
         }
         if let Some(r) = &self.run {
             if let Some(interval) = r.applied.frame_interval {
-                let next = r.last + interval;
+                let next = r.cap_base + interval;
                 if next > Instant::now() && !r.quit {
                     el.set_control_flow(ControlFlow::WaitUntil(next));
                     return;
@@ -4234,6 +4237,12 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     r.capture.frame_start(&mut *r.gpu, &r.settings.run_dir);
     let dt = r.capture.fixed_dt().unwrap_or((now - r.last).as_secs_f64());
     r.last = now;
+    // WaitUntil can wake a little late on every frame. Keep the cadence for small
+    // scheduling slips only. Missed frames start a fresh interval without catch-up.
+    r.cap_base = r.applied.frame_interval.map_or(now, |interval| {
+        let due = r.cap_base + interval;
+        if now >= due && now - due < (interval / 16).min(Duration::from_millis(1)) { due } else { now }
+    });
     let scale = r.gui_scale();
     start_frame(r, opts, dt);
     let mut requests = Vec::new();
