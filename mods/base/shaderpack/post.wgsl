@@ -277,25 +277,26 @@ fn fs_low(in: VOut) -> @location(0) vec4<f32> {
 // as before, so TAA still blends the steps.
 @fragment
 fn fs_pre_taa(in: VOut) -> @location(0) vec4<f32> {
-    look_init();
     let pass_ = passes[in.pass_index];
     let px = vec2<i32>(in.clip.xy);
     let color = textureLoad(textures[render_target(pass_.scene)], px, 0);
-    // (None path traced plain, `scene.rt.x` 3: the engine's frame has no mist banks.)
-    if scene.frame.x < 0.5 || in_liquid() || !open_sky() || scene.rt.x > 2.5 || fog_cost() == 6u {
+    let dbg = look_debug();
+    // Debug views 7, 11 and 12 show the clouds without the fog.
+    if !fog_pass_enabled() || dbg == 7u || dbg == 11u || dbg == 12u {
         return color;
     }
-    // Debug views 7, 11 and 12 without the fog (11: is a deck under it; 12: the clouds' layers).
-    if one_fog_on() && !in_liquid() && look_debug() != 7u && look_debug() != 11u && look_debug() != 12u {
-        // `core:fog_res` 2: the fog marched at half size each way (`fs_pre_taa_half`), brought up by depth.
-        let dbg = look_debug();
-        if pass_.low != 0u && dbg != 3u && dbg != 4u && dbg != 5u {
-            let f = fog_from_half(px, pass_);
-            return vec4(color.rgb * f.a + f.rgb, color.a);
-        }
-        return vec4(one_fog(color.rgb, cloud_fog_span(in.uv, view_rel(in.uv, pass_))), color.a);
+    // Upsampling only reads depth and prepared fog. The palette and water
+    // state are only needed by the pass that actually marches the ray.
+    if pass_.low != 0u && dbg != 3u && dbg != 4u && dbg != 5u {
+        let f = fog_from_half(px, pass_);
+        return vec4(color.rgb * f.a + f.rgb, color.a);
     }
-    return color;
+    look_init();
+    return vec4(one_fog(color.rgb, cloud_fog_span(in.uv, view_rel(in.uv, pass_))), color.a);
+}
+
+fn fog_pass_enabled() -> bool {
+    return !in_liquid() && open_sky() && scene.rt.x <= 2.5 && fog_cost() != 6u && one_fog_on();
 }
 
 // The one fog at half size each way (`core:fog_res` 2, effects-cost 12-05; Bliss's VL_RENDER_RESOLUTION 0.5,
@@ -304,11 +305,11 @@ fn fs_pre_taa(in: VOut) -> @location(0) vec4<f32> {
 // the marches; the fog's edges against near things a little softer.
 @fragment
 fn fs_pre_taa_half(in: VOut) -> @location(0) vec4<f32> {
-    look_init();
-    let pass_ = passes[in.pass_index];
-    if scene.frame.x < 0.5 || in_liquid() || !open_sky() || scene.rt.x > 2.5 || fog_cost() == 6u || !one_fog_on() {
+    if !fog_pass_enabled() {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
+    look_init();
+    let pass_ = passes[in.pass_index];
     let full = vec2<i32>(textureDimensions(textures[render_target(pass_.depth)]));
     let at = min(vec2<i32>(in.clip.xy) * 2, full - vec2(1));
     let uv = (vec2<f32>(at) + 0.5) / vec2<f32>(full);
@@ -377,7 +378,8 @@ fn cloud_fog_span(uv: vec2<f32>, rel: vec3<f32>) -> vec3<f32> {
 fn cloud_drawn_at(uv: vec2<f32>) -> f32 {
     let ti = u32(scene.soft_clouds.x - 1.0);
     let bilinear = textureSampleLevel(textures[ti], linear_clamp, uv, 0.0).a;
-    if !land_from_sky() {
+    // The caller only needs to know if any tap has coverage.
+    if bilinear > 0.0 || !land_from_sky() {
         return bilinear;
     }
     let tsize = vec2<i32>(textureDimensions(textures[ti]));

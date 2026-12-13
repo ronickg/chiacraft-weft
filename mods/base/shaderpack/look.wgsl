@@ -1633,7 +1633,7 @@ fn blend(a: Palette, b: Palette, t: f32) -> Palette {
 // and the far land's pixel calls it some ten times (the haze's two sky colours, the light, the
 // water); on the Pixel 10 the world pass went 52.3 -> 45.0 ms at the vista, 42.0 -> 37.0 in the
 // forest, the same values (Android port, 11-06).
-// Worked out once at the top of every entry point that reads it (`look_init`), not where it is
+// Worked out once in each entry point that reads it (`look_init`), not where it is
 // first asked: a driver that inlines every call (PowerVR, NVIDIA) copied the whole of
 // `palette_now` into each of `palette`'s call sites, 86 in the translucent world shader: 200 k of
 // its 484 k expressions, and the Pixel 10's driver compiled it for 584 s, then gave up (12-03).
@@ -1646,8 +1646,8 @@ var<private> PAL: Palette;
 // look on every Mac). The same answer, read from here.
 var<private> IN_WATER: bool;
 
-// The pack's per-invocation values, worked out once: the first line of every entry point that
-// reads them (shadercheck2 checks it).
+// Initialize once before any path can read the palette or water state.
+// shadercheck2 checks for palette calls before this top-level call.
 fn look_init() {
     PAL = palette_now();
     IN_WATER = in_water();
@@ -5689,7 +5689,9 @@ fn bliss_fog_density_k(p: vec3<f32>, k: FogK) -> f32 {
     }
     // The rain's fog, not where it snows or never rains (Bliss's noPuddleAreas: its snowy and dry
     // biomes): there it whitened the snow fields to a milky grey (lkmxO1 snow rows).
-    d += (0.5 * exp2(-0.3 * h) + exp2(-0.06 * h)) * k.rain * 0.3 * rain_fog_at(p.y);
+    if k.rain > 0.0 {
+        d += (0.5 * exp2(-0.3 * h) + exp2(-0.06 * h)) * k.rain * 0.3 * rain_fog_at(p.y);
+    }
     return d / 8.0 * k.amt;
 }
 // The one fog's march along the unit look `dir` from the eye for `span` blocks (`one_fog`), lit by

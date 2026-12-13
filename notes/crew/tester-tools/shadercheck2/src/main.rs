@@ -229,7 +229,7 @@ fn inlined_copies(module: &naga::Module, entry: &str) -> Vec<(String, u64, u64)>
 fn init_missing(module: &naga::Module) -> Option<String> {
     let find = |name: &str| module.functions.iter().find(|(_, f)| f.name.as_deref() == Some(name)).map(|(h, _)| h);
     let (palette, init) = (find("palette")?, find("look_init")?);
-    fn reaches(b: &naga::Block, m: &naga::Module, to: naga::Handle<naga::Function>, seen: &mut std::collections::HashSet<naga::Handle<naga::Function>>) -> bool {
+    fn reaches(b: &[naga::Statement], m: &naga::Module, to: naga::Handle<naga::Function>, seen: &mut std::collections::HashSet<naga::Handle<naga::Function>>) -> bool {
         b.iter().any(|s| match s {
             naga::Statement::Call { function, .. } => {
                 *function == to || (seen.insert(*function) && reaches(&m.functions[*function].body, m, to, seen))
@@ -244,13 +244,15 @@ fn init_missing(module: &naga::Module) -> Option<String> {
     let missing: Vec<String> = module
         .entry_points
         .iter()
-        .filter(|e| reaches(&e.function.body, module, palette, &mut Default::default()))
         .filter(|e| {
-            !e.function
-                .body
-                .iter()
-                .find(|s| !matches!(s, naga::Statement::Emit(_)))
-                .is_some_and(|s| matches!(s, naga::Statement::Call { function, .. } if *function == init))
+            // An early return may never need lighting (e.g. fog upsampling).
+            // Only a top-level init dominates all subsequent statements. Search
+            // every branch and callee before it, or the entire body if absent.
+            let body = &e.function.body;
+            let before = body.iter().position(|s| {
+                matches!(s, naga::Statement::Call { function, .. } if *function == init)
+            }).unwrap_or(body.len());
+            reaches(&body[..before], module, palette, &mut Default::default())
         })
         .map(|e| e.name.clone())
         .collect();
@@ -448,7 +450,7 @@ fn main() {
             }
         }
         // The pack's per-invocation values (`look_init` in look.wgsl): an entry that reads them
-        // must start with that call, or reads zeros.
+        // must initialize them before the first palette read.
         if let Some(missing) = init_missing(&shader.module) {
             bad += 1;
             println!("FAIL {label}: entry points that read the palette without `look_init();` first: {missing}");

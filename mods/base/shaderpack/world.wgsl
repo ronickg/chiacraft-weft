@@ -4350,7 +4350,12 @@ fn far_land_pre(in: VOut, albedo_in: vec4<f32>, avg: vec4<f32>, leaf_cell: bool,
             let amount = smoothstep(150.0, 260.0, in.dist) * share;
             let resolved = 1.0 - smoothstep(0.35, 1.0, fw);
             if amount > 0.0 {
-                let k = crown_clumps(in.pos.xz);
+                // Once the footprint covers a cell, only the mean and a flat normal
+                // survive. Skip the nine-cell search but keep both shade terms below.
+                var k = vec3(0.0);
+                if resolved > 0.0 {
+                    k = crown_clumps(in.pos.xz);
+                }
                 let shade = mix(CROWN_MEAN, mix(0.12, 1.15, k.x), resolved);
                 albedo = vec4(albedo.rgb * mix(1.0, shade, amount), albedo.a);
                 lit_in.normal = normalize(vec3(k.y * 1.5 * amount * resolved, 1.0, k.z * 1.5 * amount * resolved));
@@ -4465,21 +4470,28 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
             d = ds;
         }
     }
-    var avg = textureSampleLevel(textures[in.layer], linear_mipped, vec2(0.5), 16.0);
-    if in.blend > 0.0 {
-        avg = mix(avg, textureSampleLevel(textures[in.layer2], linear_mipped, vec2(0.5), 16.0), in.blend);
-    }
-    // A mip and a half coarser than the pixels ask, and only the nearer tiles' texture: farther
-    // out the terraces' rows of top and wall texels beat into dashes, so it gives way to the
-    // average between `LOD_DETAIL` blocks.
-    let detail = 1.0 - smoothstep(LOD_DETAIL.x, LOD_DETAIL.y, in.dist);
-    // A cutout's clear texels (leaves' gaps) show the average, not their unset color.
-    var albedo = avg;
-    // Past `LOD_DETAIL.y` the texture counts for nothing: not sampled there (gradients given, so
-    // the branch is safe), the same colour for less (Android port, 11-06).
-    if detail > 0.0 {
-        let t = sample(in, fract(at), d.xy * 2.8, d.zw * 2.8);
-        albedo = vec4(mix(avg.rgb, t.rgb, t.a * detail), avg.a);
+    // The physical water path uses the biome tint and reflected sky. Only land
+    // and plain water need the block textures. Keep derivatives above this branch
+    // and the common haze after it so we only compile one copy of the haze.
+    var avg = vec4(0.0);
+    var albedo = vec4(0.0);
+    if in.kind.x != TINT_WATER || scene.rt.x > 2.5 {
+        avg = textureSampleLevel(textures[in.layer], linear_mipped, vec2(0.5), 16.0);
+        if in.blend > 0.0 {
+            avg = mix(avg, textureSampleLevel(textures[in.layer2], linear_mipped, vec2(0.5), 16.0), in.blend);
+        }
+        // A mip and a half coarser than the pixels ask, and only the nearer tiles' texture: farther
+        // out the terraces' rows of top and wall texels beat into dashes, so it gives way to the
+        // average between `LOD_DETAIL` blocks.
+        let detail = 1.0 - smoothstep(LOD_DETAIL.x, LOD_DETAIL.y, in.dist);
+        // A cutout's clear texels (leaves' gaps) show the average, not their unset color.
+        albedo = avg;
+        // Past `LOD_DETAIL.y` the texture counts for nothing: not sampled there (gradients given, so
+        // the branch is safe), the same colour for less (Android port, 11-06).
+        if detail > 0.0 {
+            let t = sample(in, fract(at), d.xy * 2.8, d.zw * 2.8);
+            albedo = vec4(mix(avg.rgb, t.rgb, t.a * detail), avg.a);
+        }
     }
     // Far water is the same water as near: deep there (no blocks are kept that far), with its
     // Fresnel, the sky and the sun's path. Otherwise it would be a flat grey-blue lit like land, a
