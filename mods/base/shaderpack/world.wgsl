@@ -1068,13 +1068,19 @@ fn shadow_normal(n: vec3<f32>) -> vec3<f32> {
     return select(n, SHADOW_N, SHADOW_FOR.w > 0.5 && all(SHADOW_FOR.xyz == n));
 }
 
-// client::radiance packs 24 Y slices horizontally and six face normals vertically.
-// A second set below the first holds lamp light. Filter XZ in hardware and Y here.
-// Alpha is the fraction of usable probes (solid and unloaded cells have zero weight).
-fn cascade_slice_pair(tex: u32, q: vec3<f32>, face: f32) -> vec4<f32> {
-    let uv = (q.xz + vec2(0.5) + 24.0 * vec2(floor(q.y), face)) / vec2(576.0, 288.0);
+// Y slices run across each row, six faces down for sky, six for lamps.
+// The final band is an unfiltered mask of emitting blocks. Look just inside
+// the face, independently of the air probes sampled outside it.
+fn cascade_emitter(tex: u32, pos: vec3<f32>, width: f32) -> bool {
+    let cell = floor(clamp(pos, vec3(0.0), vec3(width - 1.0)));
+    let xy = vec2(cell.x + width * cell.y, cell.z + width * 12.0);
+    return textureLoad(textures[tex], vec2<i32>(xy), 0).a > 0.5;
+}
+
+fn cascade_slice_pair(tex: u32, q: vec3<f32>, face: f32, width: f32) -> vec4<f32> {
+    let uv = (q.xz + vec2(0.5) + width * vec2(floor(q.y), face)) / vec2(width * width, 13.0 * width);
     let a = textureSampleLevel(textures[tex], linear_clamp, uv, 0.0);
-    let b = textureSampleLevel(textures[tex], linear_clamp, uv + vec2(1.0 / 24.0, 0.0), 0.0);
+    let b = textureSampleLevel(textures[tex], linear_clamp, uv + vec2(1.0 / width, 0.0), 0.0);
     return mix(a, b, fract(q.y));
 }
 
@@ -1088,17 +1094,19 @@ fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32) -> vec3<f32>
         // normal map can't move a sample into rock or flip between two irradiance lobes.
         let normal = normalize(in.normal);
         let q = in.rel - rc.yzw + 0.5 * normal - vec3(0.5);
-        let edge = min(q, vec3(23.0) - q);
+        let tex = u32(rc.x) - 1u;
+        let width = f32(textureDimensions(textures[tex], 0).y / 13u);
+        let reach = width * 0.5 - 3.0;
+        let edge = min(q, vec3(width - 1.0) - q);
         // Keep the visible fade centered on the camera while the grid snaps by four blocks.
         // The outer guard also keeps both Y taps in range if a fast camera outruns the worker.
-        let fade = (1.0 - smoothstep(5.0, 9.0, in.dist)) * smoothstep(0.0, 1.0, min(edge.x, min(edge.y, edge.z)));
-        if fade > 0.0 {
+        let fade = (1.0 - smoothstep(reach - max(4.0, reach * 0.3), reach, in.dist)) * smoothstep(0.0, 1.0, min(edge.x, min(edge.y, edge.z)));
+        if fade > 0.0 && !cascade_emitter(tex, in.rel - rc.yzw - 0.01 * normal, width) {
             let axis = abs(normal);
             let face = select(select(4.0, 5.0, normal.z > 0.0), select(2.0, 3.0, normal.y > 0.0), axis.y >= axis.z);
             let side = select(face, select(0.0, 1.0, normal.x > 0.0), axis.x >= max(axis.y, axis.z));
-            let tex = u32(rc.x) - 1u;
-            let sky = cascade_slice_pair(tex, q, side);
-            let local = cascade_slice_pair(tex, q, side + 6.0);
+            let sky = cascade_slice_pair(tex, q, side, width);
+            let local = cascade_slice_pair(tex, q, side + 6.0, width);
             let valid = max(sky.a, 0.001);
             let weight = fade * smoothstep(0.0, 0.5, sky.a);
             let reflected = sky.rgb / valid;

@@ -193,6 +193,7 @@ static RT_REFLECTIONS: Config<bool> = Config::named("core:rt_reflections");
 static PT_DENOISER: Config<i32> = Config::named("core:pt_denoiser");
 /// Path-traced lighting (the sun, the sky, a bounce and the lamps traced: the pack's pathtrace.wgsl).
 static PATH_TRACED: Config<bool> = Config::named("core:path_traced");
+static RADIANCE_DISTANCE: Config<i32> = Config::named("core:radiance_distance");
 static RADIANCE_CASCADES: Config<bool> = Config::named("core:radiance_cascades");
 /// The traced shaders compiled at start while tracing is off (`core:rt_prewarm`; turned on in a world it starts then).
 static RT_PREWARM: Config<bool> = Config::named("core:rt_prewarm");
@@ -778,7 +779,7 @@ fn step_leaves(i: usize, dir: i32) {
 
 /// A row whose look the Minecraft look leaves out: the effects (the shader pack's) and ray tracing.
 fn looks_off(key: &str) -> bool {
-    FEATURES.iter().any(|f| f.key == key) || ["rt_shadows", "rt_reflections", "rt_path_traced", "radiance_cascades"].contains(&key)
+    FEATURES.iter().any(|f| f.key == key) || ["rt_shadows", "rt_reflections", "rt_path_traced", "radiance_cascades", "radiance_distance"].contains(&key)
 }
 
 /// A row only chiacraft's shader pack draws (Ronald via Manager, 12-02: "some settings go into the
@@ -796,7 +797,7 @@ fn in_pack(key: &str) -> bool {
 /// effect (`FEATURES`, the step a preset sets), if it has one.
 const SHADER_PARTS: [(&str, &[&str], Option<&str>); 7] = [
     ("shadows", &["shadow_far", "far_tree_shadows"], Some("shadow_quality")),
-    ("shade", &["leaf_holes", "leaf_light", "radiance_cascades"], Some("shade_quality")),
+    ("shade", &["leaf_holes", "leaf_light", "radiance_cascades", "radiance_distance"], Some("shade_quality")),
     ("air", &["mist_banks", "cloud_shadows", "fog_strength"], Some("air_quality")),
     ("water", &["wet_mirror"], Some("reflect_quality")),
     ("picture", &["hdr"], Some("bloom_quality")),
@@ -1263,7 +1264,7 @@ fn row_ui(ui: &mut Ui, t: f32, rows: &'static [Row], i: usize, step: fn(usize, i
 /// The Graphics page's detail rows (new-settings, 12-05): the engine's own, with the pack on or off.
 const DETAIL_ROWS: [&str; 5] = ["entity_distance", "particles", "weather_density", "mip_levels", "anisotropy"];
 
-const PARTS: [Row; 56] = [
+const PARTS: [Row; 57] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -1469,6 +1470,13 @@ const PARTS: [Row; 56] = [
         get: || RADIANCE_CASCADES.get() as u8 as f64,
         set: |v| RADIANCE_CASCADES.set(v > 0.0),
         shown: off_on,
+    },
+    Row {
+        key: "radiance_distance",
+        values: &[9.0, 13.0, 17.0, 21.0, 25.0, 29.0, 33.0],
+        get: || RADIANCE_DISTANCE.get() as f64,
+        set: |v| RADIANCE_DISTANCE.set(v as i32),
+        shown: number,
     },
     // Material maps (`look.rs` MAT_*): normal maps with their AO, the specular map's shine, and
     // parallax occlusion off, low, high or ultra.
@@ -1698,7 +1706,7 @@ pub(crate) fn traced_measurable(key: &str) -> Option<bool> {
 /// Ultra then traced shadows on read Custom).
 fn step_part(i: usize, dir: i32) {
     step_row(&PARTS[i], dir);
-    if !PARTS[i].key.starts_with("rt_") && PARTS[i].key != "radiance_cascades" {
+    if !PARTS[i].key.starts_with("rt_") && !matches!(PARTS[i].key, "radiance_cascades" | "radiance_distance") {
         QUALITY.set(4);
     }
 }

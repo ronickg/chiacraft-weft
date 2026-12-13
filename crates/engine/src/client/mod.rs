@@ -4872,7 +4872,12 @@ impl Client {
             sun: self.sun(),
             cloud: Default::default(),
             atmosphere_extent: [0; 4],
-            cloud_lod: [cloud_lod, cloud_lod * 1.35, 0.0, 0.0],
+            cloud_lod: [
+                cloud_lod,
+                cloud_lod * 1.35,
+                (cam.pos.x.div_euclid(8192.0) * 8192.0) as f32,
+                (cam.pos.z.div_euclid(8192.0) * 8192.0) as f32,
+            ],
             cloud_cache: [0; 4],
             atmosphere_cache: [0; 4],
             rain_cover: [0.0; 4],
@@ -5648,7 +5653,8 @@ impl Client {
             && self.has_world()
             && shadow_setting("core:radiance_cascades", 0.0) > 0.5
             && !(pt && shadow_setting("core:path_traced", 0.0) > 0.5);
-        self.radiance.frame(gpu, probes, cam.pos, &self.world, &self.sky.assets);
+        let reach = if probes { shadow_setting("core:radiance_distance", 17.0) as i32 } else { 0 };
+        self.radiance.frame(gpu, reach, cam.pos, &self.world, &self.sky.assets);
         self.data_textures.frame(gpu);
         let mut scene = self.scene(&cam, frame);
         (scene.taa, scene.taa_prev, scene.taa_prev_inv) = self.taa_frame(&cam, frame);

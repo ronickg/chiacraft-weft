@@ -3048,6 +3048,16 @@ const CLOUD_SHADOW_SPAN: f32 = 4096.0;
 // (Ronald's profile: cover 0.5 / 0.6 / 0.4, rain cover 1.1; densities 0.5 / 0.5 / 0.1), the large
 // layer going away and the low one closing; no deck of its own, no drop in height.
 // In place of our one soft layer, its lifts, storm towers, albedos, octaves, rims and fills there.
+// The local eye wraps at 8192 blocks. Cloud and fog noise do not tile
+// on that interval. Restore the origin for noise, keeping local geometry
+// and shadow projections camera-relative.
+fn atmosphere_origin() -> vec3<f32> {
+    return vec3(scene.cloud_lod.z, 0.0, scene.cloud_lod.w);
+}
+fn atmosphere_eye() -> vec3<f32> {
+    return scene.eye.xyz + atmosphere_origin();
+}
+
 const BC_L0: f32 = 250.0;
 const BC_L1: f32 = 500.0;
 const BC_WIDTH: f32 = 100.0;
@@ -3267,7 +3277,7 @@ fn bc_cover_map_on() -> bool {
 // Channel `k`'s centre (absolute x, z), on its own texels.
 fn bc_cover_centre(k: u32) -> vec2<f32> {
     let t = BC_COVER_TEXEL[k];
-    return floor(scene.eye.xz / t) * t;
+    return floor(atmosphere_eye().xz / t) * t;
 }
 // Channel `k`'s texel at map uv `uv` (texel centres at (i + 0.5) / size): its world x, z.
 fn bc_cover_at(k: u32, uv: vec2<f32>) -> vec2<f32> {
@@ -3440,7 +3450,7 @@ fn bc_map_uv(q: vec2<f32>, h: f32, span: f32) -> vec2<f32> {
 }
 // One texel of the map at `uv`: each plane's density over its own span about the camera.
 fn bc_shadow_fill(uv: vec2<f32>) -> vec4<f32> {
-    let e = vec3(scene.eye.x, 0.0, scene.eye.z);
+    let e = atmosphere_eye() * vec3(1.0, 0.0, 1.0);
     let q = uv - 0.5;
     let c0 = bc_map_centre(BC_L0 + 30.0);
     let c1 = bc_map_centre(BC_L1 + 50.0);
@@ -3467,7 +3477,7 @@ fn bc_shadow_of(rel: vec3<f32>, fog: bool) -> f32 {
         return 1.0;
     }
     let l = light_dir();
-    let w = rel + vec3(scene.eye.x, scene.eye.y, scene.eye.z);
+    let w = rel + atmosphere_eye();
     let along = l / max(abs(l.y), 1e-3);
     let h1 = BC_L1 + select(50.0, 30.0, fog);
     let alto_k = 0.1 * (1.0 - abs(l.y));
@@ -3575,7 +3585,7 @@ fn bc_shadow_ray(r: BcRay, t: f32) -> f32 {
         return 1.0;
     }
     let rel = r.dir * t;
-    let w = rel + vec3(scene.eye.x, scene.eye.y, scene.eye.z);
+    let w = rel + atmosphere_eye();
     let along = r.along;
     let h1 = BC_L1 + 30.0;
     let on = r.on;
@@ -3659,7 +3669,7 @@ fn bc_layer(layer: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32
     let lo = select(BC_L1, BC_L0, layer == 0u);
     let hi = lo + BC_WIDTH;
     let dens = bc_density(layer);
-    let eye = vec3(scene.eye.x, 0.0, scene.eye.z);
+    let eye = atmosphere_eye() * vec3(1.0, 0.0, 1.0);
     let cam = vec3(0.0, scene.eye.y, 0.0);
     let l = light_dir();
     // The high layer's shade on the low one's sky light, from straight above where the look enters.
@@ -3715,7 +3725,7 @@ fn bc_alto_layer(start: vec3<f32>, dir: vec3<f32>, mult: f32, dither: f32, sky: 
     if max(flip * dir.y, 0.0) > 0.0 {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
-    let w = start + vec3(scene.eye.x, 0.0, scene.eye.z);
+    let w = start + atmosphere_eye() * vec3(1.0, 0.0, 1.0);
     let alto = bc_alto(w);
     if alto <= 1e-5 {
         return vec4(0.0, 0.0, 0.0, 1.0);
@@ -3980,7 +3990,7 @@ fn rc_shape(m: vec3<f32>, pal: f32) -> f32 {
 // Remix's clouds along the unit look `dir` from the eye, out to `far` blocks: rgb their light, a
 // what shows through (0 on a cloud: they are opaque).
 fn remix_clouds(dir: vec3<f32>, far: f32, dither: f32) -> vec4<f32> {
-    let eye = scene.eye.xyz;
+    let eye = atmosphere_eye();
     // The boxes' span: the lowest anchor less 22.5 x the largest scale and the far drop, the highest
     // plus 32.5 x it.
     let lo = RC_BASE_Y + 40.0 - 52.0 - rc_drop(RC_REACH * RC_REACH);
@@ -4097,7 +4107,7 @@ fn remix_cloud_shadow(rel: vec3<f32>) -> f32 {
     if l.y < 0.03 {
         return 1.0;
     }
-    let eye = scene.eye.xyz;
+    let eye = atmosphere_eye();
     let p0 = eye + rel;
     let lo = RC_BASE_Y + 40.0 - 52.0 - rc_drop(RC_REACH * RC_REACH);
     let hi = RC_BASE_Y + 100.0 + 74.0;
@@ -4932,7 +4942,7 @@ fn fog_banks_at(p: vec3<f32>, floor: f32) -> f32 {
 // px, Research round 15). Its weight keeps the mix's spread, so the banks cover as much.
 fn fog_banks(p: vec3<f32>) -> f32 {
     let drift = vec3(wind_now().x, 0.0, wind_now().y) * scene.params.w * mix(0.6, 2.0, storm());
-    let q = p - drift;
+    let q = p + atmosphere_origin() - drift;
     let broad = noise3(q * vec3(1.0 / 38.0, 1.0 / 12.0, 1.0 / 38.0));
     let fine = noise3(q * vec3(1.0 / 9.0, 1.0 / 5.5, 1.0 / 9.0) + vec3(0.0, scene.params.w * 0.03, 0.0));
     return smoothstep(0.45, 0.66, broad * 0.7 + fine * 0.39 - 0.05);
@@ -5628,7 +5638,7 @@ fn bliss_fog_density_k(p: vec3<f32>, k: FogK) -> f32 {
         // quarter and the dawn banks came out a thin haze (lkmxO1). `fog_noise` gives ours its
         // spread. Its features: half-correlated at about 24 blocks across and 18 tall for the
         // shape, 3 across and 4.3 tall for the wear (cells 40 x 18 and 4.8 x 4.3 in ours).
-        let q = p - k.drift;
+        let q = p + atmosphere_origin() - k.drift;
         let tex = k.tex;
         // With Bliss's texture: its samples, (x, y / 24, z) x 24 for the shape and (x, y / 48, z) x 200
         // less the body x 200 for the wear.
@@ -5871,7 +5881,7 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
             return vec3(w.x, w.z, w.w);
         }
         if dbg == 5u {
-            let q = eye + rel - fog_drift();
+            let q = eye + rel + atmosphere_origin() - fog_drift();
             let body = clamp((0.4 - noise3(q / vec3(36.0, 18.0, 36.0))) * 2.0, 0.0, 1.0);
             return vec3(body, bliss_fog_density(eye + rel) * 8.0, 0.0);
         }

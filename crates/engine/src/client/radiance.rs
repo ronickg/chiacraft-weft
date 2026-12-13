@@ -15,15 +15,18 @@ use crate::assets::Assets;
 use crate::content::content;
 use crate::world::{Cube, DIRS, cube_of, local_index};
 
-const SIDE: i32 = 24;
+// Three guard cells cover the two-block snap and the face sample offset.
+// Align to four cells so a change in reach never moves the coarse lattice.
+fn side_for(reach: i32) -> i32 {
+    24 + 8 * ((reach.clamp(9, 33) - 9 + 2) / 4)
+}
 const RADII: [i32; 4] = [0, 2, 6, 14];
 const PAD: i32 = RADII[3] + 1;
-const GRID: i32 = SIDE + 2 * PAD;
+
 const PERIOD: Duration = Duration::from_millis(125);
 
-// Y slices across, six face normals down, first reflected sky then local lights.
-const WIDTH: usize = (SIDE * SIDE) as usize;
-const HEIGHT: usize = 12 * SIDE as usize;
+// The final layer stores material emission separately from filtered incident light.
+const LAYERS: usize = 13;
 
 #[derive(Default)]
 pub(super) struct Cascades {
@@ -35,6 +38,8 @@ pub(super) struct Cascades {
 }
 
 struct Worker {
+    side: i32,
+    legacy: bool,
     assets: Arc<Assets>,
     jobs: Sender<Snapshot>,
     results: Receiver<(IVec3, Vec<u8>)>,
@@ -58,7 +63,11 @@ struct Snapshot {
 }
 
 impl Worker {
-    fn new(assets: Arc<Assets>) -> std::io::Result<Self> {
+    fn new(assets: Arc<Assets>, reach: i32) -> std::io::Result<Self> {
+        // Older external packs hard-code the 576 x 288 layout.
+        let legacy = !crate::packs::pack_uses("world.wgsl", "cascade_emitter");
+        let side = if legacy { 24 } else { side_for(reach) };
+        let grid = side + 2 * PAD;
         let (jobs, input) = bounded::<Snapshot>(1);
         let (output, results) = bounded(1);
         let materials = assets.clone();
@@ -66,19 +75,22 @@ impl Worker {
             .name("radiance cascades".into())
             .spawn(move || {
                 let mut colors = FxHashMap::default();
-                let shells = [Shell::new(0), Shell::new(1), Shell::new(2)];
+                let shells = std::array::from_fn(|i| Shell::new(i, grid));
                 while let Ok(snapshot) = input.recv() {
                     let start = Instant::now();
                     let origin = snapshot.origin;
-                    let cells = snapshot.voxels(&materials, &mut colors);
-                    let atlas = solve(&cells, &shells);
+                    let cells = snapshot.voxels(&materials, &mut colors, grid);
+                    let mut atlas = solve(&cells, &shells, side);
+                    if legacy {
+                        atlas.truncate(12 * side.pow(3) as usize * 4);
+                    }
                     log::debug!("radiance cascades at {origin:?} built in {:?}", start.elapsed());
                     if output.send((origin, atlas)).is_err() {
                         break;
                     }
                 }
             })?;
-        Ok(Self { assets, jobs, results, busy: false, checked: None, last: None })
+        Ok(Self { side, legacy, assets, jobs, results, busy: false, checked: None, last: None })
     }
 
     fn request(&mut self, cam: DVec3, world: &ClientWorld) {
@@ -87,30 +99,42 @@ impl Worker {
         }
         self.checked = Some(Instant::now());
         // Snap by the coarsest spacing, so even distant rays stay fixed while walking.
-        let origin = (cam / 4.0).round().as_ivec3() * 4 - IVec3::splat(SIDE / 2);
+        let side = self.side;
+        let origin = (cam / 4.0).round().as_ivec3() * 4 - IVec3::splat(side / 2);
         let lo = cube_of(origin - IVec3::splat(PAD));
-        let hi = cube_of(origin + IVec3::splat(SIDE + PAD - 1));
+        let hi = cube_of(origin + IVec3::splat(side + PAD - 1));
         let (bodies, epoch) = world.body_glow();
         let mut key = Key { origin, stamps: Vec::new(), glow: world.glow.epoch, bodies: epoch };
         let mut cubes = Vec::new();
+        let mut surface = false;
+        let first = cube_of(origin);
+        let last = cube_of(origin + IVec3::splat(side - 1));
         for z in lo.z..=hi.z {
             for y in lo.y..=hi.y {
                 for x in lo.x..=hi.x {
                     let p = IVec3::new(x, y, z);
                     key.stamps.push(world.cube_stamped(p).map(|(cube, stamp)| {
+                        // Outer cubes can contribute light but cannot receive it here.
+                        if p.cmpge(first).all() && p.cmple(last).all() && cube.uniform_state() != Some(crate::content::AIR) {
+                            surface = true;
+                        }
                         cubes.push((p, cube.clone()));
                         stamp
                     }));
                 }
             }
         }
-        if cubes.is_empty() || self.last.as_ref() == Some(&key) {
+        if !surface {
+            self.last = None;
+            return;
+        }
+        if self.last.as_ref() == Some(&key) {
             return;
         }
         let mut sources = world.glow.sources().to_vec();
         sources.extend(bodies.iter().filter_map(|(&p, &v)| {
             let local = p - origin + IVec3::splat(PAD);
-            (local.min_element() >= 0 && local.max_element() < GRID).then_some((p, v))
+            (local.min_element() >= 0 && local.max_element() < side + 2 * PAD).then_some((p, v))
         }));
         self.last = Some(key);
         // Exactly one job outstanding. A closed channel is handled by frame on the next poll.
@@ -137,8 +161,8 @@ impl Cascades {
         }
     }
 
-    pub fn frame(&mut self, gpu: &mut dyn Backend, on: bool, cam: DVec3, world: &ClientWorld, assets: &Arc<Assets>) {
-        if !on {
+    pub fn frame(&mut self, gpu: &mut dyn Backend, reach: i32, cam: DVec3, world: &ClientWorld, assets: &Arc<Assets>) {
+        if reach == 0 {
             self.destroy(gpu);
             return;
         }
@@ -148,12 +172,15 @@ impl Cascades {
         if self
             .worker
             .as_ref()
-            .is_some_and(|w| !Arc::ptr_eq(&w.assets, assets))
+            .is_some_and(|w| !Arc::ptr_eq(&w.assets, assets) || (!w.legacy && w.side != side_for(reach)))
         {
             self.invalidate();
         }
         if self.worker.is_none() {
-            match Worker::new(assets.clone()) {
+            // A dimension change can invalidate the worker without access to the GPU.
+            // The next world may use a different resolution or shader layout.
+            self.destroy(gpu);
+            match Worker::new(assets.clone(), reach) {
                 Ok(w) => self.worker = Some(w),
                 Err(e) => {
                     self.failed = true;
@@ -163,24 +190,29 @@ impl Cascades {
             }
         }
         let worker = self.worker.as_mut().unwrap();
+        let side = worker.side;
         match worker.results.try_recv() {
             Ok((origin, bytes)) => {
                 worker.busy = false;
-                let (texture, _) = *self.atlas.get_or_insert_with(|| {
-                    let t = gpu.create_texture(
-                        &TextureDesc {
-                            width: WIDTH as u32,
-                            height: HEIGHT as u32,
-                            mips: 1,
-                            format: Format::Rgba8Unorm,
-                            render_target: false,
-                        },
-                        "radiance cascades",
-                    );
-                    (t, gpu.texture_index(t))
-                });
-                gpu.write_texture(texture, 0, &bytes);
-                self.shown = Some(origin);
+                if bytes.is_empty() {
+                    self.shown = None;
+                } else {
+                    let (texture, _) = *self.atlas.get_or_insert_with(|| {
+                        let t = gpu.create_texture(
+                            &TextureDesc {
+                                width: (side * side) as u32,
+                                height: side as u32 * if worker.legacy { 12 } else { LAYERS as u32 },
+                                mips: 1,
+                                format: Format::Rgba8Unorm,
+                                render_target: false,
+                            },
+                            "radiance cascades",
+                        );
+                        (t, gpu.texture_index(t))
+                    });
+                    gpu.write_texture(texture, 0, &bytes);
+                    self.shown = Some(origin);
+                }
             }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
@@ -190,10 +222,13 @@ impl Cascades {
             }
         }
         worker.request(cam, world);
+        if worker.last.is_none() {
+            self.shown = None;
+        }
         self.scene = [0.0; 4];
         if let (Some(origin), Some((_, index))) = (self.shown, self.atlas) {
             let rel = (origin.as_dvec3() - cam).as_vec3();
-            if (rel + Vec3::splat(SIDE as f32 * 0.5)).abs().max_element() < 8.0 {
+            if (rel + Vec3::splat(side as f32 * 0.5)).abs().max_element() < 8.0 {
                 self.scene = [index as f32 + 1.0, rel.x, rel.y, rel.z];
             }
         }
@@ -206,6 +241,7 @@ struct Cell {
     emission: Vec3,
     light: u32,
     opacity: u8,
+    surface: bool,
 }
 
 fn offset(p: IVec3, width: i32) -> i32 {
@@ -217,15 +253,15 @@ fn levels(rgb: [u8; 3]) -> Vec3 {
 }
 
 impl Snapshot {
-    fn voxels(self, assets: &Assets, colors: &mut FxHashMap<u32, Vec3>) -> Vec<Cell> {
+    fn voxels(self, assets: &Assets, colors: &mut FxHashMap<u32, Vec3>, grid: i32) -> Vec<Cell> {
         let c = content();
         let corner = self.origin - IVec3::splat(PAD);
         // Unloaded cells terminate a ray without emitting or reflecting light.
-        let mut cells = vec![Cell { opacity: 15, ..Cell::default() }; GRID.pow(3) as usize];
+        let mut cells = vec![Cell { opacity: 15, ..Cell::default() }; grid.pow(3) as usize];
         for (pos, cube) in self.cubes {
             let base = pos * 16 - corner;
             let lo = base.max(IVec3::ZERO);
-            let hi = (base + IVec3::splat(16)).min(IVec3::splat(GRID));
+            let hi = (base + IVec3::splat(16)).min(IVec3::splat(grid));
             for z in lo.z..hi.z {
                 for y in lo.y..hi.y {
                     for x in lo.x..hi.x {
@@ -240,16 +276,21 @@ impl Snapshot {
                         } else {
                             Vec3::ZERO
                         };
-                        cells[offset(p, GRID) as usize] =
-                            Cell { albedo, emission: levels(mat.light), light: cube.light(i), opacity: mat.opacity };
+                        cells[offset(p, grid) as usize] = Cell {
+                            albedo,
+                            emission: levels(mat.light),
+                            light: cube.light(i),
+                            opacity: mat.opacity,
+                            surface: cube.get(i) != crate::content::AIR,
+                        };
                     }
                 }
             }
         }
         for (world, rgb) in self.sources {
             let p = world - corner;
-            if p.min_element() >= 0 && p.max_element() < GRID {
-                let cell = &mut cells[offset(p, GRID) as usize];
+            if p.min_element() >= 0 && p.max_element() < grid {
+                let cell = &mut cells[offset(p, grid) as usize];
                 cell.emission = cell.emission.max(levels(rgb));
             }
         }
@@ -272,7 +313,7 @@ struct Shell {
 }
 
 impl Shell {
-    fn new(level: usize) -> Self {
+    fn new(level: usize, grid: i32) -> Self {
         let step = 1 << level;
         let bins = 2 * step;
         let mut rays = Vec::new();
@@ -299,7 +340,7 @@ impl Shell {
                         let parent = (face as i32 * step * step + y / 2 * step + x / 2) as usize;
                         weights[parent].push((i, weight));
                     }
-                    rays.push(crossings(dir, RADII[level] as f32, RADII[level + 1] as f32));
+                    rays.push(crossings(grid, dir, RADII[level] as f32, RADII[level + 1] as f32));
                 }
             }
         }
@@ -315,7 +356,7 @@ impl Shell {
 
 // DDA clipped to [start, end). At edges/corners cross all tied planes together.
 // The preceding cell supplies incident light on the side of a wall facing the probe.
-fn crossings(dir: Vec3, start: f32, end: f32) -> Vec<Crossing> {
+fn crossings(grid: i32, dir: Vec3, start: f32, end: f32) -> Vec<Crossing> {
     let mut path = Vec::new();
     let delta = dir.abs().recip();
     let mut next = delta * 0.5;
@@ -326,7 +367,7 @@ fn crossings(dir: Vec3, start: f32, end: f32) -> Vec<Crossing> {
         let exit = next.min_element();
         let length = exit.min(end) - t.max(start);
         if length > 0.0 {
-            path.push(Crossing { at: offset(p, GRID), from: offset(prev, GRID), length });
+            path.push(Crossing { at: offset(p, grid), from: offset(prev, grid), length });
         }
         prev = p;
         for axis in 0..3 {
@@ -398,12 +439,57 @@ impl Field {
     }
 }
 
-fn solve(cells: &[Cell], shells: &[Shell; 3]) -> Vec<u8> {
-    let mut atlas = vec![0; WIDTH * HEIGHT * 4];
+// Only probes within a one-cell halo of geometry can be sampled by a face.
+// Mark all eight interpolation parents recursively so the retained probes see
+// exactly the same far intervals as in a dense solve.
+fn solve(cells: &[Cell], shells: &[Shell; 3], size: i32) -> Vec<u8> {
+    let grid = size + 2 * PAD;
+    let mut active: [Vec<bool>; 3] = std::array::from_fn(|level| vec![false; (size >> level).pow(3) as usize]);
+    let mut any = false;
+    for z in 0..size {
+        for y in 0..size {
+            for x in 0..size {
+                let p = IVec3::new(x, y, z);
+                let index = offset(p + IVec3::splat(PAD), grid);
+                if cells[index as usize].opacity >= 15 {
+                    continue;
+                }
+                let near = (-1..=1).any(|dz| {
+                    (-1..=1).any(|dy| {
+                        let i = (index + grid * (dy + grid * dz)) as usize;
+                        cells[i - 1].surface || cells[i].surface || cells[i + 1].surface
+                    })
+                });
+                if !near {
+                    continue;
+                }
+                any = true;
+                active[0][offset(p, size) as usize] = true;
+            }
+        }
+    }
+    if !any {
+        return Vec::new();
+    }
+    for level in 0..2 {
+        let step = 1 << level;
+        let side = size / step;
+        let parent = Field { side: side / 2, step: 2 * step, stride: 1, values: Vec::new() };
+        for k in 0..side.pow(3) {
+            if !active[level][k as usize] {
+                continue;
+            }
+            let p = IVec3::new(k % side, k / side % side, k / (side * side)) * step + IVec3::splat(step / 2);
+            for (i, _) in parent.neighbors(p) {
+                active[level + 1][i] = true;
+            }
+        }
+    }
+    let mut atlas = vec![0; LAYERS * size.pow(3) as usize * 4];
     let mut far: Option<Field> = None;
-    for shell in shells.iter().rev() {
+    for (level, shell) in shells.iter().enumerate().rev() {
         let step = shell.step;
-        let side = SIDE / step;
+        let side = size / step;
         let stride = shell.weights.len();
         // Only the two outer shells need storage. Project the innermost directly into the atlas.
         let count = side.pow(3) as usize;
@@ -412,9 +498,12 @@ fn solve(cells: &[Cell], shells: &[Shell; 3]) -> Vec<u8> {
         for i in 0..count {
             let k = i as i32;
             let p = IVec3::new(k % side, k / side % side, k / (side * side)) * step + IVec3::splat(step / 2);
-            let origin = offset(p + IVec3::splat(PAD), GRID);
-            // A coarse probe may sit in rock: its interval still begins several blocks away.
-            if step == 1 && cells[origin as usize].opacity >= 15 {
+            let origin = offset(p + IVec3::splat(PAD), grid);
+            // Material masks also cover solid cells, which have no irradiance probes.
+            if step == 1 && cells[origin as usize].emission.max_element() > 0.0 {
+                encode(&mut atlas, size, p, 12, Vec3::ONE);
+            }
+            if !active[level][i] {
                 continue;
             }
             let taps = far.as_ref().map(|f| f.neighbors(p));
@@ -436,8 +525,8 @@ fn solve(cells: &[Cell], shells: &[Shell; 3]) -> Vec<u8> {
                     out.add(merged[j], w);
                 }
                 if step == 1 {
-                    encode(&mut atlas, p, bin, out.sky);
-                    encode(&mut atlas, p, bin + 6, out.lamps);
+                    encode(&mut atlas, size, p, bin, out.sky);
+                    encode(&mut atlas, size, p, bin + 6, out.lamps);
                 } else {
                     values[i * stride + bin] = out;
                 }
@@ -450,10 +539,10 @@ fn solve(cells: &[Cell], shells: &[Shell; 3]) -> Vec<u8> {
 
 // Store square-root RGB for dark gradients. Alpha excludes missing and solid probes
 // when the pack filters each slice. The atlas starts with all channels zero.
-fn encode(atlas: &mut [u8], p: IVec3, layer: usize, light: Vec3) {
-    let x = (p.x + SIDE * p.y) as usize;
-    let y = p.z as usize + SIDE as usize * layer;
-    let i = 4 * (x + WIDTH * y);
+fn encode(atlas: &mut [u8], side: i32, p: IVec3, layer: usize, light: Vec3) {
+    let x = (p.x + side * p.y) as usize;
+    let y = p.z as usize + side as usize * layer;
+    let i = 4 * (x + (side * side) as usize * y);
     let rgb = light.to_array().map(|v| (v.sqrt() * 255.0).round() as u8);
     atlas[i..i + 3].copy_from_slice(&rgb);
     atlas[i + 3] = 255;

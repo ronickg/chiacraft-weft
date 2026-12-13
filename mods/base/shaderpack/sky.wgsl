@@ -1266,7 +1266,7 @@ fn cirrus(c: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     }
     let p = palette();
     let t = scene.params.w;
-    let at = dir.xz / dir.y * 2000.0 + scene.eye.xz + wind_now() * t * 6.0;
+    let at = dir.xz / dir.y * 2000.0 + atmosphere_eye().xz + wind_now() * t * 6.0;
     // Even both ways: stretched along one axis its wisps fanned out from the sun like a warp.
     let q = at / 600.0;
     let n = noise3(vec3(q, t * 0.002)) * 0.6 + noise3(vec3(q * 2.7 + 13.0, t * 0.003)) * 0.3 + noise3(vec3(q * 7.1 + 41.0, 0.0)) * 0.1;

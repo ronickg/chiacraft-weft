@@ -4,6 +4,12 @@ With the Chiacraft shader pack active, open **Shader settings → Shade → Radi
 The live setting is `core:radiance_cascades` (0 off, 1 on). It starts off and stays independent of
 quality presets. Path-traced lighting takes precedence. No ray-query hardware is required.
 
+**Lighting distance (blocks)** controls how far the effect extends from the camera. Choose
+9, 13, 17 (the default), 21, 25, 29 or 33. The corresponding setting is `core:radiance_distance`.
+The effect fades across the outer 30% of that radius, with at least four blocks of transition.
+This distance is independent of how far an individual probe gathers light (14 blocks).
+Older shader packs with the fixed atlas retain the original nine-block range.
+
 Look at a wall beside a lamp or the underside of an overhang facing brightly colored blocks.
 The first update waits for nearby cubes and one background solve. For a comparison, hold the
 camera and time of day fixed and give exposure time to settle. Try hiding a lamp behind a
@@ -21,29 +27,52 @@ The design follows [Sannikov’s radiance intervals](https://github.com/Raikiri/
 and [Osborne and Sannikov’s transfer and interpolation analysis](https://arxiv.org/abs/2408.14425).
 The implementation is specific to the client's voxel grid.
 
-| Probe grid | Spacing in blocks | Directions per probe | Distance in blocks |
+| Probe grid at 17 blocks | Spacing in blocks | Directions per probe | Distance in blocks |
 | --- | ---: | ---: | --- |
-| 24³ | 1 | 24 | [0, 2) |
-| 12³ | 2 | 96 | [2, 6) |
-| 6³ | 4 | 384 | [6, 14) |
+| 40³ | 1 | 24 | [0, 2) |
+| 20³ | 2 | 96 | [2, 6) |
+| 10³ | 4 | 384 | [6, 14) |
 
 The CPU worker walks voxel crossings for each distance interval. From far to near it averages
 each group of four child directions with solid-angle weights, interpolates the eight surrounding
 coarser probes and merges the result as `near radiance + near transmittance × far radiance`.
 The finest level projects onto six cosine-weighted face directions. The shader filters valid
 probes half a block outside the face. It adds reflected skylight and blends up to 55% of the
-lamp input toward the probe estimate before applying the usual lighting curve. The effect
-fades from five to nine blocks from the camera.
+lamp input toward the probe estimate before applying the usual lighting curve. An unfiltered
+emitter mask keeps the block's own lighting intact even when solid probes are excluded.
+Nearby receivers still sample the light it emits.
 
 ## Cost and limitations
 
 - One worker, at most one outstanding solve, at most eight requests per second. A four-block
   camera grid, local cube stamps and light-source revisions control refresh. Debug logging
   records worker build time separately from upload and fragment shading.
-- At most 580,608 ray intervals per solve, with a 54³ voxel snapshot including the border.
-  A completed solve uploads a 576 × 288 RGBA8 texture (648 KiB). Affected fragments use four
-  filtered texture reads. These are design counts. Frame time and visual quality are unmeasured.
+- Uniform air around the camera needs no solve. The worker skips probes outside the
+  one-voxel surface halo and retains their interpolation dependencies on coarser levels.
+  At 17 blocks the padded voxel snapshot spans 70³ cells and the RGBA8 atlas is
+  1600 × 520 (3.17 MiB). At 33 blocks it is 5184 × 936 (18.51 MiB). Larger volumes
+  increase both worker time and upload bandwidth.
 - The 14-block cutoff, approximate opacity, coarse interpolation and limited angular resolution
   can miss small lights or leak light near thin walls. The worker can lag movement and edits.
   Missing cells block transport. The solver uses neither a full material model nor repeated bounces.
-- Keep this opt-in until matched captures and CPU/GPU timings show a benefit on target hardware.
+
+## Choosing the distance
+
+An RTX 5090 corridor sweep at 1080p used a seven-second return trip past six pairs
+of colored lamps, with six timed seconds per setting, ascending and descending.
+Results below average the two runs. Each pass used the same release build and shader
+with hardware ray tracing off. These measurements preceded the separate cloud fix.
+
+| Blocks | FPS | Mean frame ms | P99 ms | Worst frame across both runs, ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 9 | 411.5 | 2.430 | 4.86 | 5.45 |
+| 13 | 409.0 | 2.445 | 4.81 | 6.86 |
+| 17 | 411.0 | 2.435 | 4.83 | 5.65 |
+| 21 | 404.5 | 2.470 | 4.84 | 5.81 |
+| 25 | 396.5 | 2.520 | 4.76 | 6.46 |
+| 29 | 404.5 | 2.475 | 4.88 | 8.88 |
+| 33 | 404.0 | 2.475 | 4.88 | 10.97 |
+
+Seventeen blocks kept the mean within 1% of the original nine-block range on this route.
+Short runs cannot establish a universal performance threshold. Check CPU cost and frame
+pacing again on slower systems and in denser scenes before increasing the default.

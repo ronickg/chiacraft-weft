@@ -1103,7 +1103,8 @@ gpu_struct! {
         pub cloud: GpuSky,
         /// Width and height of the current depth copy. Zero if using the texture cloud path.
         pub atmosphere_extent: [u32; 4],
-        /// Start and end of the fade from voxel clouds to their projected footprint.
+        /// xy start and end of the fade from voxel clouds to their projected footprint.
+        /// zw world XZ origin of the wrapped eye, for non-periodic atmospheric noise.
         pub cloud_lod: [f32; 4],
         /// Current and previous origins of the world-space cloud cache, in voxel columns.
         pub cloud_cache: [i32; 4],
