@@ -5615,13 +5615,16 @@ struct FogK {
 }
 fn fog_k() -> FogK {
     let w = fog_hour_weights();
+    // Keep the low mist over water, with less extinction on clear days.
+    // Restore the full density as rain sets in.
+    let rain = rain_amount();
     return FogK(
         dot(w, vec4(0.1, 0.0, 0.18, 0.38)),
         dot(w, vec4(0.45, 0.0, 0.09, 0.24)),
         fog_drift(),
         bliss_noise_on(),
-        rain_amount(),
-        look_opt(OPT_FOG_AMT, 1.0) * fog_strength());
+        rain,
+        look_opt(OPT_FOG_AMT, 1.0) * fog_strength() * mix(0.6, 1.0, rain));
 }
 fn bliss_fog_density(p: vec3<f32>) -> f32 {
     return bliss_fog_density_k(p, fog_k());
@@ -5728,7 +5731,7 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     let air_top = max(BLISS_AIR_TOP, eye.y);
     let air_cut = BLISS_AIR_TOP + max(eye.y - (BLISS_AIR_TOP - 100.0), 0.0);
     // `base:look_air_haze`: the haze as a multiple, a measuring pin (cap3, 11-27).
-    let air_amt = BLISS_AIR * look_opt(OPT_AIR_HAZE, 1.0) * fog_strength();
+    let air_amt = BLISS_AIR * look_opt(OPT_AIR_HAZE, 1.0) * fog_strength() * mix(0.4, 1.0, fk.rain);
     let per_step = look_opt(OPT_FOG_HOIST, 1.0) < 0.75;
     let cost = fog_cost();
     let steps = select(n, 4u, cost == 5u);
