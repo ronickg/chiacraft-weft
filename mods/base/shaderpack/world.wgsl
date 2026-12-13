@@ -3270,7 +3270,7 @@ fn lod_surface(v: LodVaryings) -> VOut {
 // (lod-ab, 11-28: the pack still read the old far-grid records after the lod-paging merge, and
 // world.wgsl did not build). Far plants (cross planes) are left out: this shader textures by
 // world position and has no plane coordinates for them, the look it had before they existed.
-fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
+fn lod_vertex(vi: u32, ii: u32, cut: bool, depth_only: bool) -> VOut {
     let origin = origins[ii];
     let data = u32(origin.w);
     var out: VOut;
@@ -3396,6 +3396,9 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
     // test instead of fighting it.
     if (data >> LOD_DRAW_MASKED_SHIFT) != 0u {
         out.clip.z -= abs(out.clip.z) * 0.0001;
+    }
+    if depth_only {
+        return out;
     }
     out.dist = length(pos.xyz);
     out.rel = pos.xyz;
@@ -3529,9 +3532,16 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
     return out;
 }
 
+// Same clip arithmetic and invariant as the equal-depth color pass. Open
+// terrain has no fragment shader here, so no shading attributes are exported.
+@vertex
+fn vs_lod_depth_open(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> @builtin(position) @invariant vec4<f32> {
+    return lod_vertex(vi, ii, false, true).clip;
+}
+
 @vertex
 fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> LodVaryings {
-    return lod_varyings(lod_vertex(vi, ii, false));
+    return lod_varyings(lod_vertex(vi, ii, false, false));
 }
 
 // chiacraft (prepass-cost, 12-05): `vs_lod` for the far tiles in the cubes' mask laid first and
@@ -3543,7 +3553,7 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> L
 // were 619k of the spawn's 1098k far quads (pw1b).
 @vertex
 fn vs_lod_cut(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> LodVaryings {
-    return lod_varyings(lod_vertex(vi, ii, fantasy_opt(OPT_LOD_CUT) > 0.5));
+    return lod_varyings(lod_vertex(vi, ii, fantasy_opt(OPT_LOD_CUT) > 0.5, false));
 }
 
 // Whether every pixel of a far face (the record `w0`, `w2`, `w3` facing `dir`, cells `scale` wide,

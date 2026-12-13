@@ -165,6 +165,13 @@ fn reflect_reach(pos: vec3<f32>) -> f32 {
     return 1.0 - smoothstep(end - 72.0, end - 24.0, max(abs(pos.x), abs(pos.z)));
 }
 
+// Reconstruct from the depth the intersection test already read. The
+// screen-space ray and refinement use the same UV and reversed depth.
+fn reflect_position(uv: vec2<f32>, depth: f32) -> vec3<f32> {
+    let w = scene.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, max(depth, 1e-7), 1.0);
+    return w.xyz / w.w;
+}
+
 // What the water mirrors at this pixel, premultiplied by how much (rgb), and how much (a): 0 where
 // it mirrors nothing. Premultiplied, a shore's half-size texels average to less mirror, not to black.
 fn reflect_result(p: PostPixel) -> vec4<f32> {
@@ -182,11 +189,18 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
     if (water < 0.02 && !solid) || abs(scene.params.x - 0.6 * scene.params.y) > 0.5 {
         return vec4(0.0);
     }
-    if post_depth(p, p.uv) <= 0.0 {
+    let depth = post_depth(p, p.uv);
+    if depth <= 0.0 {
         return vec4(0.0);
     }
-    let pos = post_position(p, p.uv);
-    // The surface's slope from its neighbours' depth: only what lies flat, below the eye.
+    let pos = reflect_position(p.uv, depth);
+    // Reject zero coverage before rebuilding normals and sampling waves.
+    // The mask depends only on the original position and material.
+    let cheap = p.strength < 0.75;
+    let mask = select(smoothstep(0.02, 0.3, water), mirror, solid) * select(min(p.strength, 1.0), 1.0, cheap) * reflect_reach(pos);
+    if mask <= 0.0 {
+        return vec4(0.0);
+    }
     let px = 1.0 / p.size;
     var right = post_position(p, p.uv + vec2(px.x, 0.0)) - pos;
     var down = post_position(p, p.uv + vec2(0.0, px.y)) - pos;
@@ -230,21 +244,22 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
     }
     let fresnel = select(reflect_fresnel(dot(-v, n)), 1.0, solid);
     // Strength under 0.75 (the Low setting): as strong, in 16 longer steps that reach as far.
-    let cheap = p.strength < 0.75;
-    let mask = select(smoothstep(0.02, 0.3, water), mirror, solid) * select(min(p.strength, 1.0), 1.0, cheap) * reflect_reach(pos);
-    if mask <= 0.0 {
-        return vec4(0.0);
-    }
-    // Walk out along it, the steps growing, from a random start against banding. Past something
-    // thin without a clean hit it keeps going; a hit is narrowed down between the last two steps.
     let steps = select(REFLECT_STEPS, 16, cheap);
     let grow = select(1.245, 1.5, cheap);
+    // Walk out along it, the steps growing, from a random start against banding. Past something
+    // thin without a clean hit it keeps going; a hit is narrowed down between the last two steps.
+    // The surface's slope from its neighbours' depth: only what lies flat, below the eye.
     var step = 0.5;
     var dist = step * (0.5 + reflect_hash(p.uv * p.size));
     var before = 0.0;
     var hit = vec2(-1.0);
     var travelled = 0.0;
     for (var i = 0; i < steps; i++) {
+        // Once even the near end is past the fade, no later hit can
+        // contribute. Only the map path leaves a miss untouched as well.
+        if before >= 700.0 && reflect_map_on() && !solid {
+            return vec4(0.0);
+        }
         let at = pos + r * dist;
         let s = reflect_project(at);
         if s.w < 0.0 || s.x < 0.0 || s.x > 1.0 || s.y < 0.0 || s.y > 1.0 {
@@ -252,7 +267,7 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
         }
         let d = post_depth(p, s.xy);
         // Reverse Z: what is drawn there is nearer than the ray's point, so the ray went behind it.
-        if d > s.z && d > 0.0 && length(at) - length(post_position(p, s.xy)) < step * 2.5 + 1.0 {
+        if d > s.z && d > 0.0 && length(at) - length(reflect_position(s.xy, d)) < step * 2.5 + 1.0 {
             var lo = before;
             var hi = dist;
             for (var k = 0; k < 5; k++) {
@@ -310,6 +325,15 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
     // over a bright sky into a hard black-and-white mosaic looking down at a lake (Tester 2).
     // A polished solid blurs less than rippled water.
     let spread = select(clamp(travelled * 0.0006, 0.002, 0.014), clamp(travelled * 0.0003, 0.001, 0.006), solid) * vec2(p.size.y / p.size.x, 1.0);
+    // Less toward the screen's edges and far along the ray; as much as the water mirrors at that
+    // angle (Fresnel: little looking down, nearly all at a glancing look), the sky's share of
+    // which the water already shows.
+    let edge = smoothstep(0.0, 0.12, min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y)));
+    // Hills across a lake are hundreds of blocks off: only the very far fades.
+    let near = 1.0 - smoothstep(300.0, 700.0, travelled);
+    if near <= 0.0 || edge <= 0.0 {
+        return vec4(0.0);
+    }
     var mirrored = textureSampleLevel(textures[render_target(p.scene)], linear_clamp, hit, 0.0).rgb;
     // Bliss's water takes the hit's one sample, unblurred (its SSR in all_translucent): on its path
     // (the sky map) the same; elsewhere blurred.
@@ -321,12 +345,6 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
         mirrored += textureSampleLevel(textures[render_target(p.scene)], linear_clamp, clamp(hit - vec2(0.0, spread.y), vec2(0.0), vec2(1.0)), 0.0).rgb;
         mirrored /= 6.0;
     }
-    // Less toward the screen's edges and far along the ray; as much as the water mirrors at that
-    // angle (Fresnel: little looking down, nearly all at a glancing look), the sky's share of
-    // which the water already shows.
-    let edge = smoothstep(0.0, 0.12, min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y)));
-    // Hills across a lake are hundreds of blocks off: only the very far fades.
-    let near = 1.0 - smoothstep(300.0, 700.0, travelled);
     // The mask is the water's own opacity: low only in clear shallows seen from above. A little more
     // than the Fresnel share: the water's own body under it is dark, so what it mirrors carries.
     // That extra fades looking steeply down, where the water shows its body more than what it mirrors.

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 from flight_report import SUSTAIN_ROUNDS, compare, compare_shots, summarize
@@ -57,6 +58,7 @@ def main():
     parser.add_argument("--rig", required=True, choices=("laptop", "desktop"))
     parser.add_argument("--depth-mask", type=int, choices=range(8))
     parser.add_argument("--sustain", action="store_true", help="append 88 seconds of continuous sunset flight")
+    parser.add_argument("--gpu-index", type=int, help="log nvidia-smi temperature and clocks for this GPU during the flight")
     parser.add_argument("--pinned", action="store_true", help="pin shader animation for image comparison")
     parser.add_argument("--export", action="store_true", help="only write the route for an existing launcher")
     parser.add_argument("--exe", type=Path)
@@ -68,6 +70,8 @@ def main():
     args = parser.parse_args()
     laptop = args.rig == "laptop"
     route = script(laptop, args.depth_mask, args.sustain)
+    if args.gpu_index is not None and (args.gpu_index < 0 or args.export):
+        parser.error("--gpu-index requires a nonnegative GPU index and a local run")
     if args.export:
         with args.out.open("x") as f:
             f.write(route)
@@ -111,13 +115,31 @@ def main():
         cmd.append("--animate-script")
     if laptop:
         cmd += ["--shader-pack-after", "6"]
-    meta.update(exe_sha256=digest(exe), args=cmd, depth_mask=args.depth_mask,
+    meta.update(telemetry_gpu=args.gpu_index, exe_sha256=digest(exe), args=cmd, depth_mask=args.depth_mask,
                 shaders={p.name: digest(p) for p in [pack / "pack.cfg", *sorted(pack.glob("*.wgsl"))]})
     (out / "run.json").write_text(json.dumps(meta, indent=2))
     log = out / "stdout.log"
+    telemetry = None
     with log.open("wb") as stream:
-        subprocess.run(cmd, cwd=exe.parent, stdout=stream, stderr=subprocess.STDOUT, check=True)
-    results = summarize(log, out, sustain=args.sustain)
+        monitor = None
+        if args.gpu_index is not None:
+            telemetry = out / "gpu.csv"
+            monitor = subprocess.Popen([
+                "nvidia-smi", "-i", str(args.gpu_index), "--query-gpu=timestamp,temperature.gpu,clocks.gr",
+                "--format=csv,noheader", "-l", "1", "-f", str(telemetry),
+            ])
+        try:
+            stream.write(datetime.now().strftime("launch %H:%M:%S.%f\n").encode())
+            stream.flush()
+            subprocess.run(cmd, cwd=exe.parent, stdout=stream, stderr=subprocess.STDOUT, check=True)
+        finally:
+            if monitor is not None:
+                if monitor.poll() is None:
+                    monitor.terminate()
+                    monitor.wait()
+                elif monitor.returncode:
+                    print("GPU monitor failed. Check nvidia-smi and the selected index.")
+    results = summarize(log, out, telemetry=telemetry, sustain=args.sustain)
     if args.reference:
         compare(out, results, args.reference)
         if args.pinned:

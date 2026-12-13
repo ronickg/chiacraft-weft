@@ -907,6 +907,7 @@ const WORLD_ENTRIES: &[&str] = &[
     "vs_face",
     "vs_quad",
     "vs_lod",
+    "vs_lod_depth_open",
     "vs_forest",
     "vs_lod_far",
     "vs_forest_shadow",
@@ -1984,8 +1985,9 @@ impl WorldRenderer {
             }
             // And distant terrain's depth alone (`lod_depth_pipelines`, chiacraft farcost).
             if lod_split() {
-                for fragment in [Some("fs_lod_depth"), None, Some("fs_lod_end_depth")] {
-                    descs.push(desc(shader, "vs_lod", fragment, false, depth_write, Blend::None, true));
+                for (slot, fragment) in [Some("fs_lod_depth"), None, Some("fs_lod_end_depth")].into_iter().enumerate() {
+                    let vertex = lod_ground_vertex(shader, slot, false);
+                    descs.push(desc(shader, vertex, fragment, false, depth_write, Blend::None, true));
                 }
             }
             if crate::packs::pack_uses("world.wgsl", "fs_lod_shadow") {
@@ -2514,12 +2516,11 @@ impl WorldRenderer {
         let mut made = Vec::with_capacity(3);
         // chiacraft (prepass-cost, 12-05): the tiles in the cubes' mask (slot 0) with the pack's
         // `vs_lod_cut` where it has one: their faces the cubes stand in for whole get no triangle.
-        let cut = fade_entry(shader, "vs_lod_cut", "vs_lod");
         for (slot, fragment) in fragments.into_iter().enumerate() {
             let desc = PipelineDesc {
                 label,
                 shader,
-                vertex: if slot == 0 { cut } else { "vs_lod" },
+                vertex: lod_ground_vertex(shader, slot, on_depth),
                 fragment,
                 color: on_depth.then(crate::post::world_format),
                 depth: Some(depth),
@@ -7494,6 +7495,16 @@ fn warm_order<'a>(descs: impl Iterator<Item = &'a PipelineDesc<'a>>) -> Vec<usiz
     }
     first.sort_by_key(|&(rank, _)| rank);
     first.into_iter().map(|(_, i)| i).chain(again).collect()
+}
+
+/// Keep warm-up and draw pipelines identical. Only the open depth pass has
+/// no fragment stage. Its optional vertex entry can omit every interpolant.
+fn lod_ground_vertex(shader: &Shader, slot: usize, color: bool) -> &'static str {
+    match slot {
+        0 => fade_entry(shader, "vs_lod_cut", "vs_lod"),
+        1 if !color => fade_entry(shader, "vs_lod_depth_open", "vs_lod"),
+        _ => "vs_lod",
+    }
 }
 
 /// chiacraft: whether `shader` has distant terrain's `entry` without a discard (`fs_lod_open`) or

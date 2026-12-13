@@ -101,12 +101,20 @@ fn far_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     // Camera-relative in whole blocks first, then the camera's fraction: no f32 world positions.
     let lo = vec3<i32>(o.x - cc.x * 16, y0 - cc.y * 16, o.y - cc.z * 16);
     let center = vec3<f32>(lo) + half - frac;
-    // A little past `tile`'s bound (0.05 blocks): where the CPU's and this float test could round a tile on
-    // the bound differently, this one keeps it (drawn, unseen: the bound is a sphere round the tile), never
-    // drops one the CPU draws.
+    // Add 0.05 blocks to the CPU sphere so that rounding at the edge
+    // keeps the tile in the parity check. Normal draws can tighten it below.
     let reach = length(half + vec3<f32>(f32(spill), 0.0, f32(spill))) + 0.05;
+    // For settled ground, also test the tile box against each current view
+    // plane. Its support radius is tighter than a sphere for tall cliffs.
+    // Keep the sphere for the CPU parity check and free-facing vegetation.
+    // Pad for the vertical bias, projection jitter and rounding at distance.
+    let box_ok = (far.flags & FAR_CHECK) == 0u && e.counts[3][0] == 0u && e.counts[4][0] == 0u;
+    let bound = half + vec3<f32>(f32(spill), 0.0, f32(spill));
+    let guard = 1.0 + (length(center) + reach) * 0.005;
     for (var p = 0u; p < 4u; p++) {
-        if !(dot(view.planes[p], vec4<f32>(center, 1.0)) > -reach) {
+        let plane = view.planes[p];
+        let radius = select(reach, min(reach, dot(abs(plane.xyz), bound) + guard), box_ok);
+        if !(dot(plane, vec4<f32>(center, 1.0)) > -radius) {
             return;
         }
     }

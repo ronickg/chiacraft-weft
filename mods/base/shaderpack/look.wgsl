@@ -3575,6 +3575,7 @@ struct BcRay {
     a2o: vec2<f32>,
     b2o: vec2<f32>,
     alto_k: f32,
+    shadow_fade: f32,
     margin: f32,
     // The frame's switches, read once a ray (fog-cloud-shadow 12-05): the clouds and their map on (`live`), the
     // map's planes on (`on`), its texture and the measuring pin `base:look_fog_cost`.
@@ -3606,6 +3607,7 @@ fn bc_ray(dir: vec3<f32>) -> BcRay {
         -c2 / BC_MAP_SPAN.w + 0.5,
         dir.xz / BC_MAP_SPAN.w,
         0.1 * (1.0 - abs(l.y)),
+        smoothstep(0.015, 0.12, abs(l.y)),
         0.5 / max(scene.cloud_shadow.y, 1.0),
         bc_on() && scene.cloud_shadow.x >= 0.5,
         bc_map_on(),
@@ -3620,7 +3622,8 @@ fn bc_map_in(uv: vec2<f32>, m: f32) -> vec2<f32> {
     return uv;
 }
 fn bc_shadow_ray(r: BcRay, t: f32) -> f32 {
-    if !r.live {
+    // As in bc_shadow_of, the horizon blend can completely mask the lookup.
+    if !r.live || r.shadow_fade == 0.0 {
         return 1.0;
     }
     let rel = r.dir * t;
@@ -3673,7 +3676,7 @@ fn bc_shadow_ray(r: BcRay, t: f32) -> f32 {
         s += bc_alto(w + along * max(BC_ALTO - w.y, 0.0)) * r.alto_k;
     }
     s = clamp(s, 0.0, 1.0);
-    return mix(1.0, exp(s * s * -100.0), smoothstep(0.015, 0.12, abs(light_dir().y)));
+    return mix(1.0, exp(s * s * -100.0), r.shadow_fade);
 }
 fn bc_shadow(rel: vec3<f32>) -> f32 {
     return bc_shadow_of(rel, false);
@@ -5200,6 +5203,9 @@ fn sun_ray(dir: vec3<f32>) -> SunRay {
         smoothstep(0.02, 0.06, light_dir().y));
 }
 fn sun_reaches_ray(r: SunRay, t: f32) -> f32 {
+    if r.fade == 0.0 {
+        return 1.0;
+    }
     var lit = 1.0;
     if scene.shadow.z > 0.5 {
         let c = r.near * t + r.near_o;
@@ -5428,10 +5434,24 @@ fn bn_tex(uv: vec2<f32>) -> vec4<f32> {
     let x = uv * vec2<f32>(size) - 0.5;
     let i = vec2<i32>(floor(x));
     let f = x - floor(x);
-    let a = textureLoad(textures[t], ((i % size) + size) % size, 0);
-    let b = textureLoad(textures[t], ((i + vec2(1, 0)) % size + size) % size, 0);
-    let c = textureLoad(textures[t], ((i + vec2(0, 1)) % size + size) % size, 0);
-    let d = textureLoad(textures[t], ((i + vec2(1, 1)) % size + size) % size, 0);
+    // Each axis has only two distinct indices. Wrap once per axis for
+    // the four taps shared by fog and cloud lighting. Preserve the original
+    // interpolation weights, including across negative tile boundaries.
+    let last = size - vec2(1);
+    var lo: vec2<i32>;
+    var hi: vec2<i32>;
+    if all((size & last) == vec2(0)) {
+        lo = i & last;
+        hi = (lo + vec2(1)) & last;
+    } else {
+        let rem = i % size;
+        lo = select(rem, rem + size, rem < vec2(0));
+        hi = select(lo + vec2(1), vec2(0), lo == last);
+    }
+    let a = textureLoad(textures[t], lo, 0);
+    let b = textureLoad(textures[t], vec2(hi.x, lo.y), 0);
+    let c = textureLoad(textures[t], vec2(lo.x, hi.y), 0);
+    let d = textureLoad(textures[t], hi, 0);
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 // Its 3D noise from the 2D texture (Bliss's densityAtPos / densityAtPosFog, method): x and z at half
@@ -5787,6 +5807,10 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     let cost = fog_cost();
     // Dry noon still needs aerial scattering, but no bank density.
     let no_banks = cost == 4u || (!per_step && fog_empty(fk));
+    // Both direct terms share this phase. No map or noise query can
+    // affect the indirect light when the direct source is black.
+    let direct_fog = sun * sun_phase;
+    let direct_live = any(sun != vec3(0.0));
     let steps = select(n, 4u, cost == 5u);
     let skip = look_opt(OPT_FOG_SKIP, 1.0) > 0.75;
     let cloud_ray = look_opt(OPT_FOG_CLOUD_RAY, 1.0) > 0.75 && from_sky;
@@ -5819,7 +5843,7 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
             continue;
         }
         var land = 1.0;
-        if shadows && cost != 1u && (reach <= 0.0 || t < reach) {
+        if direct_live && shadows && cost != 1u && (reach <= 0.0 || t < reach) {
             var s = 0.0;
             if per_step {
                 s = sun_reaches(dir * t);
@@ -5831,7 +5855,7 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         var lit = land;
         // A step the land already shades (`land` 0) stays dark whatever the clouds do: their shadow isn't asked
         // (fog-cloud-shadow 12-05; `base:look_fog_cost` 10 asks it as before). The same picture.
-        if cost == 2u || (land <= 0.0 && cost != 10u) {
+        if !direct_live || cost == 2u || (land <= 0.0 && cost != 10u) {
         } else if from_sky {
             if cloud_ray {
                 lit *= bc_shadow_ray(cray, t);
@@ -5843,7 +5867,7 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         }
         if d + ds > 0.0 {
             let kept = exp(-(d + ds) * step);
-            let lit_by = sun * sun_phase * lit + sky_fog;
+            let lit_by = direct_fog * lit + sky_fog;
             gained += through * (1.0 - kept) * lit_by * (d + ds * gale_tint) / (d + ds);
             through *= kept;
             seen *= mix(1.0, kept, eye_lz);
@@ -5860,7 +5884,7 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
             let m_k = ATM_MIE * (air_amt * exp2(-up / 1200.0 * 7.0) * below + 300.0 * d * 8.0);
             let ext = r_k + vec3(m_k);
             let a_kept = exp(-ext * step);
-            let light = sun * lit * sun_phase * (ray_phase * r_k + vec3(sun_phase * m_k));
+            let light = direct_fog * lit * (ray_phase * r_k + vec3(sun_phase * m_k));
             let scatter = mix(vec3(air_grey), air_rgb, spectral);
             let held = (1.0 - a_kept) / max(ext, vec3(1e-9)) * scatter * seen;
             air_rgb *= a_kept;

@@ -75,7 +75,16 @@ small fluctuations around the 60 FPS cap from slower frames.
 
 ## Clock and temperature context
 
-For laptop captures, start a single GPU's nvidia-smi log with the game. The Windows
+On a local NVIDIA rig, add `--sustain --gpu-index 0` to graphics_flight.py for automatic
+one-second telemetry. Select the index that matches the graphics adapter. This option
+only selects the monitor. The game keeps its normal GPU selection. Both the full 88 s and
+the final two round trips (44 s) report frame pacing, average GPU time, peak temperature
+and the median of the per-leg median graphics clocks. Positive `gpu_gap_ms` is the mean
+GPU cost above the 60 FPS budget. Compare the same route windows after shader compilation
+and with comparable starting temperatures. A temperature reading alone cannot establish
+that the hardware throttled.
+
+For a separate runner, start a single GPU's nvidia-smi log with the game. The Windows
 runner writes `launch HH:MM:SS.ss` in local time immediately before starting the game.
 Supply that log and its matching CSV together. The first three CSV columns must be the
 local timestamp, temperature and graphics clock. Extra columns are ignored.

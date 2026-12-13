@@ -154,6 +154,22 @@ def pacing(times):
                 over_33_33=sum(t > 1000/30 for t in ordered))
 
 
+def sustained_window(rows, legs):
+    """Pool raw frames for whole round trips, independently of the thermal samples."""
+    names = {leg["scene"] for leg in legs}
+    window = [r for r in rows if r["scene"] in names]
+    matched = [r for r in window if "gpu" in r]
+    result = pacing(r["frame"] for r in window)
+    result["paired"] = len(matched)
+    for key in ("gpu", "effects", "world", "translucent"):
+        result[key] = fmean(r[key] for r in matched)
+    result["gpu_gap_ms"] = result["gpu"] - 1000 / 60
+    if "median_clock_mhz" in legs[0]:
+        result["peak_temp_c"] = max(leg["peak_temp_c"] for leg in legs)
+        result["median_leg_clock_mhz"] = median(leg["median_clock_mhz"] for leg in legs)
+    return result
+
+
 def summarize(path, out, telemetry=None, sustain=False):
     cpu, gpu, scenes, holes = read_run(path, telemetry, sustain)
     names = ["sunset", "day", "day-detail", "sunset-detail"]
@@ -197,11 +213,16 @@ def summarize(path, out, telemetry=None, sustain=False):
     if sustain:
         # Pool raw frames. Averaging leg FPS or p99 would weight short and
         # long legs equally and hide isolated hitches.
-        extra = [r for r in rows if r["scene"] in names[4:]]
-        pooled = pacing(r["frame"] for r in extra)
-        result["sustained"] = pooled
-        print(f"Sustained       {pooled['fps']:6.2f} fps  p99 {pooled['p99_ms']:6.2f} ms  "
-              f"{pooled['over_20']}/{pooled['frames']} frames over 20 ms")
+        # Fix the late window by route, never by temperature or measured FPS.
+        for label, legs in (("sustained", summaries[4:]), ("last_two_round_trips", summaries[-4:])):
+            stats = sustained_window(rows, legs)
+            result[label] = stats
+            thermal = ""
+            if telemetry:
+                thermal = f"  peak {stats['peak_temp_c']:.1f} C  median leg clock {stats['median_leg_clock_mhz']:.0f} MHz"
+            print(f"{label:20} {stats['fps']:6.2f} fps  p99 {stats['p99_ms']:6.2f} ms  "
+                  f"{stats['over_20']}/{stats['frames']} frames over 20 ms  "
+                  f"GPU vs 60 fps budget {stats['gpu_gap_ms']:+.2f} ms{thermal}")
     (out / "summary.json").write_text(json.dumps(result, indent=2))
     return summaries
 
