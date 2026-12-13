@@ -5638,6 +5638,9 @@ pub struct Lod {
     /// its edges came and went frame by frame, so the workers dropped jobs still wanted and they
     /// were asked again without end (ffb, 11-29: 96,000 a 10 s, the start never settled).
     alive_seen: FxHashMap<TileKey, Instant>,
+    // Reuse the change lists between picks. Only the frame thread mutates alive_seen.
+    alive_added: Vec<TileKey>,
+    alive_expired: Vec<TileKey>,
     dropped: u64,
     /// chiacraft (job-backpressure, 12-06, the flight measure): when each tile in flight was asked;
     /// tiles made that came back (meshed or far) and of them those no longer wanted when they came
@@ -6411,6 +6414,8 @@ impl Lod {
             picks_made: 0,
             alive: Alive::default(),
             alive_seen: FxHashMap::default(),
+            alive_added: Vec::new(),
+            alive_expired: Vec::new(),
             picks: 0,
             alive_new: 0,
             dropped: 0,
@@ -12121,25 +12126,43 @@ impl Lod {
         }
         let _part = crate::diag::part("lod pick: alive and order");
         {
+            let _age = crate::diag::part("lod pick: age jobs");
             let now = Instant::now();
             self.picks += 1;
-            let new_before = self.alive_new;
+            self.alive_added.clear();
+            self.alive_expired.clear();
             for &key in &self.wanted {
                 if self.alive_seen.insert(key, now).is_none() {
-                    self.alive_new += 1;
+                    self.alive_added.push(key);
                 }
             }
-            let seen_len = self.alive_seen.len();
-            self.alive_seen
-                .retain(|_, seen| now.duration_since(*seen) < ALIVE_GRACE);
-            // chiacraft (pick cost, P3, `core:lod_pick_lean`): the job pool's set (behind its write lock) made
-            // again only when a tile came or went.
-            if !lean || self.alive_new != new_before || self.alive_seen.len() != seen_len {
+            self.alive_new += self.alive_added.len() as u64;
+            self.alive_seen.retain(|&key, seen| {
+                let keep = now.duration_since(*seen) < ALIVE_GRACE;
+                if !keep {
+                    self.alive_expired.push(key);
+                }
+                keep
+            });
+        }
+        let changes = self.alive_added.len() + self.alive_expired.len();
+        if changes != 0 {
+            let _publish = crate::diag::part("lod pick: publish jobs");
+            // Workers only query membership. Publish one complete update, including
+            // swaps with no net size change. Build large replacements outside the lock.
+            if changes >= self.alive_seen.len() {
+                let next = self.alive_seen.keys().copied().collect();
+                let old = std::mem::replace(&mut *self.alive.write(), next);
+                drop(old);
+            } else {
                 let mut alive = self.alive.write();
-                alive.clear();
-                alive.extend(self.alive_seen.keys().copied());
+                for key in &self.alive_expired {
+                    alive.remove(key);
+                }
+                alive.extend(self.alive_added.iter().copied());
             }
         }
+        let _order = crate::diag::part("lod pick: order jobs");
         let order = std::mem::take(&mut self.wanted);
         if let Some(sorted) = sorted {
             // chiacraft (pick thread): the thread's order over its tree; stand-ins found here (not in its tree) first,
