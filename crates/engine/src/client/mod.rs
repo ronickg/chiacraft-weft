@@ -992,7 +992,10 @@ pub struct Client {
     far_fill_logged: bool,
     /// chiacraft (join-speed): saved far columns received and not yet taken (`take_lod_columns`):
     /// dimension, all, part, the columns, how many of them taken.
-    pub(crate) lod_inbox: std::collections::VecDeque<(u32, bool, bool, Vec<crate::server::lod_tops::LodColumn>, usize)>,
+    /// chiacraft (region-landing, 12-12): with each message when it came and when its first slice was
+    /// taken, for the `lod region in` debug line.
+    #[allow(clippy::type_complexity)]
+    pub(crate) lod_inbox: std::collections::VecDeque<(u32, bool, bool, Vec<crate::server::lod_tops::LodColumn>, usize, Instant, Option<Instant>)>,
     ready_sent: bool,
     /// chiacraft (ci-entry-1202): the entry progress last told the server, and when.
     entry_told: (u32, Option<Instant>),

@@ -64,8 +64,8 @@ impl Client {
         // the budget. The key is read once a session (`Lod::column_intake`, LOD review F2).
         if self.lod.column_intake() {
             while self.lod_inbox.front().is_some_and(|m| m.4 == 0) {
-                let (dim, all, part, cols, _) = self.lod_inbox.pop_front().expect("front");
-                self.lod.intake_send(dim, all, part, cols);
+                let (dim, all, part, cols, _, came, _) = self.lod_inbox.pop_front().expect("front");
+                self.lod.intake_send(dim, all, part, cols, came);
             }
             let (n, firsts) = self.lod.intake_take(budget);
             if !self.joined && crate::chiacraft::join_timeline::active() {
@@ -74,7 +74,8 @@ impl Client {
             }
         }
         while t.elapsed() < budget {
-            let Some((dim, all, part, cols, done)) = self.lod_inbox.front_mut() else { break };
+            let queued = self.lod_inbox.len();
+            let Some((dim, all, part, cols, done, came, began)) = self.lod_inbox.front_mut() else { break };
             let block = |c: &crate::server::lod_tops::LodColumn| crate::server::lod_store::block_of(c.x, c.z);
             // Ordered by the store's blocks first (the server sends whole lists so already), so
             // each slice fills whole blocks: one rebuild each.
@@ -92,6 +93,8 @@ impl Client {
                 end += 1;
             }
             let (first, dim, all, part) = (*done == 0, *dim, *all, *part);
+            let began = *began.get_or_insert_with(Instant::now);
+            let came = *came;
             let slice = &cols[*done..end];
             let n = slice.len();
             let step = Instant::now();
@@ -115,6 +118,29 @@ impl Client {
             }
             *done = end;
             if end >= cols.len() {
+                // chiacraft (region-landing, 12-12): a message of a whole list in (a region a message), with
+                // how long it sat in the inbox and how long its slices took, against the list's start.
+                if let Some(since) = self.lod.import_list_since(dim)
+                    && let Some(c) = cols.first()
+                {
+                    let r = glam::IVec2::new(c.x, c.z).div_euclid(glam::IVec2::splat(crate::server::lod_tops::REGION_BLOCKS));
+                    let at = glam::IVec2::new(self.player.pos.x.floor() as i32, self.player.pos.z.floor() as i32)
+                        .div_euclid(glam::IVec2::splat(crate::server::lod_tops::REGION_BLOCKS));
+                    let d = r - at;
+                    log::debug!(
+                        target: "load",
+                        "lod region in {} {}: ring {}, +{:.0} ms after the list, came +{:.0}, sat {:.0} ms in the inbox, slices {:.0} ms, {} columns; {} messages behind it",
+                        r.x,
+                        r.y,
+                        d.x.abs().max(d.y.abs()),
+                        since.elapsed().as_secs_f64() * 1000.0,
+                        came.saturating_duration_since(since).as_secs_f64() * 1000.0,
+                        began.saturating_duration_since(came).as_secs_f64() * 1000.0,
+                        began.elapsed().as_secs_f64() * 1000.0,
+                        cols.len(),
+                        queued - 1
+                    );
+                }
                 // chiacraft (import-hold, 12-09): its regions are in only now, with every slice taken.
                 self.lod.import_columns_in(dim, cols);
                 self.lod_inbox.pop_front();
@@ -485,7 +511,7 @@ impl Client {
             // chiacraft (join-speed, 12-03): kept in order and taken in a few at a time
             // (`take_lod_columns`): a big world's join sent every saved far column at once (92
             // million on the imported world), all taken in one frame, 8.6 s before the entry (lc9).
-            ToClient::LodColumns { dim, all, part, cols } => self.lod_inbox.push_back((dim, all, part, cols, 0)),
+            ToClient::LodColumns { dim, all, part, cols } => self.lod_inbox.push_back((dim, all, part, cols, 0, Instant::now(), None)),
             // chiacraft, test only: an imported world's far grid; upstream's distant terrain
             // doesn't read it (yet, `notes/ENGINE_CHANGES.md`).
             // chiacraft (lod-ab fb1): its grid isn't read (yet), but a far grid at all says the

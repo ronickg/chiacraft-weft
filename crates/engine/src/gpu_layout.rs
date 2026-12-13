@@ -190,6 +190,15 @@ shared! {
         MORPH_MASK = 255,
         MORPH_SIDE = 34,
         MORPH_VEC4S = 290,
+        /// chiacraft (masked parent, `core:lod_masked_parent`): a parent drawn over part of its area only
+        /// (`client::lod` `cover`): MASKED set, the quadrants it draws (bit x + 2 z, children's order) and its
+        /// level, where a fading tile's MORPH slot would be (a masked parent never morphs). The fragment leaves
+        /// out the other quadrants (`lod_quad_cut`).
+        MASKED_SHIFT = 31,
+        QUADS_SHIFT = 23,
+        QUADS_MASK = 15,
+        MASK_LEVEL_SHIFT = 27,
+        MASK_LEVEL_MASK = 15,
         /// Largest tile stored in block units before horizontal scaling is needed.
         PACKED_LEVEL = 5,
     }
@@ -595,6 +604,15 @@ pub fn lod_record(dir: u32, pos: [i32; 3], size: [i32; 3], tex: u32, tint: u32, 
 pub fn lod_draw_data(level: u32, fade: f32) -> i32 {
     let fade = (((fade.clamp(-1.0, 2.0) + 1.0) / 3.0) * lod_draw::FADE_MASK as f32).round() as u32;
     ((level.saturating_sub(lod_draw::PACKED_LEVEL) << lod_draw::SCALE_SHIFT) | ((level == 1) as u32) << lod_draw::FINE_SHIFT | fade) as i32
+}
+
+/// chiacraft (masked parent): `lod_draw_data` of a parent drawing only quadrants `quads` (bit x + 2 z) of itself.
+pub fn lod_masked_data(level: u32, fade: f32, quads: u8) -> i32 {
+    let base = lod_draw_data(level, fade) as u32;
+    (base
+        | 1 << lod_draw::MASKED_SHIFT
+        | (u32::from(quads) & lod_draw::QUADS_MASK) << lod_draw::QUADS_SHIFT
+        | (level & lod_draw::MASK_LEVEL_MASK) << lod_draw::MASK_LEVEL_SHIFT) as i32
 }
 
 pub fn lod_set_cover_pattern(r: &mut [u32; 4], tex: u16) {
@@ -2136,7 +2154,7 @@ const LOD_MORPH: &str = "
 fn lod_morph(data: u32, w0: u32, w2: u32, shape: vec3<f32>) -> f32 {
     let slot = (data >> LOD_DRAW_MORPH_SHIFT) & LOD_DRAW_MORPH_MASK;
     let detail = f32(data & LOD_DRAW_FADE_MASK) / f32(LOD_DRAW_FADE_MASK) * 3.0 - 1.0;
-    if slot == 0u || g.ids.x == 0u || detail <= 0.0 || detail >= 1.0 || (w0 >> LOD_FACE_PARTIAL_SHIFT) != 0u {
+    if (data >> LOD_DRAW_MASKED_SHIFT) != 0u || slot == 0u || g.ids.x == 0u || detail <= 0.0 || detail >= 1.0 || (w0 >> LOD_FACE_PARTIAL_SHIFT) != 0u {
         return 0.0;
     }
     let base = g.ids.x + (slot - 1u) * LOD_DRAW_MORPH_VEC4S;

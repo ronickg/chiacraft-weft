@@ -828,7 +828,7 @@ fn lod_uv(dir: u32, p: vec3<f32>) -> vec2<f32> {
 // words, each unpacked with the sums that made it. `layers`: the texture's layer, the next frame's
 // in the high 16 bits. `pattern`: a grass wall's pattern layer, the texture's size in the high 16
 // bits. `light_fade`: the fade's 16 bits (`LOD_DRAW_FADE_MASK`), then the light
-// (`lod_light_bits`). `tint`: the colour `shade` multiplies (`lod_tint_of`). The position, its
+// (`lod_light_bits`, 12 bits), then a masked parent's level (`lod_quad_cut`). `tint`: the colour `shade` multiplies (`lod_tint_of`). The position, its
 // distance and the column it is of come from `rel` (`lod_input`), as upstream's `far_column` takes
 // them.
 struct LodOut {
@@ -1007,7 +1007,13 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     out.clip = scene.view_proj * pos;
     // Reverse-Z: a fallback wall sharing a plane with loaded geometry stays behind it.
     out.clip.z -= abs(out.clip.z) * 0.00001;
-    let fade = data & LOD_DRAW_FADE_MASK;
+    // chiacraft (masked parent, LOD review M2 follow-up): a masked parent sits a little further back (1e-4 of its
+    // distance: 0.2 b at 2 km), so where it draws over a child drawn in part the child's kept tiles win the depth
+    // test instead of fighting it.
+    if (data >> LOD_DRAW_MASKED_SHIFT) != 0u {
+        out.clip.z -= abs(out.clip.z) * 0.0001;
+    }
+    var fade = data & LOD_DRAW_FADE_MASK;
     out.rel = pos.xyz;
     out.flags = (dir << LOD_DIR_SHIFT) | select(0u, LOD_BOX, partial) | select(0u, LOD_CUTOUT, (partial && covered && !floor) || cell_leaves);
     out.flags |= sea_depth << LOD_SEA_SHIFT;
@@ -1077,8 +1083,30 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     out.tint = tint_bits;
     out.layers = (fr.a & 0xffffu) | (fr.b << 16u);
     out.pattern = (pattern_layer & 0xffffu) | (u32(fr.size) << 16u);
-    out.light_fade = fade | (light << 16u);
+    // chiacraft (masked parent, `core:lod_masked_parent`): a parent drawn over part of itself carries the
+    // quadrants it draws in its fade's low 4 bits (at most 0.0007 off) and its level in the top 4 (light
+    // takes 12 bits from 16): `lod_quad_cut`. Level 0 there is every other tile (a masked parent is L1+).
+    var masked_level = 0u;
+    if (data >> LOD_DRAW_MASKED_SHIFT) != 0u {
+        fade = (fade & ~LOD_DRAW_QUADS_MASK) | ((data >> LOD_DRAW_QUADS_SHIFT) & LOD_DRAW_QUADS_MASK);
+        masked_level = (data >> LOD_DRAW_MASK_LEVEL_SHIFT) & LOD_DRAW_MASK_LEVEL_MASK;
+    }
+    out.light_fade = fade | ((light & 0xfffu) << 16u) | (masked_level << 28u);
     return out;
+}
+
+// chiacraft (masked parent): whether this fragment of a masked parent lies in a quadrant it leaves to its
+// children's tiles (`lod_vertex`'s bits). Its tile's origin is a multiple of its size, so the quadrant is the
+// parity of the world position over half of it, taken at `lod_at` (a wall in the column its box stands in).
+fn lod_quad_cut(v: LodOut) -> bool {
+    let level = v.light_fade >> 28u;
+    if level == 0u {
+        return false;
+    }
+    let half = f32(16u << level);
+    let at = lod_at(v);
+    let q = u32(i32(floor(at.x / half)) & 1) + 2u * u32(i32(floor(at.z / half)) & 1);
+    return ((v.light_fade >> q) & 1u) == 0u;
 }
 
 // Whether cubes show the column at `pos`, distant terrain giving way to them there: its ground
@@ -1343,7 +1371,7 @@ fn fs_lod(v: LodOut) -> @location(0) vec4<f32> {
     let in = lod_input(v);
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
-    if !lod_fade_visible(bitcast<f32>(in.backed), in.clip.xy) {
+    if !lod_fade_visible(bitcast<f32>(in.backed), in.clip.xy) || lod_quad_cut(v) {
         discard;
     }
     let at = lod_at(v);
@@ -1433,7 +1461,7 @@ fn fs_lod_surface(v: LodOut) -> @location(0) vec4<f32> {
     let in = lod_input(v);
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
-    if !lod_fade_visible(bitcast<f32>(in.backed), in.clip.xy) {
+    if !lod_fade_visible(bitcast<f32>(in.backed), in.clip.xy) || lod_quad_cut(v) {
         discard;
     }
     if cubes_have(lod_at(v), 1u, in.clip.xy) {

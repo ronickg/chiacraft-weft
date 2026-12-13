@@ -949,11 +949,15 @@ impl GpuTerrain {
         self.lod_queue.retain(|j| j.still_wanted());
         // chiacraft (lod-ab 11-29, N1): far tiles to the GPU nearest the stretch to where the camera
         // will be (`lod::ahead`), not in asking order; at most a few hundred, sorted when new ones came.
-        if self.lod_queue.len() > 1 && self.lod_queue.len() != before && super::lod::near_first_on() {
+        // chiacraft (lod-error-order, 12-11): with `core:lod_error_order` on, in request()'s order instead (`LodJob::queue_key`).
+        if self.lod_queue.len() > 1
+            && self.lod_queue.len() != before
+            && (super::lod::near_first_on() || super::lod::backpressure::error_order())
+        {
             let stretch = super::lod::ahead::points();
             self.lod_queue
                 .make_contiguous()
-                .sort_by_cached_key(|j| (j.description().0, super::lod::ahead_score(j.key, stretch)));
+                .sort_by_cached_key(|j| (j.description().0, j.queue_key(stretch)));
         }
         // chiacraft (job-backpressure, 12-06): the queue's length for the flight measure, empty too.
         super::lod::timing::GPU_QUEUE.store(self.lod_queue.len() as u64, std::sync::atomic::Ordering::Relaxed);

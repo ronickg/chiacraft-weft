@@ -367,6 +367,14 @@ struct LodSweep {
     /// `DimTops::index_reads` when the sweep began: a region read into memory since may have
     /// changed, and is sent as it is now instead of as read.
     since: u64,
+    /// chiacraft (region-landing, 12-12): for the per-region `lod sweep region` debug line: when the
+    /// sweep began, the region of the player it is ordered round, how many regions in all and sent so
+    /// far, and since when the head region has waited for its file to be read.
+    start: Instant,
+    at: glam::IVec2,
+    total: usize,
+    sent: usize,
+    wait_from: Option<Instant>,
 }
 
 /// chiacraft (lodstall): a tick's time for building and sending far column regions; one region at
@@ -1471,8 +1479,20 @@ impl Server {
                     p.conn.send(m.clone());
                 }
                 self.lod_sweeps.retain(|w| w.dim != dim);
-                self.lod_sweeps
-                    .push(LodSweep { dim, regions, first: true, files, ready: FxHashMap::default(), since });
+                let (at, total) = (near.div_euclid(glam::IVec2::splat(lod_tops::REGION_BLOCKS)), regions.len());
+                self.lod_sweeps.push(LodSweep {
+                    dim,
+                    regions,
+                    first: true,
+                    files,
+                    ready: FxHashMap::default(),
+                    since,
+                    start: Instant::now(),
+                    at,
+                    total,
+                    sent: 0,
+                    wait_from: None,
+                });
                 log::info!(
                     "saved far columns of dimension {dim}: the whole list to send, {} regions",
                     self.lod_sweeps.last().map_or(0, |w| w.regions.len())
@@ -1520,7 +1540,8 @@ impl Server {
                 w.first = false;
             }
             while let Some(&r) = w.regions.last() {
-                let part = if tops.on_file_only(r) && !tops.read_since(r, w.since) {
+                let from_file = tops.on_file_only(r) && !tops.read_since(r, w.since);
+                let part = if from_file {
                     // Read on the reader's thread: wait for it (a later tick) if it isn't there yet.
                     let mut got = w.ready.remove(&r);
                     let mut gone = false;
@@ -1544,13 +1565,34 @@ impl Server {
                             Vec::new()
                         }
                         None if gone => tops.region_part(r),
-                        None => break,
+                        None => {
+                            w.wait_from.get_or_insert_with(Instant::now);
+                            break;
+                        }
                     }
                 } else {
                     w.ready.remove(&r);
                     tops.region_part(r)
                 };
                 w.regions.pop();
+                // chiacraft (region-landing, 12-12): each region as it goes, to place a near region's late
+                // landing (tfECDe1: ring-1 regions, sent 2nd and 3rd, in at the client ~3.5-4 s): its rank,
+                // ring round the player, time since the sweep began and waited for its file.
+                let waited = w.wait_from.take().map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+                w.sent += 1;
+                let d = r - w.at;
+                log::debug!(
+                    target: "load",
+                    "lod sweep region {} {}: rank {} of {}, ring {}, +{:.0} ms, {} columns, {}, waited {waited:.0} ms for its file",
+                    r.x,
+                    r.y,
+                    w.sent,
+                    w.total,
+                    d.x.abs().max(d.y.abs()),
+                    w.start.elapsed().as_secs_f64() * 1000.0,
+                    part.len(),
+                    if from_file { "read on the reader thread" } else { "from memory" }
+                );
                 if part.is_empty() {
                     empty.push((w.dim, (r.x, r.y)));
                 }

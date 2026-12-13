@@ -140,8 +140,6 @@ static PACKS: Mutex<Option<Packs>> = Mutex::new(None);
 impl Pack {
     fn open(dir: &Path) -> std::io::Result<Arc<Pack>> {
         fs::create_dir_all(dir)?;
-        let (generation, end, index) = read_index(dir).unwrap_or((0, 0, FxHashMap::default()));
-        let path = pack_path(dir, generation);
         // One game writes a cache: it holds `tiles.lock` (a file of its own: on Windows a lock on
         // the pack itself would stop the others' reads of it). chiacraft (pack-share, 12-09): a
         // second one in the same folder (two copies of the game, or a server and a client on one
@@ -153,7 +151,11 @@ impl Pack {
             .create(true)
             .truncate(false)
             .open(dir.join("tiles.lock"))?;
-        if lock.try_lock().is_err() {
+        // A previous writer can publish a new generation right up to releasing the lock.
+        let shared = lock.try_lock().is_err();
+        let (generation, end, index) = read_index(dir).unwrap_or_default();
+        let path = pack_path(dir, generation);
+        if shared {
             return Self::open_shared(dir, generation, end, index);
         }
         let file = OpenOptions::new()
@@ -330,6 +332,7 @@ impl Pack {
         let mut slow_since: Option<Instant> = None;
         let mut held_since: Option<Instant> = None;
         let mut logged = Instant::now();
+        let mut retry_compact = Backoff::default();
         // Hits, misses and stale tiles over the run, for the line's running hit rate.
         let mut run = [0u64; 3];
         loop {
@@ -398,13 +401,15 @@ impl Pack {
                 self.stats[1].fetch_add(total, Ordering::Relaxed);
                 self.stats[2].fetch_add(1, Ordering::Relaxed);
                 drop(s);
-                self.compact_if_due();
+                retry_compact.run(Instant::now(), || self.compact(pack_max()));
                 s = self.state.lock();
             }
             let flushing = s.flush && s.pending.is_empty();
             if s.index_dirty && (flushing || (settled && s.index_saved.elapsed() >= INDEX_EVERY)) {
-                save_index(&s);
-                s.index_dirty = false;
+                match save_index(&s.dir, s.generation, s.end, &s.index) {
+                    Ok(()) => s.index_dirty = false,
+                    Err(e) => log::warn!("far tile cache pack: saving index: {e}"),
+                }
                 s.index_saved = Instant::now();
             }
             if flushing {
@@ -457,15 +462,17 @@ impl Pack {
         }
     }
 
-    /// Past `pack_max`, the most recently used tiles up to half of it copied to a new generation's
-    /// file, which takes over; the old one is removed (or at the next start, if still open).
-    fn compact_if_due(&self) {
+    /// Past `max` (`pack_max`), the most recently used tiles up to half of it copied to a new
+    /// generation's file, which takes over; the old one is removed (or at the next start, if still
+    /// open). chiacraft (lod-cache-publish, 12-11): nothing is copied unless the index can be written
+    /// now (`writable`): a failing index write otherwise copied up to half the pack (~1 GB) a try.
+    fn compact(&self, max: u64) -> std::io::Result<()> {
         let (old_file, old_generation, dir, mut keep) = {
-            let s = self.state.lock();
-            let max = pack_max();
+            let mut s = self.state.lock();
             if s.end <= max {
-                return;
+                return Ok(());
             }
+            writable(&mut s)?;
             let mut all: Vec<(u64, Spot)> = s.index.iter().map(|(&a, &sp)| (a, sp)).collect();
             all.sort_unstable_by_key(|(_, sp)| std::cmp::Reverse(sp.used));
             let mut bytes = 0;
@@ -496,6 +503,9 @@ impl Pack {
                 at += sp.len as u64;
             }
             out.flush()?;
+            // Publish while the old file and index still agree. Only this thread writes the pack.
+            // A failed rename leaves both the on-disk generation and the live state unchanged.
+            save_index(&dir, generation, at, &index)?;
             Ok((out, index, at))
         })();
         match copied {
@@ -508,7 +518,6 @@ impl Pack {
                 s.generation = generation;
                 s.end = end;
                 s.index = index;
-                save_index(&s);
                 s.index_dirty = false;
                 s.index_saved = Instant::now();
                 drop(s);
@@ -517,9 +526,10 @@ impl Pack {
             }
             Err(e) => {
                 let _ = fs::remove_file(&path);
-                log::warn!("far tile cache pack: compacting: {e}");
+                return Err(e);
             }
         }
+        Ok(())
     }
 }
 
@@ -527,15 +537,78 @@ fn pack_path(dir: &Path, generation: u32) -> PathBuf {
     dir.join(format!("tiles-{generation}.pack"))
 }
 
+/// chiacraft (lod-cache-publish, 12-11): whether `tiles.idx` can be written now (a file written and
+/// removed beside it, and the index itself opened to write), before a compaction copies anything.
+/// A cache folder gone under the running game (the compaction failure we've seen) is made again, and
+/// its `tiles.lock` taken before anything is written there: the lock held is the old folder's (PR 2
+/// left the folder missing for that reason). Another game holding the new folder's lock: no more
+/// writes this run, never two writers.
+fn writable(s: &mut State) -> std::io::Result<()> {
+    if !s.dir.is_dir() {
+        fs::create_dir_all(&s.dir)?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(s.dir.join("tiles.lock"))?;
+        if lock.try_lock().is_err() {
+            s.broken = true;
+            return Err(std::io::Error::other("the cache folder was made again and another game holds it; no more writes this run"));
+        }
+        s._lock = Some(lock);
+        s.index_dirty = true;
+        log::warn!("far tile cache pack: {} was gone; made again, its lock taken", s.dir.display());
+    }
+    let probe = s.dir.join(format!("tiles.idx.{}.probe", std::process::id()));
+    let wrote = fs::write(&probe, INDEX_MAGIC);
+    let _ = fs::remove_file(&probe);
+    wrote?;
+    let index = s.dir.join("tiles.idx");
+    if index.exists() {
+        OpenOptions::new().write(true).open(&index)?;
+    }
+    Ok(())
+}
+
+/// chiacraft (lod-cache-publish, 12-11): a failed compaction is tried again after `INDEX_EVERY`
+/// (15 s), then twice as long after each failure, up to `BACKOFF_MOST`; a success (or nothing due)
+/// starts over.
+#[derive(Default)]
+struct Backoff {
+    next: Option<Instant>,
+    wait: Duration,
+}
+
+const BACKOFF_MOST: Duration = Duration::from_secs(300);
+
+impl Backoff {
+    /// `f` run at `now` unless still waiting; whether it ran.
+    fn run(&mut self, now: Instant, f: impl FnOnce() -> std::io::Result<()>) -> bool {
+        if self.next.is_some_and(|t| now < t) {
+            return false;
+        }
+        match f() {
+            Ok(()) => *self = Self::default(),
+            Err(e) => {
+                self.wait = if self.wait.is_zero() { INDEX_EVERY } else { (self.wait * 2).min(BACKOFF_MOST) };
+                self.next = Some(now + self.wait);
+                log::warn!("far tile cache pack: compacting: {e}; next try in {:?} at the earliest", self.wait);
+            }
+        }
+        true
+    }
+}
+
 /// `tiles.idx`: magic, generation, the pack's end, the tile count, then address, place, length,
 /// last use of each; a checksum over all of it last.
-fn save_index(s: &State) {
-    let mut out = Vec::with_capacity(28 + s.index.len() * 24 + 8);
+fn save_index(dir: &Path, generation: u32, end: u64, index: &FxHashMap<u64, Spot>) -> std::io::Result<()> {
+    let mut out = Vec::with_capacity(28 + index.len() * 24 + 8);
     out.extend_from_slice(&INDEX_MAGIC);
-    out.extend_from_slice(&s.generation.to_le_bytes());
-    out.extend_from_slice(&s.end.to_le_bytes());
-    out.extend_from_slice(&(s.index.len() as u64).to_le_bytes());
-    for (address, sp) in &s.index {
+    out.extend_from_slice(&generation.to_le_bytes());
+    out.extend_from_slice(&end.to_le_bytes());
+    out.extend_from_slice(&(index.len() as u64).to_le_bytes());
+    for (address, sp) in index {
         out.extend_from_slice(&address.to_le_bytes());
         out.extend_from_slice(&sp.at.to_le_bytes());
         out.extend_from_slice(&sp.len.to_le_bytes());
@@ -543,14 +616,13 @@ fn save_index(s: &State) {
     }
     let sum = super::cache::checksum(&out);
     out.extend_from_slice(&sum.to_le_bytes());
-    let path = s.dir.join("tiles.idx");
-    let tmp = s.dir.join(format!("tiles.idx.{}", std::process::id()));
-    if fs::write(&tmp, &out)
-        .and_then(|_| fs::rename(&tmp, &path))
-        .is_err()
-    {
+    let path = dir.join("tiles.idx");
+    let tmp = dir.join(format!("tiles.idx.{}", std::process::id()));
+    let result = fs::write(&tmp, &out).and_then(|_| fs::rename(&tmp, &path));
+    if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
+    result
 }
 
 fn read_index(dir: &Path) -> Option<(u32, u64, FxHashMap<u64, Spot>)> {
@@ -624,5 +696,57 @@ fn write_at(f: &File, buf: &[u8], at: u64) -> std::io::Result<()> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// chiacraft (lod-cache-publish): an index that can't be written leaves the old pack and index as
+    /// they were, readable, nothing copied, and compaction tried at most once a backoff step.
+    #[test]
+    fn read_only_index_keeps_the_old_pack_and_backs_off() {
+        let dir = std::env::temp_dir().join(format!("weft-pack-ro-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // Generation 0: two tiles, indexed.
+        let tiles: [(u64, Vec<u8>); 2] = [(1, vec![7; 4096]), (2, vec![9; 4096])];
+        let mut index = FxHashMap::default();
+        let mut bytes = Vec::new();
+        for (i, (address, tile)) in tiles.iter().enumerate() {
+            index.insert(*address, Spot { at: bytes.len() as u64, len: tile.len() as u32, used: i as u32 + 1 });
+            bytes.extend_from_slice(tile);
+        }
+        fs::write(pack_path(&dir, 0), &bytes).unwrap();
+        save_index(&dir, 0, bytes.len() as u64, &index).unwrap();
+        let idx = dir.join("tiles.idx");
+        let mut perms = fs::metadata(&idx).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&idx, perms.clone()).unwrap();
+
+        let pack = Pack::open(&dir).unwrap();
+        let mut backoff = Backoff::default();
+        let mut tries = 0;
+        let t0 = Instant::now();
+        // A write batch every second for ten minutes, each past a 4 KB `max`: tries at 0, 15, 45,
+        // 105, 225 and 465 s (waits 15, 30, 60, 120, 240, then 300).
+        for second in 0..600 {
+            backoff.run(t0 + Duration::from_secs(second), || {
+                tries += 1;
+                pack.compact(4096)
+            });
+        }
+        assert_eq!(tries, 6);
+        assert!(!pack_path(&dir, 1).exists(), "nothing copied");
+        assert_eq!(pack.load(1).as_deref(), Some(&tiles[0].1[..]));
+        assert_eq!(pack.load(2).as_deref(), Some(&tiles[1].1[..]));
+        let (generation, end, on_disk) = read_index(&dir).unwrap();
+        assert_eq!((generation, end, on_disk.len()), (0, bytes.len() as u64, 2));
+
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        let _ = fs::set_permissions(&idx, perms);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

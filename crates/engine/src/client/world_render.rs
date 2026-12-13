@@ -1257,6 +1257,9 @@ pub struct WorldRenderer {
     lod: FarTiles,
     lod_quads: usize,
     pub lod_draw: Vec<(super::lod::TileKey, f32)>,
+    /// chiacraft (masked parent, `core:lod_masked_parent`): parents drawn beside `lod_draw` over part of themselves:
+    /// the quadrants each draws (bit x + 2 z) and its fade (`Lod::draw_masked`).
+    pub lod_masked: Vec<(super::lod::TileKey, u8, f32)>,
     /// chiacraft (lod-morph): the height grids of the `lod_draw` tiles fading over their parents
     /// (`Lod::morph_grid`), written after each frame's draws in `origins` (`lod_draw` MORPH).
     pub lod_morph: FxHashMap<super::lod::TileKey, std::sync::Arc<[i32]>>,
@@ -1658,6 +1661,7 @@ impl WorldRenderer {
             lod: FxHashMap::default(),
             lod_quads: 0,
             lod_draw: Vec::new(),
+            lod_masked: Vec::new(),
             lod_morph: FxHashMap::default(),
             far_lod,
             far_cull: None,
@@ -2926,7 +2930,14 @@ impl WorldRenderer {
             use super::lod::{ALWAYS, BESIDE_CUBES, FOREST, PLANTS, SURFACE};
             let trees = self.forest_shadows();
             self.far_forest_quads = 0;
-            for &(key, _) in &self.lod_draw {
+            // chiacraft (masked parent, `core:lod_masked_parent`): the parents drawn over part of themselves cast
+            // over that part (`lod_masked`; the pack's `fs_lod_shadow` cuts the rest), their crowns left out.
+            let tiles = self
+                .lod_draw
+                .iter()
+                .map(|&(key, _)| (key, 0u8))
+                .chain(self.lod_masked.iter().map(|&(key, quads, _)| (key, quads)));
+            for (key, quads) in tiles {
                 let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
                 let o = key.origin();
                 if !in_part(o.x, key.level as i32, o.y, part) {
@@ -2947,7 +2958,11 @@ impl WorldRenderer {
                     o.x / 16 - cam_cube.x - pad,
                     -cam_cube.y,
                     o.y / 16 - cam_cube.z - pad,
-                    crate::gpu_layout::lod_draw_data(key.level, 1.0),
+                    if quads != 0 {
+                        crate::gpu_layout::lod_masked_data(key.level, 1.0, quads)
+                    } else {
+                        crate::gpu_layout::lod_draw_data(key.level, 1.0)
+                    },
                 ];
                 let args = |start: u32, n: u32| DrawIndexedArgs {
                     indices: n * 6,
@@ -2961,7 +2976,7 @@ impl WorldRenderer {
                 }
                 // chiacraft (lod-ab, 11-28): its trees (`core:shadow_far_trees`), after its ground,
                 // walls, surfaces and plants, as `draw` finds them.
-                if trees && counts[FOREST][0] > 0 {
+                if trees && quads == 0 && counts[FOREST][0] > 0 {
                     let at = a.offset + count + counts[SURFACE].iter().sum::<u32>() + counts[PLANTS][0];
                     draws.push((8, 0, a.page, args(at, counts[FOREST][0]), origin, center, super::mesher::WHOLE_CUBE));
                     self.far_forest_quads += counts[FOREST][0] as u64;
@@ -4881,7 +4896,9 @@ impl WorldRenderer {
         let hidden_set = self.lod_hidden.as_ref();
         let morph_grids = &self.lod_morph;
         let forest = self.lod_extra.is_some();
-        let tile = |key: super::lod::TileKey, fade: f32, out: &mut FarChunk| {
+        // `quads`: a masked parent's quadrants it draws (`lod_masked`), 0 for every other tile.
+        let tile = |key: super::lod::TileKey, fade: f32, quads: u8, out: &mut FarChunk| {
+            let part_only = quads != 0;
             // chiacraft (farsig): the camera-free part, shared with R4's `FarTable` (`far_static`).
             let Some(st) = far_static(tiles, hidden_set, None, key, fade) else { return };
             let ((page, offset), counts, (y0, y1, spill), behind_hill) = (st.alloc, st.counts, st.ys, st.behind);
@@ -4922,7 +4939,8 @@ impl WorldRenderer {
             // a first fade) goes to `fs_lod`, which dithers it; `fs_lod_open` and `fs_lod_end` draw it
             // whole, so parent and children both stood whole for the fade, then one went in a frame.
             let fading = fade <= 1.0 && super::lod::ho_fades();
-            let ground_kind = if in_mask && !past_cubes || !open || fading {
+            // chiacraft (masked parent): `fs_lod`, which leaves out the quadrants its children draw (`lod_quad_cut`).
+            let ground_kind = if in_mask && !past_cubes || !open || fading || part_only {
                 3
             } else if end && far > end_from {
                 7
@@ -5015,7 +5033,8 @@ impl WorldRenderer {
                 seen,
                 near_cubes,
             };
-            let keep = kept && !(fade > 0.0 && fade < 1.0 && morph_grids.contains_key(&key));
+            // A masked parent is made each frame (its quadrants are not among the inputs; it may be drawn whole too).
+            let keep = kept && !part_only && !(fade > 0.0 && fade < 1.0 && morph_grids.contains_key(&key));
             if keep && let Some(k) = kept_tiles.get(&key).filter(|k| k.inputs == inputs) {
                 let level = (key.level as usize).min(7);
                 out.sums.kept_hits += 1;
@@ -5058,9 +5077,13 @@ impl WorldRenderer {
                 out.sums.mask_level[level] += quads as u64;
                 out.sums.coverable_level[level] += (quads as u64 * held as u64) / (n * n) as u64;
             }
-            let data = crate::gpu_layout::lod_draw_data(key.level, fade);
+            let data = if part_only {
+                crate::gpu_layout::lod_masked_data(key.level, fade, quads)
+            } else {
+                crate::gpu_layout::lod_draw_data(key.level, fade)
+            };
             // chiacraft (farrec): a fading tile's grid takes its morph slot when the chunks are joined (`FarChunk::morphs`).
-            let morph = if fade > 0.0 && fade < 1.0 { morph_grids.get(&key) } else { None };
+            let morph = if !part_only && fade > 0.0 && fade < 1.0 { morph_grids.get(&key) } else { None };
             let origin = [o.x / 16 - cam_cube.x - pad, -cam_cube.y, o.y / 16 - cam_cube.z - pad, data];
             use super::lod::{ALWAYS, BESIDE_CUBES, FOREST, PLANTS, SURFACE};
             let level = (key.level as usize).min(7);
@@ -5111,7 +5134,8 @@ impl WorldRenderer {
             if counts[PLANTS][0] > 0 {
                 draw(0, plants_at, counts[PLANTS][0], true);
             }
-            if counts[FOREST][0] > 0 && forest {
+            // A masked parent's crowns are left out (`fs_forest` has no quadrant cut): its children's stand there.
+            if counts[FOREST][0] > 0 && forest && !part_only {
                 draw(1, plants_at + counts[PLANTS][0], counts[FOREST][0], false);
             }
             if let Some((drawn, kind, horizon)) = before {
@@ -5146,13 +5170,13 @@ impl WorldRenderer {
             for &(key, fade) in c {
                 if probe {
                     let t = std::time::Instant::now();
-                    tile(key, fade, &mut out);
+                    tile(key, fade, 0, &mut out);
                     let ms = t.elapsed().as_secs_f32() * 1000.0;
                     if ms > slow {
                         (slow, slow_key) = (ms, Some(key));
                     }
                 } else {
-                    tile(key, fade, &mut out);
+                    tile(key, fade, 0, &mut out);
                 }
             }
             if probe {
@@ -5167,6 +5191,14 @@ impl WorldRenderer {
         } else {
             vec![run(walk)]
         };
+        // chiacraft (masked parent): the parents drawn over part of themselves, beside the walk (never in the table).
+        if !self.lod_masked.is_empty() {
+            let mut out = FarChunk::default();
+            for &(key, quads, fade) in &self.lod_masked {
+                tile(key, fade, quads, &mut out);
+            }
+            chunks.push(out);
+        }
         let records_ms = began.elapsed().as_secs_f32() * 1000.0;
         if probe && records_ms > 8.0 {
             let mut p: Vec<_> = chunks.iter().filter_map(|c| c.probe).collect();
@@ -5206,7 +5238,7 @@ impl WorldRenderer {
                         edge += 1;
                     }
                 }
-                tile(key, fade, &mut out);
+                tile(key, fade, 0, &mut out);
             }
             let mut per_bucket: Vec<(u32, u32)> = Vec::new();
             for ((_, kind, layer, page), recs) in &out.buckets {

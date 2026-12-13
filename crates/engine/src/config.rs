@@ -793,8 +793,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:ho_fades", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-redesign part G, 12-09): a column's first meshes are uploaded together, past
         // the upload budget, once every cube of it here has one (`Running::column_uploads`), not one
-        // cube at a time (trees near the camera built up over frames). Off by default until measured.
-        number("core:ho_column", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // cube at a time (trees near the camera built up over frames). On by default since 12-12: the DF pair
+        // filled and framed the same, and HC (tfHC0/1, 5090) showed no memory cost (defaults peaked highest).
+        number("core:ho_column", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (part G): the longest a column's first meshes wait for the rest of it (ms).
         number("core:ho_column_ms", ck::INT, 250.0, 0.0, 2000.0, 50.0),
         // chiacraft (part G): at most this many whole columns uploaded a frame (0: all that are ready).
@@ -1544,11 +1545,19 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:lod_prefilter", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-redesign, 12-10): with the prefilter, a far cell (level 2 up) whose middle lies
         // under the sea keeps its own ground, so a shore corner cannot lift it to dry land over the
-        // water the finer tiles draw. Far tiles made after a change; 0 (default until tested): as before.
-        number("core:lod_prefilter_wet", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // water the finer tiles draw. Far tiles made after a change. On by default since 12-12 (Ronald, from
+        // PWs_shore_sheet: rivers and lakes drawn whole on generated land, the imported world unchanged). 0: as before.
+        number("core:lod_prefilter_wet", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-redesign, 12-10): a debug `load` line per far tile (level 2 up) with cells a
         // shore corner lifts over the sea, and whether they were kept wet ("far wet ..."). 0: none.
         number("core:lod_wet_log", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (near lane, 12-12): the last 32 of the far request's 256 slots kept for tiles within 256
+        // blocks of the camera, asked and started first (tfCEb1: the box under the camera stood 4.9 s while
+        // farther tiles held every slot). 0: as before.
+        number("core:lod_near_lane", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (soft tp, 12-12): for 2 s after a teleport the far memory's soft limit checks every 200 ms,
+        // not once a second, so a share held down at the old spot comes back as soon as it fits. 0: as before.
+        number("core:lod_soft_tp", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-morph, 12-07): a far tile fading in over its parent (or out to it) slides its ground
         // from the parent's instead of swapping it at the dither (`client::lod` `morph_on`, the world
         // shaders' `lod_morph`; LOD study #5b), live.
@@ -1875,8 +1884,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:lod_drop_covered", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (standin-local, 12-10): a far root the pick needs that isn't ready gets stand-ins over its own
         // quad only, and memsoft never frees a root (`client::lod` `pick`, `gap_free`). Off: one missing root put
-        // stand-ins over the whole view and its arrival rebuilt the whole shown set in one frame.
-        number("core:lod_standin_local", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // stand-ins over the whole view and its arrival rebuilt the whole shown set in one frame. On by default
+        // since 12-12 (DF pair, tfDF0a/0b against 1a/1b: fill, frames and memory no worse; Manager).
+        number("core:lod_standin_local", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (landrate, 12-10): four times a second with `load` debug, the far tiles drawn ahead
         // by distance band and level beside the level the distance rule wants (`client::lod`
         // `log_levels`, "lod levels ahead"). Off: no line.
@@ -1905,6 +1915,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // (tlHYac 646.035 s: 442 tiles, 103 within 512 b).
         // Off by default since tlMHac (x10 cold slabs; the fix, 017351c10, is still to prove).
         number("core:lod_merge_hold", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // chiacraft (masked parent, 12-11): a parent not drawn last frame whose children cover only part of it no longer
+        // takes over its drawn descendants: it draws only the quadrants none of its children draws (`client::lod`
+        // `cover`, `lod_draw` MASKED). Off: it took them all (tfEOc1c: a new L7 took 410 drawn L0s at the corner).
+        number("core:lod_masked_parent", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (pick cost, 12-11): a far tile made covers again on the last pick's tree; the whole pick runs
         // again for tiles made at most every 250 ms, and its parts are leaner (`client::lod` `pick`). Off: every tile
         // made picked the whole tree again (tlHYac at rest: a pick nearly every frame, 1.5-1.7 ms).
@@ -2010,6 +2024,11 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // when they arrive (the camera moved on by its velocity times the measured ask-to-made time) are not
         // asked (Cesium's cullRequestsWhileMoving), live.
         number("core:lod_cull_moving", ck::FLOAT, 20.0, 0.0, 400.0, 5.0),
+        // chiacraft (lod-error-order, 12-11): far tiles asked holes on screen first, then by the error of what is
+        // drawn over them now (the nearest made tile's size over the distance), biggest first, on screen before off;
+        // the fine throttle's quota no longer applies (`client::lod::Lod::error_ranked`), live. Off: cover first,
+        // then the pick's order with the quota.
+        number("core:lod_error_order", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-slab, 12-07, no page): the GPU-made far tiles (level 5 and up) in slots of
         // shared pages (a buffer made for 32 tiles, not one a tile), drawn with one bind a page and
         // only those whose height range is in view; off: a buffer, a bind and a draw for every tile,

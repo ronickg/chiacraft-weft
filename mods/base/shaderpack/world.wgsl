@@ -3182,6 +3182,12 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
     out.clip = scene.view_proj * pos;
     // Reverse-Z: a fallback wall sharing a plane with loaded geometry stays behind it.
     out.clip.z -= abs(out.clip.z) * 0.00001;
+    // chiacraft (masked parent, LOD review M2 follow-up): a masked parent sits a little further back (1e-4 of its
+    // distance: 0.2 b at 2 km), so where it draws over a child drawn in part the child's kept tiles win the depth
+    // test instead of fighting it.
+    if (data >> LOD_DRAW_MASKED_SHIFT) != 0u {
+        out.clip.z -= abs(out.clip.z) * 0.0001;
+    }
     out.dist = length(pos.xyz);
     out.rel = pos.xyz;
     out.uv = pos.xz;
@@ -3252,6 +3258,12 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
         w = select(select(select(select(select(15u, 14u, covered), 13u, grass_wall), 12u, plant), 11u, fine_leaf || box_leaves), 10u, cell_leaves);
     }
     out.kind = vec4(tint_kind, select(select(1u, 3u, partial), FAR_COVER_MARK, cover), (data & LOD_DRAW_FADE_MASK) + 1u, w);
+    // chiacraft (masked parent, `core:lod_masked_parent`): a parent drawn over part of itself carries the quadrants
+    // it draws and its level over the fade's 17 bits (`lod_quad_cut`; a masked parent is L1+, so level 0 is any other).
+    if (data >> LOD_DRAW_MASKED_SHIFT) != 0u {
+        out.kind.z |= (((data >> LOD_DRAW_QUADS_SHIFT) & LOD_DRAW_QUADS_MASK) << LOD_KIND_QUADS_SHIFT)
+            | (((data >> LOD_DRAW_MASK_LEVEL_SHIFT) & LOD_DRAW_MASK_LEVEL_MASK) << LOD_KIND_LEVEL_SHIFT);
+    }
     var tint = vec3(1.0);
     if covered {
         // A covered face's own colour (rgb565 times the gain), as the engine's `lod_vertex`.
@@ -3376,10 +3388,11 @@ fn lod_threshold(pixel: vec2<f32>) -> f32 {
 // A distant tile fading in or out between detail levels (the engine's `lod_fade_visible`): the
 // pixels its fade (`vs_lod`'s `kind.z`, 0 for anything else) leaves out, an ordered dither.
 fn lod_faded(in: VOut) -> bool {
-    if in.kind.z == 0u {
+    let z = in.kind.z & LOD_KIND_FADE_BITS;
+    if z == 0u {
         return false;
     }
-    let fade = f32(in.kind.z - 1u) / f32(LOD_DRAW_FADE_MASK) * 3.0 - 1.0;
+    let fade = f32(z - 1u) / f32(LOD_DRAW_FADE_MASK) * 3.0 - 1.0;
     if fade > 1.0 {
         return false;
     }
@@ -3388,6 +3401,25 @@ fn lod_faded(in: VOut) -> bool {
         return t < fade + 1.0;
     }
     return t >= fade;
+}
+
+// chiacraft (masked parent, `core:lod_masked_parent`): `kind.z` of a far tile: the fade + 1 in its low 17 bits, then
+// a masked parent's quadrants (bit x + 2 z) and its level (0: not masked; `vs_lod`).
+const LOD_KIND_FADE_BITS: u32 = 0x1ffffu;
+const LOD_KIND_QUADS_SHIFT: u32 = 17u;
+const LOD_KIND_LEVEL_SHIFT: u32 = 21u;
+
+// Whether this pixel of a masked parent lies in a quadrant its children's tiles draw (the engine's `lod_quad_cut`).
+// Its tile's origin is a multiple of its size, so the quadrant is the parity of `pos` (a wall's taken a little
+// behind it, in the column its box stands in) over half of it.
+fn lod_quad_cut(in: VOut) -> bool {
+    let level = (in.kind.z >> LOD_KIND_LEVEL_SHIFT) & 15u;
+    if level == 0u {
+        return false;
+    }
+    let half = f32(16u << level);
+    let q = u32(i32(floor(in.pos.x / half)) & 1) + 2u * u32(i32(floor(in.pos.z / half)) & 1);
+    return ((in.kind.z >> (LOD_KIND_QUADS_SHIFT + q)) & 1u) == 0u;
 }
 
 // Far water (distant terrain's): deep, a dark mirror of the sky with the sun's path on it, as Photon's
@@ -3671,7 +3703,7 @@ fn far_cover_corner(cell: vec3<f32>, corner: vec2<f32>) -> vec2<f32> {
 
 @fragment
 fn fs_lod_shadow(in: VOut) {
-    if lod_hidden(in) || in.kind.x == TINT_WATER || lod_faded(in) || in.kind.y == FAR_COVER_MARK {
+    if lod_hidden(in) || in.kind.x == TINT_WATER || lod_faded(in) || in.kind.y == FAR_COVER_MARK || lod_quad_cut(in) {
         discard;
     }
 }
@@ -3680,7 +3712,7 @@ fn fs_lod_shadow(in: VOut) {
 fn fs_lod(in: VOut) -> @location(0) vec4<f32> {
     look_init();
     // Where cubes show the ground they stand there, except for the pixels they leave as they fade.
-    if (lod_hidden(in) && !faded(in)) || lod_faded(in) {
+    if (lod_hidden(in) && !faded(in)) || lod_faded(in) || lod_quad_cut(in) {
         discard;
     }
     return pass_tint(lod_color(in), vec3(0.15, 1.0, 0.15), false);
@@ -3691,7 +3723,7 @@ fn fs_lod(in: VOut) -> @location(0) vec4<f32> {
 // whose depth is its own, each once. The tiles outside the mask lay theirs with no fragment at all.
 @fragment
 fn fs_lod_depth(in: VOut) {
-    if (lod_hidden(in) && !faded(in)) || lod_faded(in) {
+    if (lod_hidden(in) && !faded(in)) || lod_faded(in) || lod_quad_cut(in) {
         discard;
     }
 }
@@ -3726,7 +3758,7 @@ fn lod_end_cut(in: VOut) -> bool {
     // scripted run, the same frames each time, showed as fixed dots at the fringe: Far view, 11-06.)
     let p = floor(in.clip.xy);
     let t = fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y) + 0.618034 * scene.frame.w);
-    return t < f || lod_faded(in);
+    return t < f || lod_faded(in) || lod_quad_cut(in);
 }
 
 @fragment
@@ -3757,7 +3789,7 @@ fn fs_lod_end_depth(in: VOut) {
 @fragment
 fn fs_lod_surface(in: VOut) -> @location(0) vec4<f32> {
     look_init();
-    if lod_faded(in) || lod_taken(in.pos, 1u, in.clip.xy) {
+    if lod_faded(in) || lod_taken(in.pos, 1u, in.clip.xy) || lod_quad_cut(in) {
         discard;
     }
     let c = lod_color(in);
