@@ -2331,39 +2331,56 @@ fn water_biome_tint(c: vec3<f32>) -> vec3<f32> {
     return clamp(mix(vec3(1.0), t, 0.6), vec3(0.4), vec3(2.0));
 }
 
-fn water_body_bliss(rel: vec3<f32>, way: f32, shadow: f32, sky_light: f32, px: vec2<f32>, tint: vec3<f32>) -> vec3<f32> {
-    return water_scattering(rel, way, shadow, sky_light, px, water_medium(way, tint));
+fn water_body_bliss(rel: vec3<f32>, way: f32, shadow: f32, sky_light: f32, tint: vec3<f32>) -> vec3<f32> {
+    return water_scattering(rel, way, shadow, sky_light, water_medium(way, tint));
 }
 
-fn water_scattering(rel: vec3<f32>, way: f32, shadow: f32, sky_light: f32, px: vec2<f32>, medium: WaterMedium) -> vec3<f32> {
+// Integral of exp(-rate * t) over [0, len]. Extinction is positive in
+// every medium. Preserve the shallow limit where 1 - exp(-x) loses bits.
+fn water_integral(rate: vec3<f32>, len: f32) -> vec3<f32> {
+    let x = rate * len;
+    return select((1.0 - exp(-x)) / rate, len * (1.0 - 0.5 * x), x < vec3(0.001));
+}
+
+fn water_scattering(rel: vec3<f32>, way: f32, shadow: f32, sky_light: f32, medium: WaterMedium) -> vec3<f32> {
     let p = palette();
     let eps = medium.eps;
     let scatter = medium.scatter;
     let look = normalize(rel);
     let len = min(2.0 * way, 12.0);
-    let end_depth = len * abs(look.y);
-    let sun_depth = end_depth / max(abs(light_dir().y), 0.05);
+    let slope = abs(look.y);
+    let sun_slope = 1.1 * slope / max(abs(light_dir().y), 0.05);
     let lm = clamp(sky_light, 0.0, 1.0);
     let ambient = max(p.ambient * pow(1.0 - pow(1.0 - lm, 0.5), 3.0) * (look.y * 0.3 + 0.7), vec3(0.0));
     // The same positive extinction multiplies both ambient terms at each tap.
     let sky = max(ambient, vec3(0.01, 0.2, 0.4) * 0.03 / BLISS_UNITS);
     let sun = p.sun * light_strength() * shadow * bank_phase(dot(look, light_dir()));
-    let dither = fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
-    var out = vec3(0.0);
-    var through = vec3(1.0);
-    for (var i = 0; i < 2; i++) {
-        let u = (f32(i) + dither) / 2.0;
-        let growth = pow(11.0, u);
-        let d = (growth / 11.0 - 1.0 / 11.0) / (1.0 - 1.0 / 11.0);
-        let dd = growth * log(11.0) / 2.0 / 10.0;
-        let indirect = sky * exp(-end_depth * d * eps);
-        let direct = sun * exp(-sun_depth * d * eps * 1.1);
-        let light = (indirect + direct) * scatter;
-        let step = exp(-eps * dd * len);
-        out += (light - light * step) / eps * through;
-        through *= step;
+    // Each source attenuates on its way down and again on the way to
+    // the eye. Both rates and the surface shadow stay constant along this
+    // segment. Integrate directly so its length cannot vary with pixel hash.
+    return scatter * (sky * water_integral(eps * (1.0 + slope), len)
+                    + sun * water_integral(eps * (1.0 + sun_slope), len));
+}
+
+// Approximate a water pixel's long axis in blocks. The inverse projection
+// gives tan(fov_y / 2), including camera rotation. Avoid screen derivatives
+// across silhouettes and never sample the copy when it is unavailable.
+fn water_footprint(dist: f32, view_y: f32) -> f32 {
+    if scene.behind.z < 0.5 {
+        return 0.0;
     }
-    return out;
+    let height = f32(textureDimensions(textures[u32(scene.behind.x)]).y);
+    let span = 2.0 * dist * length(scene.inv_view_proj[1].xyz) / height;
+    return span / max(abs(view_y), 0.08);
+}
+
+// Match the distant bed, which has no refracted offset or caustics. Fade
+// before the cube boundary and also where the small ripples go subpixel.
+fn water_bed_detail(rel: vec3<f32>, view_y: f32) -> f32 {
+    let reach = fantasy_opt(OPT_VIEW) * 16.0;
+    let left = reach - max(abs(rel.x), abs(rel.z));
+    let edge = select(1.0, smoothstep(8.0, 32.0, left), reach > 32.0);
+    return edge * (1.0 - smoothstep(0.4, 1.4, water_footprint(length(rel), view_y)));
 }
 
 // What is seen through the surface at this pixel, as it reaches the screen: the bottom (or what
@@ -2377,17 +2394,21 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
     // No floor in the opaque copy. Only this fallback needs the deep-water integral.
     if straight.w < 0.0 {
         if land_from_sky() {
-            return vec4(display(water_body_bliss(in.rel, 12.0, shadow, in.light.x, in.clip.xy, water_biome_tint(in.color))), 8.0);
+            return vec4(display(water_body_bliss(in.rel, 12.0, shadow, in.light.x, water_biome_tint(in.color))), 8.0);
         }
         return vec4(display(scatter), 8.0);
     }
     var through = length(straight.xyz - in.rel);
     // Bent at the surface; where that lands on something standing above the water, unbent.
     let bent = refract(-v, n, 1.0 / 1.33);
-    let aim = scene.view_proj * vec4(in.rel + bent * min(through, 6.0), 1.0);
+    var detail = 1.0;
+    if land_from_sky() {
+        detail = water_bed_detail(in.rel, v.y);
+    }
+    let aim = scene.view_proj * vec4(in.rel + bent * (detail * min(through, 6.0)), 1.0);
     var at = uv;
     var fb = straight;
-    if aim.w > 0.0 {
+    if detail > 0.0 && aim.w > 0.0 {
         let suv = vec2(aim.x / aim.w * 0.5 + 0.5, 0.5 - aim.y / aim.w * 0.5);
         let half_pixel = vec2(0.5) / size;
         if all(suv >= half_pixel) && all(suv <= vec2(1.0) - half_pixel) {
@@ -2422,7 +2443,7 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
         let body_eps = medium.eps;
         let body_t = dot(exp(-body_eps * min(2.0 * through, 12.0)), vec3(0.335));
         let floor_t = mix(exp(-2.0 * coef * d), exp(-8.0 * coef), 1.0 - exp(-0.1 * d)) * body_t;
-        var seen_b = bottom * floor_t + display(water_scattering(in.rel, through, shadow, in.light.x, in.clip.xy, medium));
+        var seen_b = bottom * floor_t + display(water_scattering(in.rel, through, shadow, in.light.x, medium));
         // Bliss's caustics scale only the floor's direct light, by mix(1, C + 0.25, depth) with its
         // depth estimate (2 x through x |v.y| outdoors, the `d` above). The floor here is the screen's
         // copy, light already in, so its direct share is told from the palette: sun x n.y x shadow
@@ -2432,8 +2453,8 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
         let direct = bliss_luma(pal.sun) * max(light_dir().y, 0.0) * shadow;
         let share = direct / max(direct + bliss_luma(pal.ambient) * clamp(in.light.x, 0.0, 1.0), 1e-6);
         // The caustic pattern modulates direct sunlight only.
-        if share != 0.0 && d > 0.0 {
-            let k = mix(1.0, caustics_bliss(floor_world_b) + 0.25, clamp(d, 0.0, 1.0));
+        if share != 0.0 && d > 0.0 && detail > 0.0 {
+            let k = mix(1.0, caustics_bliss(floor_world_b) + 0.25, detail * clamp(d, 0.0, 1.0));
             seen_b += bottom * floor_t * share * (k - 1.0);
         }
         return vec4(seen_b, through);
@@ -2635,7 +2656,7 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool, cs: f32) -> WaterLit {
     // Schlick in its exp2 form, its visibility term; no cap, no sparkle lobe, no horizon fade: a very
     // bright, narrow path that the bloom spreads.
     if land_from_sky() {
-        glint = bliss_water_glint(n, v, shadow);
+        glint = water_glint(n, v, shadow, water_footprint(in.dist, v.y));
     } else {
         // The sun's glitter: a narrow highlight (GGX) on the waves, so it lies in a path toward the sun.
         let l = light_dir();
@@ -2692,7 +2713,7 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool, cs: f32) -> WaterLit {
     }
     var body = scatter * (1.0 - through);
     if land_from_sky() {
-        body = water_body_bliss(in.rel, depth, shadow, in.light.x, in.clip.xy, water_biome_tint(in.color));
+        body = water_body_bliss(in.rel, depth, shadow, in.light.x, water_biome_tint(in.color));
     }
     let lost = (1.0 - fresnel) * through;
     let a = clamp(max(1.0 - lost, max(luma(glint), foam)), 0.02, 1.0);
@@ -3739,7 +3760,13 @@ fn water_sky(bliss: bool, dir: vec3<f32>) -> vec3<f32> {
     return sky_color(dir);
 }
 
+// Glass also uses the sharp lobe. Only water with unresolved ripples
+// broadens it. Keep the GGX normalization instead of clipping highlights.
 fn bliss_water_glint(n: vec3<f32>, v: vec3<f32>, shadow: f32) -> vec3<f32> {
+    return water_glint(n, v, shadow, 0.0);
+}
+
+fn water_glint(n: vec3<f32>, v: vec3<f32>, shadow: f32, footprint: f32) -> vec3<f32> {
     let l = light_dir();
     let nl = clamp(dot(n, l), 0.0, 1.0);
     if nl == 0.0 || shadow == 0.0 {
@@ -3747,7 +3774,9 @@ fn bliss_water_glint(n: vec3<f32>, v: vec3<f32>, shadow: f32) -> vec3<f32> {
     }
     let hv = normalize(l + v + vec3(0.0, 1e-4, 0.0));
     let nh = max(dot(n, hv), 0.0);
-    let r = pow(0.035, 2.5);
+    // The shortest wave cells are about 0.55 blocks across. Use a
+    // bounded slope variance estimate as the footprint spans those cells.
+    let r = pow(0.035, 2.5) + 0.00055 * smoothstep(0.16, 1.1, footprint);
     let lh = clamp(dot(hv, l), 0.0, 1.0);
     let den = nh * nh * r - nh * nh + 1.0;
     let d_ggx = r / (3.14159265 * den * den);
@@ -3860,12 +3889,12 @@ fn far_water_lit(in: VOut) -> vec3<f32> {
         sky_seen = 1.0;
         let refl = water_sky(true, normalize(vec3(r.x, max(r.y * water_sky_lift(), 0.03), r.z))) * water_sky_gate(in.light.x);
         sky_seen = 0.0;
-        let body = water_body_bliss(in.rel, select(12.0, FAR_THROUGH, FAR_THROUGH >= 0.0), clouds, in.light.x, in.clip.xy, water_biome_tint(in.color));
+        let body = water_body_bliss(in.rel, select(12.0, FAR_THROUGH, FAR_THROUGH >= 0.0), clouds, in.light.x, water_biome_tint(in.color));
         if FAR_THROUGH >= 0.0 {
             FAR_BELOW = (FAR_BED + display(body)) * (1.0 - fresnel);
-            return refl * fresnel + bliss_water_glint(n, v, clouds);
+            return refl * fresnel + water_glint(n, v, clouds, water_footprint(in.dist, v.y));
         }
-        return refl * fresnel + body * (1.0 - fresnel) + bliss_water_glint(n, v, clouds);
+        return refl * fresnel + body * (1.0 - fresnel) + water_glint(n, v, clouds, water_footprint(in.dist, v.y));
     }
     let lit = light_on(vec3(0.0, 1.0, 0.0), in.light, clouds, 1.0, in.pos, in.rel);
     var deep = WATER_DEEP * lit * water_body();
