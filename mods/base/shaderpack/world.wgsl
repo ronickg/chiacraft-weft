@@ -2118,18 +2118,48 @@ fn wave_height(p: vec2<f32>, t: f32, detail: f32) -> f32 {
 // 12 x 48 and 32 x 32 blocks (cells about 2.2, 0.55 and 1.5 blocks), sliding 0.035 of a tile a
 // second; a 600-block tile (cells 27 blocks) of the same noise, at least 0.1, shifts them by half
 // itself and scales the sum / 60: calm patches and rough ones.
-fn wave_bliss_height(p_in: vec2<f32>, t: f32) -> f32 {
-    let samples = wave_samples(p_in, t);
+fn wave_bliss_height(samples: vec4<f32>) -> f32 {
     return (samples.x + samples.y + samples.z) / 60.0 * samples.w;
+}
+// The three normal taps move along one axis at a time. Reuse the four
+// bc_value2 corners of the 600-block modulation field, interpolating at
+// each tap's own coordinates. A step is at most 3.15 blocks, well below
+// one cell (27.4 blocks). On a boundary only the next column or row is new.
+fn wave_modulation(p: vec2<f32>, e: f32) -> vec3<f32> {
+    let cell = 23.4 / 512.0;
+    let q = p / 600.0 / cell;
+    let next = (p + vec2(e)) / 600.0 / cell;
+    let i = vec2<i32>(floor(q));
+    let f = fract(vec4(q, next));
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash3(vec3(i, 11));
+    let b = hash3(vec3(i + vec2(1, 0), 11));
+    let c = hash3(vec3(i + vec2(0, 1), 11));
+    let d = hash3(vec3(i + vec2(1, 1), 11));
+    let low = mix(a, b, u.x);
+    let high = mix(c, d, u.x);
+    var x = mix(mix(a, b, u.z), mix(c, d, u.z), u.y);
+    var z = mix(low, high, u.w);
+    if i32(floor(next.x)) != i.x {
+        x = mix(mix(b, hash3(vec3(i + vec2(2, 0), 11)), u.z),
+                mix(d, hash3(vec3(i + vec2(2, 1), 11)), u.z), u.y);
+    }
+    if i32(floor(next.y)) != i.y {
+        let row = mix(hash3(vec3(i + vec2(0, 2), 11)), hash3(vec3(i + vec2(1, 2), 11)), u.x);
+        z = mix(high, row, u.w);
+    }
+    let values = vec3(mix(low, high, u.y), x, z);
+    return clamp(0.5 + (values - 0.5) * 0.843, vec3(0.1), vec3(1.0));
 }
 // Its normal (getWaveNormal and the water's x 10, all_translucent.fsh): forward differences over a
 // step of dist / 224 (at most 3) + 0.15, the slopes made ten times steeper.
 fn wave_bliss_normal(pos: vec3<f32>, dist: f32) -> vec3<f32> {
     let t = scene.params.w;
     let e = min(dist / 224.0, 3.0) + 0.15;
-    let h = wave_bliss_height(pos.xz, t);
-    let dx = (wave_bliss_height(pos.xz + vec2(e, 0.0), t) - h) / e;
-    let dz = (wave_bliss_height(pos.xz + vec2(0.0, e), t) - h) / e;
+    let large = wave_modulation(pos.xz, e);
+    let h = wave_bliss_height(wave_taps(pos.xz, t, large.x));
+    let dx = (wave_bliss_height(wave_taps(pos.xz + vec2(e, 0.0), t, large.y)) - h) / e;
+    let dz = (wave_bliss_height(wave_taps(pos.xz + vec2(0.0, e), t, large.z)) - h) / e;
     let w = normalize(vec3(dx, dz, 1.0 - pow(abs(dx + dz), 2.0)));
     let b = w * 10.0 + vec3(0.0, 0.0, -9.0);
     return normalize(vec3(-b.x, b.z, -b.y));
@@ -2139,7 +2169,7 @@ fn wave_bliss_normal(pos: vec3<f32>, dist: f32) -> vec3<f32> {
 // 2 points) x the view's share along it.
 fn wave_bliss_parallax(pos: vec3<f32>) -> vec3<f32> {
     let view = normalize(pos - scene.eye.xyz);
-    let h = wave_bliss_height(pos.xz, scene.params.w) * 2.0;
+    let h = wave_bliss_height(wave_samples(pos.xz, scene.params.w)) * 2.0;
     return vec3(pos.x - h * view.x * 16.5, pos.y, pos.z - h * view.z * 16.5);
 }
 // How much of the sky the water mirrors by its sky light: Bliss's indoor gate (all_translucent's,
@@ -2479,8 +2509,12 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool, cs: f32) -> WaterLit {
     let foam_strength = clamp(fantasy_opt(OPT_WATER_FOAM), 0.0, 1.0);
     let copied_floor = see_through && top && scene.behind.z > 0.5;
     var shore = 1.0;
+    let flowing = land_from_sky() && abs(in.normal.y) < 0.9995;
     if top {
-        n = wave_normal(in.pos, in.dist, v.y);
+        // A sloped physical surface replaces this normal with its own below.
+        if !flowing {
+            n = wave_normal(in.pos, in.dist, v.y);
+        }
         let rain = rain_amount() * smoothstep(0.85, 1.0, in.light.x);
         // (Bliss's water takes no rain rings: none where the land is lit from the physical sky.)
         if rain > 0.0 && !land_from_sky() {
@@ -2499,7 +2533,7 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool, cs: f32) -> WaterLit {
     // are looked up slid along the face's own way by its height plus 3 a second, so they run
     // downhill, and bent about that face (its frame turned from up). Ours kept those faces plain
     // mirrors (gap table, "Flowing / sloped water").
-    if land_from_sky() && abs(in.normal.y) < 0.9995 {
+    if flowing {
         let f = normalize(in.normal);
         var q = in.pos;
         let way = f.xz / max(length(f.xz), 1e-4);
@@ -2992,12 +3026,14 @@ fn translucent_texel(in: VOut, skip_sample: bool) -> vec4<f32> {
     let dv = dpdy(in.uv) * mip_scale();
     // Ice and glass sink into their relief as opaque blocks do (`pom_uv`; water never: its swell is
     // its own), with their maps read where the ray lands.
-    let nuv = nearest_uv(in.size, pom_uv(in, du, dv), du, dv);
-    mat_place(in, nuv, du, dv);
-    // Keep derivatives and material placement in uniform control flow.
+    // pom_uv takes derivatives before the branch. Physical water uses
+    // neither the sharpened texture coordinates nor the material mip.
+    let uv = pom_uv(in, du, dv);
     if skip_sample {
         return vec4(1.0);
     }
+    let nuv = nearest_uv(in.size, uv, du, dv);
+    mat_place(in, nuv, du, dv);
     return with_overlay(in, sample(in, nuv, du, dv), nuv, du, dv);
 }
 // Water lit as glass is (`water`'s plain case): seen from under its top or with the eye in a liquid,
@@ -3684,11 +3720,14 @@ fn water_sky(bliss: bool, dir: vec3<f32>) -> vec3<f32> {
 
 fn bliss_water_glint(n: vec3<f32>, v: vec3<f32>, shadow: f32) -> vec3<f32> {
     let l = light_dir();
+    let nl = clamp(dot(n, l), 0.0, 1.0);
+    if nl == 0.0 || shadow == 0.0 {
+        return vec3(0.0);
+    }
     let hv = normalize(l + v + vec3(0.0, 1e-4, 0.0));
     let nh = max(dot(n, hv), 0.0);
     let r = pow(0.035, 2.5);
     let lh = clamp(dot(hv, l), 0.0, 1.0);
-    let nl = clamp(dot(n, l), 0.0, 1.0);
     let den = nh * nh * r - nh * nh + 1.0;
     let d_ggx = r / (3.14159265 * den * den);
     let f_ggx = 0.02 + 0.98 * exp2((-5.55473 * lh - 6.98316) * lh);

@@ -3172,7 +3172,10 @@ fn bc_bfk(q: vec2<f32>, cell: f32, k: f32) -> f32 {
 // The surface and the focused light on the floor use the same three wavelengths.
 fn wave_samples(p_in: vec2<f32>, t: f32) -> vec4<f32> {
     let cell = 23.4 / 512.0;
-    let large = max(bc_b(p_in / 600.0, cell), 0.1);
+    return wave_taps(p_in, t, max(bc_b(p_in / 600.0, cell), 0.1));
+}
+fn wave_taps(p_in: vec2<f32>, t: f32, large: f32) -> vec4<f32> {
+    let cell = 23.4 / 512.0;
     let a = 2.39996;
     let rot = mat2x2<f32>(cos(a), sin(a), -sin(a), cos(a));
     // Fixed rotations and wavelengths. Keep the three independent samples visible
@@ -3830,6 +3833,11 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
         d.y = select(-1e-4, 1e-4, d.y >= 0.0);
     }
     if abs(d.y) < 1e-4 || steps < 1 {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    // A downward ray below all three layers cannot intersect any of
+    // them. Keep the diagnostic opacity view's special alpha.
+    if cam_y < BC_L0 && d.y < 0.0 && look_debug() != 12u {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
     let alto_step = d * (5.0 / abs(d.y));
@@ -6389,7 +6397,12 @@ fn haze_air(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
             // With the physical sky, Bliss's own colour (its SKY_GROUND path, composite1): one for the
             // whole border, the sky straight down (its averageSkyCol, texel (1,37) / 30, ours frame
             // look texel 5, `bc_sky_read`), not the sky in the pixel's own direction (audit B9, 11-26).
-            let border = select(sky_color(normalize(vec3(dir.x, max(dir.y, 1e-3), dir.z))), bc_sky_read(), land_from_sky());
+            var border: vec3<f32>;
+            if land_from_sky() {
+                border = bc_sky_read();
+            } else {
+                border = sky_color(normalize(vec3(dir.x, max(dir.y, 1e-3), dir.z)));
+            }
             out = mix(out, border, edge);
         }
         if !CALM {
