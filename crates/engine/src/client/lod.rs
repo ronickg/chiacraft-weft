@@ -15283,15 +15283,25 @@ mod tests {
         // chiacraft (lod-coarsen, 12-07, `core:lod_coarsen_fade`): finer tiles covering only part
         // of the coarser one that takes over still fade out over it (ftc10's horizon trees).
         let part: FxHashSet<_> = children.into_iter().skip(1).collect();
+        // The real pick sets max_level from the view before changing frontier.
+        // With the constructor's level 1, the ancestor walk misses our L3 parent.
+        lod.max_level = parent.level;
         lod.transitions.clear();
         lod.frontier = part.clone();
+        lod.ready.extend(part.iter().map(|&k| (k, ReadyTile::default())));
         lod.change_frontier([parent].into_iter().collect(), start);
-        let mut out = Vec::new();
-        lod.draw_frontier(middle, &mut out);
-        let out: FxHashMap<_, _> = out.into_iter().collect();
-        assert_eq!(out.len(), part.len() + 1);
-        assert_eq!(out[&parent], -0.75);
-        assert!(part.iter().all(|k| out[k] == 0.25));
+        // Coarsening reverses refinement. At a quarter of the fade, the
+        // parent covers a quarter of the pixels and the fine tiles three quarters.
+        // world.wgsl::lod_fade_visible compares these complementary thresholds.
+        for quarter in 1..4 {
+            let mut out = Vec::new();
+            lod.draw_frontier(start + (LOD_FADE / 4) * quarter, &mut out);
+            let out: FxHashMap<_, _> = out.into_iter().collect();
+            let progress = quarter as f32 / 4.0;
+            assert_eq!(out.len(), part.len() + 1);
+            assert_eq!(out[&parent], -progress);
+            assert!(part.iter().all(|k| out[k] == 1.0 - progress));
+        }
     }
 
     #[test]
