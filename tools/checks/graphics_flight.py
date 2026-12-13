@@ -10,7 +10,7 @@ from pathlib import Path
 from flight_report import SUSTAIN_ROUNDS, compare, compare_shots, summarize
 
 
-def script(laptop, depth_mask, sustain=False):
+def script(laptop, depth_mask, sustain=False, hiz_refine=None, probe_split=None):
     path = ["via 90 126 -320 180 -6", "via 101 124 -285 181 -7", "via 120 119 -242 189 -8",
             "via 147 116 -216 203 -8", "via 174 114 -199 212 -8"]
     lines = ["chat /tk mode spectator", "loaded", "idle", "chat /rule core:mob_spawning 0",
@@ -20,6 +20,10 @@ def script(laptop, depth_mask, sustain=False):
     lines.append("key F1")
     if depth_mask is not None:
         lines.append(f"set_config core:lod_prepass_kinds {depth_mask}")
+    if hiz_refine is not None:
+        lines.append(f"set_config core:far_hiz_refine {hiz_refine}")
+    if probe_split is not None:
+        lines.append(f"set_config core:gpu_probe_split {probe_split}")
     lines += ["set_config core:fov 70", "set_config core:radiance_distance 17",
               f"set_config core:lod_distance {128 if laptop else 256}", "set_config core:vsync 0",
               f"set_config core:fps_limit {25 if laptop else 0}", "chat /weather clear 99999",
@@ -57,8 +61,11 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--rig", required=True, choices=("laptop", "desktop"))
     parser.add_argument("--depth-mask", type=int, choices=range(8))
+    parser.add_argument("--hiz-refine", type=int, choices=(0, 1), help="refine distant terrain depth queries")
+    parser.add_argument("--probe-split", type=int, choices=(0, 1), help="use legacy CPU terrain and split sky probes")
     parser.add_argument("--sustain", action="store_true", help="append 88 seconds of continuous sunset flight")
     parser.add_argument("--gpu-index", type=int, help="log nvidia-smi temperature and clocks for this GPU during the flight")
+    parser.add_argument("--clock-reasons", action="store_true", help="sample NVIDIA clock limits with --gpu-index")
     parser.add_argument("--pinned", action="store_true", help="pin shader animation for image comparison")
     parser.add_argument("--export", action="store_true", help="only write the route for an existing launcher")
     parser.add_argument("--exe", type=Path)
@@ -69,7 +76,9 @@ def main():
     parser.add_argument("--reference", type=Path, help="earlier flight directory on this rig")
     args = parser.parse_args()
     laptop = args.rig == "laptop"
-    route = script(laptop, args.depth_mask, args.sustain)
+    route = script(laptop, args.depth_mask, args.sustain, args.hiz_refine, args.probe_split)
+    if args.clock_reasons and args.gpu_index is None:
+        parser.error("--clock-reasons requires --gpu-index")
     if args.gpu_index is not None and (args.gpu_index < 0 or args.export):
         parser.error("--gpu-index requires a nonnegative GPU index and a local run")
     if args.export:
@@ -116,6 +125,7 @@ def main():
     if laptop:
         cmd += ["--shader-pack-after", "6"]
     meta.update(telemetry_gpu=args.gpu_index, exe_sha256=digest(exe), args=cmd, depth_mask=args.depth_mask,
+                hiz_refine=args.hiz_refine, probe_split=args.probe_split,
                 shaders={p.name: digest(p) for p in [pack / "pack.cfg", *sorted(pack.glob("*.wgsl"))]})
     (out / "run.json").write_text(json.dumps(meta, indent=2))
     log = out / "stdout.log"
@@ -124,8 +134,11 @@ def main():
         monitor = None
         if args.gpu_index is not None:
             telemetry = out / "gpu.csv"
+            fields = "timestamp,temperature.gpu,clocks.gr"
+            if args.clock_reasons:
+                fields += ",clocks.mem,power.draw,clocks_throttle_reasons.active"
             monitor = subprocess.Popen([
-                "nvidia-smi", "-i", str(args.gpu_index), "--query-gpu=timestamp,temperature.gpu,clocks.gr",
+                "nvidia-smi", "-i", str(args.gpu_index), f"--query-gpu={fields}",
                 "--format=csv,noheader", "-l", "1", "-f", str(telemetry),
             ])
         try:
@@ -139,7 +152,7 @@ def main():
                     monitor.wait()
                 elif monitor.returncode:
                     print("GPU monitor failed. Check nvidia-smi and the selected index.")
-    results = summarize(log, out, telemetry=telemetry, sustain=args.sustain)
+    results = summarize(log, out, telemetry=telemetry, sustain=args.sustain, clock_reasons=args.clock_reasons)
     if args.reference:
         compare(out, results, args.reference)
         if args.pinned:

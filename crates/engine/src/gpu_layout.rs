@@ -1463,6 +1463,8 @@ pub const FAR_FOREST: u32 = 16;
 pub const FAR_HORIZON_DROP: u32 = 32;
 /// `core:far_gpu_table_check`: no depth test, so the records match the CPU's.
 pub const FAR_CHECK: u32 = 64;
+/// Refine partially overlapped Hi-Z cells on settled terrain.
+pub const FAR_REFINE: u32 = 256;
 /// `fade_from` holds (the cubes fade out from there); without it every cover's distance passes.
 pub const FAR_FADE_FROM: u32 = 128;
 /// Buckets a page has: ground kinds 3, 6 and 7, then forest (layer 1) and see-through (layer 2), kind 3.
@@ -3022,6 +3024,7 @@ pub fn far_cull_prelude() -> String {
         ("FAR_FOREST", FAR_FOREST),
         ("FAR_HORIZON_DROP", FAR_HORIZON_DROP),
         ("FAR_CHECK", FAR_CHECK),
+        ("FAR_REFINE", FAR_REFINE),
         ("FAR_FADE_FROM", FAR_FADE_FROM),
         ("FAR_BUCKETS", FAR_BUCKETS),
         ("FAR_SUMS_BUCKETS", FAR_SUMS_BUCKETS),

@@ -62,21 +62,42 @@ the same instrumentation when comparing builds. `--depth-mask 6` omits the depth
 only for distant terrain overlapping the near mask, useful for measuring overdraw. The default
 uses the configured setting.
 
+## Profile the production draw path
+
+With `core:gpu_probes=1` the renderer keeps its normal terrain table, record
+reuse and sky passes. The report counts frames with the table marker. Its
+`probe_table_depth`, `probe_table_land` and `probe_table_glass` cover settled
+tiles in page order. The other LOD markers cover draws outside the table, such
+as tiles in transition. Never compare their per-kind times directly against
+old runs that moved all tiles to the CPU. `probe_post_final` is the last
+screen draw, including any merged effects and grading. It is part of the
+effects time. It does not isolate a single effect.
+
+Use `--probe-split 1` (`core:gpu_probe_split=1`) for the historical per-kind
+breakdown. That diagnostic forces CPU terrain traversal and splits the sky
+into scissored draws. Keep it off for performance comparisons. The normal
+timing markers still have overhead, so use the unprobed passes for FPS.
+
+For a visibility A/B, run the same build with `--hiz-refine 0` and
+then `--hiz-refine 1` (`core:far_hiz_refine`). Only settled open tiles without plants or forest can refine an
+ambiguous footprint edge. Compare rapid turns, cliff reveals and shoreline
+passes against the coarse reference. Off-screen boxes stay visible.
+
 ## Translucent timings
 
 On detailed passes the GPU markers subdivide the translucent interval. Each value
 measures time since the preceding marker. `probe_late_depth` includes depth capture
 and atmosphere sampling. `probe_late_copy` and `probe_late_clouds` cover the opaque
 scene copy and soft cloud passes when enabled. `probe_late_sky` ends after drawing
-the sky. With distant glass runs, `interval_far_slab` is the gap from sky to the
+the sky. With CPU distant glass runs, `interval_far_slab` is the gap from sky to the
 start of those runs, `probe_world_lod_glass` covers the distant surface runs and
 `probe_late_surfaces` covers the remaining surfaces, including near water and glass.
-Without distant glass runs the last marker includes all surface work since sky.
+Without CPU distant glass runs, the slab and near surfaces share `probe_late_surfaces`.
 Wakes and the final pass boundary remain outside these probes.
 
-`interval_before_glass` still includes all steps before distant glass. Avoid
-adding it to the individual steps. The extra draw markers disable the GPU far
-table, so compare normal frames for whole-frame results.
+`interval_before_glass` covers preparation through sky and any separately timed slab. Avoid
+adding it to the individual steps. When the GPU table is active, include
+`probe_table_glass` in the surface cost as well.
 
 ## Sustained flight
 
@@ -103,7 +124,13 @@ that the hardware throttled.
 For a separate runner, start a single GPU's nvidia-smi log with the game. The Windows
 runner writes `launch HH:MM:SS.ss` in local time immediately before starting the game.
 Supply that log and its matching CSV together. The first three CSV columns must be the
-local timestamp, temperature and graphics clock. Extra columns are ignored.
+local timestamp, temperature and graphics clock. Extra columns are ignored by default.
+
+On NVIDIA drivers supporting the active event mask, add `--clock-reasons` to
+the launcher. For external recordings, append `,clocks.mem,power.draw,clocks_throttle_reasons.active`
+to the query below and pass `--clock-reasons` to the report. It counts samples
+with software or hardware thermal slowdown (NVML bits 0x20 or 0x40) separately
+from ordinary power caps. The counts describe the sampled instants only.
 
 ```sh
 nvidia-smi --query-gpu=timestamp,temperature.gpu,clocks.gr --format=csv,noheader -l 1 -f gpu.csv
@@ -130,7 +157,8 @@ Probe intervals are included in their parent times. Some enclose more than one d
 Repeated labels sum within a frame. The same `world_cubes` marker can precede both solid
 LOD draws and translucent LOD draws. The report splits its total by the next marker into
 `interval_before_solid_lod`, `interval_before_glass` and, for unknown sequences,
-`interval_unclassified`. Those columns partition `probe_world_cubes`. The second interval
+`interval_unclassified`. The historical pre-glass sum also includes the late depth, copy, sky and cloud
+markers when present. The second interval
 can include the sky, cloud passes and scene copy. The glass draw itself is timed separately.
 An absent pass contributes zero to its all-frame mean.
 A missing GPU sample contributes to no GPU mean. GPU time overlaps CPU work. Never add

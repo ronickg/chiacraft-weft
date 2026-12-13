@@ -16,7 +16,7 @@ GPU = "upload compute pre_world world translucent effects ui_gpu rest".split()
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
-def gpu_samples(path, launch):
+def gpu_samples(path, launch, clock_reasons=False):
     """Align one GPU's nvidia-smi samples with a local launch HH:MM:SS.ss marker."""
     if launch is None:
         raise ValueError("GPU telemetry requires a launch HH:MM:SS.ss line in the game log")
@@ -38,7 +38,13 @@ def gpu_samples(path, launch):
             elapsed = (stamp - start).total_seconds()
             if samples and elapsed <= samples[-1][0]:
                 raise ValueError("expected chronological samples from one GPU")
-            samples.append((elapsed, float(row[1].split()[0]), float(row[2].split()[0])))
+            point = (elapsed, float(row[1].split()[0]), float(row[2].split()[0]))
+            if clock_reasons:
+                if len(row) < 6 or not re.fullmatch(r"0[xX][0-9a-fA-F]+", row[5].strip()):
+                    raise ValueError("expected the NVIDIA active clock reason mask in telemetry column six")
+                # NVML software and hardware thermal slowdown flags, excluding power caps.
+                point += (bool(int(row[5], 16) & (0x20 | 0x40)),)
+            samples.append(point)
     return samples
 
 
@@ -68,10 +74,17 @@ def probe_intervals(fields):
         previous = name, value
     if previous and previous[0] == "world_cubes":
         totals["interval_unclassified"] += previous[1]
+    # Settled glass can live entirely in the GPU table. Without a CPU
+    # glass marker the slab shares late_surfaces with near draws. Count
+    # only the known preparation cost, once, for the legacy aggregate.
+    if "probe_table_glass" in totals and "probe_world_lod_glass" not in totals:
+        totals["interval_before_glass"] = sum(
+            totals["probe_late_" + part] for part in ("depth", "copy", "clouds", "sky")
+        )
     return totals
 
 
-def read_run(path, telemetry=None, sustain=False):
+def read_run(path, telemetry=None, sustain=False, clock_reasons=False):
     launch = None
     cpu, gpu, scenes = {}, {}, []
     active = None
@@ -131,7 +144,7 @@ def read_run(path, telemetry=None, sustain=False):
     if not passed or active or not scenes or settles != (4 if sustain else len(scenes)):
         raise ValueError("missing successful script end or incomplete travel")
     if telemetry:
-        samples = gpu_samples(telemetry, launch)
+        samples = gpu_samples(telemetry, launch, clock_reasons)
         for scene in scenes:
             points = [p for p in samples if scene["start"] <= p[0] < scene["end"]]
             times = [scene["start"], *(p[0] for p in points), scene["end"]]
@@ -140,6 +153,8 @@ def read_run(path, telemetry=None, sustain=False):
             scene["telemetry"] = dict(clock_samples=len(points),
                                       median_clock_mhz=median(p[2] for p in points),
                                       peak_temp_c=max(p[1] for p in points))
+            if clock_reasons:
+                scene["telemetry"]["thermal_samples"] = sum(p[3] for p in points)
     return cpu, gpu, scenes, holes
 
 
@@ -174,11 +189,14 @@ def sustained_window(rows, legs):
     if "median_clock_mhz" in legs[0]:
         result["peak_temp_c"] = max(leg["peak_temp_c"] for leg in legs)
         result["median_leg_clock_mhz"] = median(leg["median_clock_mhz"] for leg in legs)
+    if "thermal_samples" in legs[0]:
+        result["thermal_samples"] = sum(leg["thermal_samples"] for leg in legs)
+        result["clock_samples"] = sum(leg["clock_samples"] for leg in legs)
     return result
 
 
-def summarize(path, out, telemetry=None, sustain=False):
-    cpu, gpu, scenes, holes = read_run(path, telemetry, sustain)
+def summarize(path, out, telemetry=None, sustain=False, clock_reasons=False):
+    cpu, gpu, scenes, holes = read_run(path, telemetry, sustain, clock_reasons)
     names = ["sunset", "day", "day-detail", "sunset-detail"]
     if sustain:
         for lap in range(1, SUSTAIN_ROUNDS + 1):
@@ -205,6 +223,7 @@ def summarize(path, out, telemetry=None, sustain=False):
         report = dict(scene=name, paired=len(matched), detailed=detail, holes=scene["holes"],
                       **pacing(times))
         report.update(scene.get("telemetry", {}))
+        report["table_frames"] = sum("probe_table_land" in r for r in matched)
         # Zero for absent passes. A missing query never counts as a fast frame.
         for k in keys:
             report[k] = fmean(r.get(k, 0) for r in matched)
@@ -214,11 +233,20 @@ def summarize(path, out, telemetry=None, sustain=False):
         rows.extend(dict(scene=name, submission=i, **cpu[i], **gpu.get(i, {})) for i in ids)
         print(f"{name:15} {report['fps']:6.2f} fps  p99 {report['p99_ms']:6.2f} ms  "
               f"GPU {report['gpu']:6.2f} ms  paired {len(matched)}/{len(ids)}  holes {scene['holes']}")
+        if "probe_table_land" in report:
+            # The normal terrain path draws settled tiles in page order.
+            # Other per-kind markers describe the CPU remainder only.
+            print(f"  settled terrain table in {report['table_frames']}/{len(matched)} frames: "
+                  f"depth {report.get('probe_table_depth', 0):.3f} ms, "
+                  f"opaque {report['probe_table_land']:.3f} ms, "
+                  f"translucent {report.get('probe_table_glass', 0):.3f} ms")
+        if "probe_post_final" in report:
+            print(f"  final draw {report['probe_post_final']:.3f} ms of {report['effects']:.3f} ms effects")
         if "probe_late_surfaces" in report:
             # Keep cloud preparation and sky shading out of water/glass costs.
             sky = report["probe_late_sky"] + report.get("probe_late_clouds", 0)
             surfaces = (report["probe_late_surfaces"] + report.get("interval_far_slab", 0)
-                        + report.get("probe_world_lod_glass", 0))
+                        + report.get("probe_world_lod_glass", 0) + report.get("probe_table_glass", 0))
             print(f"  translucent {report['translucent']:.3f} ms including "
                   f"sky and clouds {sky:.3f} ms, water and glass {surfaces:.3f} ms")
     write_csv(out / "frames.csv", rows)
@@ -234,6 +262,8 @@ def summarize(path, out, telemetry=None, sustain=False):
             thermal = ""
             if telemetry:
                 thermal = f"  peak {stats['peak_temp_c']:.1f} C  median leg clock {stats['median_leg_clock_mhz']:.0f} MHz"
+            if "thermal_samples" in stats:
+                thermal += f"  thermal slowdown {stats['thermal_samples']}/{stats['clock_samples']} samples"
             print(f"{label:20} {stats['fps']:6.2f} fps  p99 {stats['p99_ms']:6.2f} ms  "
                   f"{stats['over_20']}/{stats['frames']} frames over 20 ms  "
                   f"GPU vs 60 fps budget {stats['gpu_gap_ms']:+.2f} ms{thermal}")
@@ -278,10 +308,13 @@ def main():
     parser.add_argument("--reference", type=Path, help="earlier report for this rig and route")
     parser.add_argument("--sustain", action="store_true", help="include the additional sunset round trips")
     parser.add_argument("--telemetry", type=Path, help="single-GPU nvidia-smi CSV started at launch")
+    parser.add_argument("--clock-reasons", action="store_true", help="decode NVIDIA thermal limits from CSV column six")
     parser.add_argument("--shots", nargs=2, type=Path, metavar=("BEFORE", "AFTER"))
     args = parser.parse_args()
+    if args.clock_reasons and not args.telemetry:
+        parser.error("--clock-reasons requires --telemetry")
     args.out.mkdir(parents=True, exist_ok=False)
-    summaries = summarize(args.log, args.out, args.telemetry, args.sustain)
+    summaries = summarize(args.log, args.out, args.telemetry, args.sustain, args.clock_reasons)
     if args.reference:
         compare(args.out, summaries, args.reference)
     if args.shots:

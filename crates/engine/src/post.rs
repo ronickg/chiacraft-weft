@@ -1720,6 +1720,10 @@ impl Post {
             if i + 1 < n {
                 list.push(Cmd::EndPass);
                 crate::diag::probe(list, EFFECTS[i.min(7)]);
+            } else {
+                // The final draw shares the surface pass with the UI. Mark it
+                // here without another render-target store/load.
+                crate::diag::probe(list, "post_final");
             }
         }
     }

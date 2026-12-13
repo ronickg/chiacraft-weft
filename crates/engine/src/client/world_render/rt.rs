@@ -1228,6 +1228,7 @@ impl WorldRenderer {
             if self.far_table_draw
                 && let Some((draws, origins, counts)) = self.far_table.out(self.far_table_slot)
             {
+                crate::diag::probe(list, "pre_before_table");
                 for (kind, layer, page, bucket, base, room) in self.far_table.groups() {
                     let Some(k) = super::lod_depth_slot(kind).filter(|&k| layer == 0 && self.lod_pre_kinds & (1 << k) != 0) else {
                         continue;
@@ -1241,6 +1242,7 @@ impl WorldRenderer {
                         max: self.far_table_max(bucket, room),
                     });
                 }
+                crate::diag::probe(list, "table_depth");
             }
         }
         list.push(Cmd::EndPass);

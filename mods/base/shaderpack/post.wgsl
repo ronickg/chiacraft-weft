@@ -110,6 +110,7 @@ struct VOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) pass_index: u32,
+    @location(2) @interpolate(flat) fog_weights: vec2<f32>,
 }
 
 @vertex
@@ -119,6 +120,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     out.clip = vec4(p * 2.0 - 1.0, 0.0, 1.0);
     out.uv = vec2(p.x, 1.0 - p.y);
     out.pass_index = ii;
+    out.fog_weights = fog_weights();
     return out;
 }
 
@@ -126,6 +128,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
 // on the color the one before left; only the first sees the image's alpha.
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
+    post_fog_weights = in.fog_weights;
     look_init();
     let first = passes[in.pass_index];
     // Scaled up by `core:upscaler`'s filter when the world is drawn smaller (`world_upscaled`).
@@ -277,6 +280,7 @@ fn fs_low(in: VOut) -> @location(0) vec4<f32> {
 // as before, so TAA still blends the steps.
 @fragment
 fn fs_pre_taa(in: VOut) -> @location(0) vec4<f32> {
+    post_fog_weights = in.fog_weights;
     let pass_ = passes[in.pass_index];
     let px = vec2<i32>(in.clip.xy);
     let color = textureLoad(textures[render_target(pass_.scene)], px, 0);
@@ -305,6 +309,7 @@ fn fog_pass_enabled() -> bool {
 // the marches; the fog's edges against near things a little softer.
 @fragment
 fn fs_pre_taa_half(in: VOut) -> @location(0) vec4<f32> {
+    post_fog_weights = in.fog_weights;
     if !fog_pass_enabled() {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
@@ -326,22 +331,28 @@ fn fog_from_half(px: vec2<i32>, pass_: Pass) -> vec4<f32> {
     let full = vec2<i32>(textureDimensions(dt));
     let d = textureLoad(dt, px, 0).r;
     let c = px / 2;
-    var sum = vec4(0.0);
-    var w_sum = 0.0;
-    for (var k = 0; k < 5; k++) {
-        var o = vec2(0, 0);
-        if k == 1 { o = vec2(-1, -1); }
-        if k == 2 { o = vec2(1, -1); }
-        if k == 3 { o = vec2(-1, 1); }
-        if k == 4 { o = vec2(1, 1); }
-        let q = clamp(c + o, vec2(0), hs - vec2(1));
-        let dq = textureLoad(dt, min(q * 2, full - vec2(1)), 0).r;
-        let same = select(abs(dq - d) < 0.1 * d, dq <= 1e-7, d <= 1e-7);
-        let w = select(1e-5, 1.0, same);
-        sum += textureLoad(half, q, 0) * w;
-        w_sum += w;
-    }
-    return sum / w_sum;
+    // Fixed neighbours let the depth and fog reads overlap. Keep the
+    // original accumulation order and clamp both edges for odd sizes.
+    let edge = hs - vec2(1);
+    let a = clamp(c, vec2(0), edge);
+    let b = clamp(c - vec2(1), vec2(0), edge);
+    let e = clamp(c + vec2(1), vec2(0), edge);
+    let u = vec2(e.x, b.y);
+    let v = vec2(b.x, e.y);
+    let end = full - vec2(1);
+    let wa = fog_weight(d, textureLoad(dt, min(a * 2, end), 0).r);
+    let wb = fog_weight(d, textureLoad(dt, min(b * 2, end), 0).r);
+    let wu = fog_weight(d, textureLoad(dt, min(u * 2, end), 0).r);
+    let wv = fog_weight(d, textureLoad(dt, min(v * 2, end), 0).r);
+    let we = fog_weight(d, textureLoad(dt, min(e * 2, end), 0).r);
+    let sum = textureLoad(half, a, 0) * wa + textureLoad(half, b, 0) * wb
+        + textureLoad(half, u, 0) * wu + textureLoad(half, v, 0) * wv + textureLoad(half, e, 0) * we;
+    return sum / (wa + wb + wu + wv + we);
+}
+
+fn fog_weight(d: f32, dq: f32) -> f32 {
+    let same = select(abs(dq - d) < 0.1 * d, dq <= 1e-7, d <= 1e-7);
+    return select(1e-5, 1.0, same);
 }
 
 // Where the front is only a cloud, the fog marched to what stands behind it (Bliss: its clouds have
@@ -971,7 +982,9 @@ fn taa_motion_px(px: vec2<i32>, size: vec2<i32>) -> f32 {
 // not built: our Purkinje shift has no 0..1 strength to read.)
 fn bloomy_fog(uv: vec2<f32>, pass_: Pass) -> f32 {
     let rain = rain_amount();
-    if post_cost() == 25u {
+    // The same eye term gates the entire bank integral. In a closed
+    // cave the multiply below is exactly zero, even with rain.
+    if post_cost() == 25u || !one_fog_on() || in_liquid() || (land_from_sky() && eye_sky_k() <= 0.01) {
         return 0.0;
     }
     // Skip depth reconstruction and the weather mask when no fog hides the scene.

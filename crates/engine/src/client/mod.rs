@@ -5814,8 +5814,6 @@ impl Client {
         crate::diag::probe(&mut late, "late_sky");
         self.render
             .draw_translucent(&mut late, &cam, atmosphere.as_ref());
-        // Includes near water and glass after the last distant surface run.
-        crate::diag::probe(&mut late, "late_surfaces");
         let tick = self.anim_tick();
         self.wake_render
             .draw(gpu, &mut late, frame.slot, &cam, scene_buf, tick);

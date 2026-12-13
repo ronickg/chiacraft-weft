@@ -172,7 +172,10 @@ fn far_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     t.ground = ground;
     t.covered = covered;
     t.behind = (e.flags & FAR_ENTRY_BEHIND) != 0u;
-    t.hidden = (far.flags & FAR_CHECK) == 0u && hidden(vec3<f32>(b_lo) - frac, vec3<f32>(b_hi) - frac);
+    // Restrict finer queries to settled, unmasked terrain without billboards.
+    // The regular box test still handles the near handoff and moving foliage.
+    let refine = box_ok && ground == 6u && (far.flags & FAR_REFINE) != 0u;
+    t.hidden = (far.flags & FAR_CHECK) == 0u && hidden_box(vec3<f32>(b_lo) - frac, vec3<f32>(b_hi) - frac, refine);
     // Its ground: `ALWAYS` by side then `BESIDE_CUBES` by side (seen there only near the cubes), runs of
     // neighbours drawn one draw (`runs`).
     var off = e.offset;

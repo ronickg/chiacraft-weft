@@ -5567,8 +5567,10 @@ fn bank_hidden(rel: vec3<f32>, k: FogK, hoist: bool) -> f32 {
     }
     let dist = length(rel);
     let dir = rel / max(dist, 1e-4);
-    let is_sky = abs(dist - MIST_MARCH_FAR) < 0.5;
-    let span = select(dist, sky_march_span(), is_sky);
+    var span = dist;
+    if abs(dist - MIST_MARCH_FAR) < 0.5 {
+        span = sky_march_span();
+    }
     let e = 11.0;
     var depth = 0.0;
     // `base:bloomy_fog_res` 2 (slot 188, "Bloomy fog detail" fast, opt-in in no preset; bloomy-fog-detail 12-05):
@@ -5683,14 +5685,25 @@ struct FogK {
     rain: f32,
     amt: f32,
 }
-fn fog_k() -> FogK {
+// The post triangle supplies the current frame's two density coefficients
+// without recomputing the inverse celestial clock in every fragment. Other
+// entry points (including the sky and its frame look) compute them locally.
+var<private> post_fog_weights: vec2<f32> = vec2(-1.0);
+fn fog_weights() -> vec2<f32> {
     let w = fog_hour_weights();
+    return vec2(dot(w, vec4(0.1, 0.0, 0.18, 0.38)), dot(w, vec4(0.45, 0.0, 0.09, 0.24)));
+}
+fn fog_k() -> FogK {
+    var w = post_fog_weights;
+    if w.x < 0.0 {
+        w = fog_weights();
+    }
     // Keep the low mist over water, with less extinction on clear days.
     // Restore the full density as rain sets in.
     let rain = rain_amount();
     return FogK(
-        dot(w, vec4(0.1, 0.0, 0.18, 0.38)),
-        dot(w, vec4(0.45, 0.0, 0.09, 0.24)),
+        w.x,
+        w.y,
         fog_drift(),
         bliss_noise_on(),
         rain,
@@ -5814,7 +5827,7 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     let per_step = look_opt(OPT_FOG_HOIST, 1.0) < 0.75;
     let cost = fog_cost();
     // Dry noon still needs aerial scattering, but no bank density.
-    let no_banks = cost == 4u || (!per_step && fog_empty(fk));
+    let no_banks = cost == 4u || open == 0.0 || (!per_step && fog_empty(fk));
     // Both direct terms share this phase. No map or noise query can
     // affect the indirect light when the direct source is black.
     let direct_fog = sun * sun_phase;

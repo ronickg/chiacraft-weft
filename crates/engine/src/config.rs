@@ -1207,6 +1207,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // Named GPU timestamps inside the parts (`Cmd::Probe`, `diag::probe`): a bench line then
         // also lists each one's ms (the path tracer's passes, the upscaler). Live; off by default.
         number("core:gpu_probes", ck::BOOL, 0.0, 0.0, 1.0, 1.0),
+        // Optional invasive breakdown: CPU terrain traversal and scissored sky draws.
+        number("core:gpu_probe_split", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // Refine ambiguous depth cells for settled terrain only.
+        number("core:far_hiz_refine", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // The opaque and cutout cubes' depth laid first while the world's shader traces, so it
         // shades (and traces) each of their pixels once (`WorldRenderer::depth_prepass`). The same
         // picture. Live; on by default, 0 to compare.

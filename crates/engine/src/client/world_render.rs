@@ -4598,7 +4598,7 @@ impl WorldRenderer {
         self.lod_horizon_quads = 0;
         self.lod_mask_level = [0; 8];
         self.lod_coverable_level = [0; 8];
-        let split_probe = crate::settings::gpu_probes();
+        let split_probe = crate::settings::gpu_probe_split();
         let skip_kinds = crate::settings::lod_skip_kinds();
         // chiacraft (far ground cull, 12-06): see `covered` below.
         let cull_covered = crate::settings::lod_cull_covered();
@@ -4841,8 +4841,8 @@ impl WorldRenderer {
         }
         // chiacraft (far-gpu-table, R4, `core:far_gpu_table`): the settled tiles the table holds are drawn
         // from it (`far_cull.wgsl`, dispatched after the cubes' cull); the loop below walks only the rest
-        // (`far_walk`: fading, morphing, new or changed tiles), in `lod_draw`'s order. Not with the GPU
-        // probes or the cover check (they want every tile walked), nor without the cover cache (the table's
+        // (`far_walk`: fading, morphing, new or changed tiles), in `lod_draw`'s order. Not with the explicit
+        // split or the cover check (they want every tile walked), nor without the cover cache (the table's
         // covers are its entries). `core:far_gpu_table_check`: the held tiles walked too, into a chunk of
         // their own whose per-bucket counts the GPU's are compared with; only the CPU's are drawn.
         let table_check = super::far_table::far_gpu_table_check();
@@ -4912,6 +4912,7 @@ impl WorldRenderer {
                 (self.lod_extra.is_some(), crate::gpu_layout::FAR_FOREST),
                 (horizon_mode == 1, crate::gpu_layout::FAR_HORIZON_DROP),
                 (table_check, crate::gpu_layout::FAR_CHECK),
+                (crate::config::try_by_name("core:far_hiz_refine").is_some_and(|id| crate::config::get(id) > 0.5), crate::gpu_layout::FAR_REFINE),
                 (fade_from.is_some(), crate::gpu_layout::FAR_FADE_FROM),
             ] {
                 if on {
@@ -5885,6 +5886,7 @@ impl WorldRenderer {
         if self.buffers.is_some() && self.translucent < n {
             self.emit(list, self.translucent..n);
         }
+        crate::diag::probe(list, "late_surfaces");
         self.emit_far_table(list, true);
     }
 
@@ -5895,6 +5897,11 @@ impl WorldRenderer {
             return;
         }
         let Some((draws, origins, counts)) = self.far_table.out(self.far_table_slot) else { return };
+        // Keep the page-major order. Splitting or sorting each page by material
+        // changes the workload and can exhaust the timestamp pool.
+        if !see_through {
+            crate::diag::probe(list, "world_before_table");
+        }
         for (kind, layer, page, bucket, base, room) in self.far_table.groups() {
             if (layer == 2) != see_through {
                 continue;
@@ -5910,6 +5917,7 @@ impl WorldRenderer {
                 max: self.far_table_max(bucket, room),
             });
         }
+        crate::diag::probe(list, if see_through { "table_glass" } else { "table_land" });
     }
 
     /// The draws a far table bucket issues: all its room, or capped (`far_table_capped`) to what its slot's
