@@ -2123,13 +2123,15 @@ fn wave_bliss_height(p_in: vec2<f32>, t: f32) -> f32 {
     let large = max(bc_b(p_in / 600.0, cell), 0.1);
     let a = 2.39996;
     let rot = mat2x2<f32>(cos(a), sin(a), -sin(a), cos(a));
-    var p = p_in;
-    var sum = 0.0;
-    let tiles = array<vec2<f32>, 3>(vec2(48.0, 12.0), vec2(12.0, 48.0), vec2(32.0, 32.0));
-    for (var i = 0; i < 3; i++) {
-        p = rot * p;
-        sum += bc_b(p / tiles[i] + vec2(large * 0.5 + t * 0.035), cell);
-    }
+    // Fixed rotations and wavelengths. Keep the three independent samples visible
+    // to the compiler instead of dynamically indexing a local array per ripple.
+    let phase = vec2(large * 0.5 + t * 0.035);
+    let p1 = rot * p_in;
+    let p2 = rot * p1;
+    let p3 = rot * p2;
+    let sum = bc_b(p1 / vec2(48.0, 12.0) + phase, cell)
+        + bc_b(p2 / vec2(12.0, 48.0) + phase, cell)
+        + bc_b(p3 / 32.0 + phase, cell);
     return sum / 60.0 * large;
 }
 // Its normal (getWaveNormal and the water's x 10, all_translucent.fsh): forward differences over a
@@ -2238,8 +2240,11 @@ fn behind_at(uv: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
 const PROBE_REACH: f32 = 112.0;
 
 fn water_depth_seen(in: VOut) -> f32 {
-    let probed = water_depth(in.pos);
     let out = max(abs(in.rel.x), abs(in.rel.z));
+    if out >= PROBE_REACH - 8.0 {
+        return f32(WATER_PROBE) + 2.0;
+    }
+    let probed = water_depth(in.pos);
     return mix(probed, f32(WATER_PROBE) + 2.0, smoothstep(PROBE_REACH - 40.0, PROBE_REACH - 8.0, out));
 }
 
@@ -2343,24 +2348,31 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
     let size = vec2<f32>(textureDimensions(textures[u32(scene.behind.x)]));
     let uv = in.clip.xy / size;
     let straight = behind_at(uv, size);
-    var deep = display(scatter);
-    if land_from_sky() {
-        deep = display(water_body_bliss(in.rel, 12.0, shadow, in.light.x, in.clip.xy, water_biome_tint(in.color)));
-    }
+    // No floor in the opaque copy. Only this fallback needs the deep-water integral.
     if straight.w < 0.0 {
-        return vec4(deep, 8.0);
+        if land_from_sky() {
+            return vec4(display(water_body_bliss(in.rel, 12.0, shadow, in.light.x, in.clip.xy, water_biome_tint(in.color))), 8.0);
+        }
+        return vec4(display(scatter), 8.0);
     }
     var through = length(straight.xyz - in.rel);
     // Bent at the surface; where that lands on something standing above the water, unbent.
     let bent = refract(-v, n, 1.0 / 1.33);
     let aim = scene.view_proj * vec4(in.rel + bent * min(through, 6.0), 1.0);
     var at = uv;
+    var fb = straight;
     if aim.w > 0.0 {
         let suv = vec2(aim.x / aim.w * 0.5 + 0.5, 0.5 - aim.y / aim.w * 0.5);
-        let b = behind_at(suv, size);
-        if b.w > 0.0 && length(b.xyz) > length(in.rel) && all(suv > vec2(0.0)) && all(suv < vec2(1.0)) {
-            at = suv;
-            through = length(b.xyz - in.rel);
+        let half_pixel = vec2(0.5) / size;
+        if all(suv >= half_pixel) && all(suv <= vec2(1.0) - half_pixel) {
+            let b = behind_at(suv, size);
+            // A bank or tree can be farther from the eye but above this water plane.
+            // Fall back to the straight sample at silhouettes, just as at screen edges.
+            if b.w > 0.0 && b.y < in.rel.y - 0.05 && dot(b.xyz, b.xyz) > dot(in.rel, in.rel) {
+                at = suv;
+                fb = b;
+                through = length(b.xyz - in.rel);
+            }
         }
     }
     // (12-12) Where the cubes end the floor under near water can be distant terrain's ground, drawn lit
@@ -2368,11 +2380,11 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
     // far water's bed is (`far_bed_light`), or the band where the cubes hand over stood a bright ring
     // round the near sea (shrS2_dbg: the ring in the raw under-surface alone).
     var bottom = behind_color(at);
-    let fb = behind_at(at, size);
-    if fb.w > 0.0 && !lod_taken(fb.xyz + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz, 0u, at * size) {
+    if !lod_taken(fb.xyz + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz, 0u, at * size) {
         bottom *= far_bed_light(max(in.rel.y - fb.y, 0.0));
     }
     var gone = exp(-vec3(0.42, 0.11, 0.07) * through);
+    let deep = display(scatter);
     var fill = deep;
     // Bliss's: the floor absorbed (below) and the body's own light added (`water_body_bliss`).
     if land_from_sky() {
@@ -2392,7 +2404,7 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
         // depth estimate (2 x through x |v.y| outdoors, the `d` above). The floor here is the screen's
         // copy, light already in, so its direct share is told from the palette: sun x n.y x shadow
         // against the sky's light (a floor faces up).
-        let floor_world_b = in.pos + (straight.xyz - in.rel);
+        let floor_world_b = in.pos + (fb.xyz - in.rel);
         let pal = palette();
         let direct = bliss_luma(pal.sun) * max(light_dir().y, 0.0) * shadow;
         let share = direct / max(direct + bliss_luma(pal.ambient) * clamp(in.light.x, 0.0, 1.0), 1e-6);
@@ -2413,7 +2425,7 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
     }
     var seen = bottom * gone + fill * (vec3(1.0) - gone);
     // The sun's light focused by the waves onto the bottom, less as it goes deeper.
-    let floor_world = in.pos + (straight.xyz - in.rel);
+    let floor_world = in.pos + (fb.xyz - in.rel);
     let lightning = caustics(floor_world.xz) * light_strength() * shadow * exp(-through * 0.25) * smoothstep(0.1, 0.8, through);
     seen += bottom * gone * lightning * 0.9;
     return vec4(seen, through);
@@ -2467,6 +2479,8 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool, cs: f32) -> WaterLit {
     // `translucent`, which shares the glass's one copy of the lighting.)
     var n = normalize(in.normal);
     var depth = 3.0;
+    let foam_strength = clamp(fantasy_opt(OPT_WATER_FOAM), 0.0, 1.0);
+    let copied_floor = see_through && top && scene.behind.z > 0.5;
     var shore = 1.0;
     if top {
         n = wave_normal(in.pos, in.dist, v.y);
@@ -2476,8 +2490,12 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool, cs: f32) -> WaterLit {
             let s = rain_rings(in.pos.xz) * rain;
             n = normalize(n + vec3(-s.x, 0.0, -s.y));
         }
-        depth = water_depth_seen(in);
-        shore = shore_distance(in.pos);
+        if !copied_floor || !land_from_sky() {
+            depth = water_depth_seen(in);
+        }
+        if foam_strength > 0.0 {
+            shore = shore_distance(in.pos);
+        }
     }
     // Bliss's flowing water (all_translucent's flow, method only), where the land is lit from the
     // physical sky: on any face not quite level (falls, the sides and slopes of a stream) the waves
@@ -2523,26 +2541,30 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool, cs: f32) -> WaterLit {
         near_map = mix(traced, near_map, smoothstep(RT_REACH * 0.8, RT_REACH, in.dist));
     }
     let shadow = mix(1.0, min(near_map.x, smoothstep(0.3, 0.8, in.light.x)), near_map.y) * smoothstep(0.75, 1.0, max(in.light.x, near_map.y)) * cs;
-    let lit = light_on(vec3(0.0, 1.0, 0.0), in.light, shadow, 1.0, in.pos, in.rel);
-    // What the light in the water sends back up: a muted teal-green, light in the shallows and dark
-    // further down so that what it mirrors carries, in a little of the biome's own tint (a swamp's
-    // brown-green; the plain blue of most biomes' water is half taken out), with a little of the
-    // texture's pattern near.
-    let raw = in.color / max(max(in.color.r, max(in.color.g, in.color.b)), 1e-3);
-    let soft = mix(vec3(luma(raw)), raw, 0.5);
-    let tint = soft / max(luma(soft), 0.2) * 0.8;
-    let pattern = mix(1.0, clamp(luma(albedo.rgb) / 0.55, 0.8, 1.2), 1.0 - smoothstep(8.0, 24.0, in.dist));
-    // The biome's tint counts for more where it is deep; the shallows keep their own color.
-    let shallow = vec3(0.07, 0.27, 0.20);
-    // Deep water a murky teal, not near black: the light scattered back from inside it (Bliss's
-    // "dirt" scatter) keeps it lit looking down (Tester 2's COL5 shots: deep water at 0.35 mean
-    // brightness, a dark navy).
-    let deep = WATER_DEEP;
-    let deepness = 1.0 - exp(-0.35 * depth);
-    let scatter_raw = mix(shallow, deep, deepness) * mix(vec3(1.0), tint, mix(0.15, 0.35, deepness)) * pattern * lit;
-    // The water's own colour 40 % toward grey: at a slant ours read 0.31 saturation against Bliss's
-    // 0.10-0.19 (Terrain's water sheet; Water 12).
-    let scatter = mix(vec3(luma(scatter_raw)), scatter_raw, 0.6) * water_body();
+    // Physical water uses its own scatter model. Only foam and the legacy
+    // shader need the block light and the texture-based scatter below.
+    var lit = vec3(0.0);
+    if !land_from_sky() || foam_strength > 0.0 {
+        lit = light_on(vec3(0.0, 1.0, 0.0), in.light, shadow, 1.0, in.pos, in.rel);
+    }
+    var scatter = vec3(0.0);
+    if !land_from_sky() {
+        let raw = in.color / max(max(in.color.r, max(in.color.g, in.color.b)), 1e-3);
+        let soft = mix(vec3(luma(raw)), raw, 0.5);
+        let tint = soft / max(luma(soft), 0.2) * 0.8;
+        let pattern = mix(1.0, clamp(luma(albedo.rgb) / 0.55, 0.8, 1.2), 1.0 - smoothstep(8.0, 24.0, in.dist));
+        // The biome's tint counts for more where it is deep; the shallows keep their own color.
+        let shallow = vec3(0.07, 0.27, 0.20);
+        // Deep water a murky teal, not near black: the light scattered back from inside it (Bliss's
+        // "dirt" scatter) keeps it lit looking down (Tester 2's COL5 shots: deep water at 0.35 mean
+        // brightness, a dark navy).
+        let deep = WATER_DEEP;
+        let deepness = 1.0 - exp(-0.35 * depth);
+        let scatter_raw = mix(shallow, deep, deepness) * mix(vec3(1.0), tint, mix(0.15, 0.35, deepness)) * pattern * lit;
+        // The water's own colour 40 % toward grey: at a slant ours read 0.31 saturation against Bliss's
+        // 0.10-0.19 (Terrain's water sheet; Water 12).
+        scatter = mix(vec3(luma(scatter_raw)), scatter_raw, 0.6) * water_body();
+    }
     // How much of the bottom shows: the way through the water to it, longer at a slant; never all
     // of it, so even the shallowest water tints what lies under it.
     let through = exp(-0.28 * depth / max(v.y, 0.2)) * 0.82;
@@ -2595,14 +2617,17 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool, cs: f32) -> WaterLit {
     }
     // Foam where it laps the land, in a wobbling line on the pixel grid.
     let px = floor(in.pos.xz * 16.0) / 16.0;
-    let wobble = noise3(vec3(px.x * 2.0, scene.params.w * 0.6, px.y * 2.0));
-    let foam = (1.0 - smoothstep(0.06, 0.22 + 0.16 * wobble, shore)) * 0.7 * clamp(fantasy_opt(OPT_WATER_FOAM), 0.0, 1.0);
+    var wobble = 0.0;
+    if foam_strength > 0.0 {
+        wobble = noise3(vec3(px.x * 2.0, scene.params.w * 0.6, px.y * 2.0));
+    }
+    let foam = (1.0 - smoothstep(0.06, 0.22 + 0.16 * wobble, shore)) * 0.7 * foam_strength;
     // With the world's copy (`scene.behind`, drawn in the see-through pass): what lies under the
     // surface itself, bent by the waves, tinted by the true depth, with caustics, and foam wherever
     // the water meets something. Opaque from here: the water does its own mixing.
-    if see_through && top && scene.behind.z > 0.5 {
+    if copied_floor {
         let under = water_under(in, n, v, scatter, shadow);
-        let foam_all = max(foam, (1.0 - smoothstep(0.05, 0.3 + 0.1 * wobble, under.w)) * 0.6 * clamp(fantasy_opt(OPT_WATER_FOAM), 0.0, 1.0));
+        let foam_all = max(foam, (1.0 - smoothstep(0.05, 0.3 + 0.1 * wobble, under.w)) * 0.6 * foam_strength);
         let surface = refl * fresnel + glint + (lit * 0.9 + vec3(0.03)) * foam_all;
         var below = under.rgb * (1.0 - fresnel) * (1.0 - foam_all);
         // The bottom seen through the water lies under the same air as the surface: veiled by it too
