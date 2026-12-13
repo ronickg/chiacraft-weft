@@ -3267,6 +3267,15 @@ impl DimTops {
         self.index_key_pending && matches!(self.rebuild, Rebuild::Ready)
     }
 
+    // index-key: skip (save scheduling only, no change to the columns or their key)
+    /// A dimension opened without an index can stay that way until its first write.
+    /// Match index_begin's no-work case, including changes to the runs alone. Only
+    /// check pending keys so a normal save doesn't hash the region list twice.
+    pub(crate) fn idle_pending_index(&self) -> bool {
+        self.key_wanted() && !self.index_all && self.index_dirty.is_empty() && self.index_hash == self.runs_hash()
+    }
+    // index-key: end skip
+
     pub fn write_index(&mut self, dir: &Path, world_id: &mut impl FnMut(u32) -> u32) {
         if let Some(plan) = self.index_begin(dir) {
             self.index_write_at_once(dir, plan, world_id);

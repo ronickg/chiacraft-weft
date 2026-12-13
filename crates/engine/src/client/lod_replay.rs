@@ -469,6 +469,67 @@ pub fn run(path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    /// A flat 4x4 grid is an independent oracle for a two-split tree. Each
+    /// quadrant must use four fine tiles if possible, or its ready parent.
+    /// If a quadrant has neither, the ready root replaces the whole selection.
+    /// No view history, masks, fades, import holds or pending grove work here.
+    #[test]
+    fn exhaustive_flat_grid_cover() {
+        let mut lod = Lod::new(unbounded().0, PathBuf::new(), None);
+        let root = TileKey { level: 2, x: -1, z: -1 };
+        lod.max_level = 2;
+        let leaf = |i: i32| TileKey { level: 0, x: i % 4 - 4, z: i / 4 - 4 };
+        let mut needed = Keys::default();
+        needed.insert(root);
+        needed.extend((0..16).map(leaf));
+        let mut shown = Vec::with_capacity(16);
+        // With and without intermediate meshes. Each bit is one ready leaf.
+        for middle in [true, false] {
+            lod.ready.clear();
+            lod.ready.insert(root, ReadyTile::default());
+            for i in 0..4 {
+                let k = TileKey { level: 1, x: i % 2 - 2, z: i / 2 - 2 };
+                needed.insert(k);
+                if middle {
+                    lod.ready.insert(k, ReadyTile::default());
+                }
+            }
+            for i in 0..=u16::MAX {
+                // Gray code flips a single ready tile between successive cases.
+                let bits = i ^ (i >> 1);
+                if i != 0 {
+                    let bit = i.trailing_zeros();
+                    let k = leaf(bit as i32);
+                    if bits & (1 << bit) == 0 {
+                        lod.ready.remove(&k);
+                    } else {
+                        lod.ready.insert(k, ReadyTile::default());
+                    }
+                }
+                shown.clear();
+                assert!(lod.cover(root, &needed, &mut shown));
+                let mut covered = 0u16;
+                for &k in &shown {
+                    assert!(lod.ready.contains_key(&k));
+                    let width = 1 << k.level;
+                    let (x, z) = (4 + width * k.x, 4 + width * k.z);
+                    assert!(x >= 0 && z >= 0 && x + width <= 4 && z + width <= 4);
+                    for row in z..z + width {
+                        for col in x..x + width {
+                            let area = 1u16 << (4 * row + col);
+                            assert_eq!(covered & area, 0, "overlap, ready {bits:04x}: {shown:?}");
+                            covered |= area;
+                            let quad = 0x33u16 << (8 * (row / 2) + 2 * (col / 2));
+                            let want = if !middle && bits != u16::MAX { 2 } else if bits & quad == quad { 0 } else { 1 };
+                            assert_eq!(k.level, want, "wrong detail, ready {bits:04x}: {shown:?}");
+                        }
+                    }
+                }
+                assert_eq!(covered, u16::MAX, "gap, ready {bits:04x}: {shown:?}");
+            }
+        }
+    }
+
     /// A recorded pick replays to the same cover (a masked parent over part of its children included).
     #[test]
     fn a_recorded_pick_replays_the_same() {
@@ -505,6 +566,14 @@ mod tests {
         drop(r);
         assert!(run(&path).is_ok());
         let _ = std::fs::remove_file(&path);
+
+        // Optional real-game fixture from tools/checks/lod_fast.py. Reuse this
+        // test executable to avoid a second engine build for the replay example.
+        if let Some(path) = std::env::var_os("WEFT_LOD_TEST_TRACE") {
+            let path = Path::new(&path);
+            assert!(std::fs::metadata(path).unwrap().len() > 0, "empty LOD trace");
+            run(path).unwrap();
+        }
     }
 }
 // tile-key: end skip

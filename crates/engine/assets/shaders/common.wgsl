@@ -426,7 +426,8 @@ fn cloud_volume(s: Sky, dir: vec3<f32>, near: f32, far: f32, view: Scene) -> Clo
     return CloudHit(vec4(color, result.alpha * s.color.a * (1.0 - smoothstep(0.6, 1.0, fog))), result.first, distance);
 }
 
-// Trace up to the first cloud surface, stopping at the fragment when testing world geometry.
+// Skip the connected cloud around the eye. When its front face is still
+// fading in, keep tracing to the next cloud so the background stays put.
 fn trace_cloud(s: Sky, dir: vec3<f32>, limit: f32, view: Scene) -> CloudHit {
     let size = s.extra.x;
     let low = s.extra.z;
@@ -462,12 +463,20 @@ fn trace_cloud(s: Sky, dir: vec3<f32>, limit: f32, view: Scene) -> CloudHit {
     // From inside a cloud, it isn't what is seen.
     var within = near == 0.0 && texture_cloud_at(s, cell, dims);
     var hit = false;
+    var front_t = -1.0;
+    var front_side = 0u;
+    let fade_end = 0.5 * size;
     let steps = u32(ceil((far - near) / size * (abs(dir.x) + abs(dir.z)))) + 2u;
     for (var i = 0u; i < steps; i++) {
         let filled = texture_cloud_at(s, cell, dims);
         if filled && !within {
-            hit = true;
-            break;
+            if vanilla || t >= fade_end || front_t >= 0.0 {
+                hit = true;
+                break;
+            }
+            front_t = t;
+            front_side = side;
+            within = true;
         }
         within = within && filled;
         if next.x < next.y {
@@ -485,19 +494,14 @@ fn trace_cloud(s: Sky, dir: vec3<f32>, limit: f32, view: Scene) -> CloudHit {
             break;
         }
     }
-    if !hit {
+    if !hit && front_t < 0.0 {
         return CloudHit(vec4(0.0), 0.0, 0.0);
-    }
-    // Lit from above, like blocks.
-    var shade = select(0.9, 0.8, side == 1u);
-    if side == 0u {
-        shade = select(1.0, 0.7, dir.y > 0.0);
     }
     // Vanilla's shades are of the picture's sRGB colour; this light is linear (chiacraft: applied
     // as they were, the 0.7 underside read about 0.85 and the clouds stood brighter than vanilla's,
     // luma 212-218 against 190-197 in Bliss's world; Shader, 11-06).
-    shade = pow(shade, 2.2);
     if vanilla {
+        let shade = cloud_face_shade(side, dir.y);
         // Vanilla's terrain fog on the clouds (`FOG_TERRAIN` at the render distance; `fog.glsl`'s
         // cylinder and smoothstep, mixed in the screen's sRGB values): its far clouds go to the fog's
         // colour but keep their alpha, the pale band over the horizon. Faded out by distance instead,
@@ -510,11 +514,37 @@ fn trace_cloud(s: Sky, dir: vec3<f32>, limit: f32, view: Scene) -> CloudHit {
         let color = pow(mix(lit, pow(max(view.fog_color.rgb, vec3(0.0)), gamma), f), vec3(2.2));
         return CloudHit(vec4(color, s.color.a), t, t);
     }
+    var back = vec4(0.0);
+    if hit {
+        back = block_cloud_face(s, view, t, side, dir.y, reach, fade_end);
+    }
+    if front_t < 0.0 {
+        return CloudHit(back, t, t);
+    }
+    let front = block_cloud_face(s, view, front_t, front_side, dir.y, reach, fade_end);
+    // Crossfade between the two visible surfaces. At the edge the ray
+    // must match the one from just inside, including the distant cloud.
+    let weight = smoothstep(0.0, fade_end, front_t);
+    let alpha = front.a + (1.0 - weight) * back.a;
+    let rgb = front.rgb * front.a + back.rgb * (back.a * (1.0 - weight));
+    return CloudHit(vec4(rgb / max(alpha, 0.000001), alpha), front_t, front_t);
+}
+
+fn cloud_face_shade(side: u32, dy: f32) -> f32 {
+    // Lit from above, like blocks.
+    var shade = select(0.9, 0.8, side == 1u);
+    if side == 0u {
+        shade = select(1.0, 0.7, dy > 0.0);
+    }
+    return pow(shade, 2.2);
+}
+
+fn block_cloud_face(s: Sky, view: Scene, t: f32, side: u32, dy: f32, reach: f32, fade_end: f32) -> vec4<f32> {
     let fog = fog_amount(t, view.environment.y, reach);
     let haze = smoothstep(0.0, 1.0, fog);
-    let color = mix(s.color.rgb * shade, view.fog_color.rgb, haze);
-    let alpha = s.color.a * (1.0 - smoothstep(0.6, 1.0, fog));
-    return CloudHit(vec4(color, alpha), t, t);
+    let color = mix(s.color.rgb * cloud_face_shade(side, dy), view.fog_color.rgb, haze);
+    let alpha = s.color.a * smoothstep(0.0, fade_end, t) * (1.0 - smoothstep(0.6, 1.0, fog));
+    return vec4(color, alpha);
 }
 
 const RAINBOW_COS_MIN: f32 = 0.58;
