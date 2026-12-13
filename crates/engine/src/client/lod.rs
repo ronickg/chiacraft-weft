@@ -1205,7 +1205,8 @@ pub mod flight {
 
 // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 pub(super) mod trace {
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Instant;
 
     use glam::DVec2;
@@ -1264,10 +1265,47 @@ pub(super) mod trace {
         log::info!("lodtrace {what} L{} {},{} d{d:.0} +{ms:.0}ms n{n}", key.level, key.x, key.z);
     }
 
+    /// One marker per traced request, including requests outside the per-tile log radius.
+    /// The frame and the job share this marker until pop. A late worker from a previous
+    /// world cannot update a new request with the same key. No allocation without tracing.
+    pub type Slots = FxHashMap<TileKey, Arc<AtomicUsize>>;
+
+    pub struct Slot(Option<Arc<AtomicUsize>>);
+
+    pub enum Phase {
+        StartQueue,
+        Columns,
+        Cache,
+        Custom,
+        GpuQueue,
+        Readback,
+        MeshQueue,
+        Mesh,
+        Inbox,
+        Cancelled,
+    }
+
+    impl Slot {
+        pub fn begin(slots: &mut Slots, key: TileKey) -> Self {
+            Self(on().then(|| {
+                let phase = Arc::new(AtomicUsize::new(Phase::StartQueue as usize));
+                slots.insert(key, phase.clone());
+                phase
+            }))
+        }
+
+        pub fn set(&self, phase: Phase) {
+            if let Some(slot) = &self.0 {
+                slot.store(phase as usize, Ordering::Relaxed);
+            }
+        }
+    }
+
     /// chiacraft (near lane, 12-12): what holds the request's slots, every 250 ms while any are taken
     /// (tfCEb1: 252 in flight +0.5 to +3.2 s, none within the 600-block trace): the tiles in flight by
-    /// level and by distance band (count, oldest ms), and how many of them are in the near lane.
-    pub fn slots<'a>(pending: impl Iterator<Item = &'a TileKey>, asked_at: &FxHashMap<TileKey, Instant>, cam: DVec2, near: usize) {
+    /// level, distance and phase. Near counts use the current camera even with the lane off.
+    /// Ages are since the request, including time in all earlier phases.
+    pub fn slots<'a>(pending: impl Iterator<Item = &'a TileKey>, asked_at: &FxHashMap<TileKey, Instant>, cam: DVec2, slots: &Slots) {
         static LAST: Mutex<Option<Instant>> = Mutex::new(None);
         if state().is_none() {
             return;
@@ -1280,6 +1318,11 @@ pub(super) mod trace {
             *last = Some(Instant::now());
         }
         const BANDS: [f64; 6] = [0.0, 256.0, 600.0, 1200.0, 2400.0, f64::MAX];
+        const PHASES: [&str; Phase::Cancelled as usize + 1] = [
+            "start-queue", "columns", "edits-cache", "custom", "gpu-queue", "readback", "mesh-queue", "mesh", "inbox", "cancelled",
+        ];
+        // Remakes reinserted into the inbox without a worker have no tracked request.
+        let mut counts = [(0usize, 0usize, 0u128); PHASES.len() + 1];
         let mut levels = [0u32; 10];
         let mut bands = [(0u32, 0u128); 5];
         let mut n = 0;
@@ -1289,6 +1332,11 @@ pub(super) mod trace {
             let d = k.distance(cam).0;
             let b = BANDS.windows(2).position(|w| d >= w[0] && d < w[1]).unwrap_or(4);
             let ms = asked_at.get(k).map_or(0, |t| t.elapsed().as_millis());
+            let phase = slots.get(k).map_or(PHASES.len(), |slot| slot.load(Ordering::Relaxed));
+            let (total, close, oldest) = &mut counts[phase];
+            *total += 1;
+            *close += usize::from(d <= super::NEAR_LANE_REACH);
+            *oldest = (*oldest).max(ms);
             bands[b].0 += 1;
             bands[b].1 = bands[b].1.max(ms);
         }
@@ -1304,7 +1352,17 @@ pub(super) mod trace {
             .filter(|((c, _), _)| *c > 0)
             .map(|((c, ms), name)| format!("{name} {c} (oldest {ms} ms)"))
             .collect();
-        log::info!("lodtrace slots: {n} in flight, {near} in the near lane; by level [{}]; by distance [{}]", lv.join(" "), bd.join(", "));
+        let phases = counts
+            .iter()
+            .zip(PHASES.into_iter().chain(["untracked"]))
+            .filter(|((total, _, _), _)| *total > 0)
+            .map(|((total, close, oldest), label)| format!("{label} {total} ({close} near, oldest request {oldest} ms)"))
+            .collect::<Vec<_>>();
+        let near = counts.iter().map(|c| c.1).sum::<usize>();
+        log::info!(
+            "lodtrace slots: {n} in flight, {near} within {} blocks; by level [{}]; by distance [{}]; by stage [{}]",
+            super::NEAR_LANE_REACH, lv.join(" "), bd.join(", "), phases.join(", ")
+        );
     }
 }
 // tile-key: end skip
@@ -1470,6 +1528,15 @@ pub(super) mod timing {
             busy[0],
             busy[1],
         );
+        // The legacy percentages use the background pool size, even when the dedicated
+        // pools run the jobs. Pullers can cross pools, so report worker time per second.
+        if super::trace::on() {
+            log::debug!(
+                target: "load",
+                "far tile worker seconds per second: starts {:.2}, meshes {:.2} (background percentages above use {threads:.0} threads)",
+                busy[0] * threads / 100.0, busy[1] * threads / 100.0
+            );
+        }
         for (k, done) in s.done.iter_mut().enumerate() {
             if done.is_empty() {
                 continue;
@@ -1518,6 +1585,9 @@ pub struct LodJob {
     /// chiacraft (lod-error-order, 12-11): its place in `Lod::error_ranked`'s order when it was asked, for the
     /// GPU queue (`queue_key`); None with `core:lod_error_order` off.
     order: Option<JobOrder>,
+    // tile-key: skip (request diagnostics only)
+    pub(super) slot: trace::Slot,
+    // tile-key: end skip
 }
 
 /// chiacraft (lod-error-order, 12-11, Manager: one order end to end): (class: 0 a hole on screen, 1 under a
@@ -1557,6 +1627,9 @@ impl LodJob {
     pub(super) fn still_wanted(&self) -> bool {
         let wanted = self.alive.read().contains(&self.key);
         if !wanted {
+            // tile-key: skip (request diagnostics only)
+            self.slot.set(trace::Phase::Cancelled);
+            // tile-key: end skip
             let _ = self.done.send(Ok(BuiltTile::Dropped(self.key)));
         }
         wanted
@@ -2214,11 +2287,17 @@ fn tile_probe(job: &LodJob, words: &[u32]) {
 
 /// What came back for `job`, meshed on a worker.
 pub fn made(job: LodJob, mut words: Vec<u32>) {
+    // tile-key: skip (request diagnostics only)
+    job.slot.set(trace::Phase::MeshQueue);
+    // tile-key: end skip
     trace::step(job.key, "gpu-made", 0, false);
     timing::stamp(job.key, timing::Stage::Read);
     let key = job.key;
     jobs::spawn(jobs::Kind::Finish, key, made_pool(), move || {
         let busy = timing::start();
+        // tile-key: skip (request diagnostics only)
+        job.slot.set(trace::Phase::Mesh);
+        // tile-key: end skip
         timing::stamp(job.key, timing::Stage::MeshStart);
         if !job.still_wanted() {
             return;
@@ -2289,6 +2368,9 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
         let mesh = Arc::new(LodMesh { key: job.key, quads, counts, y });
         trace::step(job.key, "meshed", 0, false);
         timing::stamp(job.key, timing::Stage::Meshed);
+        // tile-key: skip (request diagnostics only)
+        job.slot.set(trace::Phase::Inbox);
+        // tile-key: end skip
         let _ = job.done.send(Ok(BuiltTile::Meshed(mesh.clone())));
         job.cache.store(&mesh);
         timing::busy(true, busy);
@@ -5555,6 +5637,7 @@ pub struct Lod {
     /// (not alive, not shown: the camera had moved past, the work wasted); the asked-to-shown times
     /// (ms) of fine tiles (L0, L1) shown near the camera since the last flight sample.
     asked_at: FxHashMap<TileKey, Instant>,
+    slot_trace: trace::Slots,
     made_back: u64,
     made_unwanted: u64,
     fine_shown_ms: Vec<f32>,
@@ -6325,6 +6408,7 @@ impl Lod {
             alive_new: 0,
             dropped: 0,
             asked_at: FxHashMap::default(),
+            slot_trace: trace::Slots::default(),
             made_back: 0,
             made_unwanted: 0,
             fine_shown_ms: Vec::new(),
@@ -7528,6 +7612,7 @@ impl Lod {
             render.far_lod.invalidate_description(gpu);
             self.pending.clear();
             self.asked_at.clear();
+            self.slot_trace.clear();
             self.done = unbounded();
             self.inbox.clear();
             self.stale.clear();
@@ -7973,6 +8058,9 @@ impl Lod {
             };
             self.pending.remove(&key);
             let asked_at = self.asked_at.remove(&key);
+            if !self.slot_trace.is_empty() {
+                self.slot_trace.remove(&key);
+            }
             if matches!(result, Ok(BuiltTile::Meshed(_) | BuiltTile::Far(..))) {
                 if let Some(t) = asked_at
                     && key.distance(glam::DVec2::new(cam.x, cam.z)).0 < 512.0
@@ -8188,6 +8276,9 @@ impl Lod {
             }
         }
         timing::report(self.pending.len(), self.inbox.len());
+        if !self.pending.is_empty() {
+            trace::slots(self.pending.iter(), &self.asked_at, glam::DVec2::new(cam.x, cam.z), &self.slot_trace);
+        }
         // chiacraft (lod-ab, 12-02): the tiles a screen holds by the window's pixels, not the world's
         // (smaller under render scale or an upscaler): a low render scale blurs, it doesn't coarsen
         // the far terrain (`screen`).
@@ -13253,7 +13344,6 @@ impl Lod {
         let lane_at = view.map_or(DVec2::ZERO, |v| DVec2::new(v.pos.x, v.pos.z));
         let is_near = |k: &TileKey| k.distance(lane_at).0 <= NEAR_LANE_REACH;
         let mut near_pending = if lane { self.pending.iter().filter(|k| is_near(k)).count() } else { 0 };
-        trace::slots(self.pending.iter(), &self.asked_at, lane_at, near_pending);
         if lane {
             let mut near: Vec<(f64, usize, TileKey)> = self
                 .wanted
@@ -13425,6 +13515,7 @@ impl Lod {
             }
             self.pending.insert(key);
             // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+            let slot = trace::Slot::begin(&mut self.slot_trace, key);
             if near_tile {
                 near_pending += 1;
                 jobs::mark_near(key);
@@ -13463,10 +13554,16 @@ impl Lod {
                 let busy = timing::start();
                 timing::stamp(key, timing::Stage::Started);
                 if !alive.read().contains(&key) {
+                    // tile-key: skip (request diagnostics only)
+                    slot.set(trace::Phase::Cancelled);
+                    // tile-key: end skip
                     let _ = done.send(Ok(BuiltTile::Dropped(key)));
                     return;
                 }
                 let t0 = Instant::now();
+                // tile-key: skip (request diagnostics only)
+                slot.set(trace::Phase::Columns);
+                // tile-key: end skip
                 let (columns, column_hash) = tile_columns(
                     key,
                     columns.as_deref(),
@@ -13477,6 +13574,9 @@ impl Lod {
                 );
                 tile_columns_timed(cells, t0.elapsed());
                 trace::step(key, "columns", 0, false);
+                // tile-key: skip (request diagnostics only)
+                slot.set(trace::Phase::Cache);
+                // tile-key: end skip
                 timing::stamp(key, timing::Stage::Columns);
                 let edits: Vec<_> = edits
                     .iter()
@@ -13486,6 +13586,9 @@ impl Lod {
                     .collect();
                 let pre = prefilter(key.level);
                 let tile_custom = |far| {
+                    // tile-key: skip (request diagnostics only)
+                    slot.set(trace::Phase::Custom);
+                    // tile-key: end skip
                     let custom = super::terrain_gpu::tile_custom(
                         content(),
                         dim,
@@ -13505,6 +13608,9 @@ impl Lod {
                     let trees = far_tree_layer_on();
                     trace::step(key, "far-made", 0, false);
                     let seq = GROVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    // tile-key: skip (request diagnostics only)
+                    slot.set(trace::Phase::Inbox);
+                    // tile-key: end skip
                     let _ = done.send(Ok(BuiltTile::Far(key, custom, trees, seq)));
                     // chiacraft (far-tree-cover, 12-07): its groves after its ground, in their own job
                     // (the Manager: the ground's making must not wait on them).
@@ -13545,13 +13651,22 @@ impl Lod {
                 timing::stamp(key, timing::Stage::Cached);
                 if let Some(mesh) = loaded {
                     trace::step(key, "cache-hit", 0, false);
+                    // tile-key: skip (request diagnostics only)
+                    slot.set(trace::Phase::Inbox);
+                    // tile-key: end skip
                     let _ = done.send(Ok(BuiltTile::Meshed(Arc::new(mesh))));
                 } else if probe {
                     trace::step(key, "cache-miss", 0, true);
+                    // tile-key: skip (request diagnostics only)
+                    slot.set(trace::Phase::Inbox);
+                    // tile-key: end skip
                     let _ = done.send(Err(key));
                 } else {
                     let custom = tile_custom(false);
                     trace::step(key, "to-gpu-queue", 0, false);
+                    // tile-key: skip (request diagnostics only)
+                    slot.set(trace::Phase::GpuQueue);
+                    // tile-key: end skip
                     let _ = jobs.send(LodJob {
                         dim,
                         seed,
@@ -13566,6 +13681,9 @@ impl Lod {
                         prefilter: pre,
                         alive,
                         sites,
+                        // tile-key: skip (request diagnostics only)
+                        slot,
+                        // tile-key: end skip
                         order,
                     });
                 }

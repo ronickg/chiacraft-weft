@@ -983,6 +983,9 @@ impl GpuTerrain {
         // chiacraft (lod-ab 11-29): the trace's dispatch step, with the queue left behind it.
         if super::lod::trace::on() {
             for j in &batch {
+                // tile-key: skip (request diagnostics only)
+                j.slot.set(super::lod::trace::Phase::Readback);
+                // tile-key: end skip
                 super::lod::trace::step(j.key, "gpu-dispatch", self.lod_queue.len(), false);
             }
         }
