@@ -829,6 +829,13 @@ const NEAR_LANE_REACH: f64 = 256.0;
 fn near_lane() -> bool {
     config::try_by_name("core:lod_near_lane").is_some_and(|id| config::get(id) != 0.0)
 }
+/// A parent on the camera path can replace its coarse cover only when all required
+/// children have coverage. In tfLR1 the last missing L6 sibling was 2727 blocks away.
+/// Only promote existing requests, never add to the wanted tree or cross a root.
+fn camera_sibling(key: TileKey, camera: TileKey, max_level: u32) -> bool {
+    key.level < max_level && key.parent() == camera.ancestor_at(key.level + 1)
+}
+
 /// chiacraft (soft tp, 12-12, `core:lod_soft_tp`, off): for `SOFT_TP_FAST` after a teleport memsoft checks
 /// every `SOFT_TP_EVERY`, not once a second. tfCEb1: its check at the teleport saw the old spot's tiles
 /// (98% used, 98% picked) and the next came 1 s later (8% picked, 69% spare -> up a step), so the share
@@ -13339,10 +13346,15 @@ impl Lod {
         // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
         // chiacraft (near lane, 12-12, `core:lod_near_lane`): the tiles wanted within `NEAR_LANE_REACH` of the
         // camera first, nearest first, ahead in the GPU queue too (behind holes); far tiles stop `NEAR_LANE`
-        // slots short of the cap. And `WEFT_LOD_TRACE`'s line of what holds the slots.
+        // slots short of the cap. Camera siblings follow the original near tiles by distance.
         let lane = near_lane() && view.is_some();
         let lane_at = view.map_or(DVec2::ZERO, |v| DVec2::new(v.pos.x, v.pos.z));
-        let is_near = |k: &TileKey| k.distance(lane_at).0 <= NEAR_LANE_REACH;
+        let siblings = lane && config::try_by_name("core:lod_near_siblings").is_some_and(|id| config::get(id) != 0.0);
+        let cell = (lane_at / f64::from(CELLS)).floor().as_ivec2();
+        let camera = TileKey { level: 0, x: cell.x, z: cell.y };
+        let is_near = |k: &TileKey| {
+            k.distance(lane_at).0 <= NEAR_LANE_REACH || siblings && camera_sibling(*k, camera, max_level)
+        };
         let mut near_pending = if lane { self.pending.iter().filter(|k| is_near(k)).count() } else { 0 };
         if lane {
             let mut near: Vec<(f64, usize, TileKey)> = self
@@ -14699,6 +14711,24 @@ mod tests {
         let mut shown = Vec::new();
         assert!(lod.cover(fine.parent(), &needed, &mut shown));
         assert_eq!(shown, [fine.parent()]);
+    }
+
+    #[test]
+    fn camera_lane_completes_one_group_per_level() {
+        // Camera (90, -150) in tfLR1, including its negative Z coordinate.
+        let camera = TileKey { level: 0, x: 2, z: -5 };
+        let root = TileKey { level: 7, x: 0, z: -1 };
+        let last = TileKey { level: 6, x: 1, z: -2 };
+        assert!(camera_sibling(last, camera, 7));
+        assert!(!camera_sibling(root, camera, 7));
+        assert!(!camera_sibling(TileKey { x: -1, ..last }, camera, 7));
+        assert!(!camera_sibling(last, camera, 6));
+        for level in 1..=7 {
+            let parent = camera.ancestor_at(level);
+            assert!(parent.children().into_iter().all(|k| camera_sibling(k, camera, 7)));
+            let neighbour = TileKey { z: parent.z + 1, ..parent };
+            assert!(neighbour.children().into_iter().all(|k| !camera_sibling(k, camera, 7)));
+        }
     }
 
     /// chiacraft (lod-error-order, 12-11): the GPU queue's key keeps request()'s order: holes on screen, then
