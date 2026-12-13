@@ -1,0 +1,70 @@
+# Disposable indexed island world. Start with --view 16 --hide-hud and a capture directory.
+# First clip orbits the island and pans in place. Second crosses the same shoreline four times.
+# Keep the six-second delay to separate the first autosave from the dive.
+chat /tk mode spectator
+loaded
+idle
+chat /rule core:mob_spawning 0
+chat /tk mode spectator
+key F1
+set_config core:fov 70
+set_config core:lod_distance 256
+set_config core:vsync 0
+set_config core:fps_limit 0
+chat /weather clear 99999
+chat /time set 6000
+chat /tp 90 161 -430
+wait 4
+loaded
+until lod_index_built within 600
+until compiling < 1 within 300
+look 180 -10
+lod_settled 45
+idle
+wait 6
+capture start swoop 60
+wait 1
+origin
+via -22 -40 115 185 -2
+via -3 -46 220 206 14
+via 46 -15 290 216 -2
+via 118 80 335 240 -38
+via 210 170 400 265 -74
+via 330 86 482 312 -48
+via 348 0 570 357 -16
+via 270 -21 633 395 6
+via 173 31 599 411 -25
+via 46 112 505 460 -55
+via -10 23 347 534 -22
+via 14 -25 190 552 5
+travel 26 linear
+wait 1
+glide 395 18 1.4
+facing
+glide 540 -37 1.5
+facing
+glide 540 -7 0.9
+facing
+wait 1
+capture stop
+capture start cross 60
+wait 1
+origin
+via -14 30 -355 180 -10
+travel 3.5 linear
+wait 1
+origin
+via 14 -30 355 180 -7
+travel 3.5 linear
+wait 1
+origin
+via -14 30 -355 180 -10
+travel 3.5 linear
+wait 1
+origin
+via 14 -30 355 180 -7
+travel 3.5 linear
+wait 2
+capture stop
+lod_settled 15
+quit
