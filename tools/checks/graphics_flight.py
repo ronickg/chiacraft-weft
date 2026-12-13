@@ -65,6 +65,8 @@ def main():
     parser.add_argument("--depth-mask", type=int, choices=range(8))
     parser.add_argument("--hiz-refine", type=int, choices=(0, 1), help="refine distant terrain depth queries")
     parser.add_argument("--clusters", type=int, choices=(0, 1), help="cull dense terrain in smaller groups")
+    for option in ("far-spatial", "water-specialize", "rc-reuse-cells"):
+        parser.add_argument("--" + option, choices=(0, 1), type=int, help="launch override for core:" + option.replace("-", "_"))
     parser.add_argument("--probe-split", type=int, choices=(0, 1), help="use legacy CPU terrain and split sky probes")
     parser.add_argument("--sustain", action="store_true", help="append 88 seconds of continuous sunset flight")
     parser.add_argument("--gpu-index", type=int, help="log nvidia-smi temperature and clocks for this GPU during the flight")
@@ -84,6 +86,10 @@ def main():
         parser.error("--clock-reasons requires --gpu-index")
     if args.gpu_index is not None and (args.gpu_index < 0 or args.export):
         parser.error("--gpu-index requires a nonnegative GPU index and a local run")
+    overrides = {k: vars(args)[k] for k in ("far_spatial", "water_specialize", "rc_reuse_cells")
+                 if vars(args)[k] is not None}
+    if args.export and overrides:
+        parser.error("pass launch overrides to the external launcher via --config before terrain uploads")
     if args.export:
         with args.out.open("x") as f:
             f.write(route)
@@ -117,6 +123,7 @@ def main():
                    "core:lod_flap_log=1", "core:lod_standin_local=1", "core:lod_drop_covered=0",
                    "core:lod_error_order=1", "core:lod_masked_parent=0", "core:lod_level_log=1",
                    "core:lod_face_mb=374", "core:lod_near_lane=1", "core:lod_soft_tp=1", "core:lod_near_siblings=1"]
+    config.extend(f"core:{k}={v}" for k, v in overrides.items())
     exe = args.exe.resolve()
     cmd = [str(exe), "--run-dir", str(run), "--world", args.world, "--script", str(out / "script.txt"),
            "--size", size, "--hide-hud", "--view", "8" if laptop else "16", "--frame-trace",
@@ -127,7 +134,7 @@ def main():
         cmd.append("--animate-script")
     if laptop:
         cmd += ["--shader-pack-after", "6"]
-    meta.update(telemetry_gpu=args.gpu_index, exe_sha256=digest(exe), args=cmd, depth_mask=args.depth_mask,
+    meta.update(overrides=overrides, telemetry_gpu=args.gpu_index, exe_sha256=digest(exe), args=cmd, depth_mask=args.depth_mask,
                 hiz_refine=args.hiz_refine, probe_split=args.probe_split, clusters=args.clusters,
                 shaders={p.name: digest(p) for p in [pack / "pack.cfg", *sorted(pack.glob("*.wgsl"))]})
     (out / "run.json").write_text(json.dumps(meta, indent=2))

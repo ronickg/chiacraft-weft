@@ -242,11 +242,22 @@ fn far_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     if !t.hidden && !covered && ground == 6u && e.cluster_stride > 0u && (far.flags & FAR_CLUSTERS) != 0u {
         t.first = e.offset;
         t.stride = e.cluster_stride;
+        // Descend only into children intersecting a drawable side.
+        // A range spanning two sides stays live if either side is seen.
+        var candidates = 0u;
         for (var r = 0u; r < 6u; r++) {
-            t.count += table[i].counts[0][r];
+            let n = table[i].counts[0][r];
+            if seen[r] && n > 0u {
+                let first = t.count / t.stride;
+                let last = (t.count + n - 1u) / t.stride;
+                candidates |= ((2u << last) - (1u << first));
+            }
+            t.count += n;
         }
         let base = vec3(lo.x, -cc.y * 16, lo.z);
-        for (var j = 0u; j < 8u && j * t.stride < t.count; j++) {
+        while candidates != 0u {
+            let j = firstTrailingBit(candidates);
+            candidates &= candidates - 1u;
             if cluster_hidden(i, j, base, frac, refine) {
                 t.skip |= 1u << j;
             }

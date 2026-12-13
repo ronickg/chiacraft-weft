@@ -101,16 +101,46 @@ the preceding view. Missing counters do not imply zero rejections. Compare
 whole-frame timings with extra probes off. Include the cull cost when
 interpreting changes in terrain depth and color times.
 
+## Isolating renderer changes
+
+Local graphics flights accept `--water-specialize`, `--far-spatial` and
+`--rc-reuse-cells`, each with a value of 0 or 1. For an exported route, pass the
+equivalent launch settings `--config core:water_specialize=1`, `--config core:far_spatial=1`
+and `--config core:rc_reuse_cells=1` to the game. Spatial ordering defaults to 0. The other two default to 1.
+Change one at a time and keep timing runs separate from instrumented passes.
+
+* Water specialization only handles eligible all-water draws with pack support.
+  Mixed draws keep their original shader and order. The detailed water counter
+  measures draws, so it cannot tell how much screen area was shaded.
+* Spatial grouping changes the order within dense opaque terrain runs on upload.
+  Relaunch to compare the same tiles. Compare culling, depth and color costs together.
+* Radiance reuse caches one previous padded voxel volume on the worker. The worker
+  rebuilds changed or newly exposed cubes and reapplies dynamic lights each solve.
+  Use `client::radiance=debug` near solid terrain to check for actual reuse.
+  A high flight can skip solving entirely.
+
+For image comparisons install Pillow and NumPy. Use matching poses and fixed shader
+time for pairs. Pass at least three stationary samples in capture order for a hold.
+
+```sh
+python3 tools/checks/flight_report.py stdout.log comparison --shots previous current --hold hold01.png hold02.png hold03.png
+```
+
+Paired images include local luma SSIM over 8 × 8 blocks and the worst block location.
+`hold.csv` marks reversals at the middle sample using the smaller of two opposing
+luma steps. Check the peak 64 × 64 region visually. Animation and exposure changes
+can also trigger this measure. Sparse samples can miss single-frame glitches.
+
 ## Translucent timings
 
 On detailed passes the GPU markers subdivide the translucent interval. Each value
 measures time since the preceding marker. `probe_late_depth` includes depth capture
 and atmosphere sampling. `probe_late_copy` and `probe_late_clouds` cover the opaque
 scene copy and soft cloud passes when enabled. `probe_late_sky` ends after drawing
-the sky. With CPU distant glass runs, `interval_far_slab` is the gap from sky to the
-start of those runs, `probe_world_lod_glass` covers the distant surface runs and
-`probe_late_surfaces` covers the remaining surfaces, including near water and glass.
-Without CPU distant glass runs, the slab and near surfaces share `probe_late_surfaces`.
+the sky. The `probe_late_slab` marker separates the far slab from
+near water and glass in `probe_late_surfaces`. The report also includes any gap
+before CPU distant glass runs in `interval_far_slab`. Older logs without the marker
+can include slab time in the remaining surfaces when CPU distant glass is absent.
 Wakes and the final pass boundary remain outside these probes.
 
 `interval_before_glass` covers preparation through sky and any separately timed slab. Avoid

@@ -74,6 +74,15 @@ def probe_intervals(fields):
         previous = name, value
     if previous and previous[0] == "world_cubes":
         totals["interval_unclassified"] += previous[1]
+    if "probe_late_slab" in totals:
+        # A dedicated marker after the slab removes the ambiguity of a
+        # world_cubes marker with zero CPU-side LOD draws. Keep that small
+        # setup interval in the legacy aggregate so no work disappears.
+        totals["interval_far_slab"] = totals["probe_late_slab"] + totals.get("interval_far_slab", 0)
+        totals["interval_before_glass"] = totals["interval_far_slab"] + sum(
+            totals["probe_late_" + part] for part in ("depth", "copy", "clouds", "sky")
+        )
+        return totals
     # Settled glass can live entirely in the GPU table. Without a CPU
     # glass marker the slab shares late_surfaces with near draws. Count
     # only the known preparation cost, once, for the legacy aggregate.
@@ -127,6 +136,10 @@ def read_run(path, telemetry=None, sustain=False, clock_reasons=False):
             hit = re.search(r"far clusters: (\d+) of (\d+) quads skipped", line)
             if hit:
                 active.setdefault("clusters", []).append(tuple(map(int, hit.groups())))
+        if active is not None and "water pipeline:" in line:
+            match = re.search(r"water pipeline: (\d+) of (\d+) near draws", line)
+            if match:
+                active.setdefault("water", []).append(tuple(map(int, match.groups())))
         if "FLIGHT1 " in line:
             row = line.split("FLIGHT1 ", 1)[1].split()
             frame = int(row[0])
@@ -229,6 +242,11 @@ def summarize(path, out, telemetry=None, sustain=False, clock_reasons=False):
         report = dict(scene=name, paired=len(matched), detailed=detail, holes=scene["holes"],
                       **pacing(times))
         report.update(scene.get("telemetry", {}))
+        if water := scene.get("water"):
+            specialized, total = map(sum, zip(*water))
+            report.update(water_draws=specialized, near_translucent_draws=total)
+            if total:
+                report["water_draw_percent"] = 100 * specialized / total
         if samples := scene.get("clusters"):
             skipped = sum(s[0] for s in samples)
             eligible = sum(s[1] for s in samples)
@@ -254,6 +272,10 @@ def summarize(path, out, telemetry=None, sustain=False, clock_reasons=False):
                   f"depth {report.get('probe_table_depth', 0):.3f} ms, "
                   f"opaque {report['probe_table_land']:.3f} ms, "
                   f"translucent {report.get('probe_table_glass', 0):.3f} ms")
+        if "water_draw_percent" in report:
+            print(f"  water-only shader {report['water_draw_percent']:.1f}% of near translucent draws")
+        if "probe_late_slab" in report:
+            print(f"  far slab {report['probe_late_slab']:.3f} ms, remaining surfaces {report.get('probe_late_surfaces', 0):.3f} ms")
         if "probe_post_final" in report:
             print(f"  final draw {report['probe_post_final']:.3f} ms of {report['effects']:.3f} ms effects")
         if "probe_late_surfaces" in report:
@@ -296,7 +318,71 @@ def compare(out, summaries, reference):
     write_csv(out / "delta.csv", changes)
 
 
+def block_metrics(a, b):
+    """Luma SSIM in non-overlapping 8x8 blocks. Coordinates are in source pixels."""
+    import numpy as np
+
+    def blocks(image):
+        w, h = image.size
+        gray = np.asarray(image.convert("L"), dtype=np.float32)
+        padded = np.pad(gray, ((0, -h % 8), (0, -w % 8)), mode="edge")
+        return padded.reshape(padded.shape[0] // 8, 8, -1, 8)
+
+    x, y = blocks(a), blocks(b)
+    def avg(z):
+        return z.mean(axis=(1, 3))
+    u, v = avg(x), avg(y)
+    c1, c2 = (0.01 * 255)**2, (0.03 * 255)**2
+    var_x, var_y = np.maximum(avg(x*x) - u*u, 0), np.maximum(avg(y*y) - v*v, 0)
+    cov = avg(x*y) - u*v
+    score = (2*u*v + c1) * (2*cov + c2) / ((u*u + v*v + c1) * (var_x + var_y + c2))
+    row, col = np.unravel_index(score.argmin(), score.shape)
+    return dict(ssim_8x8=float(score.mean()), worst_ssim=float(score[row, col]),
+                worst_x=int(col*8), worst_y=int(row*8))
+
+
+def temporal_report(paths, out):
+    """Locate abrupt changes and one-sample reversals in a fixed-camera sequence."""
+    import numpy as np
+    from PIL import Image
+
+    if len(paths) < 3:
+        raise ValueError("need three or more ordered images from one camera hold")
+    rows = []
+    previous = delta = None
+    for path in paths:
+        with Image.open(path) as image:
+            current = np.asarray(image.convert("L"), dtype=np.int16)
+        if previous is not None:
+            if current.shape != previous.shape:
+                raise ValueError(f"hold resolution changed at {path}")
+            step = current - previous
+            row = dict(frame=path.name, mean_step=float(np.abs(step).mean()),
+                       fraction_step_over_16=float((np.abs(step) > 16).mean()))
+            if delta is not None:
+                # Change in both directions across the same pixel. Exclude
+                # monotone exposure ramps. Attribute it to the middle sample.
+                bounce = np.where((step < 0) != (delta < 0), np.minimum(abs(step), abs(delta)), 0)
+                h, w = bounce.shape
+                yi, xi = np.arange(0, h, 64), np.arange(0, w, 64)
+                area = np.minimum(h-yi, 64)[:, None] * np.minimum(w-xi, 64)
+                tiles = np.add.reduceat(np.add.reduceat(bounce, yi, axis=0), xi, axis=1) / area
+                i, j = np.unravel_index(tiles.argmax(), tiles.shape)
+                rows[-1].update(mean_reversal=float(bounce.mean()), fraction_reversal_over_16=float((bounce > 16).mean()),
+                                peak_tile=float(tiles[i, j]), peak_x=int(xi[j]), peak_y=int(yi[i]))
+            rows.append(row)
+            delta = step
+        previous = current
+    write_csv(out, rows)
+
+
+
 def compare_shots(before, after, out):
+    try:
+        import numpy
+    except ImportError:
+        print("NumPy missing, skipping block SSIM")
+        numpy = None
     from PIL import Image, ImageChops, ImageStat
 
     stats = []
@@ -305,13 +391,14 @@ def compare_shots(before, after, out):
         a, b = images
         if a.size != b.size:
             raise ValueError(f"resolution changed for {name}")
+        scores = block_metrics(a, b) if numpy is not None else {}
         diff = ImageChops.difference(a, b)
         peak = ImageChops.lighter(*diff.split()[:2])
         peak = ImageChops.lighter(peak, diff.getchannel("B"))
         count = sum(peak.histogram()[17:])
         diff.point(lambda p: min(255, p*4)).save(out / (name + "-diff.png"))
         stats.append(dict(scene=name, mean_abs_rgb=fmean(ImageStat.Stat(diff).mean),
-                          fraction_over_16=count / (a.width * a.height)))
+                          fraction_over_16=count / (a.width * a.height), **scores))
     write_csv(out / "images.csv", stats)
 
 
@@ -324,6 +411,7 @@ def main():
     parser.add_argument("--telemetry", type=Path, help="single-GPU nvidia-smi CSV started at launch")
     parser.add_argument("--clock-reasons", action="store_true", help="decode NVIDIA thermal limits from CSV column six")
     parser.add_argument("--shots", nargs=2, type=Path, metavar=("BEFORE", "AFTER"))
+    parser.add_argument("--hold", nargs="+", type=Path, help="ordered PNG samples from one stationary camera")
     args = parser.parse_args()
     if args.clock_reasons and not args.telemetry:
         parser.error("--clock-reasons requires --telemetry")
@@ -331,6 +419,8 @@ def main():
     summaries = summarize(args.log, args.out, args.telemetry, args.sustain, args.clock_reasons)
     if args.reference:
         compare(args.out, summaries, args.reference)
+    if args.hold:
+        temporal_report(args.hold, args.out / "hold.csv")
     if args.shots:
         compare_shots(*args.shots, args.out)
 

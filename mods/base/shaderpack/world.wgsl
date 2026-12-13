@@ -3134,7 +3134,7 @@ fn glass_remix_lit(in: VOut, albedo: vec4<f32>, cs: f32) -> RemixLit {
     }
     return RemixLit((refl * f + glint) / a, a, vec3(0.0), false);
 }
-fn translucent(in: VOut) -> vec4<f32> {
+fn translucent(in: VOut, water_only: bool) -> vec4<f32> {
     if scene.rt.x > 2.5 {
         return plain_translucent(in);
     }
@@ -3148,7 +3148,7 @@ fn translucent(in: VOut) -> vec4<f32> {
     var glass_over = false;
     // (One copy of the glass's lighting for glass and `water_plain`'s water: two made the shader
     // much slower to compile.)
-    let is_water = in.kind.x == TINT_WATER;
+    let is_water = water_only || in.kind.x == TINT_WATER;
     let remix = !is_water && glass_remix();
     let lit_water = is_water && !water_plain(in);
     // Only legacy water uses the animated texture. Physical water gets its
@@ -3225,7 +3225,18 @@ fn fs_translucent(in: VOut) -> @location(0) vec4<f32> {
     if band_left(in) {
         discard;
     }
-    return pass_tint(translucent(in), vec3(0.15, 0.35, 1.0), true);
+    return pass_tint(translucent(in, false), vec3(0.15, 0.35, 1.0), true);
+}
+
+// A constant water predicate lets the driver remove glass and tinted
+// background shading. Keep legacy water, fog and all reflection samples.
+@fragment
+fn fs_water_quads(in: VOut) -> @location(0) vec4<f32> {
+    look_init();
+    if band_left(in) {
+        discard;
+    }
+    return pass_tint(translucent(in, true), vec3(0.15, 0.35, 1.0), true);
 }
 
 // A face's upper layers (a grass side's overlay; `mesher::UPPER`): what `fs_translucent` draws

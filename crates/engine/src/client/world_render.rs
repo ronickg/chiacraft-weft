@@ -812,6 +812,7 @@ pub type MeshKey = (u64, IVec3);
 
 /// A cube's translucent quads and where they are on the GPU.
 struct SortedQuads {
+    water_only: bool,
     page: u32,
     offset: u32,
     quads: Vec<[u32; 8]>,
@@ -878,6 +879,7 @@ struct ColorPipes {
     face: [PipelineId; 4],
     quad: [PipelineId; 4],
     lod: PipelineId,
+    water: Option<PipelineId>,
     lod_open: Option<PipelineId>,
     lod_end: Option<PipelineId>,
     lod_on_depth: Option<[PipelineId; 3]>,
@@ -916,6 +918,7 @@ const WORLD_ENTRIES: &[&str] = &[
     "fs_cutout",
     "fs_translucent",
     "fs_layers",
+    "fs_water_quads",
     "fs_lod",
     "fs_lod_open",
     "fs_lod_end",
@@ -960,6 +963,7 @@ const CALM_ENTRIES: &[&str] = &[
     "fs_cutout",
     "fs_translucent",
     "fs_layers",
+    "fs_water_quads",
     "fs_lod",
     "fs_lod_open",
     "fs_lod_end",
@@ -1133,6 +1137,7 @@ pub struct WorldRenderer {
     /// By mesh layer: opaque, cutout, translucent, upper layers of faces.
     face_pipes: [PipelineId; 4],
     quad_pipes: [PipelineId; 4],
+    water_pipe: Option<PipelineId>,
     lod_pipe: PipelineId,
     /// Distant terrain's tiles that lie wholly outside the cubes' mask (`lod_half`), when the pack's
     /// `world.wgsl` has `fs_lod_open`: no `discard`, which can't happen there anyway, so a tiled GPU
@@ -1633,6 +1638,7 @@ impl WorldRenderer {
             shadow_offsets: Default::default(),
             face_pipes,
             quad_pipes,
+            water_pipe: Self::water_pipeline(gpu, &shader),
             lod_pipe,
             lod_open_pipe,
             lod_end_pipe,
@@ -1833,6 +1839,7 @@ impl WorldRenderer {
             face,
             quad,
             lod,
+            water: Self::water_pipeline(gpu, s),
             lod_open: Self::lod_open_pipeline(gpu, s, "fs_lod_open"),
             lod_end: Self::lod_open_pipeline(gpu, s, "fs_lod_end"),
             lod_on_depth: Self::lod_depth_pipelines(gpu, s, true),
@@ -1901,6 +1908,9 @@ impl WorldRenderer {
                 descs.push(desc(s, vs, Some(layers), true, layer_depth, Blend::Alpha, true));
             }
             descs.push(desc(s, "vs_lod", Some("fs_lod"), true, depth_write, Blend::None, true));
+            if s.module.entry_points.iter().any(|e| e.name == "fs_water_quads") {
+                descs.push(desc(s, "vs_quad", Some("fs_water_quads"), true, depth_read, Blend::Alpha, true));
+            }
             for entry in ["fs_lod_open", "fs_lod_end"] {
                 if lod_open_entry(s, entry) && !(entry == "fs_lod_end" && cfg!(target_os = "android")) {
                     descs.push(desc(s, "vs_lod", Some(entry), true, depth_write, Blend::None, true));
@@ -2280,6 +2290,7 @@ impl WorldRenderer {
         std::mem::swap(&mut self.face_pipes, &mut set.face);
         std::mem::swap(&mut self.quad_pipes, &mut set.quad);
         std::mem::swap(&mut self.lod_pipe, &mut set.lod);
+        std::mem::swap(&mut self.water_pipe, &mut set.water);
         std::mem::swap(&mut self.lod_open_pipe, &mut set.lod_open);
         std::mem::swap(&mut self.lod_end_pipe, &mut set.lod_end);
         std::mem::swap(&mut self.lod_on_depth, &mut set.lod_on_depth);
@@ -2323,6 +2334,7 @@ impl WorldRenderer {
                 .into_iter()
                 .chain(set.quad)
                 .chain([set.lod])
+                .chain(set.water)
                 .chain(set.lod_open)
                 .chain(set.lod_end)
                 .chain(set.lod_on_depth.into_iter().flatten())
@@ -2466,6 +2478,28 @@ impl WorldRenderer {
             true,
         )?;
         Some([forest, surfaces])
+    }
+
+    /// Optional pack entry for world quads whose entire draw has water tint.
+    /// Match the ordinary translucent pipeline's attachments and depth exactly.
+    fn water_pipeline(gpu: &mut dyn Backend, shader: &Shader) -> Option<PipelineId> {
+        if !shader.module.entry_points.iter().any(|e| e.name == "fs_water_quads") {
+            return None;
+        }
+        gpu.create_pipeline(&PipelineDesc {
+            label: "water quads",
+            shader,
+            vertex: "vs_quad",
+            fragment: Some("fs_water_quads"),
+            color: Some(crate::post::world_format()),
+            depth: Some(DepthState { write: crate::packs::translucent_depth(), compare: Compare::GreaterEqual }),
+            blend: Blend::Alpha,
+            cull_back: true,
+            topology: Topology::Triangles,
+            motion: crate::post::motion(),
+        })
+        .map_err(|e| log::warn!("water quads using mixed shader: {}", e.0))
+        .ok()
     }
 
     /// `lod_open_pipe` (`entry` "fs_lod_open") or `lod_end_pipe` ("fs_lod_end"): None when the
@@ -3439,6 +3473,7 @@ impl WorldRenderer {
                     .chain(self.lod_shadow_pipe.take())
                     .chain(self.forest_shadow_pipe.take())
                     .chain(self.shadow_tint_pipes.take().into_iter().flatten())
+                    .chain(self.water_pipe.take())
                     .chain(self.lod_open_pipe.take())
                     .chain(self.lod_end_pipe.take())
                     .chain(self.lod_depth_pipes.take().into_iter().flatten())
@@ -3451,6 +3486,7 @@ impl WorldRenderer {
                 {
                     let s = &shader;
                     self.fade_pipes = Self::fade_pipelines(gpu, s);
+                    self.water_pipe = Self::water_pipeline(gpu, s);
                     self.lod_open_pipe = Self::lod_open_pipeline(gpu, s, "fs_lod_open");
                     self.lod_end_pipe = Self::lod_open_pipeline(gpu, s, "fs_lod_end");
                     self.lod_depth_pipes = Self::lod_depth_pipelines(gpu, s, false);
@@ -3727,6 +3763,7 @@ impl WorldRenderer {
             .chain(self.shadow_pipes.take().into_iter().flatten())
             .chain(self.lod_shadow_pipe.take())
             .chain(self.forest_shadow_pipe.take())
+            .chain(self.water_pipe.take())
             .chain(self.lod_open_pipe.take())
             .chain(self.lod_end_pipe.take())
             .chain(self.lod_depth_pipes.take().into_iter().flatten())
@@ -3867,9 +3904,16 @@ impl WorldRenderer {
             land.iter()
                 .flat_map(|q| std::iter::once(q[1] & crate::gpu_layout::face::TEX_MASK).chain(crate::gpu_layout::lod_cover_pattern(q))),
         );
+        let indirect = INDIRECT_COUNT && gpu.draw_count();
+        let ordered = if indirect && crate::config::try_by_name("core:far_spatial").is_some_and(|id| crate::config::get(id) > 0.5) {
+            super::far_table::spatial_land(key, land, &counts[super::lod::ALWAYS])
+        } else {
+            None
+        };
+        let uploaded = ordered.as_deref().unwrap_or(land);
         let buf = self.faces.buffer(a.page);
         if !land.is_empty() {
-            gpu.write_buffer(buf, a.offset as u64 * 16, bytemuck::cast_slice(land));
+            gpu.write_buffer(buf, a.offset as u64 * 16, bytemuck::cast_slice(uploaded));
         }
         if !forest.is_empty() {
             // Disk tiles store stable prototype numbers. Bindless handles belong to this device.
@@ -3921,8 +3965,8 @@ impl WorldRenderer {
                 j.touched.push(key);
             }
         }
-        if INDIRECT_COUNT && gpu.draw_count()
-            && let Some(clusters) = super::far_table::clusters(key, &land[..always.min(land.len())])
+        if indirect && always <= uploaded.len()
+            && let Some(clusters) = super::far_table::clusters(key, &uploaded[..always])
         {
             self.lod_clusters.insert(key, clusters);
         }
@@ -4296,6 +4340,11 @@ impl WorldRenderer {
                 self.sorted.insert(
                     key,
                     SortedQuads {
+                        // Same four tint bits as vs_quad. Sorting cannot change this predicate.
+                        water_only: mesh.quads[2].iter().all(|q| {
+                            use crate::gpu_layout::{quad, tint};
+                            (q[5] >> quad::TINT_SHIFT) & tint::MASK == 3
+                        }),
                         page: a.page,
                         offset: a.offset + quad_counts[0] + quad_counts[1],
                         quads: mesh.quads[2].clone(),
@@ -5652,13 +5701,30 @@ impl WorldRenderer {
             runs.push((kind, layer, page, opaque + from, b.1.len() as u32));
         }
         self.translucent = surfaces.unwrap_or(runs.len());
+        let specialize = self.water_pipe.is_some()
+            && crate::config::try_by_name("core:water_specialize").is_some_and(|id| crate::config::get(id) > 0.5);
+        let mut water_draws = 0usize;
         for (j, d) in trans.iter().enumerate() {
             // Fading ones (kind 2 and 3) run as kinds 4 and 5, like the opaque ones.
-            let kind = if d.0 & 2 != 0 { 4 + (d.0 & 1) } else { d.0 };
+            // Keep the sorted sequence and the indirect offsets. Fading,
+            // moving and mixed batches always take their original pipeline.
+            let kind = if d.0 & 2 != 0 {
+                4 + (d.0 & 1)
+            } else if specialize && d.0 == 1 && d.4[3] == 0
+                && self.sorted.get(&(0, cam_cube + IVec3::new(d.4[0], d.4[1], d.4[2]))).is_some_and(|q| q.water_only)
+            {
+                water_draws += 1;
+                8
+            } else {
+                d.0
+            };
             match runs.last_mut() {
                 Some(r) if r.1 == 2 && (r.0, r.1, r.2) == (kind, d.1, d.2) => r.4 += 1,
                 _ => runs.push((kind, d.1, d.2, opaque + lods + j as u32, 1)),
             }
+        }
+        if specialize && crate::settings::gpu_probes() {
+            log::debug!(target: "frame", "water pipeline: {water_draws} of {} near draws", trans.len());
         }
         (self.parts, self.trans, self.runs) = (parts, trans, runs);
         self.buffers = Some((gbuf, obuf, ibuf, fbuf, scene, rbuf, dry_buf));
@@ -5898,6 +5964,8 @@ impl WorldRenderer {
                     self.bind_run(list, pipe, records, origins)
                 });
         }
+        // Fixed boundary, including on frames with no CPU-side LOD glass.
+        crate::diag::probe(list, "late_slab");
         let n = self.runs.len();
         if self.buffers.is_some() && self.translucent < n {
             self.emit(list, self.translucent..n);
@@ -5987,6 +6055,7 @@ impl WorldRenderer {
     /// 5 faces and quads fading where the cubes end (`fade_pipes`, the plain ones without them).
     fn pipe_of(&self, kind: u8, layer: u8, page: u32) -> (PipelineId, BufferId) {
         match (kind, self.fade_pipes) {
+            (8, _) => (self.water_pipe.unwrap_or(self.quad_pipes[2]), self.quads.buffer(page)),
             (0, _) => (self.face_pipes[layer as usize], self.faces.buffer(page)),
             // upstream Weft's distant forest (1) and see-through surfaces (2).
             (3 | 6 | 7, _) if layer > 0 => (
@@ -7547,7 +7616,7 @@ fn lod_open_entry(shader: &Shader, entry: &str) -> bool {
 /// Shadows and depth-only ones are small. Other renderers' and traced pipelines go in between.
 fn warm_rank(fragment: Option<&str>) -> u8 {
     match fragment {
-        Some("fs_translucent" | "fs_translucent_fade") => 0,
+        Some("fs_translucent" | "fs_translucent_fade" | "fs_water_quads") => 0,
         Some("fs_layers") => 1,
         Some("fs_opaque" | "fs_opaque_face" | "fs_opaque_fade") => 2,
         Some("fs_cutout" | "fs_cutout_fade") => 3,

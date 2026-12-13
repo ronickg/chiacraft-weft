@@ -1209,6 +1209,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:gpu_probes", ck::BOOL, 0.0, 0.0, 1.0, 1.0),
         // Optional invasive breakdown: CPU terrain traversal and scissored sky draws.
         number("core:gpu_probe_split", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // Spatial order is chosen at tile upload. The water switch is live.
+        number("core:far_spatial", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        number("core:water_specialize", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        number("core:rc_reuse_cells", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // Finer visibility inside dense, rigid terrain runs on indirect-count backends.
         number("core:far_clusters", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // Refine ambiguous depth cells for settled terrain only.

@@ -58,7 +58,8 @@ struct Key {
 
 struct Snapshot {
     origin: IVec3,
-    cubes: Vec<(IVec3, Arc<Cube>)>,
+    cubes: Vec<(IVec3, Arc<Cube>, u32)>,
+    reuse: bool,
     sources: Vec<(IVec3, [u8; 3])>,
 }
 
@@ -75,12 +76,31 @@ impl Worker {
             .name("radiance cascades".into())
             .spawn(move || {
                 let mut colors = FxHashMap::default();
+                let mut previous = None;
                 let shells = std::array::from_fn(|i| Shell::new(i, grid));
-                while let Ok(snapshot) = input.recv() {
+                while let Ok(mut snapshot) = input.recv() {
                     let start = Instant::now();
                     let origin = snapshot.origin;
-                    let cells = snapshot.voxels(&materials, &mut colors, grid);
-                    let mut atlas = solve(&cells, &shells, side);
+                    let sources = std::mem::take(&mut snapshot.sources);
+                    let reuse = snapshot.reuse;
+                    let mut volume = snapshot.voxels(&materials, &mut colors, grid, previous.as_ref());
+                    // Dynamic light must never end up in the static cache, even
+                    // when several sources occupy the same cell.
+                    let mut restore = Vec::with_capacity(sources.len());
+                    for (world, rgb) in sources {
+                        let p = world - volume.corner;
+                        if p.min_element() >= 0 && p.max_element() < grid {
+                            let i = offset(p, grid) as usize;
+                            let cell = &mut volume.cells[i];
+                            restore.push((i, cell.emission));
+                            cell.emission = cell.emission.max(levels(rgb));
+                        }
+                    }
+                    let mut atlas = solve(&volume.cells, &shells, side);
+                    for (i, emission) in restore.into_iter().rev() {
+                        volume.cells[i].emission = emission;
+                    }
+                    previous = reuse.then_some(volume);
                     if legacy {
                         atlas.truncate(12 * side.pow(3) as usize * 4);
                     }
@@ -118,7 +138,7 @@ impl Worker {
                         if p.cmpge(first).all() && p.cmple(last).all() && cube.uniform_state() != Some(crate::content::AIR) {
                             surface = true;
                         }
-                        cubes.push((p, cube.clone()));
+                        cubes.push((p, cube.clone(), stamp));
                         stamp
                     }));
                 }
@@ -136,11 +156,12 @@ impl Worker {
             let local = p - origin + IVec3::splat(PAD);
             (local.min_element() >= 0 && local.max_element() < side + 2 * PAD).then_some((p, v))
         }));
+        let reuse = crate::config::try_by_name("core:rc_reuse_cells").is_some_and(|id| crate::config::get(id) > 0.5);
         self.last = Some(key);
         // Exactly one job outstanding. A closed channel is handled by frame on the next poll.
         self.busy = self
             .jobs
-            .try_send(Snapshot { origin, cubes, sources })
+            .try_send(Snapshot { origin, cubes, sources, reuse })
             .is_ok();
     }
 }
@@ -252,16 +273,45 @@ fn levels(rgb: [u8; 3]) -> Vec3 {
     Vec3::from_array(rgb.map(|v| (v as f32 / 15.0).powi(2)))
 }
 
+// Owned by one worker (one dimension, grid size and material set).
+// Reuse voxel inputs only. Every ray and merge still sees current light.
+struct Volume {
+    corner: IVec3,
+    stamps: FxHashMap<IVec3, u32>,
+    cells: Vec<Cell>,
+}
+
 impl Snapshot {
-    fn voxels(self, assets: &Assets, colors: &mut FxHashMap<u32, Vec3>, grid: i32) -> Vec<Cell> {
+    fn voxels(self, assets: &Assets, colors: &mut FxHashMap<u32, Vec3>, grid: i32, previous: Option<&Volume>) -> Volume {
         let c = content();
         let corner = self.origin - IVec3::splat(PAD);
         // Unloaded cells terminate a ray without emitting or reflecting light.
         let mut cells = vec![Cell { opacity: 15, ..Cell::default() }; grid.pow(3) as usize];
-        for (pos, cube) in self.cubes {
+        let mut stamps = FxHashMap::default();
+        let mut reused = 0;
+        for (pos, cube, stamp) in self.cubes {
+            stamps.insert(pos, stamp);
             let base = pos * 16 - corner;
             let lo = base.max(IVec3::ZERO);
             let hi = (base + IVec3::splat(16)).min(IVec3::splat(grid));
+            // Only copy when every requested voxel lay inside the old
+            // padded volume. Resample newly exposed boundary cubes in full.
+            if let Some(old) = previous.filter(|old| self.reuse && old.stamps.get(&pos) == Some(&stamp)) {
+                let delta = corner - old.corner;
+                if (lo + delta).min_element() >= 0 && (hi + delta).max_element() <= grid {
+                    let len = (hi.x - lo.x) as usize;
+                    for z in lo.z..hi.z {
+                        for y in lo.y..hi.y {
+                            let p = IVec3::new(lo.x, y, z);
+                            let dst = offset(p, grid) as usize;
+                            let src = offset(p + delta, grid) as usize;
+                            cells[dst..dst + len].copy_from_slice(&old.cells[src..src + len]);
+                        }
+                    }
+                    reused += 1;
+                    continue;
+                }
+            }
             for z in lo.z..hi.z {
                 for y in lo.y..hi.y {
                     for x in lo.x..hi.x {
@@ -287,14 +337,8 @@ impl Snapshot {
                 }
             }
         }
-        for (world, rgb) in self.sources {
-            let p = world - corner;
-            if p.min_element() >= 0 && p.max_element() < grid {
-                let cell = &mut cells[offset(p, grid) as usize];
-                cell.emission = cell.emission.max(levels(rgb));
-            }
-        }
-        cells
+        log::debug!("radiance inputs: {reused} of {} cubes reused", stamps.len());
+        Volume { corner, stamps, cells }
     }
 }
 

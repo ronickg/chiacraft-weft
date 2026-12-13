@@ -26,7 +26,7 @@ const ENTRY_BYTES: u64 = size_of::<FarEntry>() as u64;
 // clusters adds at most four runs, only in the open ground bucket.
 const RUNS: [u32; FAR_BUCKETS as usize] = [7, 10, 6, 1, 3];
 
-/// Upload-only acceleration data. Never reorder quads or change the disk
+/// Upload-only acceleration data. The bounds alone do not change the disk
 /// format, RT geometry, cover scan, shadows or the near transition mesh.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Clusters {
@@ -34,12 +34,61 @@ pub struct Clusters {
     bounds: [[u32; 3]; 8],
 }
 
+const MIN_CLUSTER_FACES: usize = 512;
+
+/// Stable linear-time scatter into an 8x8 Morton grid within each side.
+/// Identical cell keys retain mesher order. Keep side offsets, the entire
+/// non-ALWAYS tail and the CPU tile (cache and occluder input) intact.
+pub fn spatial_land(key: TileKey, land: &[[u32; 4]], sides: &[u32; 6]) -> Option<Vec<[u32; 4]>> {
+    use crate::gpu_layout::{lod_draw, lod_face as l};
+    let count = sides.iter().map(|&n| n as usize).sum::<usize>();
+    if count < MIN_CLUSTER_FACES || count > land.len() {
+        return None;
+    }
+    let scale = 1i32 << key.level.saturating_sub(lod_draw::PACKED_LEVEL);
+    let pad = if key.level == 0 { l::DETAIL_PAD as i32 } else { 0 };
+    let size = key.size();
+    let spread = |v: u32| {
+        let p = ((((v & l::POS_MASK) as i32 - pad) * scale * 8) / size).clamp(0, 7) as usize;
+        (p & 1) | ((p & 2) << 1) | ((p & 4) << 2)
+    };
+    let mut ordered = Vec::with_capacity(land.len());
+    ordered.resize(count, [0; 4]);
+    let mut keys = Vec::new();
+    let mut start = 0;
+    for &n in sides {
+        let end = start + n as usize;
+        let src = &land[start..end];
+        let mut cursor = [0usize; 64];
+        keys.clear();
+        for q in src {
+            let bin = spread(q[0]) | (spread(q[0] >> l::Z_SHIFT) << 1);
+            cursor[bin] += 1;
+            keys.push(bin as u8);
+        }
+        let mut next = start;
+        for slot in &mut cursor {
+            let len = *slot;
+            *slot = next;
+            next += len;
+        }
+        for (&bin, &face) in keys.iter().zip(src) {
+            let at = &mut cursor[bin as usize];
+            ordered[*at] = face;
+            *at += 1;
+        }
+        start = end;
+    }
+    ordered.extend_from_slice(&land[count..]);
+    Some(ordered)
+}
+
 /// Bound contiguous ranges of ALWAYS quads. The mesher already orders
 /// faces by side and row. Small tiles stay on the single-box path.
 pub fn clusters(key: TileKey, faces: &[[u32; 4]]) -> Option<Clusters> {
     use crate::gpu_layout::{lod_draw, lod_face as l};
 
-    if faces.len() < 512 {
+    if faces.len() < MIN_CLUSTER_FACES {
         return None;
     }
     let scale = 1i32 << key.level.saturating_sub(lod_draw::PACKED_LEVEL);
