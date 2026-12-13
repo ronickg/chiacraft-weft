@@ -121,6 +121,12 @@ def read_run(path, telemetry=None, sustain=False, clock_reasons=False):
             if telemetry:
                 active["start"] = float(line.split()[0])
             scenes.append(active)
+        # These delayed GPU counters belong to an older frame slot. Keep
+        # their sampling window separate from submission-paired timings.
+        if active is not None and "far clusters:" in line:
+            hit = re.search(r"far clusters: (\d+) of (\d+) quads skipped", line)
+            if hit:
+                active.setdefault("clusters", []).append(tuple(map(int, hit.groups())))
         if "FLIGHT1 " in line:
             row = line.split("FLIGHT1 ", 1)[1].split()
             frame = int(row[0])
@@ -223,6 +229,11 @@ def summarize(path, out, telemetry=None, sustain=False, clock_reasons=False):
         report = dict(scene=name, paired=len(matched), detailed=detail, holes=scene["holes"],
                       **pacing(times))
         report.update(scene.get("telemetry", {}))
+        if samples := scene.get("clusters"):
+            skipped = sum(s[0] for s in samples)
+            eligible = sum(s[1] for s in samples)
+            report.update(cluster_samples=len(samples), cluster_skipped=skipped,
+                          cluster_eligible=eligible, cluster_skip_percent=100 * skipped / max(eligible, 1))
         report["table_frames"] = sum("probe_table_land" in r for r in matched)
         # Zero for absent passes. A missing query never counts as a fast frame.
         for k in keys:
@@ -233,6 +244,9 @@ def summarize(path, out, telemetry=None, sustain=False, clock_reasons=False):
         rows.extend(dict(scene=name, submission=i, **cpu[i], **gpu.get(i, {})) for i in ids)
         print(f"{name:15} {report['fps']:6.2f} fps  p99 {report['p99_ms']:6.2f} ms  "
               f"GPU {report['gpu']:6.2f} ms  paired {len(matched)}/{len(ids)}  holes {scene['holes']}")
+        if "cluster_samples" in report:
+            print(f"  terrain clusters skipped {report['cluster_skip_percent']:.2f}% of eligible quads "
+                  f"({report['cluster_samples']} delayed samples)")
         if "probe_table_land" in report:
             # The normal terrain path draws settled tiles in page order.
             # Other per-kind markers describe the CPU remainder only.

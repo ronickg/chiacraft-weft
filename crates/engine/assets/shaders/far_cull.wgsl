@@ -15,6 +15,10 @@ struct Tile {
     covered: bool,
     behind: bool,
     hidden: bool,
+    first: u32,
+    count: u32,
+    stride: u32,
+    skip: u32,
 }
 
 fn slot_of(kind: u32, layer: u32) -> u32 {
@@ -63,6 +67,43 @@ fn draw(t: Tile, layer: u32, s: u32, len: u32, plants: bool) {
     if t.hidden {
         return;
     }
+    if t.stride != 0u && layer == 0u && !plants && s < t.first + t.count {
+        atomicAdd(&sums[12u], min(len, t.first + t.count - s));
+    }
+    if t.skip == 0u || layer != 0u || plants || s >= t.first + t.count {
+        emit_run(t, layer, kind, s, len);
+        return;
+    }
+    // Subtract hidden intervals only from ALWAYS. Coalesce the remaining
+    // adjacent quads, even across a cluster boundary. Preserve any tail
+    // belonging to BESIDE_CUBES in the last run.
+    let end = s + len;
+    var cursor = s;
+    var mask = t.skip;
+    var removed = 0u;
+    while mask != 0u {
+        let j = firstTrailingBit(mask);
+        mask &= mask - 1u;
+        let start = max(s, t.first + j * t.stride);
+        let stop = min(end, t.first + min(t.count, (j + 1u) * t.stride));
+        if stop <= start {
+            continue;
+        }
+        if start > cursor {
+            emit_run(t, layer, kind, cursor, start - cursor);
+        }
+        removed += stop - start;
+        cursor = stop;
+    }
+    if cursor < end {
+        emit_run(t, layer, kind, cursor, end - cursor);
+    }
+    if removed > 0u {
+        atomicAdd(&sums[13u], removed);
+    }
+}
+
+fn emit_run(t: Tile, layer: u32, kind: u32, s: u32, len: u32) {
     let bucket = t.page * FAR_BUCKETS + slot_of(kind, layer);
     let at = buckets[bucket].base + atomicAdd(&buckets[bucket].count, 1u);
     let d = at * 5u;
@@ -74,6 +115,28 @@ fn draw(t: Tile, layer: u32, s: u32, len: u32, plants: bool) {
     out_origins[at] = t.origin;
     atomicAdd(&sums[FAR_SUMS_BUCKETS + 2u * bucket], 1u);
     atomicAdd(&sums[FAR_SUMS_BUCKETS + 2u * bucket + 1u], len);
+}
+
+// The boxes contain the whole generating solid. Expand again for the
+// 1/8-block bias, jitter and roundoff. Depth tests retain camera motion
+// padding and abandon off-screen or near-plane crossings as for tiles.
+fn cluster_hidden(i: u32, j: u32, base: vec3<i32>, frac: vec3<f32>, refine: bool) -> bool {
+    let packed = table[i].clusters[j];
+    let w = vec3(packed[0], packed[1], packed[2]);
+    let a = bitcast<vec3<i32>>(w << vec3(16u)) >> vec3(16u);
+    let b = bitcast<vec3<i32>>(w) >> vec3(16u);
+    let lo = vec3<f32>(base + a) - frac;
+    let hi = vec3<f32>(base + b) - frac;
+    let center = (lo + hi) * 0.5;
+    let half = (hi - lo) * 0.5;
+    let guard = 1.0 + 0.005 * (length(center) + length(half));
+    for (var p = 0u; p < 4u; p++) {
+        let plane = view.planes[p];
+        if dot(plane, vec4(center, 1.0)) < -dot(abs(plane.xyz), half) - guard {
+            return true;
+        }
+    }
+    return hidden_box(lo - vec3(1.0), hi + vec3(1.0), refine);
 }
 
 fn floor_div16(v: i32) -> i32 {
@@ -176,6 +239,19 @@ fn far_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     // The regular box test still handles the near handoff and moving foliage.
     let refine = box_ok && ground == 6u && (far.flags & FAR_REFINE) != 0u;
     t.hidden = (far.flags & FAR_CHECK) == 0u && hidden_box(vec3<f32>(b_lo) - frac, vec3<f32>(b_hi) - frac, refine);
+    if !t.hidden && !covered && ground == 6u && e.cluster_stride > 0u && (far.flags & FAR_CLUSTERS) != 0u {
+        t.first = e.offset;
+        t.stride = e.cluster_stride;
+        for (var r = 0u; r < 6u; r++) {
+            t.count += table[i].counts[0][r];
+        }
+        let base = vec3(lo.x, -cc.y * 16, lo.z);
+        for (var j = 0u; j < 8u && j * t.stride < t.count; j++) {
+            if cluster_hidden(i, j, base, frac, refine) {
+                t.skip |= 1u << j;
+            }
+        }
+    }
     // Its ground: `ALWAYS` by side then `BESIDE_CUBES` by side (seen there only near the cubes), runs of
     // neighbours drawn one draw (`runs`).
     var off = e.offset;

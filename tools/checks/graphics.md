@@ -83,6 +83,24 @@ then `--hiz-refine 1` (`core:far_hiz_refine`). Only settled open tiles without p
 ambiguous footprint edge. Compare rapid turns, cliff reveals and shoreline
 passes against the coarse reference. Off-screen boxes stay visible.
 
+## Terrain clusters
+
+Compare `--clusters 0` and `--clusters 1` on the same build with identical
+`--hiz-refine` settings. This live switch controls rejection within a tile.
+Grouping defaults to on. The same metadata is built at upload in either
+case on supported backends. Dense ground with at least 512 ALWAYS quads
+gets eight contiguous bounds. Only the open, settled
+terrain bucket uses them, and only with GPU indirect counts. The mask,
+nearby skirts, surface, plant and forest groups keep their original ranges.
+
+With frame debug logging and detailed probes, `cluster_skip_percent` counts
+quads removed from eligible runs after tile and direction culling. It is
+weighted by candidate quads across available samples. The GPU returns these
+counters on slot reuse, so a few samples at a camera boundary may belong to
+the preceding view. Missing counters do not imply zero rejections. Compare
+whole-frame timings with extra probes off. Include the cull cost when
+interpreting changes in terrain depth and color times.
+
 ## Translucent timings
 
 On detailed passes the GPU markers subdivide the translucent interval. Each value

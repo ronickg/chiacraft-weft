@@ -1209,6 +1209,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:gpu_probes", ck::BOOL, 0.0, 0.0, 1.0, 1.0),
         // Optional invasive breakdown: CPU terrain traversal and scissored sky draws.
         number("core:gpu_probe_split", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // Finer visibility inside dense, rigid terrain runs on indirect-count backends.
+        number("core:far_clusters", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // Refine ambiguous depth cells for settled terrain only.
         number("core:far_hiz_refine", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // The opaque and cutout cubes' depth laid first while the world's shader traces, so it

@@ -1251,6 +1251,7 @@ pub struct WorldRenderer {
     /// this frame and their fade; and the columns whose cubes show
     /// their ground (`Lod::mask`, half its width), where their pixels are left to the cubes.
     lod: FarTiles,
+    lod_clusters: FxHashMap<super::lod::TileKey, super::far_table::Clusters>,
     lod_quads: usize,
     pub lod_draw: Vec<(super::lod::TileKey, f32)>,
     /// chiacraft (masked parent, `core:lod_masked_parent`): parents drawn beside `lod_draw` over part of themselves:
@@ -1662,6 +1663,7 @@ impl WorldRenderer {
             lod_hidden_gen: 0,
             lod_far_globals: None,
             lod: FxHashMap::default(),
+            lod_clusters: FxHashMap::default(),
             lod_quads: 0,
             lod_draw: Vec::new(),
             lod_masked: Vec::new(),
@@ -3676,6 +3678,7 @@ impl WorldRenderer {
         // chiacraft (farsig): every far tile goes (`FarSignals::changed`).
         self.lod_far_changed.extend(self.lod.keys().copied());
         self.lod.clear();
+        self.lod_clusters.clear();
         self.far_lod.destroy(gpu);
         self.lod_quads = 0;
         for p in self.lod_extra.take().into_iter().flatten() {
@@ -3918,6 +3921,11 @@ impl WorldRenderer {
                 j.touched.push(key);
             }
         }
+        if INDIRECT_COUNT && gpu.draw_count()
+            && let Some(clusters) = super::far_table::clusters(key, &land[..always.min(land.len())])
+        {
+            self.lod_clusters.insert(key, clusters);
+        }
         self.lod.insert(key, (a, counts, y, spill));
         self.lod_far_changed.push(key);
         self.lod_quads += quads.len();
@@ -4058,6 +4066,7 @@ impl WorldRenderer {
             self.drop_hidden();
             self.lod_occ_epoch += 1;
         }
+        self.lod_clusters.remove(&key);
         if let Some((a, _, _, _)) = self.lod.remove(&key) {
             self.lod_far_changed.push(key);
             self.lod_quads -= a.len as usize;
@@ -5381,6 +5390,7 @@ impl WorldRenderer {
                         behind: st.behind,
                         cover,
                         counts: st.counts,
+                        clusters: self.lod_clusters.get(&key).copied().unwrap_or_default(),
                         data: crate::gpu_layout::lod_draw_data(key.level, 2.0),
                     },
                 );
@@ -5692,9 +5702,15 @@ impl WorldRenderer {
         }
         // chiacraft (far-gpu-table): the held far tiles' draws, against the same view and depth.
         self.far_table_draw = false;
-        if let Some(params) = far_params
+        if let Some(mut params) = far_params
             && let Some(pipe) = self.occlusion.far_cull_pipe()
         {
+            // Never split if the backend estimates counts from an older frame.
+            if INDIRECT_COUNT && gpu.draw_count() && !debug_no_draw_count() && !table_check
+                && crate::config::try_by_name("core:far_clusters").is_some_and(|id| crate::config::get(id) > 0.5)
+            {
+                params.flags |= crate::gpu_layout::FAR_CLUSTERS;
+            }
             let span = crate::diag::span("world/far table cull");
             self.far_table
                 .cull(gpu, early, frame.slot, pipe, vbuf, depths, params);

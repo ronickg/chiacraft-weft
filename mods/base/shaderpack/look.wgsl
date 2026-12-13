@@ -6912,7 +6912,7 @@ struct FinishK {
     expo: f32,
     purk: f32,
     fixed_: bool,
-    white: f32,
+    white_curve: f32,
     keep: f32,
     tint: vec3<f32>,
 }
@@ -6923,7 +6923,11 @@ fn finish_k() -> FinishK {
     let purk = clamp(e * e, 0.0, 1.0) * clamp(rod_e / (1.0 + rod_e), 0.0, 1.0);
     // A blood moon's faint red cast over the night (ours, gameplay).
     let tint = mix(vec3(1.0), vec3(1.1, 0.88, 0.86), blood_moon() * 0.6 * (1.0 - smoothstep(-0.05, 0.15, scene.sun.y)));
-    return FinishK(look_opt(OPT_EXPOSURE, 1.0), purk, fantasy_opt(OPT_EXPOSURE_FIXED) > 0.0, look_opt(OPT_HEJL_WHITE, 3.0),
+    // The same denominator for every channel of all nine sharpening taps.
+    let white = look_opt(OPT_HEJL_WHITE, 3.0);
+    let a = 1.75 * white + 0.05;
+    let curve = (white * a + 0.004) / (white * (a + 0.55) + 0.0491) - (0.0821 - 0.000633604888);
+    return FinishK(look_opt(OPT_EXPOSURE, 1.0), purk, fantasy_opt(OPT_EXPOSURE_FIXED) > 0.0, curve,
         clamp(fantasy_opt(OPT_HUE_KEEP), 0.0, 1.0), tint);
 }
 fn finish_bliss(c_in: vec3<f32>, k: FinishK) -> vec3<f32> {
@@ -6939,10 +6943,21 @@ fn finish_bliss(c_in: vec3<f32>, k: FinishK) -> vec3<f32> {
         x = mix(lum * vec3(0.4, 0.7, 1.0) * 5.0, col, rod_curve) / 0.389;
     }
     // `hejl_bliss` with its white and hue keep given.
-    var t = hejl_bliss_w(x, k.white);
+    let v = x * 0.389 * 0.85;
+    let a = 1.75 * v + vec3(0.05);
+    let curve = (v * a + vec3(0.004)) / (v * (a + vec3(0.55)) + vec3(0.0491)) - vec3(0.0821 - 0.000633604888);
+    var t = max(curve / k.white_curve, vec3(0.0));
     if k.keep > 0.0 {
+        // Select the already evaluated channel corresponding to max(x).
+        // Below the floor the reference evaluates the curve at 1e-6.
         let m = max(max(x.r, x.g), max(x.b, 1e-6));
-        t = mix(t, hejl_bliss_w(vec3(m), k.white).r * x / m, k.keep);
+        var mapped = select(select(t.b, t.g, x.g == m), t.r, x.r == m);
+        if all(x < vec3(1e-6)) {
+            let tiny = 1e-6 * 0.389 * 0.85;
+            let b = 1.75 * tiny + 0.05;
+            mapped = max(((tiny * b + 0.004) / (tiny * (b + 0.55) + 0.0491) - (0.0821 - 0.000633604888)) / k.white_curve, 0.0);
+        }
+        t = mix(t, mapped * x / m, k.keep);
     }
     if FINISH_SATURATE {
         t = bliss_saturate(t);

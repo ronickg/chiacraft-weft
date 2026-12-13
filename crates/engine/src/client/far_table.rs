@@ -22,7 +22,67 @@ const ENTRY_BYTES: u64 = size_of::<FarEntry>() as u64;
 
 /// The most draws one tile writes into a bucket of each slot (`far_cull.wgsl` `slot_of`): its ground's
 /// runs over 12 groups (at most 6) and, in kind 3, its plants; forest one; see-through runs over 6 (3).
-const RUNS: [u32; FAR_BUCKETS as usize] = [7, 6, 6, 1, 3];
+// Removing a union of up to four disjoint holes in eight consecutive
+// clusters adds at most four runs, only in the open ground bucket.
+const RUNS: [u32; FAR_BUCKETS as usize] = [7, 10, 6, 1, 3];
+
+/// Upload-only acceleration data. Never reorder quads or change the disk
+/// format, RT geometry, cover scan, shadows or the near transition mesh.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Clusters {
+    stride: u32,
+    bounds: [[u32; 3]; 8],
+}
+
+/// Bound contiguous ranges of ALWAYS quads. The mesher already orders
+/// faces by side and row. Small tiles stay on the single-box path.
+pub fn clusters(key: TileKey, faces: &[[u32; 4]]) -> Option<Clusters> {
+    use crate::gpu_layout::{lod_draw, lod_face as l};
+
+    if faces.len() < 512 {
+        return None;
+    }
+    let scale = 1i32 << key.level.saturating_sub(lod_draw::PACKED_LEVEL);
+    let pad = if key.level == 0 { l::DETAIL_PAD as i32 } else { 0 };
+    let mut result = Clusters::default();
+    let stride = faces.len().div_ceil(result.bounds.len());
+    result.stride = stride as u32;
+    let wide = (1 << l::SIZE_BITS) - 1;
+    for (bounds, group) in result.bounds.iter_mut().zip(faces.chunks(stride)) {
+        let mut lo = [i32::MAX; 3];
+        let mut hi = [i32::MIN; 3];
+        for &[w, _, h, d] in group {
+            // Full boxes, even for a single side. For fractional boxes
+            // include the whole cell and any extrusion along its row.
+            let x = ((w & l::POS_MASK) as i32 - pad) * scale;
+            let z = (((w >> l::Z_SHIFT) & l::POS_MASK) as i32 - pad) * scale;
+            let y = h as i16 as i32;
+            let height = ((h >> l::HALF_SHIFT) & l::HEIGHT_MASK) as i32;
+            let (dx, dy, dz) = if w >> l::PARTIAL_SHIFT == 0 {
+                (1 + (d & wide) as i32, height, 1 + ((d >> l::DEPTH_SHIFT) & wide) as i32)
+            } else {
+                // Directional plants have a different layout and can face the eye.
+                if (d >> l::COVER_SHIFT) & 1 != 0 && (w >> l::TINT_SHIFT) & 15 == l::PLANT {
+                    return None;
+                }
+                let run = ((d >> l::BOX_RUN_SHIFT) & l::BOX_RUN_MASK) as i32;
+                let dy = if (w >> l::EXTRUDE_SHIFT) & 1 != 0 { height } else { 2 };
+                (1 + run, dy, 1 + run)
+            };
+            let high = [x + dx * scale, y + dy, z + dz * scale];
+            for (axis, v) in [x, y, z].into_iter().enumerate() {
+                lo[axis] = lo[axis].min(v);
+                hi[axis] = hi[axis].max(high[axis]);
+            }
+        }
+        for a in 0..3 {
+            let low = i16::try_from(lo[a]).ok()?;
+            let high = i16::try_from(hi[a]).ok()?;
+            bounds[a] = low as u16 as u32 | (high as u16 as u32) << 16;
+        }
+    }
+    Some(result)
+}
 
 /// A bucket's (kind, layer) by its slot in a page.
 pub const SLOTS: [(u8, u8); FAR_BUCKETS as usize] = [(3, 0), (6, 0), (7, 0), (3, 1), (3, 2)];
@@ -41,6 +101,7 @@ pub struct FarFacts {
     /// `Cover::Covered(first, last, margin)` with every fade settled, else None.
     pub cover: Option<([i32; 2], [i32; 2], i32)>,
     pub counts: Counts,
+    pub clusters: Clusters,
     /// Its records' `origin.w`: `lod_draw_data(level, 2.0)`.
     pub data: i32,
 }
@@ -63,7 +124,9 @@ impl FarFacts {
             data: self.data,
             cover,
             counts: self.counts,
-            pad: [0; 2],
+            cluster_stride: self.clusters.stride,
+            pad: 0,
+            clusters: self.clusters.bounds,
         }
     }
 }
@@ -441,6 +504,9 @@ impl FarTable {
                 self.drawn_level = std::array::from_fn(|l| words[l] as u64);
                 self.drawn_kind = std::array::from_fn(|k| words[8 + k] as u64);
                 self.horizon_quads = words[11] as u64;
+                if words[12] > 0 && crate::settings::gpu_probes() {
+                    log::debug!(target: "frame", "far clusters: {} of {} quads skipped", words[13], words[12]);
+                }
                 if let Some(e) = expect {
                     self.compare(&e, words);
                 }
@@ -601,6 +667,7 @@ mod tests {
             behind: false,
             cover: None,
             counts: [[1; 6]; 5],
+            clusters: Clusters::default(),
             data: 0,
         }
     }
