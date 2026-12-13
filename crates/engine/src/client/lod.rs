@@ -7734,6 +7734,9 @@ impl Lod {
         // chiacraft (rf1 D): tiles a whole list held, made again once it passed them.
         self.release_list_holds();
         if self.terrain.is_none() {
+            // A reload can discard a settled view. The normal readiness update
+            // below won't run until the replacement terrain exists.
+            LOD_SETTLED.store(false, std::sync::atomic::Ordering::Relaxed);
             world.take_changed_columns();
             return;
         }
