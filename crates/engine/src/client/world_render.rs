@@ -5305,8 +5305,20 @@ impl WorldRenderer {
         let (buckets, morphs, sums) = FarChunk::join(chunks, parallel);
         drop(span);
         let span = crate::diag::span("world/far cover");
+        let probe = (crate::diag::watchdog_on() && !cover_new.is_empty()).then(|| {
+            (std::time::Instant::now(), cover_new.len(), self.lod_cover.listed,
+                self.lod_cover.entries.capacity(), self.lod_cover.index.capacity())
+        });
         for (key, e) in cover_new {
             self.lod_cover.insert(key, e);
+        }
+        if let Some((start, tiles, listed, entries, cols)) = probe
+            && start.elapsed().as_millis() >= 4
+        {
+            log::info!(target: "load",
+                "slow far cover: {:.2} ms, {tiles} tiles, {} links, capacities {entries} -> {}, {cols} -> {}",
+                start.elapsed().as_secs_f64() * 1000.0, self.lod_cover.listed - listed,
+                self.lod_cover.entries.capacity(), self.lod_cover.index.capacity());
         }
         drop(span);
         // chiacraft (far-gpu-table): walked tiles done fading go into the table, their camera-free facts

@@ -2041,6 +2041,7 @@ pub(super) mod jobs {
     /// priority to another request at that location.
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
     pub(super) enum Lane {
+        Preview,
         Cover,
         Near,
         Normal,
@@ -2110,15 +2111,19 @@ pub(super) mod jobs {
         }
     }
 
-    /// Finish work still wins over starts. Within a queue, missing cover goes
-    /// first, then nearby detail, then the usual view and lead score.
+    /// Finish work wins over starts. The first imported view has a bounded
+    /// preview pass. After it, missing cover precedes nearby detail as usual.
     fn best(jobs: &mut Vec<Job>, view: Option<View>) -> Option<Job> {
         let at = view.map_or(DVec2::ZERO, |v| DVec2::new(v.pos.x, v.pos.z));
         if let Some((i, _)) = jobs
             .iter()
             .enumerate()
             .filter(|(_, j)| j.lane != Lane::Normal)
-            .min_by_key(|(_, j)| (j.lane, j.key.distance(at).0.to_bits(), j.seq))
+            .min_by_key(|(_, j)| {
+                // Preview requests are already ordered by the group they complete.
+                let distance = if j.lane == Lane::Preview { 0.0 } else { j.key.distance(at).0 };
+                (j.lane, distance.to_bits(), j.seq)
+            })
         {
             return Some(jobs.swap_remove(i));
         }
@@ -13440,14 +13445,61 @@ impl Lod {
             });
             order.splice(0..0, front);
         }
+        // A coarse parent can stay on screen until all four children have
+        // coverage. Complete visible groups on the first imported view before
+        // spending the start pool on kilometre-wide column merges. Only promote
+        // selected, uncovered tiles. Leave room for roots and the near lane.
+        let mut preview_count = 0;
+        if self.asked.len() < IN_FLIGHT
+            && self.pending.len() < IN_FLIGHT + retired
+            && imported(self.dim)
+            && let Some(view) = view
+        {
+            let planes = super::world_render::projection_planes(view.projection);
+            let (lo, hi) = self.heights_at;
+            let mut groups = Vec::new();
+            for (rank, &key) in self.wanted.iter().enumerate() {
+                // Four-block cells for the visible landscape, two-block cells
+                // closer in. Whole sibling groups share the parent's distance.
+                let reach = match key.level {
+                    2 => 768.0,
+                    1 => 384.0,
+                    _ => continue,
+                };
+                if key.level >= max_level || self.pending.contains(&key) || !hole(&self.ready, key) {
+                    continue;
+                }
+                let parent = key.parent();
+                let distance = parent.distance(lane_at).0;
+                if distance > reach {
+                    continue;
+                }
+                let o = parent.origin().as_dvec2();
+                let end = o + DVec2::splat(parent.size() as f64);
+                let min = (DVec3::new(o.x, lo, o.y) - view.pos).as_vec3();
+                let max = (DVec3::new(end.x, hi, end.y) - view.pos).as_vec3();
+                if in_planes(min, max, &planes) {
+                    groups.push((std::cmp::Reverse(key.level), distance.to_bits(), parent, rank, key));
+                }
+            }
+            groups.sort_unstable();
+            groups.truncate(IN_FLIGHT / 2);
+            preview_count = groups.len();
+            let front = groups.into_iter().map(|(_, _, _, rank, key)| (rank, key, true, Some((0, f32::INFINITY))));
+            order.splice(0..0, front);
+        }
         // tile-key: end skip
         let heights = self.heights_at;
         let hold_ms = import_hold_ms();
         let settle = column_settle();
-        for (rank, key, cover, ranked) in order {
+        for (index, (rank, key, cover, ranked)) in order.into_iter().enumerate() {
             // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+            let preview_tile = index < preview_count;
             let near_tile = lane && is_near(&key);
             if lane && !near_tile && self.pending.len() - near_pending.min(self.pending.len()) >= (IN_FLIGHT + retired).saturating_sub(NEAR_LANE) {
+                if preview_tile {
+                    continue;
+                }
                 break;
             }
             // tile-key: end skip
@@ -13598,8 +13650,12 @@ impl Lod {
             self.pending.insert(key);
             // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
             let slot = trace::Slot::begin(&mut self.slot_trace, key);
-            let job_lane = if near_tile {
+            if near_tile {
                 near_pending += 1;
+            }
+            let job_lane = if preview_tile {
+                jobs::Lane::Preview
+            } else if near_tile {
                 if cover { jobs::Lane::Cover } else { jobs::Lane::Near }
             } else {
                 jobs::Lane::Normal

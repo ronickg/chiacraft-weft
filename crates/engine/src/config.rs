@@ -1348,11 +1348,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (wd1, 12-11): each slow frame line adds the far let-gos and pool gives of the 3 s before
         // and mimalloc's purged bytes since its last reading (a diagnostic; off; no menu row).
         number("core:stall_probe", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
-        // chiacraft (wd1, 12-11): the far let-gos and the region pool's gives on the paced thread, each step
-        // ~32 MB and then purged at once, and for 1.5 s after the last a purge every 25 ms: mimalloc's
-        // 1 s purge never hands a GB back in one pass (implies `core:lod_let_go_paced`; off until proven;
-        // read when a let-go starts; no menu row).
-        number("core:purge_paced", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // Windows can decommit hundreds of MB on the frame thread after a region
+        // unload. Use the background worker's ~32 MB steps and purge tail there.
+        // This implies lod_let_go_paced. The separate join_pump stays opt-in.
+        number("core:purge_paced", ck::BOOL, if cfg!(windows) { 1.0 } else { 0.0 }, 0.0, 1.0, 0.0),
         // A check of the path tracer's denoiser on today's frame, before the path tracer exists
         // (`denoise::test_on`; checks only, no menu row): today's picture as the albedo, a noisy light.
         number("core:pt_denoise_test", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
