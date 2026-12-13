@@ -5040,7 +5040,9 @@ impl Client {
         if !d.sky_light {
             return [0.0, 1.0, 0.0, 0.0];
         }
-        let time = self.world.time as f64;
+        // Clock packets normally arrive once a second. Use the same interpolated
+        // time as the sky so long shadows do not jump on each packet.
+        let time = self.smooth_time();
         // The sun's own path (chiacraft, sun shadows: leaned south as the sky draws it), dimmed by
         // the environment's sunlight as upstream's.
         let v = match self.sun_body() {
@@ -5144,7 +5146,7 @@ impl Client {
             return [0.0, -1.0, 0.0, 0.0];
         }
         let v = match self.moon_body() {
-            Some(s) => sky::frame_of(s, sky::turn_of(s, d, self.world.time as f64)).x_axis,
+            Some(s) => sky::frame_of(s, sky::turn_of(s, d, self.smooth_time())).x_axis,
             None => {
                 let s = self.sun();
                 -Vec3::new(s[0], s[1], s[2])
@@ -5283,15 +5285,15 @@ impl Client {
         // `moon_opposite_sun`, chiacraft's Bliss parity).
         let sun = self.sun();
         let moon = self.moon();
-        let dir = if sun[1] > -0.06 {
-            settled(Vec3::new(sun[0], sun[1], sun[2]), self.sun_plane())
+        let (light, plane) = if sun[1] > -0.06 {
+            (Vec3::new(sun[0], sun[1], sun[2]), self.sun_plane())
         } else if crate::packs::moon_opposite_sun() {
-            settled(-Vec3::new(sun[0], sun[1], sun[2]), self.sun_plane())
+            (-Vec3::new(sun[0], sun[1], sun[2]), self.sun_plane())
         } else {
-            settled(Vec3::new(moon[0], moon[1], moon[2]), self.moon_plane())
+            (Vec3::new(moon[0], moon[1], moon[2]), self.moon_plane())
         };
         // So low the shadows would run off the map (the pack fades them out above this).
-        if dir.y < 0.02 {
+        if light.y < 0.02 {
             return;
         }
         let map = |gpu: &mut dyn Backend, label: &str| {
@@ -5341,7 +5343,9 @@ impl Client {
             self.forget_far_map();
         }
         let cam = self.render_camera();
-        self.shadow = (light_box(dir, cam.pos, near_shadow_reach().0, SHADOW_DEPTH, size), true);
+        // The near map is drawn every frame. Only the cached maps need angular steps.
+        self.shadow = (light_box(light.normalize(), cam.pos, near_shadow_reach().0, SHADOW_DEPTH, size), true);
+        let dir = settled(light, plane);
         // The far map about a place in the world, not the camera: built about the camera, its box
         // moved by a fraction of a texel every frame the player moved, and it was drawn again each
         // frame (Research round 16, #8: +4,500 draw records a frame walking, about 0.6 ms on the
@@ -6028,12 +6032,12 @@ fn pack_options() -> crate::gpu_layout::PackOptions {
 /// The sun's path leaned south when the sky has no sun to follow (`Client::sun`).
 const SUN_LEAN: glam::Mat3 = glam::Mat3::from_cols(Vec3::X, Vec3::new(0.0, 0.944, 0.33), Vec3::new(0.0, -0.33, 0.944));
 
-/// The light's direction in steps of 1/2000 of its turn (0.18°, a step every 0.6 s of a 20-minute
-/// day) along its path (`plane`, the sun's x and y axes): between steps the shadow maps' light
-/// stays put, so a map can be kept (`render_shadows`). A step moves the shadow of a 20-block tree
-/// by about 0.06 blocks.
+/// Quantize the cached maps along the orbit. Near the horizon the length of
+/// a shadow changes by roughly height * angle_step / sin(elevation)^2.
+/// Subdivide the usual step there so tree shadows move in smaller increments.
 fn settled(dir: Vec3, plane: glam::Mat3) -> Vec3 {
-    let step = std::f32::consts::TAU / 2000.0;
+    let divisions = if dir.y < 0.20 { 16_000.0 } else { 2_000.0 };
+    let step = std::f32::consts::TAU / divisions;
     let l = plane.transpose() * dir;
     let a = (l.y.atan2(l.x) / step).round() * step;
     let r = glam::Vec2::new(l.x, l.y).length();
