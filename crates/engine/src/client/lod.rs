@@ -820,7 +820,7 @@ const TP_PROBE: Duration = Duration::from_millis(500);
 const TP_PROBE_LONG: Duration = Duration::from_secs(8);
 /// chiacraft (near lane, 12-12, `core:lod_near_lane`, off): `IN_FLIGHT`'s last `NEAR_LANE` slots are kept for
 /// tiles within `NEAR_LANE_REACH` of the camera (nearest edge), which are asked before the rest and started
-/// first (`jobs::mark_near`). tfCEb1 tpopen: the 256 slots were filled at +0.5 s by farther tiles (the 4-thread
+/// first (`jobs::Lane`). tfCEb1 tpopen: the 256 slots were filled at +0.5 s by farther tiles (the 4-thread
 /// start pool flat out, 252 in flight), so the children the L6 box under the camera needed, wanted from +1.5 s
 /// (rank ~84), were asked only at +3.2 s and the box stood 4.9 s (Glitch finder: pink crown box f3-f301). Far
 /// tiles keep `IN_FLIGHT - NEAR_LANE`; near ones may take the whole cap, never past it.
@@ -829,6 +829,13 @@ const NEAR_LANE_REACH: f64 = 256.0;
 fn near_lane() -> bool {
     config::try_by_name("core:lod_near_lane").is_some_and(|id| config::get(id) != 0.0)
 }
+/// A parent on the camera path can replace its coarse cover only when all required
+/// children have coverage. In tfLR1 the last missing L6 sibling was 2727 blocks away.
+/// Only promote existing requests, never add to the wanted tree or cross a root.
+fn camera_sibling(key: TileKey, camera: TileKey, max_level: u32) -> bool {
+    key.level < max_level && key.parent() == camera.ancestor_at(key.level + 1)
+}
+
 /// chiacraft (soft tp, 12-12, `core:lod_soft_tp`, off): for `SOFT_TP_FAST` after a teleport memsoft checks
 /// every `SOFT_TP_EVERY`, not once a second. tfCEb1: its check at the teleport saw the old spot's tiles
 /// (98% used, 98% picked) and the next came 1 s later (8% picked, 69% spare -> up a step), so the share
@@ -907,6 +914,13 @@ impl MaskedParent {
 /// chiacraft (hysteresis cap, 12-11): a split above a shown tile takes the far-tile cap in order as if this many
 /// times nearer (`select_by_distance`, under `core:lod_drop_covered`).
 const SHOWN_DISCOUNT: f64 = 2.0;
+
+/// chiacraft (cap edge, 12-12): a split the last pick did not make takes the far-tile cap only up to this share of
+/// it (`select_dist`, without `core:lod_drop_covered`); one it made keeps the whole cap. The tile sizes the cap
+/// counts move by thousands of quads a frame as tiles land, and with no band the edge split flipped every pick
+/// (tfGCe1 at face 374: tree 4501 <-> 4504 at 17.62M of 17.62M, ~300 picks and 43,631 flaps in the run, ~6200 tiles
+/// a 10 s let go for room and asked again). 3% is ~530k quads at face 374, far over a frame's wobble.
+const CAP_BAND: f64 = 0.97;
 
 /// chiacraft (TP1, 12-11): groups `cover` kept only because they were drawn within `KEEP_RECENT` (not last frame),
 /// summed over picks since the last `lod held tiles` line.
@@ -1205,7 +1219,8 @@ pub mod flight {
 
 // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 pub(super) mod trace {
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Instant;
 
     use glam::DVec2;
@@ -1264,10 +1279,47 @@ pub(super) mod trace {
         log::info!("lodtrace {what} L{} {},{} d{d:.0} +{ms:.0}ms n{n}", key.level, key.x, key.z);
     }
 
+    /// One marker per traced request, including requests outside the per-tile log radius.
+    /// The frame and the job share this marker until pop. A late worker from a previous
+    /// world cannot update a new request with the same key. No allocation without tracing.
+    pub type Slots = FxHashMap<TileKey, Arc<AtomicUsize>>;
+
+    pub struct Slot(Option<Arc<AtomicUsize>>);
+
+    pub enum Phase {
+        StartQueue,
+        Columns,
+        Cache,
+        Custom,
+        GpuQueue,
+        Readback,
+        MeshQueue,
+        Mesh,
+        Inbox,
+        Cancelled,
+    }
+
+    impl Slot {
+        pub fn begin(slots: &mut Slots, key: TileKey) -> Self {
+            Self(on().then(|| {
+                let phase = Arc::new(AtomicUsize::new(Phase::StartQueue as usize));
+                slots.insert(key, phase.clone());
+                phase
+            }))
+        }
+
+        pub fn set(&self, phase: Phase) {
+            if let Some(slot) = &self.0 {
+                slot.store(phase as usize, Ordering::Relaxed);
+            }
+        }
+    }
+
     /// chiacraft (near lane, 12-12): what holds the request's slots, every 250 ms while any are taken
     /// (tfCEb1: 252 in flight +0.5 to +3.2 s, none within the 600-block trace): the tiles in flight by
-    /// level and by distance band (count, oldest ms), and how many of them are in the near lane.
-    pub fn slots<'a>(pending: impl Iterator<Item = &'a TileKey>, asked_at: &FxHashMap<TileKey, Instant>, cam: DVec2, near: usize) {
+    /// level, distance and phase. Near counts use the current camera even with the lane off.
+    /// Ages are since the request, including time in all earlier phases.
+    pub fn slots<'a>(pending: impl Iterator<Item = &'a TileKey>, asked_at: &FxHashMap<TileKey, Instant>, cam: DVec2, slots: &Slots) {
         static LAST: Mutex<Option<Instant>> = Mutex::new(None);
         if state().is_none() {
             return;
@@ -1280,6 +1332,11 @@ pub(super) mod trace {
             *last = Some(Instant::now());
         }
         const BANDS: [f64; 6] = [0.0, 256.0, 600.0, 1200.0, 2400.0, f64::MAX];
+        const PHASES: [&str; Phase::Cancelled as usize + 1] = [
+            "start-queue", "columns", "edits-cache", "custom", "gpu-queue", "readback", "mesh-queue", "mesh", "inbox", "cancelled",
+        ];
+        // Remakes reinserted into the inbox without a worker have no tracked request.
+        let mut counts = [(0usize, 0usize, 0u128); PHASES.len() + 1];
         let mut levels = [0u32; 10];
         let mut bands = [(0u32, 0u128); 5];
         let mut n = 0;
@@ -1289,6 +1346,11 @@ pub(super) mod trace {
             let d = k.distance(cam).0;
             let b = BANDS.windows(2).position(|w| d >= w[0] && d < w[1]).unwrap_or(4);
             let ms = asked_at.get(k).map_or(0, |t| t.elapsed().as_millis());
+            let phase = slots.get(k).map_or(PHASES.len(), |slot| slot.load(Ordering::Relaxed));
+            let (total, close, oldest) = &mut counts[phase];
+            *total += 1;
+            *close += usize::from(d <= super::NEAR_LANE_REACH);
+            *oldest = (*oldest).max(ms);
             bands[b].0 += 1;
             bands[b].1 = bands[b].1.max(ms);
         }
@@ -1304,7 +1366,17 @@ pub(super) mod trace {
             .filter(|((c, _), _)| *c > 0)
             .map(|((c, ms), name)| format!("{name} {c} (oldest {ms} ms)"))
             .collect();
-        log::info!("lodtrace slots: {n} in flight, {near} in the near lane; by level [{}]; by distance [{}]", lv.join(" "), bd.join(", "));
+        let phases = counts
+            .iter()
+            .zip(PHASES.into_iter().chain(["untracked"]))
+            .filter(|((total, _, _), _)| *total > 0)
+            .map(|((total, close, oldest), label)| format!("{label} {total} ({close} near, oldest request {oldest} ms)"))
+            .collect::<Vec<_>>();
+        let near = counts.iter().map(|c| c.1).sum::<usize>();
+        log::info!(
+            "lodtrace slots: {n} in flight, {near} within {} blocks; by level [{}]; by distance [{}]; by stage [{}]",
+            super::NEAR_LANE_REACH, lv.join(" "), bd.join(", "), phases.join(", ")
+        );
     }
 }
 // tile-key: end skip
@@ -1470,6 +1542,15 @@ pub(super) mod timing {
             busy[0],
             busy[1],
         );
+        // The legacy percentages use the background pool size, even when the dedicated
+        // pools run the jobs. Pullers can cross pools, so report worker time per second.
+        if super::trace::on() {
+            log::debug!(
+                target: "load",
+                "far tile worker seconds per second: starts {:.2}, meshes {:.2} (background percentages above use {threads:.0} threads)",
+                busy[0] * threads / 100.0, busy[1] * threads / 100.0
+            );
+        }
         for (k, done) in s.done.iter_mut().enumerate() {
             if done.is_empty() {
                 continue;
@@ -1518,6 +1599,10 @@ pub struct LodJob {
     /// chiacraft (lod-error-order, 12-11): its place in `Lod::error_ranked`'s order when it was asked, for the
     /// GPU queue (`queue_key`); None with `core:lod_error_order` off.
     order: Option<JobOrder>,
+    lane: jobs::Lane,
+    // tile-key: skip (request diagnostics only)
+    pub(super) slot: trace::Slot,
+    // tile-key: end skip
 }
 
 /// chiacraft (lod-error-order, 12-11, Manager: one order end to end): (class: 0 a hole on screen, 1 under a
@@ -1557,6 +1642,9 @@ impl LodJob {
     pub(super) fn still_wanted(&self) -> bool {
         let wanted = self.alive.read().contains(&self.key);
         if !wanted {
+            // tile-key: skip (request diagnostics only)
+            self.slot.set(trace::Phase::Cancelled);
+            // tile-key: end skip
             let _ = self.done.send(Ok(BuiltTile::Dropped(self.key)));
         }
         wanted
@@ -1948,8 +2036,19 @@ pub(super) mod jobs {
         Start,
     }
 
+    /// A request carries its place through both queues. A cache hit or dropped job
+    /// never reaches the finish queue, so marks keyed only by location could leak
+    /// priority to another request at that location.
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    pub(super) enum Lane {
+        Cover,
+        Near,
+        Normal,
+    }
+
     struct Job {
         key: TileKey,
+        lane: Lane,
         seq: u64,
         run: Box<dyn FnOnce() + Send>,
     }
@@ -1982,7 +2081,7 @@ pub(super) mod jobs {
     }
 
     /// Queues `f` for `key` and starts one puller on `pool`, which runs the best job queued then.
-    pub fn spawn(kind: Kind, key: TileKey, pool: &'static rayon::ThreadPool, f: impl FnOnce() + Send + 'static) {
+    pub(super) fn spawn(kind: Kind, key: TileKey, lane: Lane, pool: &'static rayon::ThreadPool, f: impl FnOnce() + Send + 'static) {
         if !on() {
             pool.spawn(f);
             return;
@@ -1990,7 +2089,7 @@ pub(super) mod jobs {
         {
             let mut q = Q.lock().unwrap_or_else(|e| e.into_inner());
             q.seq += 1;
-            let job = Job { key, seq: q.seq, run: Box::new(f) };
+            let job = Job { key, lane, seq: q.seq, run: Box::new(f) };
             match kind {
                 Kind::Finish => q.finish.push(job),
                 Kind::Start => q.start.push(job),
@@ -2001,18 +2100,6 @@ pub(super) mod jobs {
 
     /// One puller per job queued: there is always one to take.
     fn run_best() {
-        // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
-        // chiacraft (near lane, 12-12): a near-lane job first, finishing before starting as below.
-        let near = {
-            let mut q = Q.lock().unwrap_or_else(|e| e.into_inner());
-            let view = q.view;
-            if q.finish.is_empty() { best_near(&mut q.start, view, false) } else { best_near(&mut q.finish, view, true) }
-        };
-        if let Some(job) = near {
-            (job.run)();
-            return;
-        }
-        // tile-key: end skip
         let job = {
             let mut q = Q.lock().unwrap_or_else(|e| e.into_inner());
             let view = q.view;
@@ -2023,47 +2110,18 @@ pub(super) mod jobs {
         }
     }
 
-    // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
-    /// chiacraft (near lane, 12-12, `core:lod_near_lane`): tiles asked in the near lane, started and finished
-    /// before the rest (nearest the camera first): off screen beside the camera they were last in `best`'s
-    /// order, behind every in-view start. A tile leaves when its finish is taken; at most `NEAR_MARKS` (oldest
-    /// go first: a dropped tile's mark).
-    static NEAR: Mutex<Vec<TileKey>> = Mutex::new(Vec::new());
-    const NEAR_MARKS: usize = 1024;
-
-    pub fn mark_near(key: TileKey) {
-        let mut near = NEAR.lock().unwrap_or_else(|e| e.into_inner());
-        if !near.contains(&key) {
-            if near.len() >= NEAR_MARKS {
-                near.remove(0);
-            }
-            near.push(key);
-        }
-    }
-
-    /// The nearest near-lane job queued, taken out (and, a finish, its mark with it).
-    fn best_near(jobs: &mut Vec<Job>, view: Option<View>, finish: bool) -> Option<Job> {
-        let mut near = NEAR.lock().unwrap_or_else(|e| e.into_inner());
-        if near.is_empty() {
-            return None;
-        }
+    /// Finish work still wins over starts. Within a queue, missing cover goes
+    /// first, then nearby detail, then the usual view and lead score.
+    fn best(jobs: &mut Vec<Job>, view: Option<View>) -> Option<Job> {
         let at = view.map_or(DVec2::ZERO, |v| DVec2::new(v.pos.x, v.pos.z));
-        let i = jobs
+        if let Some((i, _)) = jobs
             .iter()
             .enumerate()
-            .filter(|(_, j)| near.contains(&j.key))
-            .min_by(|a, b| a.1.key.distance(at).0.total_cmp(&b.1.key.distance(at).0).then(a.1.seq.cmp(&b.1.seq)))?
-            .0;
-        let job = jobs.swap_remove(i);
-        if finish {
-            near.retain(|k| *k != job.key);
+            .filter(|(_, j)| j.lane != Lane::Normal)
+            .min_by_key(|(_, j)| (j.lane, j.key.distance(at).0.to_bits(), j.seq))
+        {
+            return Some(jobs.swap_remove(i));
         }
-        Some(job)
-    }
-    // tile-key: end skip
-
-    /// In view first, then nearest the lead point; with no view yet, the oldest.
-    fn best(jobs: &mut Vec<Job>, view: Option<View>) -> Option<Job> {
         let score = |j: &Job| match view {
             Some(v) => {
                 let o = j.key.origin().as_dvec2();
@@ -2214,11 +2272,17 @@ fn tile_probe(job: &LodJob, words: &[u32]) {
 
 /// What came back for `job`, meshed on a worker.
 pub fn made(job: LodJob, mut words: Vec<u32>) {
+    // tile-key: skip (request diagnostics only)
+    job.slot.set(trace::Phase::MeshQueue);
+    // tile-key: end skip
     trace::step(job.key, "gpu-made", 0, false);
     timing::stamp(job.key, timing::Stage::Read);
     let key = job.key;
-    jobs::spawn(jobs::Kind::Finish, key, made_pool(), move || {
+    jobs::spawn(jobs::Kind::Finish, key, job.lane, made_pool(), move || {
         let busy = timing::start();
+        // tile-key: skip (request diagnostics only)
+        job.slot.set(trace::Phase::Mesh);
+        // tile-key: end skip
         timing::stamp(job.key, timing::Stage::MeshStart);
         if !job.still_wanted() {
             return;
@@ -2289,6 +2353,9 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
         let mesh = Arc::new(LodMesh { key: job.key, quads, counts, y });
         trace::step(job.key, "meshed", 0, false);
         timing::stamp(job.key, timing::Stage::Meshed);
+        // tile-key: skip (request diagnostics only)
+        job.slot.set(trace::Phase::Inbox);
+        // tile-key: end skip
         let _ = job.done.send(Ok(BuiltTile::Meshed(mesh.clone())));
         job.cache.store(&mesh);
         timing::busy(true, busy);
@@ -5135,6 +5202,8 @@ struct SelectCtx<'a> {
     drop_gone: &'a FxHashSet<TileKey>,
     drop: bool,
     cap: usize,
+    /// chiacraft (cap edge, 12-12): the last pick's tree; a split with a child in it was made (`CAP_BAND`).
+    last: &'a FxHashSet<TileKey>,
 }
 
 /// chiacraft (pick thread, 12-11): `Lod::select_by_distance`'s choice, from `span_of` (a tile's made or cached
@@ -5217,13 +5286,27 @@ fn select_dist(
     let (mut shown_held, mut new_held) = (0u64, 0u64);
     // A shown split refused: no new split behind it takes room (the edge never swaps a shown split for a new one).
     let mut shown_refused = false;
+    // chiacraft (cap edge, 12-12): without the drop key, once a split is refused no farther split takes room (the
+    // far edge coarsens as one band from the outside in), and a split the last pick did not make fits only under
+    // `CAP_BAND` of the cap. Before, a refused split let smaller farther ones in after it, and which one was refused
+    // changed pick to pick as tile sizes moved (`CAP_BAND`).
+    let new_cap = (total_cap as f64 * CAP_BAND) as usize;
     while let Some((_, key)) = queue.pop() {
         let children = key.children().map(|child| in_range(child).then_some(child));
         let sum = children.iter().flatten().map(quads_of).sum::<usize>();
         let goes = !drop || ctx.drop_gone.contains(&key);
         let added = if goes { sum.saturating_sub(quads_of(&key)) } else { sum };
         let shown = drop && shown_above.contains(&key);
-        if quads + added > total_cap || drop && shown_refused && !shown {
+        let next = quads.saturating_add(added);
+        if !drop && (next > total_cap || next > new_cap && !children.iter().flatten().any(|c| ctx.last.contains(c))) {
+            // No later candidate can be admitted on this path. Count the rest
+            // without popping the heap and estimating every child's mesh.
+            let remaining = queue.len() + 1;
+            held += remaining;
+            new_held += remaining as u64;
+            break;
+        }
+        if drop && (next > total_cap || shown_refused && !shown) {
             // A new split held changes nothing on screen; a shown one held merges (the farthest first).
             if shown {
                 shown_held += 1;
@@ -5234,7 +5317,7 @@ fn select_dist(
             held += 1;
             continue;
         }
-        quads += added;
+        quads = next;
         for child in children.into_iter().flatten() {
             push(child, &mut tree, &mut queue);
         }
@@ -5549,12 +5632,16 @@ pub struct Lod {
     /// its edges came and went frame by frame, so the workers dropped jobs still wanted and they
     /// were asked again without end (ffb, 11-29: 96,000 a 10 s, the start never settled).
     alive_seen: FxHashMap<TileKey, Instant>,
+    // Reuse the change lists between picks. Only the frame thread mutates alive_seen.
+    alive_added: Vec<TileKey>,
+    alive_expired: Vec<TileKey>,
     dropped: u64,
     /// chiacraft (job-backpressure, 12-06, the flight measure): when each tile in flight was asked;
     /// tiles made that came back (meshed or far) and of them those no longer wanted when they came
     /// (not alive, not shown: the camera had moved past, the work wasted); the asked-to-shown times
     /// (ms) of fine tiles (L0, L1) shown near the camera since the last flight sample.
     asked_at: FxHashMap<TileKey, Instant>,
+    slot_trace: trace::Slots,
     made_back: u64,
     made_unwanted: u64,
     fine_shown_ms: Vec<f32>,
@@ -6321,10 +6408,13 @@ impl Lod {
             picks_made: 0,
             alive: Alive::default(),
             alive_seen: FxHashMap::default(),
+            alive_added: Vec::new(),
+            alive_expired: Vec::new(),
             picks: 0,
             alive_new: 0,
             dropped: 0,
             asked_at: FxHashMap::default(),
+            slot_trace: trace::Slots::default(),
             made_back: 0,
             made_unwanted: 0,
             fine_shown_ms: Vec::new(),
@@ -6820,6 +6910,17 @@ impl Lod {
             }
         }
         below(&self.frontier, key, 2)
+    }
+
+    /// While a nearby root is absent, its immediate child can fill the gap
+    /// sooner. Only prioritize tiles already requested for this view.
+    fn missing_near_cover(&self, key: TileKey, at: DVec2) -> bool {
+        key.level > 0
+            && (key.level == self.max_level || key.level + 1 == self.max_level)
+            && key.distance(at).0 <= NEAR_LANE_REACH
+            && !self.ready.contains_key(&key)
+            && (key.level == self.max_level || !self.ready.contains_key(&key.parent()))
+            && !self.drawn_over(key)
     }
 
     /// chiacraft (rf1 hole fix): whether tile `key`, or one under it, waits for its imported region
@@ -7525,9 +7626,12 @@ impl Lod {
             }
             self.pick_epoch += 1;
             self.last_needed.clear();
+            self.band.clear();
+            self.band_rule = None;
             render.far_lod.invalidate_description(gpu);
             self.pending.clear();
             self.asked_at.clear();
+            self.slot_trace.clear();
             self.done = unbounded();
             self.inbox.clear();
             self.stale.clear();
@@ -7942,11 +8046,13 @@ impl Lod {
             let resort = !flag("core:inbox_sort_once") || self.inbox.len() != before || self.inbox_sorted != Some(sorted_for);
             if self.inbox.len() > 1 && resort {
                 self.inbox_sorted = Some(sorted_for);
+                let mut inbox = std::mem::take(&mut self.inbox);
                 let wanted = self.alive.read();
                 let frontier = &self.frontier;
                 let p = glam::DVec2::new(cam.x, cam.z);
                 let near_first = near_first();
                 let stretch = (p, ahead::points().1);
+                let cover_first = near_lane() && backpressure::error_order();
                 let rank = |r: &TileResult| {
                     let key = match r {
                         Ok(BuiltTile::Meshed(m)) => m.key,
@@ -7958,9 +8064,11 @@ impl Lod {
                     // Sorted descending: popped from the end, the most needed last. Near first, the
                     // coarser first only among tiles as near (as `pick` asks them).
                     let (a, b) = if near_first { (near as i64, -(key.level as i64)) } else { (-(key.level as i64), near as i64) };
-                    (std::cmp::Reverse((!shown, a, b)), key)
+                    let cover = cover_first && shown && self.missing_near_cover(key, p);
+                    (std::cmp::Reverse((!shown, !cover, a, b)), key)
                 };
-                self.inbox.sort_by_cached_key(|r| rank(r));
+                inbox.sort_by_cached_key(rank);
+                self.inbox = inbox;
             }
         }
         while self.baking.is_none()
@@ -7973,6 +8081,9 @@ impl Lod {
             };
             self.pending.remove(&key);
             let asked_at = self.asked_at.remove(&key);
+            if !self.slot_trace.is_empty() {
+                self.slot_trace.remove(&key);
+            }
             if matches!(result, Ok(BuiltTile::Meshed(_) | BuiltTile::Far(..))) {
                 if let Some(t) = asked_at
                     && key.distance(glam::DVec2::new(cam.x, cam.z)).0 < 512.0
@@ -8188,6 +8299,9 @@ impl Lod {
             }
         }
         timing::report(self.pending.len(), self.inbox.len());
+        if !self.pending.is_empty() {
+            trace::slots(self.pending.iter(), &self.asked_at, glam::DVec2::new(cam.x, cam.z), &self.slot_trace);
+        }
         // chiacraft (lod-ab, 12-02): the tiles a screen holds by the window's pixels, not the world's
         // (smaller under render scale or an upscaler): a low render scale blurs, it doesn't coarsen
         // the far terrain (`screen`).
@@ -11835,6 +11949,7 @@ impl Lod {
             &built
         };
         let damped = self.damped_drop_gone();
+        let empty = FxHashSet::default();
         let ctx = SelectCtx {
             max_level: self.max_level,
             memory_min_level: self.memory_min_level,
@@ -11843,6 +11958,8 @@ impl Lod {
             drop_gone: damped.as_ref().unwrap_or(&self.drop_gone),
             drop,
             cap: self.pick_cap(),
+            // chiacraft (cap edge): the last pick's tree under this rule (as `split_now`'s band).
+            last: if self.band_rule == Some(rule) { &self.band } else { &empty },
         };
         let span_of = |key: TileKey| {
             self.ready
@@ -12023,25 +12140,43 @@ impl Lod {
         }
         let _part = crate::diag::part("lod pick: alive and order");
         {
+            let _age = crate::diag::part("lod pick: age jobs");
             let now = Instant::now();
             self.picks += 1;
-            let new_before = self.alive_new;
+            self.alive_added.clear();
+            self.alive_expired.clear();
             for &key in &self.wanted {
                 if self.alive_seen.insert(key, now).is_none() {
-                    self.alive_new += 1;
+                    self.alive_added.push(key);
                 }
             }
-            let seen_len = self.alive_seen.len();
-            self.alive_seen
-                .retain(|_, seen| now.duration_since(*seen) < ALIVE_GRACE);
-            // chiacraft (pick cost, P3, `core:lod_pick_lean`): the job pool's set (behind its write lock) made
-            // again only when a tile came or went.
-            if !lean || self.alive_new != new_before || self.alive_seen.len() != seen_len {
+            self.alive_new += self.alive_added.len() as u64;
+            self.alive_seen.retain(|&key, seen| {
+                let keep = now.duration_since(*seen) < ALIVE_GRACE;
+                if !keep {
+                    self.alive_expired.push(key);
+                }
+                keep
+            });
+        }
+        let changes = self.alive_added.len() + self.alive_expired.len();
+        if changes != 0 {
+            let _publish = crate::diag::part("lod pick: publish jobs");
+            // Workers only query membership. Publish one complete update, including
+            // swaps with no net size change. Build large replacements outside the lock.
+            if changes >= self.alive_seen.len() {
+                let next = self.alive_seen.keys().copied().collect();
+                let old = std::mem::replace(&mut *self.alive.write(), next);
+                drop(old);
+            } else {
                 let mut alive = self.alive.write();
-                alive.clear();
-                alive.extend(self.alive_seen.keys().copied());
+                for key in &self.alive_expired {
+                    alive.remove(key);
+                }
+                alive.extend(self.alive_added.iter().copied());
             }
         }
+        let _order = crate::diag::part("lod pick: order jobs");
         let order = std::mem::take(&mut self.wanted);
         if let Some(sorted) = sorted {
             // chiacraft (pick thread): the thread's order over its tree; stand-ins found here (not in its tree) first,
@@ -13248,24 +13383,37 @@ impl Lod {
         // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
         // chiacraft (near lane, 12-12, `core:lod_near_lane`): the tiles wanted within `NEAR_LANE_REACH` of the
         // camera first, nearest first, ahead in the GPU queue too (behind holes); far tiles stop `NEAR_LANE`
-        // slots short of the cap. And `WEFT_LOD_TRACE`'s line of what holds the slots.
+        // slots short of the cap. Camera siblings follow the original near tiles by distance.
         let lane = near_lane() && view.is_some();
         let lane_at = view.map_or(DVec2::ZERO, |v| DVec2::new(v.pos.x, v.pos.z));
-        let is_near = |k: &TileKey| k.distance(lane_at).0 <= NEAR_LANE_REACH;
+        let siblings = lane && config::try_by_name("core:lod_near_siblings").is_some_and(|id| config::get(id) != 0.0);
+        let cell = (lane_at / f64::from(CELLS)).floor().as_ivec2();
+        let camera = TileKey { level: 0, x: cell.x, z: cell.y };
+        let is_near = |k: &TileKey| {
+            k.distance(lane_at).0 <= NEAR_LANE_REACH || siblings && camera_sibling(*k, camera, max_level)
+        };
         let mut near_pending = if lane { self.pending.iter().filter(|k| is_near(k)).count() } else { 0 };
-        trace::slots(self.pending.iter(), &self.asked_at, lane_at, near_pending);
-        if lane {
-            let mut near: Vec<(f64, usize, TileKey)> = self
+        if lane && self.pending.len() < IN_FLIGHT + retired {
+            // The near list precedes error_ranked. Preserve a missing root's hole
+            // priority here too, or its ordinary near entry consumes the request
+            // before the hole entry is reached. Do not promote stale replacements.
+            let mut near: Vec<_> = self
                 .wanted
                 .iter()
                 .enumerate()
                 .filter(|(_, k)| {
                     is_near(k) && !self.pending.contains(k) && (!self.ready.contains_key(k) || self.stale.contains(k))
                 })
-                .map(|(r, &k)| (k.distance(lane_at).0, r, k))
+                .map(|(r, &k)| {
+                    let cover = error_order && self.missing_near_cover(k, lane_at);
+                    (std::cmp::Reverse(cover), k.distance(lane_at).0.to_bits(), r, k)
+                })
                 .collect();
-            near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            let front: Vec<AskOrder> = near.into_iter().map(|(_, r, k)| (r, k, false, Some((0u8, f32::MAX)))).collect();
+            near.sort_unstable();
+            let front = near.into_iter().map(|(std::cmp::Reverse(cover), _, r, k)| {
+                let error = if cover { f32::INFINITY } else { f32::MAX };
+                (r, k, cover, Some((0u8, error)))
+            });
             order.splice(0..0, front);
         }
         // tile-key: end skip
@@ -13425,10 +13573,13 @@ impl Lod {
             }
             self.pending.insert(key);
             // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
-            if near_tile {
+            let slot = trace::Slot::begin(&mut self.slot_trace, key);
+            let job_lane = if near_tile {
                 near_pending += 1;
-                jobs::mark_near(key);
-            }
+                if cover { jobs::Lane::Cover } else { jobs::Lane::Near }
+            } else {
+                jobs::Lane::Normal
+            };
             // tile-key: end skip
             self.asked_at.insert(key, Instant::now());
             trace::asked(key, rank, self.pending.len(), wanted_len);
@@ -13459,14 +13610,20 @@ impl Lod {
             let sites = sites.clone();
             self.ask_seq += 1;
             let order = ranked.map(|(class, error)| JobOrder { class, error, seq: self.ask_seq });
-            jobs::spawn(jobs::Kind::Start, key, start_pool(), move || {
+            jobs::spawn(jobs::Kind::Start, key, job_lane, start_pool(), move || {
                 let busy = timing::start();
                 timing::stamp(key, timing::Stage::Started);
                 if !alive.read().contains(&key) {
+                    // tile-key: skip (request diagnostics only)
+                    slot.set(trace::Phase::Cancelled);
+                    // tile-key: end skip
                     let _ = done.send(Ok(BuiltTile::Dropped(key)));
                     return;
                 }
                 let t0 = Instant::now();
+                // tile-key: skip (request diagnostics only)
+                slot.set(trace::Phase::Columns);
+                // tile-key: end skip
                 let (columns, column_hash) = tile_columns(
                     key,
                     columns.as_deref(),
@@ -13477,6 +13634,9 @@ impl Lod {
                 );
                 tile_columns_timed(cells, t0.elapsed());
                 trace::step(key, "columns", 0, false);
+                // tile-key: skip (request diagnostics only)
+                slot.set(trace::Phase::Cache);
+                // tile-key: end skip
                 timing::stamp(key, timing::Stage::Columns);
                 let edits: Vec<_> = edits
                     .iter()
@@ -13486,6 +13646,9 @@ impl Lod {
                     .collect();
                 let pre = prefilter(key.level);
                 let tile_custom = |far| {
+                    // tile-key: skip (request diagnostics only)
+                    slot.set(trace::Phase::Custom);
+                    // tile-key: end skip
                     let custom = super::terrain_gpu::tile_custom(
                         content(),
                         dim,
@@ -13505,6 +13668,9 @@ impl Lod {
                     let trees = far_tree_layer_on();
                     trace::step(key, "far-made", 0, false);
                     let seq = GROVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    // tile-key: skip (request diagnostics only)
+                    slot.set(trace::Phase::Inbox);
+                    // tile-key: end skip
                     let _ = done.send(Ok(BuiltTile::Far(key, custom, trees, seq)));
                     // chiacraft (far-tree-cover, 12-07): its groves after its ground, in their own job
                     // (the Manager: the ground's making must not wait on them).
@@ -13545,13 +13711,22 @@ impl Lod {
                 timing::stamp(key, timing::Stage::Cached);
                 if let Some(mesh) = loaded {
                     trace::step(key, "cache-hit", 0, false);
+                    // tile-key: skip (request diagnostics only)
+                    slot.set(trace::Phase::Inbox);
+                    // tile-key: end skip
                     let _ = done.send(Ok(BuiltTile::Meshed(Arc::new(mesh))));
                 } else if probe {
                     trace::step(key, "cache-miss", 0, true);
+                    // tile-key: skip (request diagnostics only)
+                    slot.set(trace::Phase::Inbox);
+                    // tile-key: end skip
                     let _ = done.send(Err(key));
                 } else {
                     let custom = tile_custom(false);
                     trace::step(key, "to-gpu-queue", 0, false);
+                    // tile-key: skip (request diagnostics only)
+                    slot.set(trace::Phase::GpuQueue);
+                    // tile-key: end skip
                     let _ = jobs.send(LodJob {
                         dim,
                         seed,
@@ -13566,7 +13741,11 @@ impl Lod {
                         prefilter: pre,
                         alive,
                         sites,
+                        // tile-key: skip (request diagnostics only)
+                        slot,
+                        // tile-key: end skip
                         order,
+                        lane: job_lane,
                     });
                 }
                 timing::busy(false, busy);
@@ -14217,6 +14396,8 @@ mod pick_thread {
 
     fn run(shared: Shared) {
         let mut mirror = Mirror::default();
+        let mut last = FxHashSet::default();
+        let mut last_rule = None;
         let (lock, wake) = &*shared;
         loop {
             let (ask, delta) = {
@@ -14231,6 +14412,9 @@ mod pick_thread {
             };
             mirror.apply(delta);
             let start = Instant::now();
+            if last_rule != Some((ask.epoch, ask.rule)) {
+                last.clear();
+            }
             let ctx = SelectCtx {
                 max_level: ask.max_level,
                 memory_min_level: ask.memory_min_level,
@@ -14239,6 +14423,7 @@ mod pick_thread {
                 drop_gone: &ask.drop_gone,
                 drop: ask.drop,
                 cap: ask.cap,
+                last: &last,
             };
             let m = &mirror;
             let span_of = |k: TileKey| {
@@ -14250,6 +14435,13 @@ mod pick_thread {
             let rule = ask.quads;
             let quads_of = |k: &TileKey| rule.quads(k, || m.ready.get(k).map(|r| r.0), || m.made.get(k).copied());
             let needed = select_dist(ask.view, ask.heights, ask.rule, &ctx, span_of, quads_of);
+            // chiacraft (cap edge): this thread's last tree, for the next ask's `CAP_BAND`.
+            if !ask.drop {
+                last.clone_from(&needed);
+                last_rule = Some((ask.epoch, ask.rule));
+            } else {
+                last_rule = None;
+            }
             let order_ctx = OrderCtx::new(ask.view, ask.heights, ask.max_level, ask.lean);
             let order = order_tiles(
                 needed.iter().copied().collect(),
@@ -14453,6 +14645,104 @@ mod tests {
         }
     }
 
+    /// chiacraft (cap edge, 12-12): `select_dist` over a far view at `cap` with `last` the previous tree; tile
+    /// sizes from `quads_of`.
+    fn cap_pick(cap: usize, last: &FxHashSet<TileKey>, quads_of: impl Fn(&TileKey) -> usize + Copy) -> FxHashSet<TileKey> {
+        let view = selection(70.0, 1080, 8192);
+        let empty = FxHashSet::default();
+        let ctx = SelectCtx {
+            max_level: (view.reach as u32).next_power_of_two().ilog2().saturating_sub(CELLS.ilog2()).clamp(1, MAX_LEVEL),
+            memory_min_level: 0,
+            split_now: &empty,
+            shown_above: &empty,
+            drop_gone: &empty,
+            drop: false,
+            cap,
+            last,
+        };
+        select_dist(view, (60.0, 120.0), CAP_RULE, &ctx, |_| None, quads_of)
+    }
+
+    const CAP_RULE: (f64, f64, f64) = (256.0, 2.2, 256.0);
+
+    /// A tile's size for the cap tests: 500 to 50,000 quads by its key, with `wobble` per mille moved by `pick`.
+    fn cap_quads(k: &TileKey, wobble: u64, pick: u64) -> usize {
+        let h = (k.x as i64 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (k.z as i64 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+            ^ (k.level as u64).wrapping_mul(0x1656_67B1_9E37_79F9);
+        let base = 500 + (h % 49_501) as usize;
+        let w = (h ^ pick.wrapping_mul(0x27D4_EB2F_1656_67C5)).rotate_left(17) % (2 * wobble + 1);
+        base * (1000 + w as usize - wobble as usize) / 1000
+    }
+
+    /// The tree's leaves that its distance wants split, and the splits made, by the distance `select_dist` orders by.
+    fn cap_edges(tree: &FxHashSet<TileKey>) -> (Vec<f64>, Vec<f64>) {
+        let view = selection(70.0, 1080, 8192);
+        let p = DVec2::new(view.pos.x, view.pos.z);
+        let d = |k: TileKey| (k.origin().as_dvec2() + k.size() as f64 * 0.5).distance(p);
+        let (mut split, mut held) = (Vec::new(), Vec::new());
+        for &k in tree {
+            if k.level > 0 && k.children().iter().any(|c| tree.contains(c)) {
+                split.push(d(k));
+            } else if k.level > dist_level(d(k), CAP_RULE) {
+                held.push(d(k));
+            }
+        }
+        (split, held)
+    }
+
+    /// chiacraft (cap edge, 12-12): at the cap, tile sizes moving 1% a pick never take a split back (tfGCe1: the
+    /// edge flipped every pick, 4501 <-> 4504, each flip let go for room and asked again).
+    #[test]
+    fn the_cap_edge_holds_while_sizes_wobble() {
+        let full: usize = cap_pick(usize::MAX, &FxHashSet::default(), |k| cap_quads(k, 0, 0)).iter().map(|k| cap_quads(k, 0, 0)).sum();
+        let cap = full / 2;
+        let mut last = cap_pick(cap, &FxHashSet::default(), |k| cap_quads(k, 10, 0));
+        assert!(!cap_edges(&last).1.is_empty(), "the cap holds splits");
+        for pick in 1..40 {
+            let next = cap_pick(cap, &last, |k| cap_quads(k, 10, pick));
+            let gone: Vec<_> = last.iter().filter(|k| !next.contains(k)).collect();
+            assert!(gone.is_empty(), "pick {pick} took back {gone:?}");
+            last = next;
+        }
+    }
+
+    /// chiacraft (cap edge, 12-12): once a split is refused no farther one takes room: the far edge coarsens from
+    /// the outside in, not a nearer slab left with smaller tiles split behind it. One tile mid-way costs more than
+    /// any cap; before, every split past it was still made.
+    #[test]
+    fn no_split_past_the_first_refused() {
+        let fresh = cap_pick(usize::MAX, &FxHashSet::default(), |_| 1000);
+        let view = selection(70.0, 1080, 8192);
+        let p = DVec2::new(view.pos.x, view.pos.z);
+        let d = |k: &TileKey| (k.origin().as_dvec2() + k.size() as f64 * 0.5).distance(p);
+        let mut splits: Vec<TileKey> =
+            fresh.iter().copied().filter(|k| k.level > 0 && k.children().iter().any(|c| fresh.contains(c))).collect();
+        splits.sort_by(|a, b| d(a).total_cmp(&d(b)));
+        let x = splits[splits.len() / 2];
+        // A split popped before `x` is at most its ancestors' half-diagonals farther: under a root's size.
+        let root = splits.iter().map(|k| k.size() as f64).fold(0.0, f64::max);
+        let past = |tree: &FxHashSet<TileKey>| {
+            tree.iter().filter(|k| k.level > 0 && k.children().iter().any(|c| tree.contains(c)) && d(k) > d(&x) + root).count()
+        };
+        assert!(past(&fresh) > 0, "the view splits past {x:?} at all");
+        let costly = |k: &TileKey| if k.level < x.level && k.parent() == x { 1 << 40 } else { 1000 };
+        let tree = cap_pick(fresh.len() * 2000, &FxHashSet::default(), costly);
+        assert!(!tree.iter().any(|k| k.level < x.level && k.parent() == x), "{x:?} was refused");
+        assert_eq!(past(&tree), 0, "splits made past the refused {x:?}");
+    }
+
+    /// chiacraft (cap edge, 12-12): under the cap the band and the stop change nothing: every split the distance
+    /// wants is made, whatever the last tree.
+    #[test]
+    fn under_the_cap_the_tree_is_unchanged() {
+        let fresh = cap_pick(usize::MAX, &FxHashSet::default(), |k| cap_quads(k, 0, 0));
+        assert!(cap_edges(&fresh).1.is_empty());
+        let full: usize = fresh.iter().map(|k| cap_quads(k, 0, 0)).sum();
+        assert_eq!(cap_pick(full + full / 20, &FxHashSet::default(), |k| cap_quads(k, 0, 0)), fresh);
+        assert_eq!(cap_pick(full, &fresh, |k| cap_quads(k, 0, 0)), fresh);
+    }
+
     fn settle(lod: &mut Lod, view: LodView, heights: (f64, f64)) {
         for _ in 0..=MAX_LEVEL {
             lod.pick(view, heights, None);
@@ -14581,6 +14871,24 @@ mod tests {
         let mut shown = Vec::new();
         assert!(lod.cover(fine.parent(), &needed, &mut shown));
         assert_eq!(shown, [fine.parent()]);
+    }
+
+    #[test]
+    fn camera_lane_completes_one_group_per_level() {
+        // Camera (90, -150) in tfLR1, including its negative Z coordinate.
+        let camera = TileKey { level: 0, x: 2, z: -5 };
+        let root = TileKey { level: 7, x: 0, z: -1 };
+        let last = TileKey { level: 6, x: 1, z: -2 };
+        assert!(camera_sibling(last, camera, 7));
+        assert!(!camera_sibling(root, camera, 7));
+        assert!(!camera_sibling(TileKey { x: -1, ..last }, camera, 7));
+        assert!(!camera_sibling(last, camera, 6));
+        for level in 1..=7 {
+            let parent = camera.ancestor_at(level);
+            assert!(parent.children().into_iter().all(|k| camera_sibling(k, camera, 7)));
+            let neighbour = TileKey { z: parent.z + 1, ..parent };
+            assert!(neighbour.children().into_iter().all(|k| !camera_sibling(k, camera, 7)));
+        }
     }
 
     /// chiacraft (lod-error-order, 12-11): the GPU queue's key keeps request()'s order: holes on screen, then
@@ -15135,15 +15443,25 @@ mod tests {
         // chiacraft (lod-coarsen, 12-07, `core:lod_coarsen_fade`): finer tiles covering only part
         // of the coarser one that takes over still fade out over it (ftc10's horizon trees).
         let part: FxHashSet<_> = children.into_iter().skip(1).collect();
+        // The real pick sets max_level from the view before changing frontier.
+        // With the constructor's level 1, the ancestor walk misses our L3 parent.
+        lod.max_level = parent.level;
         lod.transitions.clear();
         lod.frontier = part.clone();
+        lod.ready.extend(part.iter().map(|&k| (k, ReadyTile::default())));
         lod.change_frontier([parent].into_iter().collect(), start);
-        let mut out = Vec::new();
-        lod.draw_frontier(middle, &mut out);
-        let out: FxHashMap<_, _> = out.into_iter().collect();
-        assert_eq!(out.len(), part.len() + 1);
-        assert_eq!(out[&parent], -0.75);
-        assert!(part.iter().all(|k| out[k] == 0.25));
+        // Coarsening reverses refinement. At a quarter of the fade, the
+        // parent covers a quarter of the pixels and the fine tiles three quarters.
+        // world.wgsl::lod_fade_visible compares these complementary thresholds.
+        for quarter in 1..4 {
+            let mut out = Vec::new();
+            lod.draw_frontier(start + (LOD_FADE / 4) * quarter, &mut out);
+            let out: FxHashMap<_, _> = out.into_iter().collect();
+            let progress = quarter as f32 / 4.0;
+            assert_eq!(out.len(), part.len() + 1);
+            assert_eq!(out[&parent], -progress);
+            assert!(part.iter().all(|k| out[k] == 1.0 - progress));
+        }
     }
 
     #[test]
