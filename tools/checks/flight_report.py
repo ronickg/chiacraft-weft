@@ -53,6 +53,13 @@ def probe_intervals(fields):
         totals["probe_" + name] += value
         if previous and previous[0] == "world_cubes":
             if name == "world_lod_glass":
+                # Older builds had a single marker from the end of world
+                # through sky and the far slab. Preserve that aggregate.
+                if "probe_late_sky" in totals:
+                    totals["interval_far_slab"] += previous[1]
+                    totals["interval_before_glass"] += sum(
+                        totals["probe_late_" + part] for part in ("depth", "copy", "clouds", "sky")
+                    )
                 totals["interval_before_glass"] += previous[1]
             elif name in ("world_lod_mask", "world_lod_open", "world_lod_end", "world_lod_forest"):
                 totals["interval_before_solid_lod"] += previous[1]
@@ -207,6 +214,13 @@ def summarize(path, out, telemetry=None, sustain=False):
         rows.extend(dict(scene=name, submission=i, **cpu[i], **gpu.get(i, {})) for i in ids)
         print(f"{name:15} {report['fps']:6.2f} fps  p99 {report['p99_ms']:6.2f} ms  "
               f"GPU {report['gpu']:6.2f} ms  paired {len(matched)}/{len(ids)}  holes {scene['holes']}")
+        if "probe_late_surfaces" in report:
+            # Keep cloud preparation and sky shading out of water/glass costs.
+            sky = report["probe_late_sky"] + report.get("probe_late_clouds", 0)
+            surfaces = (report["probe_late_surfaces"] + report.get("interval_far_slab", 0)
+                        + report.get("probe_world_lod_glass", 0))
+            print(f"  translucent {report['translucent']:.3f} ms including "
+                  f"sky and clouds {sky:.3f} ms, water and glass {surfaces:.3f} ms")
     write_csv(out / "frames.csv", rows)
     write_csv(out / "summary.csv", summaries)
     result = dict(outside_move_holes=holes, scenes=summaries)

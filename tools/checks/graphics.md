@@ -62,6 +62,22 @@ the same instrumentation when comparing builds. `--depth-mask 6` omits the depth
 only for distant terrain overlapping the near mask, useful for measuring overdraw. The default
 uses the configured setting.
 
+## Translucent timings
+
+On detailed passes the GPU markers subdivide the translucent interval. Each value
+measures time since the preceding marker. `probe_late_depth` includes depth capture
+and atmosphere sampling. `probe_late_copy` and `probe_late_clouds` cover the opaque
+scene copy and soft cloud passes when enabled. `probe_late_sky` ends after drawing
+the sky. With distant glass runs, `interval_far_slab` is the gap from sky to the
+start of those runs, `probe_world_lod_glass` covers the distant surface runs and
+`probe_late_surfaces` covers the remaining surfaces, including near water and glass.
+Without distant glass runs the last marker includes all surface work since sky.
+Wakes and the final pass boundary remain outside these probes.
+
+`interval_before_glass` still includes all steps before distant glass. Avoid
+adding it to the individual steps. The extra draw markers disable the GPU far
+table, so compare normal frames for whole-frame results.
+
 ## Sustained flight
 
 Add `--sustain` to the launcher or script export for four extra round trips at sunset.

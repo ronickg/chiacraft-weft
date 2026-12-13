@@ -5624,6 +5624,7 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
             .occlusion
             .take_depth(&mut *r.gpu, &mut r.list, r.depth.0, [r.depth.1, r.depth.2], atmosphere);
         g.client.sample_atmosphere(&mut r.list);
+        crate::diag::probe(&mut r.list, "late_depth");
         // The opaque world copied for what is seen through it (chiacraft, `water_behind` packs),
         // and the soft clouds traced against that copy, before the sky draws them.
         if g.client.behind[2] > 0.5 {
@@ -5632,7 +5633,9 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
                 r.post
                     .copy_behind(&mut *r.gpu, &mut r.list, world_info, scene, depth);
             }
+            crate::diag::probe(&mut r.list, "late_copy");
             r.list.append(&mut g.client.sky.soft.passes);
+            crate::diag::probe(&mut r.list, "late_clouds");
         }
     }
     // What is drawn over the solid world (`Client::render`'s `after`): the sky, clouds, water,

@@ -13,9 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use weft_render::*;
 
 const FRAMES: usize = 2;
-/// Timestamp queries per frame: start, after uploads, marks, end. chiacraft (12-05): 64, was 16;
-/// a bench with `core:gpu_probes` writes more than 16 and its split came back empty.
-const MAX_MARKS: u32 = 64;
+/// Start, uploads, frame marks, optional detailed probes and end. Leave
+/// space for the translucent breakdown even with the sky and bloom probes.
+const MAX_MARKS: u32 = 80;
 /// One frame's resolved timestamps in the resolve buffer, kept to its offset alignment.
 const RESOLVE_STRIDE: u64 = (MAX_MARKS as u64 * 8).next_multiple_of(wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT);
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
