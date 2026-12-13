@@ -9043,9 +9043,15 @@ impl Lod {
         }
         self.soft_freed[3] += 1;
         self.churn[7] += 1;
+        self.reclaim_soft_room(key, quads, far, render);
+        self.soft_backoff();
+    }
+
+    // Evicting wanted tiles without lowering the selection budget requests the
+    // same tiles on the next pick. Back off even when we saved the upload.
+    fn soft_backoff(&mut self) {
         self.dirty = true;
         self.memory_retry = Some(Instant::now() + Duration::from_secs(1));
-        self.reclaim_soft_room(key, quads, far, render);
         self.select_share = (self.select_share - SOFT_SHARE_STEP).max(SOFT_SHARE_MIN);
         self.soft_checked.get_or_insert_with(Instant::now);
         self.soft_calm = Some(Instant::now());
@@ -9060,8 +9066,7 @@ impl Lod {
     }
 
     // Reuse the failure path's visibility and transition protections before an upload
-    // that cannot fit. A successful reclaim need not discard a finished mesh or force
-    // a coarser selection. Never remove the tile being replaced.
+    // that cannot fit. Preserve the finished mesh and the tile being replaced.
     fn reclaim_soft_room(&mut self, key: TileKey, quads: usize, far: bool, render: &mut super::world_render::WorldRenderer) {
         let enough = |r: &super::world_render::WorldRenderer| r.lod_share_after(key, quads, far) <= ROOM_SHARE;
         let mut fading: FxHashSet<TileKey> = FxHashSet::default();
@@ -10211,6 +10216,10 @@ impl Lod {
         }
         if memory_soft() && render.lod_share_after(key, quads, far) > 1.0 {
             self.reclaim_soft_room(key, quads, far, render);
+            // If it still cannot fit, memory_soft_fail handles the refusal.
+            if render.lod_share_after(key, quads, far) <= 1.0 {
+                self.soft_backoff();
+            }
         }
     }
 
