@@ -155,19 +155,68 @@ fn tint_color(tint: u32, biome: u32, x: i32, z: i32) -> vec3<f32> {
     if tint == 0u {
         return vec3(1.0);
     }
+    return blended_corner(tint, x, z, unpack_rgb(biomes[biome * g.extra.z + tint - 1u]));
+}
+
+// The pack also runs on engines without the per-column water history.
+// Keep the original near tint there and never wrap a distant corner into it.
+fn tint_history_start() -> u32 {
+    let count = g.ids.w * g.ids.w;
+    let start = (g.ids.z + count * 256u) * g.extra.z;
+    return select(0u, start, count > 0u && start + count * 259u <= arrayLength(&biomes));
+}
+
+fn blended_corner(tint: u32, x: i32, z: i32, fallback: vec3<f32>) -> vec3<f32> {
+    let history = tint_history_start();
+    let t = i32(g.ids.w);
+    if t == 0 {
+        return fallback;
+    }
     var sum = vec3(0.0);
     var n = 0.0;
     for (var k = 0; k < 4; k++) {
-        let c = column_tint(x - 1 + (k & 1), z - 1 + (k >> 1u), tint);
-        if c != 0u {
-            sum += unpack_rgb(c);
-            n += 1.0;
+        let bx = x - 1 + (k & 1);
+        let bz = z - 1 + (k >> 1u);
+        let c = column_tint(bx, bz, tint);
+        if c == 0u {
+            continue;
         }
+        var rgb = unpack_rgb(c);
+        if history != 0u {
+            let tx = ((bx >> 4u) % t + t) % t;
+            let tz = ((bz >> 4u) % t + t) % t;
+            let owner = history + 259u * u32(tz * t + tx);
+            if bitcast<i32>(biomes[owner]) != (bx >> 4u) || bitcast<i32>(biomes[owner + 1u]) != (bz >> 4u) {
+                continue;
+            }
+            if tint == TINT_WATER {
+                let age = g.ids.y - biomes[owner + 2u];
+                if age < 250u {
+                    let old = biomes[owner + 3u + u32((bz & 15) * 16 + (bx & 15))];
+                    let previous = select(fallback, unpack_rgb(old), old != 0u);
+                    rgb = mix(previous, rgb, smoothstep(0.0, 250.0, f32(age)));
+                }
+            }
+        }
+        sum += rgb;
+        n += 1.0;
     }
     if n > 0.0 {
         return sum / n;
     }
-    return unpack_rgb(biomes[biome * g.extra.z + tint - 1u]);
+    return fallback;
+}
+
+// Use the same loaded colours on both sides of the dither band. Beyond it
+// ease back to the tile's colour before the blended columns run out.
+fn handover_tint(kind: u32, block_xz: vec2<i32>, rel: vec3<f32>, tile: vec3<f32>) -> vec3<f32> {
+    let end = f32(g.extra.y & 65535u);
+    let dist = length(rel.xz);
+    if end <= 0.0 || dist >= end + 32.0 || tint_history_start() == 0u {
+        return tile;
+    }
+    let near = blended_corner(kind, block_xz.x, block_xz.y, tile);
+    return mix(near, tile, smoothstep(end, end + 32.0, dist));
 }
 
 // Variety A2 (Ronald, 12-03: "different tree colors"): a wood in stands a little warmer or cooler,
@@ -3288,6 +3337,7 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
             tint = vec3(1.0);
             if k != 0u {
                 tint = unpack_rgb(biomes[(rgb & 1023u) * g.extra.z + k - 1u]);
+                tint = handover_tint(k, o.xz * 16 + vec2<i32>(round(local.xz)), pos.xyz, tint);
             }
         }
         // chiacraft (forest-floor, 12-07): the ground tinted from the live table (the seasons), the
@@ -3316,6 +3366,9 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
             let shares = ((ao_byte >> 4u) & 7u) | (((w0 >> LOD_FACE_SKY_SHIFT) & 7u) << 3u) | ((b_bits >> 1u) << 6u);
             let ci = u32(corner.x > 0.5) + 2u * u32(corner.z > 0.5);
             tint = mix(tint, unpack_rgb(biomes[other * g.extra.z + kind - 1u]), f32((shares >> (2u * ci)) & 3u) / 3.0);
+        }
+        if sea_top && (u32(scene.behind.w) & 512u) != 0u {
+            tint = handover_tint(kind, o.xz * 16 + vec2<i32>(round(local.xz)), pos.xyz, tint);
         }
         // Its stand's colour on a leaf (`stand_hue`), as the near leaves take it.
         if kind != TINT_GRASS && kind != TINT_WATER {
