@@ -1455,7 +1455,17 @@ pub fn flush_shared(storage: &parking_lot::Mutex<Storage>) {
         // The index key (171 ms for one dimension on the 5090, as2B) is worked out off the lock:
         // it needs only the content and the seed.
         let mut seed = None;
-        hold("index key wanted", &mut |s| seed = s.lod[dim].key_wanted().then_some(s.meta.seed));
+        let mut idle = false;
+        hold("index key wanted", &mut |s| {
+            let tops = &s.lod[dim];
+            idle = tops.idle_pending_index();
+            seed = tops.key_wanted().then_some(s.meta.seed);
+        });
+        // Decide under the same lock as the snapshot. Never enter index_begin
+        // without a key if new work arrives after an idle snapshot.
+        if idle {
+            continue;
+        }
         let key = seed.map(|seed| crate::server::lod_tops::index_key(c, dim as u32, seed));
         let mut plan = None;
         hold("index begin", &mut |s| {
@@ -2659,6 +2669,9 @@ impl Storage {
         for (dim, tops) in self.lod.iter_mut().enumerate() {
             let ids = &mut self.ids;
             tops.write(&self.dim_dirs[dim], &mut |s| ids.world_id(c, s));
+            if tops.idle_pending_index() {
+                continue;
+            }
             if tops.key_wanted() {
                 tops.index_key = crate::server::lod_tops::index_key(c, dim as u32, self.meta.seed);
                 tops.index_key_pending = false;
