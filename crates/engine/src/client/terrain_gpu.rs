@@ -945,13 +945,16 @@ impl GpuTerrain {
         }
         let before = self.lod_queue.len();
         self.lod_queue.extend(self.lod_rx.try_iter());
+        // Count arrivals before cancellation. A new cover job can replace a
+        // stale job in the same frame, leaving the length unchanged.
+        let arrived = self.lod_queue.len() > before;
         // chiacraft (lod-ab fast flight, 11-29): a tile no longer wanted goes back unmade.
         self.lod_queue.retain(|j| j.still_wanted());
         // chiacraft (lod-ab 11-29, N1): far tiles to the GPU nearest the stretch to where the camera
         // will be (`lod::ahead`), not in asking order; at most a few hundred, sorted when new ones came.
         // chiacraft (lod-error-order, 12-11): with `core:lod_error_order` on, in request()'s order instead (`LodJob::queue_key`).
         if self.lod_queue.len() > 1
-            && self.lod_queue.len() != before
+            && arrived
             && (super::lod::near_first_on() || super::lod::backpressure::error_order())
         {
             let stretch = super::lod::ahead::points();
