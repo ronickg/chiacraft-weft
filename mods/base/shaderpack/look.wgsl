@@ -658,8 +658,16 @@ const OPT_REMIX_GRADE: u32 = 78u;
 // cathedral alike at -2 and 0, luma 37 and 32 against Remix's 189 and 153); from 2 up its day is
 // past the +1.5 EV clamp, a fixed exposure, the picture brighter with each step (6: -10, -14).
 const OPT_REMIX_UNITS: u32 = 82u;
+// Compile the selected grade into world and post. Other passes, including
+// the title preview, still read the live option table.
+fn grade_mode() -> f32 {
+    if BAKED {
+        return BAKE_OPT_78;
+    }
+    return fantasy_opt(OPT_REMIX_GRADE);
+}
 fn remix_grade() -> bool {
-    return bliss_chain() && fantasy_opt(OPT_REMIX_GRADE) > 0.5;
+    return bliss_chain() && grade_mode() > 0.5;
 }
 // RTX Remix's stained glass (`base:look_pt_glass_remix`, option 140, 0 as made): thick near-clear
 // glass, the values from the Minecraft mod's source (NVIDIAGameWorks/rtx-remix-minecraft, Apache-2.0;
@@ -904,14 +912,14 @@ fn rms_sky(dir: vec3<f32>, sun: vec3<f32>, moon: vec3<f32>, mean: vec3<f32>) -> 
     return mix(horizon, ground, clamp(row - 15.0, 0.0, 1.0));
 }
 fn remix_grade_old() -> bool {
-    let g = fantasy_opt(OPT_REMIX_GRADE);
+    let g = grade_mode();
     return bliss_chain() && g > 1.5 && g < 2.5;
 }
 // `base:look_remix_grade` 3: the demo's grade (1) without its local tonemap (`post.wgsl`'s
 // `remix_light`, the three exposures' fusion), to see how much of the nave's lifted shade it gives
 // (row 39, d72: our sunlit against shaded stone 6.8:1 in the picture's linear, Remix's 29.7:1).
 fn remix_grade_no_local() -> bool {
-    return remix_grade() && fantasy_opt(OPT_REMIX_GRADE) > 2.5;
+    return remix_grade() && grade_mode() > 2.5;
 }
 // Krzysztof Narkowicz's fit of the ACES film curve (his published formula, 2016).
 fn aces_fit(x: vec3<f32>) -> vec3<f32> {
@@ -2801,6 +2809,9 @@ fn screen_ao(rel: vec3<f32>, n: vec3<f32>) -> f32 {
 var<private> AO_SSS: f32 = 1.0;
 // `screen_shade_at`'s second term (the filtered `AO_SSS`, blue), set by each call; 1 where none.
 var<private> SHADE_SSS: f32 = 1.0;
+// Paired with SHADE_SSS for the current surface. Preserve the invalid
+// sentinel separately from the full visibility used for ambient lighting.
+var<private> SURFACE_SSAO: f32 = -1.0;
 
 // The turn `screen_ao`'s taps start from (0..1), or -1 for its own moving one.
 var<private> AO_TURN: f32 = -1.0;
@@ -4724,7 +4735,8 @@ fn light_on_bliss(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao: f32, pos: vec
     // shade on all but the sun the darker of the blocks' corner shading and SSAO^6.
     var shade = ao;
     if fantasy_opt(OPT_SSAO) > 0.5 {
-        var s = screen_shade_at(rel, true);
+        SURFACE_SSAO = screen_shade_at(rel, true);
+        var s = SURFACE_SSAO;
         if s < 0.0 {
             s = 1.0;
         }
@@ -5420,16 +5432,26 @@ const OPT_MAT_SEAM_UV: u32 = 138u;
 const OPT_GRASS_REACH: u32 = 139u;
 // `core:view_distance` (chunks), where the cubes end.
 const OPT_VIEW: u32 = 14u;
+// Zero and the default 1 both saturate after sharpening.
+fn sharpen_first() -> bool {
+    return select(fantasy_opt(OPT_SHARPEN_FIRST), BAKE_OPT_127, BAKED) < 1.5;
+}
+fn noise_mode() -> f32 {
+    if BAKED {
+        return BAKE_OPT_128;
+    }
+    return fantasy_opt(OPT_BLISS_NOISE);
+}
 fn bliss_noise_on() -> bool {
-    return scene.cloud_shadow.w > 0.5 && look_opt(OPT_BLISS_NOISE, 0.0) > 0.5;
+    return scene.cloud_shadow.w > 0.5 && noise_mode() > 0.5;
 }
 // Test only, one term at a time (the cloud edge split, 11-29): `base:look_bliss_noise` 1 every term,
 // 2 the cumulus erosion alone from Bliss's texture, 3 the cumulus coverage (large and small) alone.
 fn bliss_noise_cov() -> bool {
-    return bliss_noise_on() && abs(look_opt(OPT_BLISS_NOISE, 0.0) - 2.0) >= 0.5;
+    return bliss_noise_on() && abs(noise_mode() - 2.0) >= 0.5;
 }
 fn bliss_noise_ero() -> bool {
-    return bliss_noise_on() && abs(look_opt(OPT_BLISS_NOISE, 0.0) - 3.0) >= 0.5;
+    return bliss_noise_on() && abs(noise_mode() - 3.0) >= 0.5;
 }
 // The texture read bilinearly and wrapped (the engine's samplers clamp), at uv in its periods.
 fn bn_tex(uv: vec2<f32>) -> vec4<f32> {
@@ -6769,6 +6791,15 @@ fn split_warm() -> f32 {
 // 1 where the picture's pixel is land, 0 sky or cloud (set by `hdr_light` before `finish_picture`).
 var<private> LAND_PIXEL: f32 = 1.0;
 
+// The default keeps no hue correction, avoiding a branch on each
+// of the nine tone-mapped taps. Preserve the full range on other grades.
+fn hue_keep() -> f32 {
+    if BAKED {
+        return clamp(BAKE_OPT_134, 0.0, 1.0);
+    }
+    return clamp(fantasy_opt(OPT_HUE_KEEP), 0.0, 1.0);
+}
+
 // Bliss's chain of Hejl's 2015 fit (0.85 in, 1.75, white 3), output taken as the light itself
 // (`finish_picture`, `base:look_curve` 1).
 fn hejl_bliss(x: vec3<f32>) -> vec3<f32> {
@@ -6777,7 +6808,7 @@ fn hejl_bliss(x: vec3<f32>) -> vec3<f32> {
     // `base:look_hue_keep`: the curve on the brightest channel and the others scaled with it, so a
     // bright colour keeps its hue instead of the shoulder pulling its channels together (sunlit
     // green leaves toward yellow).
-    let keep = clamp(fantasy_opt(OPT_HUE_KEEP), 0.0, 1.0);
+    let keep = hue_keep();
     if keep <= 0.0 {
         return per;
     }
@@ -6928,7 +6959,7 @@ fn finish_k() -> FinishK {
     let a = 1.75 * white + 0.05;
     let curve = (white * a + 0.004) / (white * (a + 0.55) + 0.0491) - (0.0821 - 0.000633604888);
     return FinishK(look_opt(OPT_EXPOSURE, 1.0), purk, fantasy_opt(OPT_EXPOSURE_FIXED) > 0.0, curve,
-        clamp(fantasy_opt(OPT_HUE_KEEP), 0.0, 1.0), tint);
+        hue_keep(), tint);
 }
 fn finish_bliss(c_in: vec3<f32>, k: FinishK) -> vec3<f32> {
     // Bliss's chain: exposed in `hdr_light`, its Purkinje, Hejl 2015, then 0.3 of saturation in

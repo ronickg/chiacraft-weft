@@ -168,7 +168,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
                 color = vec4(clamp(lit, vec3(0.0), vec3(1.0)), 1.0);
             } else {
                 // One nine-tap kernel for either order of the two effects.
-                let saturate_last = look_opt(OPT_SHARPEN_FIRST, 1.0) < 1.5;
+                let saturate_last = sharpen_first();
                 FINISH_SATURATE = !saturate_last;
                 var sharp = sharpen_display(first.scene, in.uv, lit, finish_picture(lit));
                 FINISH_SATURATE = true;
@@ -918,7 +918,10 @@ fn sharpen_display(scene_tex: u32, uv: vec2<f32>, lit: vec3<f32>, fin: vec3<f32>
     let size = vec2<i32>(textureDimensions(t));
     let px = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2(1), size - vec2(2));
     let c = textureLoad(t, px, 0).rgb;
-    let ex = bliss_exposure(VIEW_MEAN);
+    var ex = CHAIN_EXPOSURE;
+    if post_cost() == 21u {
+        ex = bliss_exposure(VIEW_MEAN);
+    }
     // `base:look_finish_hoist` (187): the finish's frame numbers once a pixel, not once a tap (`finish_k`);
     // only on Bliss's chain without the Remix grade, the one `sharpen_display` runs under. The same picture.
     let hoist = look_opt(OPT_FINISH_HOIST, 1.0) > 0.75 && bliss_chain() && !remix_grade() && !remix_grade_old() && look_debug() != 6u;
@@ -1080,6 +1083,9 @@ const GLARE_HDR: f32 = 0.02;
 // The land's lift in the evening twilight (`hdr_light`).
 const TWILIGHT_LAND_HDR: f32 = 1.55;
 
+// The same exposure scales the centre and all neighbour deltas.
+var<private> CHAIN_EXPOSURE: f32 = 0.0;
+
 // Bliss's chain before its curve (`bliss_chain`): the bloom as now (its bloomy fog mixed, its
 // bloom added), then its one exposure from the view's mean, at every hour.
 fn chain_light(c: vec3<f32>, uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
@@ -1110,7 +1116,8 @@ fn chain_light(c: vec3<f32>, uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
     if remix_grade_old() {
         return col * remix_light_old(mean, uv, pass_);
     }
-    return col * bliss_exposure(mean);
+    CHAIN_EXPOSURE = bliss_exposure(mean);
+    return col * CHAIN_EXPOSURE;
 }
 
 // The demo's grade before its ACES (`remix_grade` 1; dxvk-remix c63f9dd9eb, its MIT passes

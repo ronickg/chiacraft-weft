@@ -17,7 +17,9 @@ base:look_fog_px, base:look_cloud_cut, base:look_fog_cloud_span, base:mat_sky_bl
 /// shader, 0.43 M baked (first-compile-3, 12-04). Parallax's level (`base:mat_pom`) too: off, its
 /// march is not compiled in (a Mali-G52's opaque shader spilled 2912 bytes of stack for it, 560
 /// without; malioc, 12-05).
-pub const BAKE: &str = "base:look_chain, base:look_sky_phys, base:mat_pom";
+/// Grade, sharpening order, noise source and hue preservation are developer
+/// controls shared with post. Changes follow the same asynchronous rebake.
+pub const BAKE: &str = "base:look_chain, base:look_sky_phys, base:mat_pom, base:look_remix_grade, base:look_sharpen_first, base:look_bliss_noise, base:look_hue_keep";
 
 /// Numbers the pack shares with the game's own code, written in front of every file so there is
 /// one value of each (`vitals`).

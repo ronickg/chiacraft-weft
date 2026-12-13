@@ -1359,7 +1359,9 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
             // under the leaf's brightness absorbed; x the sky light cubed and the SSAO's shade. The
             // indirect light becomes the brighter of the two.
             if fantasy_opt(OPT_SSAO) > 0.5 {
-                let ao = screen_shade_at(in.rel, true);
+                // surface_light just filtered the same four depth-weighted
+                // taps in light_on_bliss, including the transmission channel.
+                let ao = SURFACE_SSAO;
                 if ao >= 0.0 {
                     let depth = 1.0 - pow(SHADE_SSS, 3.0);
                     let absorb = exp(max(vec3(luma(col)) - col * vec3(1.0, 1.1, 1.2), vec3(0.0)) * -(15.0 - 10.0 * depth) * 0.01);
@@ -3280,16 +3282,19 @@ struct LodVaryings {
     @builtin(position) @invariant clip: vec4<f32>,
     @location(0) rel_dist: vec4<f32>,
     @location(1) pos_ao: vec4<f32>,
-    @location(2) normal: vec3<f32>,
+    // Both box faces and billboards compute one normal for the whole quad.
+    @location(2) @interpolate(flat) normal: vec3<f32>,
     @location(3) color: vec3<f32>,
     @location(4) tint: vec3<f32>,
-    @location(5) @interpolate(flat) material: vec2<u32>,
-    @location(6) @interpolate(flat) kind: vec4<u32>,
+    @location(5) @interpolate(flat) material: vec4<u32>,
 }
 
 fn lod_varyings(v: VOut) -> LodVaryings {
+    // Tint, geometry tag and crown class each fit a byte. Keep the
+    // complete fade and masked-parent word separate, including its high bits.
+    let tags = v.kind.x | (v.kind.y << 8u) | (v.kind.w << 16u);
     return LodVaryings(v.clip, vec4(v.rel, v.dist), vec4(v.pos, v.ao),
-        v.normal, v.color, v.tint, vec2(v.layer, v.slot), v.kind);
+        v.normal, v.color, v.tint, vec4(v.layer, v.slot, tags, v.kind.z));
 }
 
 fn lod_surface(v: LodVaryings) -> VOut {
@@ -3305,7 +3310,8 @@ fn lod_surface(v: LodVaryings) -> VOut {
     face.tint = v.tint;
     face.layer = v.material.x;
     face.slot = v.material.y;
-    face.kind = v.kind;
+    let tags = v.material.z;
+    face.kind = vec4(tags & 255u, (tags >> 8u) & 255u, v.material.w, tags >> 16u);
     face.glow = 0xffffffffu;
     face.light = vec4(1.0, 0.0, 0.0, 0.0);
     return face;
@@ -3392,14 +3398,18 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool, depth_only: bool) -> VOut {
     // Skip tint and mask work on its back faces. Leave billboards, morph
     // slots, grazing faces and orthographic shadow maps to the rasterizer.
     let rigid = partial || ((data >> LOD_DRAW_MORPH_SHIFT) & LOD_DRAW_MORPH_MASK) == 0u;
+    // lod_morph returns zero for rigid faces. Project their final position
+    // once, sharing it between the facing test and both depth/color passes.
+    if !rigid {
+        local.y += lod_morph(data, w0, w2, at);
+    }
+    var pos = finish(local, vec4<i32>(origin.xyz, 0));
     if !cover && rigid && scene.view_proj[3].w == 0.0 {
-        let rel = finish(local, vec4<i32>(origin.xyz, 0)).xyz;
-        if dot(rel, FACE_DIRS[dir]) > 0.25 {
+        if dot(pos.xyz, FACE_DIRS[dir]) > 0.25 {
             out.clip = vec4(0.0, 0.0, -1.0, 1.0);
             return out;
         }
     }
-    local.y += lod_morph(data, w0, w2, at);
     var tuft_normal = vec3(0.0, 1.0, 0.0);
     if cover {
         // An upright tuft (Ronald 12-03: tufts far out like Bliss): a plane turned to the eye at a
@@ -3422,6 +3432,7 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool, depth_only: bool) -> VOut {
         let tall = lod_corner(w0, w2, w3, vec3(0.0, 1.0, 0.0)).y * FAR_TUFT_HEIGHT;
         let half = 0.5 * FAR_TUFT_WIDTH * pow(scale * share, FAR_TUFT_SPREAD) * mix(1.0, FAR_TUFT_TAPER, up) * (corner.x * 2.0 - 1.0);
         local = foot + vec3(side.x * half, up * tall, side.y * half);
+        pos = finish(local, vec4<i32>(origin.xyz, 0));
         // Lit as an upright blade facing the eye, tipped a little up (`FAR_TUFT_TIP`): a high sun
         // barely reaches it, so at noon it stands dark against its lit ground as Bliss's do (hv69:
         // lit as the ground's top, a tuft came out as bright as the grass around it).
@@ -3434,7 +3445,6 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool, depth_only: bool) -> VOut {
         out.clip = vec4(0.0, 0.0, -1.0, 1.0);
         return out;
     }
-    let pos = finish(local, vec4<i32>(origin.xyz, 0));
     out.clip = scene.view_proj * pos;
     // Reverse-Z: a fallback wall sharing a plane with loaded geometry stays behind it.
     out.clip.z -= abs(out.clip.z) * 0.00001;
