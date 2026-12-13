@@ -3227,6 +3227,43 @@ fn fs_layers(in: VOut) -> @location(0) vec4<f32> {
 // Distances (blocks) over which distant terrain's textures give way to their average color.
 const LOD_DETAIL: vec2<f32> = vec2(220.0, 520.0);
 
+// Only the quantities that vary on a tile face cross the rasterizer. Keep
+// distance and both tint spaces interpolated exactly as on the full vertex.
+struct LodVaryings {
+    @builtin(position) @invariant clip: vec4<f32>,
+    @location(0) rel_dist: vec4<f32>,
+    @location(1) pos_ao: vec4<f32>,
+    @location(2) normal: vec3<f32>,
+    @location(3) color: vec3<f32>,
+    @location(4) tint: vec3<f32>,
+    @location(5) @interpolate(flat) material: vec2<u32>,
+    @location(6) @interpolate(flat) kind: vec4<u32>,
+}
+
+fn lod_varyings(v: VOut) -> LodVaryings {
+    return LodVaryings(v.clip, vec4(v.rel, v.dist), vec4(v.pos, v.ao),
+        v.normal, v.color, v.tint, vec2(v.layer, v.slot), v.kind);
+}
+
+fn lod_surface(v: LodVaryings) -> VOut {
+    var face: VOut;
+    face.clip = v.clip;
+    face.rel = v.rel_dist.xyz;
+    face.dist = v.rel_dist.w;
+    face.uv = v.rel_dist.xz;
+    face.pos = v.pos_ao.xyz;
+    face.ao = v.pos_ao.w;
+    face.normal = v.normal;
+    face.color = v.color;
+    face.tint = v.tint;
+    face.layer = v.material.x;
+    face.slot = v.material.y;
+    face.kind = v.kind;
+    face.glow = 0xffffffffu;
+    face.light = vec4(1.0, 0.0, 0.0, 0.0);
+    return face;
+}
+
 // Distant terrain (`client::lod`): faces of boxes with their blocks' textures, laid over the
 // world block by block (`lod_albedo`), under open sky. Upstream Weft's LOD records (the prelude's
 // `lod_pos`, `lod_corner(w0, w2, w3, corner)`), placed as the engine's `lod_vertex` places them
@@ -3304,6 +3341,17 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
     let at = lod_corner(w0, w2, w3, corner);
     var local = (lod_pos(w0, w2) + at) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
     // chiacraft (lod-morph): fading over its parent, the ground slides to it (the engine's `lod_morph`).
+    // A rigid box has the same signed plane distance at all four corners.
+    // Skip tint and mask work on its back faces. Leave billboards, morph
+    // slots, grazing faces and orthographic shadow maps to the rasterizer.
+    let rigid = partial || ((data >> LOD_DRAW_MORPH_SHIFT) & LOD_DRAW_MORPH_MASK) == 0u;
+    if !cover && rigid && scene.view_proj[3].w == 0.0 {
+        let rel = finish(local, vec4<i32>(origin.xyz, 0)).xyz;
+        if dot(rel, FACE_DIRS[dir]) > 0.25 {
+            out.clip = vec4(0.0, 0.0, -1.0, 1.0);
+            return out;
+        }
+    }
     local.y += lod_morph(data, w0, w2, at);
     var tuft_normal = vec3(0.0, 1.0, 0.0);
     if cover {
@@ -3351,18 +3399,14 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
     }
     out.dist = length(pos.xyz);
     out.rel = pos.xyz;
-    out.uv = pos.xz;
     // LOD passes carry one flat texture ID. Depth, shadows and physical
     // water never need animation frames. Resolve them in lod_material only
     // for surviving color fragments, leaving interpolated biome tint here.
     out.layer = w1 & FACE_TEX_MASK;
-    out.glow = 0xffffffffu;
     // No block shader; its biome for the snow lying (`snow_cover`), unless a merged far cell's
     // colour holds its place (`covered`).
     out.slot = select(select(slot_biome(w1 >> FACE_BIOME_SHIFT), 0u, covered), slot_biome(floor_bits & 255u), floor);
-    out.overlay = 0u;
     // A little of the near blocks' corner shading: their slopes' sides darker than their tops.
-    out.light = vec4(1.0, 0.0, 0.0, 0.0);
     let o = origin + g.cam_cube;
     // A wall a little behind its box, as the engine's `lod_vertex`: it lies on the line between two
     // columns and is of the one it stands in (`lod_hidden`).
@@ -3486,8 +3530,8 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
 }
 
 @vertex
-fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
-    return lod_vertex(vi, ii, false);
+fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> LodVaryings {
+    return lod_varyings(lod_vertex(vi, ii, false));
 }
 
 // chiacraft (prepass-cost, 12-05): `vs_lod` for the far tiles in the cubes' mask laid first and
@@ -3498,8 +3542,8 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
 // vertices were the far prepass's and the far shading's cost: at Medium on the 3060 those tiles
 // were 619k of the spawn's 1098k far quads (pw1b).
 @vertex
-fn vs_lod_cut(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
-    return lod_vertex(vi, ii, fantasy_opt(OPT_LOD_CUT) > 0.5);
+fn vs_lod_cut(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> LodVaryings {
+    return lod_varyings(lod_vertex(vi, ii, fantasy_opt(OPT_LOD_CUT) > 0.5));
 }
 
 // Whether every pixel of a far face (the record `w0`, `w2`, `w3` facing `dir`, cells `scale` wide,
@@ -3964,14 +4008,16 @@ fn far_cover_corner(cell: vec3<f32>, corner: vec2<f32>) -> vec2<f32> {
 }
 
 @fragment
-fn fs_lod_shadow(in: VOut) {
+fn fs_lod_shadow(v: LodVaryings) {
+    let in = lod_surface(v);
     if lod_hidden(in) || in.kind.x == TINT_WATER || lod_faded(in) || in.kind.y == FAR_COVER_MARK || lod_quad_cut(in) {
         discard;
     }
 }
 
 @fragment
-fn fs_lod(in: VOut) -> @location(0) vec4<f32> {
+fn fs_lod(v: LodVaryings) -> @location(0) vec4<f32> {
+    let in = lod_surface(v);
     look_init();
     // Where cubes show the ground they stand there, except for the pixels they leave as they fade.
     if (lod_hidden(in) && !faded(in)) || lod_faded(in) || lod_quad_cut(in) {
@@ -3984,7 +4030,8 @@ fn fs_lod(in: VOut) -> @location(0) vec4<f32> {
 // pass (the engine's `lod_depth_pipes`, `core:lod_prepass`): `fs_lod` then shades only the pixels
 // whose depth is its own, each once. The tiles outside the mask lay theirs with no fragment at all.
 @fragment
-fn fs_lod_depth(in: VOut) {
+fn fs_lod_depth(v: LodVaryings) {
+    let in = lod_surface(v);
     if (lod_hidden(in) && !faded(in)) || lod_faded(in) || lod_quad_cut(in) {
         discard;
     }
@@ -3994,7 +4041,8 @@ fn fs_lod_depth(in: VOut) {
 // discard, which never happens there. A tiled GPU then keeps hidden-surface removal for the far
 // land: on the Pixel 10 (PowerVR) the discard alone cost a third of the world pass at the vista.
 @fragment
-fn fs_lod_open(in: VOut) -> @location(0) vec4<f32> {
+fn fs_lod_open(v: LodVaryings) -> @location(0) vec4<f32> {
+    let in = lod_surface(v);
     look_init();
     // (No `lod_faded` here either: a tile fading between detail levels is drawn whole for its moment.)
     return pass_tint(lod_color(lod_material(in)), vec3(0.15, 1.0, 0.15), false);
@@ -4024,7 +4072,8 @@ fn lod_end_cut(in: VOut) -> bool {
 }
 
 @fragment
-fn fs_lod_end(in: VOut) -> @location(0) vec4<f32> {
+fn fs_lod_end(v: LodVaryings) -> @location(0) vec4<f32> {
+    let in = lod_surface(v);
     look_init();
     if lod_end_cut(in) {
         discard;
@@ -4034,7 +4083,8 @@ fn fs_lod_end(in: VOut) -> @location(0) vec4<f32> {
 
 // chiacraft (farcost): `fs_lod_end`'s depth alone (as `fs_lod_depth`).
 @fragment
-fn fs_lod_end_depth(in: VOut) {
+fn fs_lod_end_depth(v: LodVaryings) {
+    let in = lod_surface(v);
     if lod_end_cut(in) {
         discard;
     }
@@ -4049,7 +4099,8 @@ fn fs_lod_end_depth(in: VOut) {
 // the ground with alpha): a sea's top as the pack's deep far water, opaque as before the lod-paging
 // merge (no floor shows through), anything else at its texture's cover.
 @fragment
-fn fs_lod_surface(in: VOut) -> @location(0) vec4<f32> {
+fn fs_lod_surface(v: LodVaryings) -> @location(0) vec4<f32> {
+    let in = lod_surface(v);
     look_init();
     if lod_faded(in) || lod_taken(in.pos, 1u, in.clip.xy) || lod_quad_cut(in) {
         discard;

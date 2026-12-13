@@ -884,6 +884,12 @@ fn sharpen_delta(scene_tex: u32, uv: vec2<f32>) -> vec3<f32> {
     return clamp(max(pushed, vec3(0.0)), lo, hi) - c;
 }
 
+// Fixed offsets let the compiler issue the eight neighbour reads together.
+// The centre is already graded, including any effects applied by the pass.
+fn sharpen_tap(rgb: vec3<f32>, c: vec3<f32>, lit: vec3<f32>, ex: f32, fk: FinishK) -> vec3<f32> {
+    return srgb_enc(finish_bliss(max(lit + (rgb - c) * ex, vec3(0.0)), fk));
+}
+
 // Bliss's contrast-adaptive sharpening (its method, composite12; Ronald's SHARPENING 0.4), for the
 // chain: on the finished display picture, after the curve, from the mean of the four diagonal 2x2
 // blocks round the pixel (its four half-texel bilinear taps), as much less as the neighbourhood's
@@ -904,21 +910,25 @@ fn sharpen_display(scene_tex: u32, uv: vec2<f32>, lit: vec3<f32>, fin: vec3<f32>
     // `base:look_finish_hoist` (187): the finish's frame numbers once a pixel, not once a tap (`finish_k`);
     // only on Bliss's chain without the Remix grade, the one `sharpen_display` runs under. The same picture.
     let hoist = look_opt(OPT_FINISH_HOIST, 1.0) > 0.75 && bliss_chain() && !remix_grade() && !remix_grade_old() && look_debug() != 6u;
-    let fk = finish_k();
     var d: array<vec3<f32>, 9>;
-    for (var j = 0; j < 3; j++) {
-        for (var i = 0; i < 3; i++) {
-            let x = textureLoad(t, px + vec2(i - 1, j - 1), 0).rgb;
-            if i == 1 && j == 1 {
-                d[4] = srgb_enc(fin);
-            } else if hoist {
-                d[j * 3 + i] = srgb_enc(finish_bliss(max(lit + (x - c) * ex, vec3(0.0)), fk));
-            } else {
-                d[j * 3 + i] = srgb_enc(finish_picture(max(lit + (x - c) * ex, vec3(0.0))));
-            }
+    d[4] = srgb_enc(fin);
+    if hoist {
+        let fk = finish_k();
+        d[0] = sharpen_tap(textureLoad(t, px + vec2(-1, -1), 0).rgb, c, lit, ex, fk);
+        d[1] = sharpen_tap(textureLoad(t, px + vec2(0, -1), 0).rgb, c, lit, ex, fk);
+        d[2] = sharpen_tap(textureLoad(t, px + vec2(1, -1), 0).rgb, c, lit, ex, fk);
+        d[3] = sharpen_tap(textureLoad(t, px + vec2(-1, 0), 0).rgb, c, lit, ex, fk);
+        d[5] = sharpen_tap(textureLoad(t, px + vec2(1, 0), 0).rgb, c, lit, ex, fk);
+        d[6] = sharpen_tap(textureLoad(t, px + vec2(-1, 1), 0).rgb, c, lit, ex, fk);
+        d[7] = sharpen_tap(textureLoad(t, px + vec2(0, 1), 0).rgb, c, lit, ex, fk);
+        d[8] = sharpen_tap(textureLoad(t, px + vec2(1, 1), 0).rgb, c, lit, ex, fk);
+    } else {
+        for (var i = 0; i < 9; i++) {
+            if i == 4 { continue; }
+            let x = textureLoad(t, px + vec2(i % 3 - 1, i / 3 - 1), 0).rgb;
+            d[i] = srgb_enc(finish_picture(max(lit + (x - c) * ex, vec3(0.0))));
         }
     }
-    // The four diagonal taps: each the mean of a 2x2 block holding the centre.
     let a1 = (d[4] + d[5] + d[7] + d[8]) * 0.25;
     let a2 = (d[4] + d[5] + d[1] + d[2]) * 0.25;
     let a3 = (d[4] + d[3] + d[1] + d[0]) * 0.25;
@@ -964,7 +974,13 @@ fn bloomy_fog(uv: vec2<f32>, pass_: Pass) -> f32 {
     if post_cost() == 25u {
         return 0.0;
     }
-    var hidden = bank_hidden(view_rel(uv, pass_)) * (1.0 - 0.5 * rain);
+    // Skip depth reconstruction and the weather mask when no fog hides the scene.
+    let k_fog = fog_k();
+    let hoist = look_opt(OPT_BANK_SKIP, 1.0) > 0.75;
+    if hoist && fog_empty(k_fog) {
+        return 0.0;
+    }
+    var hidden = bank_hidden(view_rel(uv, pass_), k_fog, hoist) * (1.0 - 0.5 * rain);
     // As the fog's own dimming (`fog_march_parts`' `seen`): only as much as the eye's sky light
     // (cubed) lets it dim, as Bliss mixes its fog's absorbance by it; in a cave at night about 0.6 of
     // the picture was mixed to the bloom where Bliss's stays clear (gap table #18, 11-26).

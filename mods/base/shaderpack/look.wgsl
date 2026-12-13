@@ -5521,13 +5521,19 @@ fn bank_phase(mu: f32) -> f32 {
     let l = clamp(0.5 - 0.5 * mu, 0.0, 1.0);
     return (1.5 * exp2(-15.0 * pow(l, 0.3)) + exp2(-6.25 * sqrt(l))) * 5.0;
 }
+
+// With these coefficients every tap of bliss_fog_density_k is zero.
+fn fog_empty(k: FogK) -> bool {
+    return k.amt == 0.0 || (k.uniform_k == 0.0 && k.cloudy_k == 0.0 && k.rain == 0.0);
+}
+
 // How much of what lies `rel` away (camera relative) the fog hides, 0..1: 1 - the fog's
 // transmittance along the look, the air not counted, as Bliss's bloomy fog takes its march's
 // (`composite3`/`composite11`, method only), for `bloomy_fog` in `post.wgsl`. Eight steps as
 // `one_fog`'s, unjittered. 0 with the one fog off, and in water or lava as Bliss's (the march
 // is the air's: underwater it mixed the picture toward the bloom, and a coarse bloom level of the
 // sun's ring stood as a blocky ring over the water, lkmxO1 underwater shore).
-fn bank_hidden(rel: vec3<f32>) -> f32 {
+fn bank_hidden(rel: vec3<f32>, k: FogK, hoist: bool) -> f32 {
     if !one_fog_on() || in_liquid() {
         return 0.0;
     }
@@ -5537,23 +5543,15 @@ fn bank_hidden(rel: vec3<f32>) -> f32 {
     let span = select(dist, sky_march_span(), is_sky);
     let e = 11.0;
     var depth = 0.0;
-    // `base:look_bank_skip` (slot 186, postpass-cost 12-05; 1 or unset on, 0.5 as before for the A/B): the
-    // fog's numbers once a pixel (`fog_k`, as the one fog's march has them), and no march where the
-    // density is 0 at every point (no fog for the hour, no rain, or none asked: at noon in dry weather
-    // both fogs are exactly 0). The same picture: the same sum, each step's terms as before.
-    let hoist = look_opt(OPT_BANK_SKIP, 1.0) > 0.75;
-    let k = fog_k();
-    if hoist && (k.amt == 0.0 || (k.uniform_k == 0.0 && k.cloudy_k == 0.0 && k.rain == 0.0)) {
-        return 0.0;
-    }
     // `base:bloomy_fog_res` 2 (slot 188, "Bloomy fog detail" fast, opt-in in no preset; bloomy-fog-detail 12-05):
     // half the steps, the same spacing; 1 (or unset) all 8 as made.
     let n = select(8u, 4u, look_opt(OPT_BLOOMY_FOG_RES, 1.0) > 1.5);
     let nf = f32(n);
     for (var i = 0u; i < rolled_u(n); i++) {
         let u = (f32(i) + 0.5) / nf;
-        let t = span * (pow(e, u) - 1.0) / (e - 1.0);
-        let step = span * pow(e, u) * log(e) / (nf * (e - 1.0));
+        let eu = pow(e, u);
+        let t = span * (eu - 1.0) / (e - 1.0);
+        let step = span * eu * log(e) / (nf * (e - 1.0));
         let at = scene.eye.xyz + dir * t;
         if hoist {
             depth += bliss_fog_density_k(at, k) * step;
@@ -5762,7 +5760,10 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     let spectral = 0.32 * smoothstep(0.08, 0.4, scene.sun.y) * (1.0 - rain_amount());
     // A storm in the air (`storm`): its floor and colour once for the march.
     let gale = storm();
-    let gale_floor = fog_floor(dir * span);
+    var gale_floor = 0.0;
+    if gale > 0.0 {
+        gale_floor = fog_floor(dir * span);
+    }
     let gale_tint = mix(vec3(1.0, 1.0, 1.03), vec3(0.95, 0.68, 0.42), clamp(scene.ground.z, 0.0, 1.0));
     // In a cave the fog is gone and the air's light with it (Bliss's inACave on its fog's density and
     // its Atmosphere term; the air still dims what lies behind).
@@ -5784,6 +5785,8 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     let air_amt = BLISS_AIR * look_opt(OPT_AIR_HAZE, 1.0) * fog_strength() * mix(0.4, 1.0, fk.rain);
     let per_step = look_opt(OPT_FOG_HOIST, 1.0) < 0.75;
     let cost = fog_cost();
+    // Dry noon still needs aerial scattering, but no bank density.
+    let no_banks = cost == 4u || (!per_step && fog_empty(fk));
     let steps = select(n, 4u, cost == 5u);
     let skip = look_opt(OPT_FOG_SKIP, 1.0) > 0.75;
     let cloud_ray = look_opt(OPT_FOG_CLOUD_RAY, 1.0) > 0.75 && from_sky;
@@ -5795,7 +5798,7 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         let step = span * eu * log(e) / (f32(steps) * (e - 1.0));
         let at = eye + dir * t;
         var d = 0.0;
-        if cost == 4u {
+        if no_banks {
         } else if per_step {
             d = bliss_fog_density(at) * open;
         } else {
