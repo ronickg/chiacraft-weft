@@ -111,12 +111,12 @@ fn profile_cover(c: u32, up: f32) -> f32 {
 // The snow lying on a surface at `pos` (world) of biome `biome1` - 1: its biome's profile at its
 // height (the weather's, `seasons.rs` tells it as the tint kind `TINT_SNOW`), so a far desert is not
 // dusted with the player's snow and winter's snow lies lower on far hills. Where the surface doesn't
-// say (a near LOD cube, a merged far cell), its own column's profile while that column is in the
-// loaded tint area, else the camera's column; the player's own cover where there is none yet.
-// (bliss-medium 12-06, forest-speckle 2b: all of them took the camera's column, so beside the spawn
-// glacier near LOD cubes over green taiga drew white until their chunk's mesh came.)
+// say (a near LOD cube, a merged far cell), use only its own loaded column.
+// Using the camera's column here repainted an entire distant forest in one
+// frame when flying over a different biome.
 fn snow_cover(biome1: u32, pos: vec3<f32>) -> f32 {
     var c = 0u;
+    var weight = 1.0;
     if biome1 != 0u {
         c = biomes[(biome1 - 1u) * g.extra.z + TINT_SNOW - 1u];
     } else {
@@ -128,15 +128,17 @@ fn snow_cover(biome1: u32, pos: vec3<f32>) -> f32 {
         let d = abs((at >> vec2(4u)) - (cam.xz >> vec2(4u)));
         if half > 0 && max(d.x, d.y) <= half {
             c = column_tint(at.x, at.y, TINT_SNOW) & 0xffffffu;
-        }
-        if c == 0u {
-            c = column_tint(cam.x, cam.z, TINT_SNOW) & 0xffffffu;
+            // Ease unknown faces out before the last safe chunk. Use the
+            // continuous camera position so crossing a chunk never steps it.
+            let delta = abs(pos.xz - (vec2<f32>(g.cam_cube.xz * 16) + g.cam_frac.xz));
+            let edge = f32(half) * 16.0;
+            weight = 1.0 - smoothstep(max(0.0, edge - 32.0), edge, max(delta.x, delta.y));
         }
     }
     if c == 0u {
-        return scene.ground.x;
+        return 0.0;
     }
-    return profile_cover(c, pos.y - SEA_LEVEL);
+    return profile_cover(c, pos.y - SEA_LEVEL) * weight;
 }
 
 fn unpack_rgb(c: u32) -> vec3<f32> {
@@ -3382,6 +3384,8 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool) -> VOut {
         // chiacraft (lod-ab step 2b, `core:lod_leaf_table`): a far leaf box carries its biome and
         // tint kind instead (`lod_leaf_table`), tinted from the live table as the cubes are.
         if table_leaves {
+            // lod_leaf_table stores the biome even for untinted leaves.
+            out.slot = slot_biome(rgb & 1023u);
             let k = rgb >> 10u;
             tint = vec3(1.0);
             if k != 0u {
