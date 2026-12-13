@@ -908,6 +908,13 @@ impl MaskedParent {
 /// times nearer (`select_by_distance`, under `core:lod_drop_covered`).
 const SHOWN_DISCOUNT: f64 = 2.0;
 
+/// chiacraft (cap edge, 12-12): a split the last pick did not make takes the far-tile cap only up to this share of
+/// it (`select_dist`, without `core:lod_drop_covered`); one it made keeps the whole cap. The tile sizes the cap
+/// counts move by thousands of quads a frame as tiles land, and with no band the edge split flipped every pick
+/// (tfGCe1 at face 374: tree 4501 <-> 4504 at 17.62M of 17.62M, ~300 picks and 43,631 flaps in the run, ~6200 tiles
+/// a 10 s let go for room and asked again). 3% is ~530k quads at face 374, far over a frame's wobble.
+const CAP_BAND: f64 = 0.97;
+
 /// chiacraft (TP1, 12-11): groups `cover` kept only because they were drawn within `KEEP_RECENT` (not last frame),
 /// summed over picks since the last `lod held tiles` line.
 static RECENT_HOLDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -5135,6 +5142,8 @@ struct SelectCtx<'a> {
     drop_gone: &'a FxHashSet<TileKey>,
     drop: bool,
     cap: usize,
+    /// chiacraft (cap edge, 12-12): the last pick's tree; a split with a child in it was made (`CAP_BAND`).
+    last: &'a FxHashSet<TileKey>,
 }
 
 /// chiacraft (pick thread, 12-11): `Lod::select_by_distance`'s choice, from `span_of` (a tile's made or cached
@@ -5217,13 +5226,27 @@ fn select_dist(
     let (mut shown_held, mut new_held) = (0u64, 0u64);
     // A shown split refused: no new split behind it takes room (the edge never swaps a shown split for a new one).
     let mut shown_refused = false;
+    // chiacraft (cap edge, 12-12): without the drop key, once a split is refused no farther split takes room (the
+    // far edge coarsens as one band from the outside in), and a split the last pick did not make fits only under
+    // `CAP_BAND` of the cap. Before, a refused split let smaller farther ones in after it, and which one was refused
+    // changed pick to pick as tile sizes moved (`CAP_BAND`).
+    let new_cap = (total_cap as f64 * CAP_BAND) as usize;
     while let Some((_, key)) = queue.pop() {
         let children = key.children().map(|child| in_range(child).then_some(child));
         let sum = children.iter().flatten().map(quads_of).sum::<usize>();
         let goes = !drop || ctx.drop_gone.contains(&key);
         let added = if goes { sum.saturating_sub(quads_of(&key)) } else { sum };
         let shown = drop && shown_above.contains(&key);
-        if quads + added > total_cap || drop && shown_refused && !shown {
+        let next = quads.saturating_add(added);
+        if !drop && (next > total_cap || next > new_cap && !children.iter().flatten().any(|c| ctx.last.contains(c))) {
+            // No later candidate can be admitted on this path. Count the rest
+            // without popping the heap and estimating every child's mesh.
+            let remaining = queue.len() + 1;
+            held += remaining;
+            new_held += remaining as u64;
+            break;
+        }
+        if drop && (next > total_cap || shown_refused && !shown) {
             // A new split held changes nothing on screen; a shown one held merges (the farthest first).
             if shown {
                 shown_held += 1;
@@ -5234,7 +5257,7 @@ fn select_dist(
             held += 1;
             continue;
         }
-        quads += added;
+        quads = next;
         for child in children.into_iter().flatten() {
             push(child, &mut tree, &mut queue);
         }
@@ -7525,6 +7548,8 @@ impl Lod {
             }
             self.pick_epoch += 1;
             self.last_needed.clear();
+            self.band.clear();
+            self.band_rule = None;
             render.far_lod.invalidate_description(gpu);
             self.pending.clear();
             self.asked_at.clear();
@@ -11835,6 +11860,7 @@ impl Lod {
             &built
         };
         let damped = self.damped_drop_gone();
+        let empty = FxHashSet::default();
         let ctx = SelectCtx {
             max_level: self.max_level,
             memory_min_level: self.memory_min_level,
@@ -11843,6 +11869,8 @@ impl Lod {
             drop_gone: damped.as_ref().unwrap_or(&self.drop_gone),
             drop,
             cap: self.pick_cap(),
+            // chiacraft (cap edge): the last pick's tree under this rule (as `split_now`'s band).
+            last: if self.band_rule == Some(rule) { &self.band } else { &empty },
         };
         let span_of = |key: TileKey| {
             self.ready
@@ -14217,6 +14245,8 @@ mod pick_thread {
 
     fn run(shared: Shared) {
         let mut mirror = Mirror::default();
+        let mut last = FxHashSet::default();
+        let mut last_rule = None;
         let (lock, wake) = &*shared;
         loop {
             let (ask, delta) = {
@@ -14231,6 +14261,9 @@ mod pick_thread {
             };
             mirror.apply(delta);
             let start = Instant::now();
+            if last_rule != Some((ask.epoch, ask.rule)) {
+                last.clear();
+            }
             let ctx = SelectCtx {
                 max_level: ask.max_level,
                 memory_min_level: ask.memory_min_level,
@@ -14239,6 +14272,7 @@ mod pick_thread {
                 drop_gone: &ask.drop_gone,
                 drop: ask.drop,
                 cap: ask.cap,
+                last: &last,
             };
             let m = &mirror;
             let span_of = |k: TileKey| {
@@ -14250,6 +14284,13 @@ mod pick_thread {
             let rule = ask.quads;
             let quads_of = |k: &TileKey| rule.quads(k, || m.ready.get(k).map(|r| r.0), || m.made.get(k).copied());
             let needed = select_dist(ask.view, ask.heights, ask.rule, &ctx, span_of, quads_of);
+            // chiacraft (cap edge): this thread's last tree, for the next ask's `CAP_BAND`.
+            if !ask.drop {
+                last.clone_from(&needed);
+                last_rule = Some((ask.epoch, ask.rule));
+            } else {
+                last_rule = None;
+            }
             let order_ctx = OrderCtx::new(ask.view, ask.heights, ask.max_level, ask.lean);
             let order = order_tiles(
                 needed.iter().copied().collect(),
@@ -14451,6 +14492,104 @@ mod tests {
             reach,
             ring: 0,
         }
+    }
+
+    /// chiacraft (cap edge, 12-12): `select_dist` over a far view at `cap` with `last` the previous tree; tile
+    /// sizes from `quads_of`.
+    fn cap_pick(cap: usize, last: &FxHashSet<TileKey>, quads_of: impl Fn(&TileKey) -> usize + Copy) -> FxHashSet<TileKey> {
+        let view = selection(70.0, 1080, 8192);
+        let empty = FxHashSet::default();
+        let ctx = SelectCtx {
+            max_level: (view.reach as u32).next_power_of_two().ilog2().saturating_sub(CELLS.ilog2()).clamp(1, MAX_LEVEL),
+            memory_min_level: 0,
+            split_now: &empty,
+            shown_above: &empty,
+            drop_gone: &empty,
+            drop: false,
+            cap,
+            last,
+        };
+        select_dist(view, (60.0, 120.0), CAP_RULE, &ctx, |_| None, quads_of)
+    }
+
+    const CAP_RULE: (f64, f64, f64) = (256.0, 2.2, 256.0);
+
+    /// A tile's size for the cap tests: 500 to 50,000 quads by its key, with `wobble` per mille moved by `pick`.
+    fn cap_quads(k: &TileKey, wobble: u64, pick: u64) -> usize {
+        let h = (k.x as i64 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (k.z as i64 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+            ^ (k.level as u64).wrapping_mul(0x1656_67B1_9E37_79F9);
+        let base = 500 + (h % 49_501) as usize;
+        let w = (h ^ pick.wrapping_mul(0x27D4_EB2F_1656_67C5)).rotate_left(17) % (2 * wobble + 1);
+        base * (1000 + w as usize - wobble as usize) / 1000
+    }
+
+    /// The tree's leaves that its distance wants split, and the splits made, by the distance `select_dist` orders by.
+    fn cap_edges(tree: &FxHashSet<TileKey>) -> (Vec<f64>, Vec<f64>) {
+        let view = selection(70.0, 1080, 8192);
+        let p = DVec2::new(view.pos.x, view.pos.z);
+        let d = |k: TileKey| (k.origin().as_dvec2() + k.size() as f64 * 0.5).distance(p);
+        let (mut split, mut held) = (Vec::new(), Vec::new());
+        for &k in tree {
+            if k.level > 0 && k.children().iter().any(|c| tree.contains(c)) {
+                split.push(d(k));
+            } else if k.level > dist_level(d(k), CAP_RULE) {
+                held.push(d(k));
+            }
+        }
+        (split, held)
+    }
+
+    /// chiacraft (cap edge, 12-12): at the cap, tile sizes moving 1% a pick never take a split back (tfGCe1: the
+    /// edge flipped every pick, 4501 <-> 4504, each flip let go for room and asked again).
+    #[test]
+    fn the_cap_edge_holds_while_sizes_wobble() {
+        let full: usize = cap_pick(usize::MAX, &FxHashSet::default(), |k| cap_quads(k, 0, 0)).iter().map(|k| cap_quads(k, 0, 0)).sum();
+        let cap = full / 2;
+        let mut last = cap_pick(cap, &FxHashSet::default(), |k| cap_quads(k, 10, 0));
+        assert!(!cap_edges(&last).1.is_empty(), "the cap holds splits");
+        for pick in 1..40 {
+            let next = cap_pick(cap, &last, |k| cap_quads(k, 10, pick));
+            let gone: Vec<_> = last.iter().filter(|k| !next.contains(k)).collect();
+            assert!(gone.is_empty(), "pick {pick} took back {gone:?}");
+            last = next;
+        }
+    }
+
+    /// chiacraft (cap edge, 12-12): once a split is refused no farther one takes room: the far edge coarsens from
+    /// the outside in, not a nearer slab left with smaller tiles split behind it. One tile mid-way costs more than
+    /// any cap; before, every split past it was still made.
+    #[test]
+    fn no_split_past_the_first_refused() {
+        let fresh = cap_pick(usize::MAX, &FxHashSet::default(), |_| 1000);
+        let view = selection(70.0, 1080, 8192);
+        let p = DVec2::new(view.pos.x, view.pos.z);
+        let d = |k: &TileKey| (k.origin().as_dvec2() + k.size() as f64 * 0.5).distance(p);
+        let mut splits: Vec<TileKey> =
+            fresh.iter().copied().filter(|k| k.level > 0 && k.children().iter().any(|c| fresh.contains(c))).collect();
+        splits.sort_by(|a, b| d(a).total_cmp(&d(b)));
+        let x = splits[splits.len() / 2];
+        // A split popped before `x` is at most its ancestors' half-diagonals farther: under a root's size.
+        let root = splits.iter().map(|k| k.size() as f64).fold(0.0, f64::max);
+        let past = |tree: &FxHashSet<TileKey>| {
+            tree.iter().filter(|k| k.level > 0 && k.children().iter().any(|c| tree.contains(c)) && d(k) > d(&x) + root).count()
+        };
+        assert!(past(&fresh) > 0, "the view splits past {x:?} at all");
+        let costly = |k: &TileKey| if k.level < x.level && k.parent() == x { 1 << 40 } else { 1000 };
+        let tree = cap_pick(fresh.len() * 2000, &FxHashSet::default(), costly);
+        assert!(!tree.iter().any(|k| k.level < x.level && k.parent() == x), "{x:?} was refused");
+        assert_eq!(past(&tree), 0, "splits made past the refused {x:?}");
+    }
+
+    /// chiacraft (cap edge, 12-12): under the cap the band and the stop change nothing: every split the distance
+    /// wants is made, whatever the last tree.
+    #[test]
+    fn under_the_cap_the_tree_is_unchanged() {
+        let fresh = cap_pick(usize::MAX, &FxHashSet::default(), |k| cap_quads(k, 0, 0));
+        assert!(cap_edges(&fresh).1.is_empty());
+        let full: usize = fresh.iter().map(|k| cap_quads(k, 0, 0)).sum();
+        assert_eq!(cap_pick(full + full / 20, &FxHashSet::default(), |k| cap_quads(k, 0, 0)), fresh);
+        assert_eq!(cap_pick(full, &fresh, |k| cap_quads(k, 0, 0)), fresh);
     }
 
     fn settle(lod: &mut Lod, view: LodView, heights: (f64, f64)) {
