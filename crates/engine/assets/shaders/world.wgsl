@@ -73,12 +73,36 @@ fn unpack_rgb(c: u32) -> vec3<f32> {
     return vec3<f32>(f32((c >> 16u) & 255u), f32((c >> 8u) & 255u), f32(c & 255u)) / 255.0;
 }
 
-fn column_tint(x: i32, z: i32, tint: u32) -> u32 {
+fn column_tint(x: i32, z: i32, tint: u32, fallback: vec3<f32>) -> vec4<f32> {
     let t = i32(g.ids.w);
+    if t == 0 {
+        return vec4(0.0);
+    }
     let tx = ((x >> 4u) % t + t) % t;
     let tz = ((z >> 4u) % t + t) % t;
-    let i = g.ids.z + u32(tz * t + tx) * 256u + u32((z & 15) * 16 + (x & 15));
-    return biomes[i * g.extra.z + tint - 1u];
+    let slot = u32(tz * t + tx);
+    // A far vertex can straddle the moving window before the next column arrives.
+    // Reject a wrapped slot still owned by the other side of the view.
+    let owner = (g.ids.z + u32(t * t) * 256u) * g.extra.z + 259u * slot;
+    if bitcast<i32>(biomes[owner]) != (x >> 4u) || bitcast<i32>(biomes[owner + 1u]) != (z >> 4u) {
+        return vec4(0.0);
+    }
+    let cell = u32((z & 15) * 16 + (x & 15));
+    let i = g.ids.z + slot * 256u + cell;
+    let packed = biomes[i * g.extra.z + tint - 1u];
+    if packed == 0u {
+        return vec4(0.0);
+    }
+    let rgb = unpack_rgb(packed);
+    if tint == WATER_TINT {
+        let age = g.ids.y - biomes[owner + 2u];
+        if age < 250u {
+            let old = biomes[owner + 3u + cell];
+            let previous = select(fallback, unpack_rgb(old), old != 0u);
+            return vec4(mix(previous, rgb, smoothstep(0.0, 250.0, f32(age))), 1.0);
+        }
+    }
+    return vec4(rgb, 1.0);
 }
 
 // Tint at a block corner: average of the four columns touching it, falling back to the face's
@@ -87,19 +111,18 @@ fn tint_color(tint: u32, biome: u32, x: i32, z: i32) -> vec3<f32> {
     if tint == 0u {
         return vec3(1.0);
     }
-    var sum = vec3(0.0);
-    var n = 0.0;
+    return blended_corner(tint, x, z, unpack_rgb(biomes[biome * g.extra.z + tint - 1u]));
+}
+
+fn blended_corner(tint: u32, x: i32, z: i32, fallback: vec3<f32>) -> vec3<f32> {
+    var sum = vec4(0.0);
     for (var k = 0; k < 4; k++) {
-        let c = column_tint(x - 1 + (k & 1), z - 1 + (k >> 1u), tint);
-        if c != 0u {
-            sum += unpack_rgb(c);
-            n += 1.0;
-        }
+        sum += column_tint(x - 1 + (k & 1), z - 1 + (k >> 1u), tint, fallback);
     }
-    if n > 0.0 {
-        return sum / n;
+    if sum.a > 0.0 {
+        return sum.rgb / sum.a;
     }
-    return unpack_rgb(biomes[biome * g.extra.z + tint - 1u]);
+    return fallback;
 }
 
 struct Frame {
@@ -842,9 +865,8 @@ struct LodOut {
     @location(6) @interpolate(flat) pattern: u32,
     @location(7) rel: vec3<f32>,
     @location(8) @interpolate(flat) flags: u32,
-    // chiacraft (far-water-match, 12-08, `core:far_water_blend`): a sea top by a biome border, its two
-    // waters mixed at each corner (rgb) and 1 (a): interpolated, so the tint fades across the cell.
-    @location(9) water: vec4<f32>,
+    // Water and table-tinted leaves interpolate their colour across the face.
+    @location(9) corner_tint: vec4<f32>,
 }
 
 // A far plant (`flags`, above `COVER_SIZE_SHIFT`'s bits, which only a grass wall reads).
@@ -908,7 +930,7 @@ fn lod_input(v: LodOut) -> VOut {
     out.layer = v.layers & 0xffffu;
     out.layer2 = v.layers >> 16u;
     out.blend = v.blend;
-    out.color = select(lod_tint_of(v.tint), v.water.rgb, v.water.a > 0.5) * v.shade;
+    out.color = select(lod_tint_of(v.tint), v.corner_tint.rgb, v.corner_tint.a > 0.5) * v.shade;
     out.light = lod_light_of(v.light_fade >> 16u);
     out.size = f32(v.pattern >> 16u);
     out.backed = bitcast<u32>(f32(v.light_fade & LOD_DRAW_FADE_MASK) / f32(LOD_DRAW_FADE_MASK) * 3.0 - 1.0);
@@ -1068,13 +1090,29 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
         let own = unpack_rgb(biomes[(w1 >> FACE_BIOME_SHIFT) * g.extra.z + kind - 1u]);
         let near = unpack_rgb(biomes[other * g.extra.z + kind - 1u]);
         let at = u32(corner.x > 0.5) + 2u * u32(corner.z > 0.5);
-        out.water = vec4(mix(own, near, f32((corners >> (2u * at)) & 3u) / 3.0), 1.0);
+        out.corner_tint = vec4(mix(own, near, f32((corners >> (2u * at)) & 3u) / 3.0), 1.0);
         // The face's flat tint (what reads `tint` alone): its own water.
         tint_bits = LOD_TINT_RGB | (biomes[(w1 >> FACE_BIOME_SHIFT) * g.extra.z + kind - 1u] & 0xffffffu);
         // Under the open sky: the sky bits hold corner shares.
         light = 7u;
     } else if kind != 0u {
         tint_bits = LOD_TINT_RGB | (biomes[(w1 >> FACE_BIOME_SHIFT) * g.extra.z + kind - 1u] & 0xffffffu);
+    }
+    // Match the cubes' blended biome colours throughout the handover. Ease back to
+    // the tile's own tint over 32 blocks beyond it. Keep the same varying active at
+    // every vertex of a face, including corners outside the window or still loading.
+    let sea = !covered && !partial && dir == 3u && kind == WATER_TINT && (u32(scene.behind.w) & 512u) != 0u;
+    let live_kind = select((w1 >> FACE_BIOME_SHIFT) >> 10u, WATER_TINT, sea);
+    if sea || (table_leaves && live_kind != 0u) {
+        var color = select(lod_tint_of(tint_bits), out.corner_tint.rgb, water_mix);
+        let end = f32(g.extra.y & 65535u);
+        let dist = length(pos.xz);
+        if end > 0.0 && dist < end + 32.0 {
+            let block = o.xz * 16 + vec2<i32>(round(local.xz));
+            let near = blended_corner(live_kind, block.x, block.y, color);
+            color = mix(near, color, smoothstep(end, end + 32.0, dist));
+        }
+        out.corner_tint = vec4(color, 1.0);
     }
     if any(lod_tint_of(tint_bits) != vec3(1.0)) {
         out.flags |= LOD_TINTED;
@@ -1414,7 +1452,15 @@ fn lod_face_color(v: LodOut, in: VOut, du: vec2<f32>, dv: vec2<f32>, filled: boo
     var albedo = sample(in, nuv, du, dv);
     if (v.flags & LOD_CUTOUT) != 0u {
         if (v.flags & LOD_LEAVES) != 0u {
-            albedo = vec4(albedo.rgb * albedo.a, 1.0);
+            // mip_chain_dark already counts holes as black. Match a backed cube
+            // leaf instead of multiplying its mip by coverage a second time.
+            if mc_leaves_on() {
+                if albedo.a <= 0.1 {
+                    albedo = backed_hole(in, nuv);
+                }
+            } else {
+                albedo = vec4(albedo.rgb * albedo.a, 1.0);
+            }
         } else if albedo.a <= 0.1 {
             if !filled {
                 return vec4(0.0);
