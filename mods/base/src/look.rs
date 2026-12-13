@@ -726,7 +726,9 @@ pub fn set_bliss_match(on: bool) {
     LOOK_BLISS.set(on);
 }
 
-pub use crate::pack_recipe::{BAKE, OPTIONS};
+pub use crate::pack_recipe::OPTIONS;
+#[cfg(test)]
+use crate::pack_recipe::BAKE;
 
 /// How many settings `OPTIONS` names (its commas plus one).
 pub const OPTION_COUNT: usize = {

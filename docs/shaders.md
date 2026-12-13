@@ -1,5 +1,8 @@
 # Shaders guide
 
+[Offline shader checks and reproducible island flights](../tools/checks/graphics.md) cover
+shader assembly, per-frame profiling and fixed-view comparisons.
+
 Small shader files can change how text, panels, mobs, particles and the whole screen look, and shader packs can replace the engine's own shaders altogether.\
 Everything is written in WGSL and shipped as assets, so a mod needs no engine changes and next to no code.
 
