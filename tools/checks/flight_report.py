@@ -6,15 +6,65 @@ import json
 import math
 import re
 from collections import Counter
+from datetime import datetime, timedelta
 from pathlib import Path
-from statistics import fmean
+from statistics import fmean, median
 
 CPU = "frame update ui_cpu acquire record submit".split()
 GPU = "upload compute pre_world world translucent effects ui_gpu rest".split()
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
-def read_run(path):
+def gpu_samples(path, launch):
+    """Align one GPU's nvidia-smi samples with a local launch HH:MM:SS.ss marker."""
+    if launch is None:
+        raise ValueError("GPU telemetry requires a launch HH:MM:SS.ss line in the game log")
+    samples = []
+    with path.open(newline="") as stream:
+        for row in csv.reader(stream, skipinitialspace=True):
+            if not row:
+                continue
+            stamp = datetime.strptime(row[0], "%Y/%m/%d %H:%M:%S.%f")
+            if not samples:
+                start = datetime.combine(stamp.date(), launch)
+                # Launch and the first sample can straddle midnight.
+                if start - stamp > timedelta(hours=12):
+                    start -= timedelta(days=1)
+                elif stamp - start > timedelta(hours=12):
+                    start += timedelta(days=1)
+                if abs((stamp - start).total_seconds()) > 3:
+                    raise ValueError("expected telemetry to begin at game launch")
+            elapsed = (stamp - start).total_seconds()
+            if samples and elapsed <= samples[-1][0]:
+                raise ValueError("expected chronological samples from one GPU")
+            samples.append((elapsed, float(row[1].split()[0]), float(row[2].split()[0])))
+    return samples
+
+
+def probe_intervals(fields):
+    # WorldRender::emit starts a new sequence in each pass. The repeated
+    # world_cubes label ends the interval *before* the next LOD group.
+    totals = Counter()
+    previous = None
+    for field in fields:
+        name, ms = field.rsplit("=", 1)
+        value = float(ms)
+        totals["probe_" + name] += value
+        if previous and previous[0] == "world_cubes":
+            if name == "world_lod_glass":
+                totals["interval_before_glass"] += previous[1]
+            elif name in ("world_lod_mask", "world_lod_open", "world_lod_end", "world_lod_forest"):
+                totals["interval_before_solid_lod"] += previous[1]
+            else:
+                totals["interval_unclassified"] += previous[1]
+        previous = name, value
+    if previous and previous[0] == "world_cubes":
+        totals["interval_unclassified"] += previous[1]
+    return totals
+
+
+def read_run(path, telemetry=None):
+    launch = None
     cpu, gpu, scenes = {}, {}, []
     active = None
     passed = False
@@ -22,6 +72,8 @@ def read_run(path):
     settles = 0
     for line in path.read_text(errors="replace").splitlines():
         line = ANSI.sub("", line)
+        if telemetry and line.startswith("launch "):
+            launch = datetime.strptime(line.split(maxsplit=1)[1].strip(), "%H:%M:%S.%f").time()
         if "script: lod NOT settled" in line or "FAIL script" in line:
             raise ValueError(line.strip())
         if "script: lod settled after" in line:
@@ -40,6 +92,8 @@ def read_run(path):
             if active is not None:
                 raise ValueError("overlapping camera moves")
             active = {"ids": [], "holes": 0}
+            if telemetry:
+                active["start"] = float(line.split()[0])
             scenes.append(active)
         if "FLIGHT1 " in line:
             row = line.split("FLIGHT1 ", 1)[1].split()
@@ -55,15 +109,24 @@ def read_run(path):
                 if source in gpu:
                     raise ValueError(f"duplicate GPU submission {source}")
                 parts = dict(zip(GPU, map(float, row[8:16]), strict=True))
-                probes = Counter()
-                for field in row[16:]:
-                    name, ms = field.rsplit("=", 1)
-                    probes["probe_" + name] += float(ms)
+                probes = probe_intervals(row[16:])
                 gpu[source] = dict(parts, gpu=sum(parts.values()), **probes)
         if "script: travel linear done" in line:
+            if telemetry and active is not None:
+                active["end"] = float(line.split()[0])
             active = None
     if not passed or active or not scenes or settles != len(scenes):
         raise ValueError("missing successful script end or incomplete travel")
+    if telemetry:
+        samples = gpu_samples(telemetry, launch)
+        for scene in scenes:
+            points = [p for p in samples if scene["start"] <= p[0] < scene["end"]]
+            times = [scene["start"], *(p[0] for p in points), scene["end"]]
+            if not points or any(b - a > 2.5 for a, b in zip(times, times[1:])):
+                raise ValueError("incomplete GPU telemetry during flight")
+            scene["telemetry"] = dict(clock_samples=len(points),
+                                      median_clock_mhz=median(p[2] for p in points),
+                                      peak_temp_c=max(p[1] for p in points))
     return cpu, gpu, scenes, holes
 
 
@@ -75,8 +138,8 @@ def write_csv(path, records):
         writer.writerows(records)
 
 
-def summarize(path, out):
-    cpu, gpu, scenes, holes = read_run(path)
+def summarize(path, out, telemetry=None):
+    cpu, gpu, scenes, holes = read_run(path, telemetry)
     names = ["sunset", "day", "day-detail", "sunset-detail"]
     if len(scenes) != len(names):
         raise ValueError(f"expected four camera moves, got {len(scenes)}")
@@ -103,6 +166,7 @@ def summarize(path, out):
                       p99_ms=times[math.ceil(.99 * len(ids))-1], max_ms=times[-1],
                       over_16_67=sum(t > 1000/60 for t in times),
                       over_33_33=sum(t > 1000/30 for t in times))
+        report.update(scene.get("telemetry", {}))
         # Zero for absent passes. A missing query never counts as a fast frame.
         for k in keys:
             report[k] = fmean(r.get(k, 0) for r in matched)
@@ -153,10 +217,11 @@ def main():
     parser.add_argument("log", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--reference", type=Path, help="earlier report for this rig and route")
+    parser.add_argument("--telemetry", type=Path, help="single-GPU nvidia-smi CSV started at launch")
     parser.add_argument("--shots", nargs=2, type=Path, metavar=("BEFORE", "AFTER"))
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
-    summaries = summarize(args.log, args.out)
+    summaries = summarize(args.log, args.out, args.telemetry)
     if args.reference:
         compare(args.out, summaries, args.reference)
     if args.shots:

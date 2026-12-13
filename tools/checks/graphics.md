@@ -62,6 +62,24 @@ the same instrumentation when comparing builds. `--depth-mask 6` omits the depth
 only for distant terrain overlapping the near mask, useful for measuring overdraw. The default
 uses the configured setting.
 
+## Clock and temperature context
+
+For laptop captures, start a single GPU's nvidia-smi log with the game. The Windows
+runner writes `launch HH:MM:SS.ss` in local time immediately before starting the game.
+Supply that log and its matching CSV together. The first three CSV columns must be the
+local timestamp, temperature and graphics clock. Extra columns are ignored.
+
+```sh
+nvidia-smi --query-gpu=timestamp,temperature.gpu,clocks.gr --format=csv,noheader -l 1 -f gpu.csv
+python3 tools/checks/flight_report.py stdout.log report --telemetry gpu.csv
+```
+
+The summary gives the median clock, peak sampled temperature and sample count for each
+move. Alignment uses the launch time plus elapsed game log time, so process startup
+introduces some uncertainty near each boundary. Use the same machine and comparable
+clock ranges for A/B comparisons. The reader rejects a start offset over three seconds
+or gaps over 2.5 seconds during a move.
+
 ## Reading a report
 
 Each FLIGHT1 row records the ID of the CPU frame that just elapsed, elapsed milliseconds
@@ -73,7 +91,12 @@ The island route also rejects a sampled world draw with zero thousand distant qu
 Loading and teleport coverage warnings are counted separately.
 
 Probe intervals are included in their parent times. Some enclose more than one draw.
-Repeated labels sum within a frame. An absent pass contributes zero to its all-frame mean.
+Repeated labels sum within a frame. The same `world_cubes` marker can precede both solid
+LOD draws and translucent LOD draws. The report splits its total by the next marker into
+`interval_before_solid_lod`, `interval_before_glass` and, for unknown sequences,
+`interval_unclassified`. Those columns partition `probe_world_cubes`. The second interval
+can include the sky, cloud passes and scene copy. The glass draw itself is timed separately.
+An absent pass contributes zero to its all-frame mean.
 A missing GPU sample contributes to no GPU mean. GPU time overlaps CPU work. Never add
 them to estimate frame time. Max and p99 use every CPU frame in the move, including hitches.
 The 16.67 and 33.33 ms columns use exact periods of 1/60 and 1/30 second. Small variations
