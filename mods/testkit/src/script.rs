@@ -1616,14 +1616,20 @@ async fn fly(t: &T, mut pts: Vec<[f64; 5]>, secs: f64, eye: f64, linear: bool) -
             elapsed += (t.state().dt as f64).min(0.1);
         }
         let u = (elapsed / secs).min(1.0);
+        // Keep a stationary pan monotone. The flight drift can reverse direction near an endpoint.
         let e = if linear {
             u
+        } else if turn {
+            u * u * (3.0 - 2.0 * u)
         } else {
             let e = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
             (e + 0.012 * (std::f64::consts::PI * u).sin() * (u * secs * 1.7).sin()).clamp(0.0, 1.0)
         };
+        // A turn has no distance to interpolate by. Interpolate by sample index instead,
+        // including the final waypoint, even if several frames land in the same interval.
+        let sample = e * last as f64;
         let i = if turn {
-            ((e * last as f64) as usize).min(last)
+            (sample.ceil() as usize).min(last)
         } else {
             let want = e * len;
             dense.partition_point(|(_, l)| *l < want).min(last)
@@ -1631,7 +1637,7 @@ async fn fly(t: &T, mut pts: Vec<[f64; 5]>, secs: f64, eye: f64, linear: bool) -
         let (a, la) = dense[i.saturating_sub(1)];
         let (b, lb) = dense[i];
         let f = if turn {
-            0.0
+            sample - i.saturating_sub(1) as f64
         } else if lb > la {
             ((e * len - la) / (lb - la)).clamp(0.0, 1.0)
         } else {
@@ -1642,7 +1648,7 @@ async fn fly(t: &T, mut pts: Vec<[f64; 5]>, secs: f64, eye: f64, linear: bool) -
             p[k] = a[k] + (b[k] - a[k]) * f;
         }
         let tm = elapsed;
-        let shake = if linear { 0.0 } else { (u * std::f64::consts::PI).sin().min(1.0) };
+        let shake = if linear || turn { 0.0 } else { (u * std::f64::consts::PI).sin().min(1.0) };
         p[3] += shake * (0.45 * (tm * 0.9).sin() + 0.25 * (tm * 2.3 + 1.0).sin());
         p[4] += shake * (0.35 * (tm * 0.7 + 2.0).sin() + 0.2 * (tm * 1.9).sin());
         let c = t.c();
