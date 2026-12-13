@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+vitals = { path = "../../../../mods/base/vitals" }
 weft_engine = { path = "../../../../crates/engine" }
 weft_render = { path = "../../../../crates/render" }
 # The no-bindless rewrite (`--paged`): what GPUs without descriptor indexing run.

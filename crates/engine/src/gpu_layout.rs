@@ -2024,6 +2024,10 @@ fn structs() -> String {
 /// GPU struct, the shader's bindings, then `common` (lighting, fog, samplers and the structs
 /// snippets get).
 pub fn prelude(shader: &str, common: &str) -> String {
+    prelude_with_slots(shader, common, &crate::packs::bake_slots())
+}
+
+pub fn prelude_with_slots(shader: &str, common: &str, slots: &[usize]) -> String {
     let mut s = wgsl();
     s.push_str(&records());
     s.push_str(&structs());
@@ -2053,7 +2057,7 @@ pub fn prelude(shader: &str, common: &str) -> String {
     s.push_str(CALM_OFF);
     s.push_str(DRY_OFF);
     s.push_str(if METAL_PRELUDE.load(std::sync::atomic::Ordering::Relaxed) { METAL_ON } else { METAL_OFF });
-    s.push_str(&bake_consts(shader));
+    s.push_str(&bake_consts(shader, slots));
     s.push_str(common);
     s.push('\n');
     let has_cloud_cache = matches!(shader, "sky.wgsl" | "world.wgsl");
@@ -2120,7 +2124,7 @@ pub fn set_post_bake(bake: PostBake) {
     *POST_BAKE.write().unwrap() = Some(bake);
 }
 
-fn bake_consts(shader: &str) -> String {
+fn bake_consts(shader: &str, slots: &[usize]) -> String {
     let post = (shader == "post.wgsl").then(|| POST_BAKE.read().unwrap().clone().unwrap_or_default());
     let (baked, bake) = match &post {
         Some(PostBake { bake: Some(b), .. }) => (true, b.clone()),
@@ -2135,7 +2139,7 @@ fn bake_consts(shader: &str) -> String {
     );
     // The names from the pack's list itself, so a shader composed before any world (the sky at
     // the title) has them too.
-    for slot in crate::packs::bake_slots() {
+    for &slot in slots {
         let v = bake.opts.iter().find(|o| o.0 == slot).map_or(0.0, |o| o.1);
         s.push_str(&format!("const BAKE_OPT_{slot}: f32 = {v:?};\n"));
     }
