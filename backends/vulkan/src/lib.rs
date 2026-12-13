@@ -107,6 +107,7 @@ struct Frame {
     waited: bool,
     /// Timestamps written by the frame now in flight in this slot.
     marks: u32,
+    markers: GpuMarkers,
 }
 
 /// What makes render passes differ: the color formats (the color, then the motion image and the
@@ -314,7 +315,7 @@ pub struct VulkanBackend {
     /// chiacraft (no-bindless-phones): the device's limit on a compute workgroup's invocations
     /// (384 on the Mali-G52), checked when a compute pipeline is made.
     max_invocations: u32,
-    gpu_times: Vec<f32>,
+    profile: GpuProfile,
     /// Where `begin_frame`'s and `end_frame`'s time goes (waiting for the GPU, `vkAcquireNextImageKHR`,
     /// recording, `vkQueueSubmit`, `vkQueuePresentKHR`), logged each second (`log_submit`):
     /// whether the frame waits for the GPU, for the display or works.
@@ -935,6 +936,7 @@ impl VulkanBackend {
                     compacted: None,
                     waited: false,
                     marks: 0,
+                    markers: GpuMarkers::default(),
                 });
             }
 
@@ -1161,7 +1163,7 @@ impl VulkanBackend {
                 queries,
                 ts_period: props.limits.timestamp_period,
                 max_invocations: props.limits.max_compute_work_group_invocations,
-                gpu_times: Vec::new(),
+                profile: GpuProfile::default(),
                 submit_split: SubmitSplit::default(),
                 upscaler,
                 rt: None,
@@ -1479,6 +1481,7 @@ impl VulkanBackend {
             });
         }
         let frame = &mut self.frames[self.slot];
+        self.profile.clear();
         if frame.marks > 1 {
             let mut ts = vec![0u64; frame.marks as usize];
             let first = self.slot as u32 * MAX_MARKS;
@@ -1489,10 +1492,7 @@ impl VulkanBackend {
             .is_ok()
             {
                 let period = self.ts_period as f64 / 1e6;
-                self.gpu_times = ts
-                    .windows(2)
-                    .map(|w| (w[1].saturating_sub(w[0]) as f64 * period) as f32)
-                    .collect();
+                self.profile.resolve(&frame.markers, &ts, period);
             }
         }
         for &pool in &frame.set_pools {
@@ -4343,6 +4343,8 @@ impl Backend for VulkanBackend {
             self.rt_record_start(cmd);
             self.device
                 .cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, self.queries, first_query + 1);
+            let mut markers = std::mem::take(&mut self.frames[self.slot].markers);
+            markers.begin(list.frame_id);
             let mut marks = 2;
             let sets = [self.global_set];
             let mut current: Option<u32> = None;
@@ -4696,6 +4698,7 @@ impl Backend for VulkanBackend {
                         stale = true;
                     }
                     Cmd::Mark | Cmd::Probe(_) => {
+                        markers.record(cmd_item);
                         if marks < MAX_MARKS - 1 {
                             self.device
                                 .cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, self.queries, first_query + marks);
@@ -4748,6 +4751,7 @@ impl Backend for VulkanBackend {
             self.swapchain.as_mut().unwrap().layouts[image_index as usize] = vk::ImageLayout::PRESENT_SRC_KHR;
             self.device
                 .cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, self.queries, first_query + marks);
+            self.frames[self.slot].markers = markers;
             self.frames[self.slot].marks = marks + 1;
             self.device.end_command_buffer(cmd).ok();
 
@@ -4812,8 +4816,8 @@ impl Backend for VulkanBackend {
         self.capture_requested = true;
     }
 
-    fn gpu_times(&self) -> &[f32] {
-        &self.gpu_times
+    fn gpu_profile(&self) -> Option<&GpuProfile> {
+        (!self.profile.parts.is_empty()).then_some(&self.profile)
     }
 
     fn set_stream(&mut self, slots: u32) -> bool {

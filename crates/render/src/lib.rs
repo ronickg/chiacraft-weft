@@ -629,14 +629,77 @@ pub struct DrawArgs {
     pub first_instance: u32,
 }
 
+/// Names and frame number travel with the query slot until the GPU finishes.
+#[derive(Default)]
+pub struct GpuMarkers {
+    id: u64,
+    labels: Vec<Option<&'static str>>,
+}
+
+impl GpuMarkers {
+    pub fn begin(&mut self, id: u64) {
+        self.id = id;
+        self.labels.clear();
+    }
+
+    pub fn record(&mut self, cmd: &Cmd) {
+        self.labels.push(match cmd {
+            Cmd::Probe(name) => Some(*name),
+            Cmd::Mark => None,
+            _ => unreachable!(),
+        });
+    }
+}
+
+/// Non-overlapping intervals between marks. Probes subdivide these intervals.
+#[derive(Default)]
+pub struct GpuProfile {
+    pub id: u64,
+    pub parts: Vec<f32>,
+    pub probes: Vec<(&'static str, f32)>,
+}
+
+impl GpuProfile {
+    pub fn clear(&mut self) {
+        self.id = 0;
+        self.parts.clear();
+        self.probes.clear();
+    }
+
+    pub fn resolve(&mut self, markers: &GpuMarkers, ticks: &[u64], milliseconds: f64) {
+        self.clear();
+        // Start, uploads, every marker, end. Reject overflow or an incomplete read.
+        if ticks.len() != markers.labels.len() + 3 || ticks.windows(2).any(|w| w[1] < w[0]) {
+            return;
+        }
+        self.id = markers.id;
+        let delta = |i: usize| ((ticks[i + 1] - ticks[i]) as f64 * milliseconds) as f32;
+        self.parts.push(delta(0));
+        let mut sum = 0.0;
+        for (i, label) in markers.labels.iter().enumerate() {
+            let ms = delta(i + 1);
+            sum += ms;
+            if let Some(name) = label {
+                self.probes.push((*name, ms));
+            } else {
+                self.parts.push(sum);
+                sum = 0.0;
+            }
+        }
+        self.parts.push(sum + delta(ticks.len() - 2));
+    }
+}
+
 #[derive(Default)]
 pub struct CommandList {
+    pub frame_id: u64,
     pub cmds: Vec<Cmd>,
     pub data: Vec<u8>,
 }
 
 impl CommandList {
     pub fn clear(&mut self) {
+        self.frame_id = 0;
         self.cmds.clear();
         self.data.clear();
     }
@@ -977,7 +1040,10 @@ pub trait Backend: Send {
     /// GPU milliseconds of the last finished frame, split at [`Cmd::Mark`]s: uploads, then one
     /// entry per mark, then the rest of the frame. Empty if the backend cannot measure.
     fn gpu_times(&self) -> &[f32] {
-        &[]
+        self.gpu_profile().map_or(&[], |p| p.parts.as_slice())
+    }
+    fn gpu_profile(&self) -> Option<&GpuProfile> {
+        None
     }
     /// The temporal upscaler [`Cmd::Upscale`] runs, if any (none by default: the engine's own
     /// temporal anti-aliasing then).

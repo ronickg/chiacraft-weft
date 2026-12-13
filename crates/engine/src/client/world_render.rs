@@ -3150,7 +3150,7 @@ impl WorldRenderer {
     }
 
     pub fn bake_switch(&self) -> bool {
-        crate::packs::bake_options() != self.bake_compiled.opts
+        !crate::packs::bake_matches(&self.bake_compiled.opts)
     }
 
     /// Recompiles the world shader; keeps the old pipelines when the new source has errors.

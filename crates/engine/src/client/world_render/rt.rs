@@ -483,12 +483,7 @@ fn pt_cache_key() -> u64 {
     pt_flags().hash(&mut h);
     pt_lamp_reach().to_bits().hash(&mut h);
     pt_emissive().to_bits().hash(&mut h);
-    for name in crate::packs::pack_options() {
-        crate::config::by_name(&name)
-            .map_or(0.0, crate::config::get)
-            .to_bits()
-            .hash(&mut h);
-    }
+    crate::packs::for_each_option(|_, value| value.to_bits().hash(&mut h));
     h.finish()
 }
 /// chiacraft: `core:pt_lamp_reach`, the traced lamps' levels times this (1 as made).

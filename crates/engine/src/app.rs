@@ -4301,6 +4301,7 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     soft_keyboard(r);
     r.finish_world_open();
     r.swap_held_pack();
+    crate::packs::refresh_config();
     r.rt_marker();
     r.pack_marker();
     r.warm_trouble();
@@ -4453,6 +4454,7 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
             .tally("game ui", 10.0, rebuilt, quads_ms, r.prof[1], r.prof[3], r.screens.len());
     }
     crate::diag::slow_record(r.prof[3]);
+    r.list.frame_id = r.frame_no + 1;
     r.capture.before_present(&mut *r.gpu);
     if r.gpu.end_frame(&r.list) {
         crate::diag::renderer_started();
@@ -5775,26 +5777,17 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
                 log::debug!(target: "frame", "world drawn: {} cubes, {}k faces, {}k distant quads", w.drawn, w.faces_drawn / 1000, w.lod_drawn / 1000);
             }
         }
-        let stamps: Vec<Option<&'static str>> = if crate::settings::gpu_probes() {
-            r.list
-                .cmds
-                .iter()
-                .filter_map(|c| match *c {
-                    Cmd::Mark => Some(None),
-                    Cmd::Probe(n) => Some(Some(n)),
-                    _ => None,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let profile = r.gpu.gpu_profile();
+        if api::launch_options().contains_key("frame-trace") && r.frame_no > 0 {
+            crate::bench::trace(r.frame_no, dt, &r.prof_last, profile);
+        }
         r.diag.frame(&crate::diag::FrameSample {
             frame_ms: dt as f32 * 1000.0,
             cpu: &r.prof,
             last_cpu: &r.prof_last,
             gap_ms: now.saturating_duration_since(r.frame_end).as_secs_f32() * 1000.0,
-            gpu: r.gpu.gpu_times(),
-            stamps: &stamps,
+            cpu_id: r.frame_no,
+            profile,
             client_cubes: g.client.world.len(),
             client_entities: g.client.entities.len(),
             pending_meshes: if crate::log::on(crate::log::Channel::Mesh, log::Level::Debug) { g.client.pending_meshes() } else { 0 },
@@ -5804,7 +5797,7 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
     if let Some(b) = &mut r.bench {
         let server = r.game.as_ref().and_then(|g| g.server.as_ref());
         let (server_ms, phases) = server.map_or((0.0, [0.0; 6]), |s| (s.tick_ms(), s.phases()));
-        b.sample(dt as f32 * 1000.0, &r.prof, r.gpu.gpu_times(), server_ms, phases, &r.list);
+        b.sample(dt as f32 * 1000.0, &r.prof, r.gpu.gpu_profile(), server_ms, phases, &r.list);
         if b.done() {
             let extra = match &r.game {
                 Some(g) => format!(

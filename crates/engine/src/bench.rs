@@ -56,7 +56,7 @@ impl Bench {
         &mut self,
         frame_ms: f32,
         cpu: &[f32; 5],
-        gpu: &[f32],
+        profile: Option<&weft_render::GpuProfile>,
         server_ms: f32,
         phases: [f32; 6],
         list: &weft_render::CommandList,
@@ -82,38 +82,14 @@ impl Bench {
         for (s, v) in self.cpu.iter_mut().zip(cpu) {
             *s += *v as f64;
         }
-        // The marks and probes in this frame's list, in order: a probe's time is its own and also
-        // the part the next mark ends; the times are an earlier frame's, alike while nothing changes.
-        let stamps: Vec<Option<&'static str>> = list
-            .cmds
-            .iter()
-            .filter_map(|c| match *c {
-                Cmd::Mark => Some(None),
-                Cmd::Probe(n) => Some(Some(n)),
-                _ => None,
-            })
-            .collect();
-        let mut folded = [0f32; GPU_N];
-        let has_probes = stamps.iter().any(|s| s.is_some());
-        let gpu: &[f32] = if has_probes && gpu.len() == stamps.len() + 2 {
-            folded[0] = gpu[0];
-            let mut part = 1;
-            for (s, &t) in stamps.iter().zip(&gpu[1..]) {
-                folded[part.min(GPU_N - 1)] += t;
-                match s {
-                    Some(n) => match self.probes.iter_mut().find(|p| p.0 == *n) {
-                        Some(p) => p.1 += t as f64,
-                        None => self.probes.push((n, t as f64)),
-                    },
-                    None => part += 1,
+        if let Some(profile) = profile.filter(|p| p.parts.len() == GPU_N) {
+            for &(n, t) in &profile.probes {
+                match self.probes.iter_mut().find(|p| p.0 == n) {
+                    Some(p) => p.1 += t as f64,
+                    None => self.probes.push((n, t as f64)),
                 }
             }
-            folded[GPU_N - 1] += gpu[gpu.len() - 1];
-            &folded
-        } else {
-            gpu
-        };
-        if gpu.len() >= GPU_N {
+            let gpu = &profile.parts;
             for (s, v) in self.gpu.iter_mut().zip(gpu) {
                 *s += *v as f64;
             }
@@ -248,4 +224,24 @@ impl Bench {
             mods.join(", "),
         )
     }
+}
+
+/// Optional flight evidence. CPU time measures the preceding frame. GPU queries
+/// finish independently, so the two records on a line can have different IDs.
+pub fn trace(cpu_id: u64, dt: f64, cpu: &[f32; 5], profile: Option<&weft_render::GpuProfile>) {
+    use std::fmt::Write;
+    let mut row = format!("FLIGHT1 {cpu_id} {:.4}", dt * 1000.0);
+    for ms in cpu {
+        let _ = write!(row, " {ms:.4}");
+    }
+    if let Some(p) = profile.filter(|p| p.id != 0 && p.parts.len() == GPU_N) {
+        let _ = write!(row, " {}", p.id);
+        for ms in &p.parts {
+            let _ = write!(row, " {ms:.4}");
+        }
+        for (name, ms) in &p.probes {
+            let _ = write!(row, " {name}={ms:.4}");
+        }
+    }
+    log::info!(target: "frame", "{row}");
 }

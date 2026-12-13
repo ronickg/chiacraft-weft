@@ -896,10 +896,8 @@ pub struct FrameSample<'a> {
     /// one's): its CPU steps, and the time between its end and this frame's start.
     pub last_cpu: &'a [f32; 5],
     pub gap_ms: f32,
-    pub gpu: &'a [f32],
-    /// chiacraft (12-04): the frame list's marks (None) and probes (`Cmd::Probe`), in order,
-    /// for `core:gpu_probes` times in the frame log (as `bench::Bench::sample` folds them).
-    pub stamps: &'a [Option<&'static str>],
+    pub cpu_id: u64,
+    pub profile: Option<&'a weft_render::GpuProfile>,
     pub client_cubes: usize,
     pub client_entities: usize,
     pub pending_meshes: usize,
@@ -1085,6 +1083,10 @@ impl Reporter {
         // chiacraft (lod-ab): a frame over 30 ms, its whole timeline: its CPU steps and the wait
         // after it until the next frame started, the GPU parts of the last frame the GPU finished,
         // and its update parts over 0.5 ms.
+        let profile = s.profile.filter(|p| p.parts.len() == crate::bench::GPU_N);
+        let gpu = profile.map_or(&[][..], |p| p.parts.as_slice());
+        let labels = profile.map_or(&[][..], |p| p.probes.as_slice());
+        let gpu_id = profile.map_or(0, |p| p.id);
         if s.frame_ms > 30.0 && on(Channel::Frame, Level::Debug) {
             let cpu: Vec<String> = crate::bench::CPU_PARTS
                 .iter()
@@ -1093,7 +1095,7 @@ impl Reporter {
                 .collect();
             let gpu: Vec<String> = crate::bench::GPU_PARTS
                 .iter()
-                .zip(s.gpu)
+                .zip(gpu)
                 .filter(|(_, v)| **v >= 0.1)
                 .map(|(k, v)| format!("{k} {v:.1}"))
                 .collect();
@@ -1103,15 +1105,11 @@ impl Reporter {
                 .collect();
             // chiacraft (turn-stutter, 12-06): with `core:gpu_probes`, that GPU frame's probes over
             // 2 ms each, the steps inside its parts (a turn's 45 ms "pre_world": which step).
-            let probes: Vec<String> = if s.stamps.iter().any(|t| t.is_some()) && s.gpu.len() == s.stamps.len() + 2 {
-                s.stamps
-                    .iter()
-                    .zip(&s.gpu[1..])
-                    .filter_map(|(t, &v)| t.filter(|_| v >= 2.0).map(|n| format!("{n} {v:.1}")))
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let probes: Vec<String> = labels
+                .iter()
+                .filter(|(_, v)| *v >= 2.0)
+                .map(|(n, v)| format!("{n} {v:.1}"))
+                .collect();
             // chiacraft (lod-redesign, 12-10): the frame thread's own CPU over the frame and the page faults (the
             // 35-75 ms hitches land in a different step each time: busy, or off its core?).
             let thread = match (last_clock, clock) {
@@ -1125,7 +1123,7 @@ impl Reporter {
             };
             // chiacraft (wd1, 12-11, `core:stall_probe`): what freed memory just before (WD1's world-draw stalls).
             let stall = stall_probe_text();
-            log::debug!(target: "frame", "slow frame {:.1} ms: cpu {}, between frames {:.1} | gpu {} | update {}{}{thread}{stall}", s.frame_ms, cpu.join(", "), s.gap_ms, gpu.join(", "), parts.join(", "), if probes.is_empty() { String::new() } else { format!(" | probes {}", probes.join(", ")) });
+            log::debug!(target: "frame", "slow frame {:.1} ms: cpu {}, between frames {:.1} | gpu {} | update {}{}{thread}{stall} | cpu_id {} gpu_id {gpu_id}", s.frame_ms, cpu.join(", "), s.gap_ms, gpu.join(", "), parts.join(", "), if probes.is_empty() { String::new() } else { format!(" | probes {}", probes.join(", ")) }, s.cpu_id);
         }
         self.frames += 1;
         self.frame_sum += s.frame_ms as f64;
@@ -1133,26 +1131,12 @@ impl Reporter {
         for (a, v) in self.cpu.iter_mut().zip(s.cpu) {
             *a += *v as f64;
         }
-        // With probes, the times fold into the parts the marks end, each probe's also its own.
-        let mut folded = [0f32; crate::bench::GPU_N];
-        let gpu: &[f32] = if s.stamps.iter().any(|t| t.is_some()) && s.gpu.len() == s.stamps.len() + 2 {
-            folded[0] = s.gpu[0];
-            let mut part = 1;
-            for (t, &v) in s.stamps.iter().zip(&s.gpu[1..]) {
-                folded[part.min(crate::bench::GPU_N - 1)] += v;
-                match t {
-                    Some(n) => match self.probes.iter_mut().find(|p| p.0 == *n) {
-                        Some(p) => (p.1, p.2) = (p.1 + v as f64, p.2 + 1),
-                        None => self.probes.push((n, v as f64, 1)),
-                    },
-                    None => part += 1,
-                }
+        for &(n, v) in labels {
+            match self.probes.iter_mut().find(|p| p.0 == n) {
+                Some(p) => (p.1, p.2) = (p.1 + v as f64, p.2 + 1),
+                None => self.probes.push((n, v as f64, 1)),
             }
-            folded[crate::bench::GPU_N - 1] += s.gpu[s.gpu.len() - 1];
-            &folded
-        } else {
-            s.gpu
-        };
+        }
         if gpu.len() >= crate::bench::GPU_N {
             for (a, v) in self.gpu.iter_mut().zip(gpu) {
                 *a += *v as f64;

@@ -6007,15 +6007,7 @@ fn evening_mist_floor(sun: [f32; 4]) -> f32 {
 /// The values of the settings the shader pack reads (`Scene::options`).
 fn pack_options() -> crate::gpu_layout::PackOptions {
     let mut out = crate::gpu_layout::PackOptions::default();
-    for (i, name) in crate::packs::pack_options()
-        .iter()
-        .enumerate()
-        .take(crate::packs::MAX_OPTIONS)
-    {
-        if let Some(id) = crate::config::by_name(name) {
-            out.0[i / 4][i % 4] = crate::config::get(id) as f32;
-        }
-    }
+    crate::packs::for_each_option(|i, value| out.0[i / 4][i % 4] = value as f32);
     // chiacraft: the options the world's pipelines in use were baked with (`gpu_layout::Bake`) as
     // they were baked until the ones baked anew are in, so the other passes switch with the world.
     for (i, v) in crate::gpu_layout::bake_in_use()
