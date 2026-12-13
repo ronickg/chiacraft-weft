@@ -2070,11 +2070,12 @@ impl WorldRenderer {
     /// server had already let the player in (Ronald's first start of a CI build, 11-29). The
     /// opening world waits for the ticket (`Backend::warming`) with frames still drawn.
     /// The plain shader only: `new` opens with it, the traced one compiling behind after.
-    pub fn warm_ahead(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Option<u64> {
+    pub fn warm_ahead(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Option<(u64, crate::gpu_layout::Bake)> {
         let rt = false;
         crate::gpu_layout::set_rt_prelude(rt);
         crate::gpu_layout::set_ground_prelude(crate::settings::ground_map());
-        crate::gpu_layout::set_bake_prelude(crate::packs::bake_wanted());
+        let bake = crate::packs::bake_wanted();
+        crate::gpu_layout::set_bake_prelude(bake.clone());
         // chiacraft (joinclient, 12-05): the shaders below parsed at once, each on a thread of its
         // own (the preludes they read are set above, process-wide). One after another they were
         // most of a join's reload on the main thread: jc_e (laptop) ~0.40 s for a pack's and ~0.25 s
@@ -2141,7 +2142,8 @@ impl WorldRenderer {
                 .map(super::entity_render::warm_entity_descs)
                 .unwrap_or_default(),
         );
-        Some(Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), others, true, false))
+        let ticket = Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), others, true, false);
+        Some((ticket, bake))
     }
 
     /// The calm shaders' pipelines warmed behind (`calm_pending`, `warm`) made into their sets
