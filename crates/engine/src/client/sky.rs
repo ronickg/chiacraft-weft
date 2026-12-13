@@ -490,12 +490,15 @@ impl Sky {
             let pipe = gpu
                 .create_pipeline(&sky_pass("sky", &shader, "vs", "fs", false))
                 .map_err(|e| e.0)?;
-            // The shader supplies depth for testing against solid geometry. Upstream's clouds
-            // stop writing it, translucents mixing with the cloud color instead of being
-            // rejected by its depth (077bd3318); chiacraft keeps them writing it, as a shader
-            // pack's water and glass don't mix the clouds in themselves (notes/ENGINE_CHANGES.md).
+            // Stock water and glass trace the cloud layer themselves. Writing even a
+            // nearly invisible cloud into depth rejects those surfaces and exposes the
+            // unlit sea floor. Keep the depth test against solids in both pipelines.
+            // Packs rely on the depth write, as do the vanilla and weather overrides.
+            let cloud_depth = crate::packs::in_use()
+                || crate::app::api::mc_121_look()
+                || crate::app::api::launch_options().contains_key("weather-clouds");
             let clouds = gpu
-                .create_pipeline(&sky_pass("clouds", &shader, "vs_clouds", "fs_clouds", true))
+                .create_pipeline(&sky_pass("clouds", &shader, "vs_clouds", "fs_clouds", cloud_depth))
                 .map_err(|e| e.0)?;
             // chiacraft: only when the shader has the pass (as `warm_descs`): a pack without one
             // logged a missing entry point each reload, read as a picture problem.
