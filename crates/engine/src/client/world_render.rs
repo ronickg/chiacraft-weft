@@ -1335,6 +1335,8 @@ pub struct WorldRenderer {
     biomes: BufferId,
     biome_table: Vec<u32>,
     tint_tiles: u32,
+    tint_clock: std::time::Instant,
+    water_tints: Vec<Option<(IVec2, [u32; 256])>>,
     tex_info: BufferId,
     anim: BufferId,
     /// Block shader slot per texture id (`shader_table`).
@@ -1701,6 +1703,8 @@ impl WorldRenderer {
             biomes,
             biome_table: biome_data,
             tint_tiles: 0,
+            tint_clock: std::time::Instant::now(),
+            water_tints: Vec::new(),
             tex_info,
             anim,
             glow: textures.glow_buffer(),
@@ -3466,7 +3470,11 @@ impl WorldRenderer {
             return false;
         }
         gpu.destroy_buffer(self.biomes);
-        let size = (self.biome_table.len() + (tiles * tiles) as usize * 256 * crate::content::content().tint_kinds.len()) * 4;
+        // Keep the packs' offsets. Append each slot's column, change time and
+        // preceding water colours (see column_tint in the engine shader).
+        let words = 256 * crate::content::content().tint_kinds.len();
+        let size = (self.biome_table.len() + (tiles * tiles) as usize * (words + 259)) * 4;
+        self.water_tints = vec![None; (tiles * tiles) as usize];
         self.biomes = gpu.create_buffer(size as u64, usage::STORAGE, "biomes");
         gpu.write_buffer(self.biomes, 0, bytemuck::cast_slice(&self.biome_table));
         // Zero marks a block without blended colors yet.
@@ -3489,6 +3497,27 @@ impl WorldRenderer {
         let t = self.tint_tiles as i32;
         let slot = (col.x.rem_euclid(t) + col.y.rem_euclid(t) * t) as usize;
         gpu.write_buffer(self.biomes, ((self.biome_table.len() + slot * tints.len()) * 4) as u64, bytemuck::cast_slice(tints));
+        // Neighbours arriving can change the blend after a column is visible.
+        // Repeated identical uploads must not restart the fade. A cleared or
+        // reassigned slot starts from the face's own tint, never its old owner.
+        let kinds = tints.len() / 256;
+        let water = std::array::from_fn(|i| if kinds >= 3 { tints[i * kinds + 2] } else { 0 });
+        let last = &mut self.water_tints[slot];
+        let mut history = [0u32; 259];
+        if let Some((owner, old)) = last {
+            if *owner == col {
+                if *old == water {
+                    return;
+                }
+                history[3..].copy_from_slice(old);
+            }
+        }
+        *last = Some((col, water));
+        history[0] = col.x as u32;
+        history[1] = col.y as u32;
+        history[2] = self.tint_clock.elapsed().as_millis() as u32;
+        let at = self.biome_table.len() + (t * t) as usize * tints.len() + slot * history.len();
+        gpu.write_buffer(self.biomes, (at * 4) as u64, bytemuck::cast_slice(&history));
     }
 
     /// (chiacraft) The light-giving blocks of one drawn world cube, as its mesh lists them
@@ -4311,7 +4340,12 @@ impl WorldRenderer {
         let fade = if self.fade_pipes.is_some() && band > 0 { self.lod_fade.min(65535) } else { 0 };
         let globals = Globals {
             cam_frac: [cam_frac.x, cam_frac.y, cam_frac.z, 0.0],
-            ids: [0, 0, (self.biome_table.len() / crate::content::content().tint_kinds.len()) as u32, self.tint_tiles],
+            ids: [
+                0,
+                self.tint_clock.elapsed().as_millis() as u32,
+                (self.biome_table.len() / crate::content::content().tint_kinds.len()) as u32,
+                self.tint_tiles,
+            ],
             cam_cube: cam_cube.extend(0).to_array(),
             extra: [
                 self.overlays,
