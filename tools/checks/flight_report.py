@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from statistics import fmean, median
 
+SUSTAIN_ROUNDS = 4
 CPU = "frame update ui_cpu acquire record submit".split()
 GPU = "upload compute pre_world world translucent effects ui_gpu rest".split()
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -63,7 +64,7 @@ def probe_intervals(fields):
     return totals
 
 
-def read_run(path, telemetry=None):
+def read_run(path, telemetry=None, sustain=False):
     launch = None
     cpu, gpu, scenes = {}, {}, []
     active = None
@@ -91,6 +92,11 @@ def read_run(path, telemetry=None):
         if "script: travel linear:" in line:
             if active is not None:
                 raise ValueError("overlapping camera moves")
+            # Each repositioned shot must settle. Sustained laps continue
+            # from the last endpoint without a teleport or a settling pause.
+            expected = min(len(scenes) + 1, 4) if sustain else len(scenes) + 1
+            if settles != expected:
+                raise ValueError("missing or unexpected terrain settle before flight")
             active = {"ids": [], "holes": 0}
             if telemetry:
                 active["start"] = float(line.split()[0])
@@ -115,7 +121,7 @@ def read_run(path, telemetry=None):
             if telemetry and active is not None:
                 active["end"] = float(line.split()[0])
             active = None
-    if not passed or active or not scenes or settles != len(scenes):
+    if not passed or active or not scenes or settles != (4 if sustain else len(scenes)):
         raise ValueError("missing successful script end or incomplete travel")
     if telemetry:
         samples = gpu_samples(telemetry, launch)
@@ -138,17 +144,30 @@ def write_csv(path, records):
         writer.writerows(records)
 
 
-def summarize(path, out, telemetry=None):
-    cpu, gpu, scenes, holes = read_run(path, telemetry)
+def pacing(times):
+    ordered = sorted(times)
+    mean = fmean(ordered)
+    return dict(frames=len(ordered), fps=1000/mean, mean_ms=mean,
+                p99_ms=ordered[math.ceil(.99 * len(ordered))-1], max_ms=ordered[-1],
+                over_16_67=sum(t > 1000/60 for t in ordered),
+                over_20=sum(t > 20 for t in ordered),
+                over_33_33=sum(t > 1000/30 for t in ordered))
+
+
+def summarize(path, out, telemetry=None, sustain=False):
+    cpu, gpu, scenes, holes = read_run(path, telemetry, sustain)
     names = ["sunset", "day", "day-detail", "sunset-detail"]
+    if sustain:
+        for lap in range(1, SUSTAIN_ROUNDS + 1):
+            names.extend([f"return-{lap}", f"approach-{lap}"])
     if len(scenes) != len(names):
-        raise ValueError(f"expected four camera moves, got {len(scenes)}")
+        raise ValueError(f"expected {len(names)} camera moves, got {len(scenes)}")
     summaries, rows = [], []
     for name, scene in zip(names, scenes):
         ids = scene["ids"]
         if not ids or ids != list(range(ids[0], ids[-1] + 1)) or ids[-1] not in cpu:
             raise ValueError(f"{name} has gaps in frame data")
-        times = sorted(cpu[i]["frame"] for i in ids)
+        times = [cpu[i]["frame"] for i in ids]
         matched = [gpu[i] for i in ids if i in gpu]
         if not matched:
             raise ValueError(f"{name} has no completed GPU timings")
@@ -160,12 +179,8 @@ def summarize(path, out, telemetry=None):
             raise ValueError(f"unexpected probe state for {name}")
         if not 10.9 <= sum(times) / 1000 <= 11.5:
             raise ValueError(f"{name} did not cover the full 11-second move")
-        mean = fmean(times)
-        report = dict(scene=name, frames=len(ids), paired=len(matched), detailed=detail,
-                      holes=scene["holes"], fps=1000/mean, mean_ms=mean,
-                      p99_ms=times[math.ceil(.99 * len(ids))-1], max_ms=times[-1],
-                      over_16_67=sum(t > 1000/60 for t in times),
-                      over_33_33=sum(t > 1000/30 for t in times))
+        report = dict(scene=name, paired=len(matched), detailed=detail, holes=scene["holes"],
+                      **pacing(times))
         report.update(scene.get("telemetry", {}))
         # Zero for absent passes. A missing query never counts as a fast frame.
         for k in keys:
@@ -174,11 +189,20 @@ def summarize(path, out, telemetry=None):
             report[k] = fmean(cpu[i][k] for i in ids)
         summaries.append({k: round(v, 4) if isinstance(v, float) else v for k, v in report.items()})
         rows.extend(dict(scene=name, submission=i, **cpu[i], **gpu.get(i, {})) for i in ids)
-        print(f"{name:15} {1000/mean:6.2f} fps  p99 {report['p99_ms']:6.2f} ms  "
+        print(f"{name:15} {report['fps']:6.2f} fps  p99 {report['p99_ms']:6.2f} ms  "
               f"GPU {report['gpu']:6.2f} ms  paired {len(matched)}/{len(ids)}  holes {scene['holes']}")
     write_csv(out / "frames.csv", rows)
     write_csv(out / "summary.csv", summaries)
-    (out / "summary.json").write_text(json.dumps(dict(outside_move_holes=holes, scenes=summaries), indent=2))
+    result = dict(outside_move_holes=holes, scenes=summaries)
+    if sustain:
+        # Pool raw frames. Averaging leg FPS or p99 would weight short and
+        # long legs equally and hide isolated hitches.
+        extra = [r for r in rows if r["scene"] in names[4:]]
+        pooled = pacing(r["frame"] for r in extra)
+        result["sustained"] = pooled
+        print(f"Sustained       {pooled['fps']:6.2f} fps  p99 {pooled['p99_ms']:6.2f} ms  "
+              f"{pooled['over_20']}/{pooled['frames']} frames over 20 ms")
+    (out / "summary.json").write_text(json.dumps(result, indent=2))
     return summaries
 
 
@@ -217,11 +241,12 @@ def main():
     parser.add_argument("log", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--reference", type=Path, help="earlier report for this rig and route")
+    parser.add_argument("--sustain", action="store_true", help="include the additional sunset round trips")
     parser.add_argument("--telemetry", type=Path, help="single-GPU nvidia-smi CSV started at launch")
     parser.add_argument("--shots", nargs=2, type=Path, metavar=("BEFORE", "AFTER"))
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
-    summaries = summarize(args.log, args.out, args.telemetry)
+    summaries = summarize(args.log, args.out, args.telemetry, args.sustain)
     if args.reference:
         compare(args.out, summaries, args.reference)
     if args.shots:

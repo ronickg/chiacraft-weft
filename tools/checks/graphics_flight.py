@@ -6,10 +6,12 @@ import json
 import subprocess
 from pathlib import Path
 
-from flight_report import compare, compare_shots, summarize
+from flight_report import SUSTAIN_ROUNDS, compare, compare_shots, summarize
 
 
-def script(laptop, depth_mask):
+def script(laptop, depth_mask, sustain=False):
+    path = ["via 90 126 -320 180 -6", "via 101 124 -285 181 -7", "via 120 119 -242 189 -8",
+            "via 147 116 -216 203 -8", "via 174 114 -199 212 -8"]
     lines = ["chat /tk mode spectator", "loaded", "idle", "chat /rule core:mob_spawning 0",
              "chat /tk mode spectator"]
     if laptop:
@@ -34,10 +36,14 @@ def script(laptop, depth_mask):
         if idx:
             lines += [f"chat /time set {time}", "chat /tp 90 126 -320", "look 180 -6",
                       "wait 4", "lod_settled 45", "wait 2"]
-        lines += [f"shot {name}.png", "wait 2", "via 101 124 -285 181 -7", "via 120 119 -242 189 -8",
-                  "via 147 116 -216 203 -8", "via 174 114 -199 212 -8", "travel 11 linear", "wait 1"]
+        lines += [f"shot {name}.png", "wait 2", *path[1:], "travel 11 linear", "wait 1"]
         if not probes:
             lines += [f"shot {name}-coast.png", "wait 1"]
+    if sustain:
+        lines += ["set_config core:gpu_probes 0", "wait 2"]
+        for _ in range(SUSTAIN_ROUNDS):
+            lines += [*path[-2::-1], "travel 11 linear", *path[1:], "travel 11 linear"]
+        lines += ["wait 1", "shot sunset-end.png", "wait 1"]
     return "\n".join(lines + ["quit", ""])
 
 
@@ -50,6 +56,7 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--rig", required=True, choices=("laptop", "desktop"))
     parser.add_argument("--depth-mask", type=int, choices=range(8))
+    parser.add_argument("--sustain", action="store_true", help="append 88 seconds of continuous sunset flight")
     parser.add_argument("--pinned", action="store_true", help="pin shader animation for image comparison")
     parser.add_argument("--export", action="store_true", help="only write the route for an existing launcher")
     parser.add_argument("--exe", type=Path)
@@ -60,7 +67,7 @@ def main():
     parser.add_argument("--reference", type=Path, help="earlier flight directory on this rig")
     args = parser.parse_args()
     laptop = args.rig == "laptop"
-    route = script(laptop, args.depth_mask)
+    route = script(laptop, args.depth_mask, args.sustain)
     if args.export:
         with args.out.open("x") as f:
             f.write(route)
@@ -76,7 +83,7 @@ def main():
     out = args.out.resolve()
     size = "1920x1080" if laptop else "3840x2160"
     meta = dict(rig=args.rig, size=size, world=args.world, pinned=args.pinned,
-                route=digest_text(script(laptop, None)))
+                route=digest_text(script(laptop, None, args.sustain)))
     if args.reference:
         previous = json.loads((args.reference / "run.json").read_text())
         if any(previous.get(k) != v for k, v in meta.items()):
@@ -110,7 +117,7 @@ def main():
     log = out / "stdout.log"
     with log.open("wb") as stream:
         subprocess.run(cmd, cwd=exe.parent, stdout=stream, stderr=subprocess.STDOUT, check=True)
-    results = summarize(log, out)
+    results = summarize(log, out, sustain=args.sustain)
     if args.reference:
         compare(out, results, args.reference)
         if args.pinned:

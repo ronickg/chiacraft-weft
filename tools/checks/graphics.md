@@ -62,6 +62,17 @@ the same instrumentation when comparing builds. `--depth-mask 6` omits the depth
 only for distant terrain overlapping the near mask, useful for measuring overdraw. The default
 uses the configured setting.
 
+## Sustained flight
+
+Add `--sustain` to the launcher or script export for four extra round trips at sunset.
+When processing the exported route separately, pass `--sustain` to flight_report.py too.
+The initial four moves are unchanged. The eight additional moves use regular markers,
+with no teleports, screenshots or idle waits between them. Compare approach legs with
+other approach legs to see how frame pacing changes as the machine warms up. The
+final screenshot is taken after the 88 seconds of motion. The `sustained` section of
+`summary.json` pools those frames for FPS and p99. The `over_20` count helps separate
+small fluctuations around the 60 FPS cap from slower frames.
+
 ## Clock and temperature context
 
 For laptop captures, start a single GPU's nvidia-smi log with the game. The Windows
