@@ -842,7 +842,10 @@ impl App {
         }
         crate::settings::apply_binds(&mut input);
         settings.read_only = self.opts.automated;
-        crate::shaders::pin_time(self.opts.automated && !recording());
+        // Let a scripted flight run with the same wind and waves as a video
+        // without forcing the external recorder's window size or reading back frames.
+        let animate_script = api::launch_options().contains_key("animate-script");
+        crate::shaders::pin_time(self.opts.automated && !recording() && !animate_script);
         let depth = make_depth(&mut *gpu, size.width, size.height);
         let gpu_name = format!("{} ({})", gpu.device_name(), gpu.name());
         // What the GPU is, for mods (`core:gpu_*`): as found, whatever a file says.
