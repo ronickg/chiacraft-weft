@@ -779,6 +779,15 @@ fn far_trees_shadow(in: VOut, n: vec3<f32>) -> f32 {
     if scene.shadow_mid.z > 0.5 {
         let mid_reach = max(scene.shadow_mid.w * scene.shadow_mid.y * 0.5, 1.0);
         mid = shadow_in(scene.shadow_mid_view_proj, scene.shadow_mid, mid_reach, mid_reach * 3.0, in.rel, n, true);
+        // The middle map contains only loaded cubes. Near the streaming
+        // edge its empty texels can light a whole beach until the next
+        // column arrives. Hand off to the map with distant casters before
+        // the cube boundary, including when the handover ring contracts.
+        let edge = f32(g.extra.y & 65535u);
+        if edge > 0.0 && scene.shadow_far.z >= 1.5 {
+            let band = max(32.0, f32(g.extra.y >> 16u));
+            mid.y *= 1.0 - smoothstep(max(0.0, edge - band), edge, length(in.rel.xz));
+        }
         if mid.y >= 0.999 {
             return mid.x;
         }
