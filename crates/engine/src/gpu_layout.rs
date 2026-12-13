@@ -1138,6 +1138,9 @@ gpu_struct! {
         /// relative; w its light level (its brightest channel, 1..15) plus, in the fraction, a
         /// number of its own (0..0.96, by its cell), so each flickers on its own.
         pub flames: [[f32; 4]; crate::client::flames::FLAMES],
+        /// Local diffuse probes. x is the atlas index + 1 (zero off), yzw the camera-relative
+        /// corner of the volume in blocks. See client::radiance and the pack's world shader.
+        pub radiance_cascades: [f32; 4],
     }
 }
 

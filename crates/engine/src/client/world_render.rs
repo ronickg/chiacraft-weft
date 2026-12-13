@@ -1365,6 +1365,8 @@ pub struct WorldRenderer {
     rt_wanted: bool,
     /// The shader pack's `world.wgsl` calls `rt_sun` (as of the last composing).
     rt_pack: bool,
+    /// Only maintain a probe atlas for packs that sample it.
+    pub(super) uses_radiance: bool,
     /// What the scene is traced for: sun shadows, reflections (`set_rt_modes`).
     rt_modes: (bool, bool),
     /// The path tracer (`rt.rs` `path_trace`, the pack's `pathtrace.wgsl`): its compute and its
@@ -1724,6 +1726,7 @@ impl WorldRenderer {
             rt_compiled,
             rt_wanted: rt_expand.is_some() && rt::rt_setting(),
             rt_pack,
+            uses_radiance: crate::packs::pack_uses("world.wgsl", "scene.radiance_cascades"),
             rt_modes: (false, false),
             pt_pipes: if rt_compiled && rt::pt_setting() {
                 wait_compiled(gpu);
@@ -3170,6 +3173,7 @@ impl WorldRenderer {
     fn reload_with(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets, behind: bool, switch: bool) {
         // Traced only with the scene there to bind (`set_rt` makes it first).
         self.rt_pack = crate::packs::pack_uses("world.wgsl", "rt_sun");
+        self.uses_radiance = crate::packs::pack_uses("world.wgsl", "scene.radiance_cascades");
         // chiacraft: an asset reload (the held shader pack put in) never makes a traced shader not
         // in use already: `set_rt` asks for it next frame (`rt_switch`), compiled behind, or here
         // on the main thread for a scripted run without `WEFT_COMPILE_BEHIND` (it waits, as

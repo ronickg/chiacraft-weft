@@ -1374,6 +1374,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // The ground's height about the camera for packs (`client::ground_map`; chiacraft's mist
         // banks turn it on with them), live.
         number("core:ground_map", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // Experimental local diffuse light for raster shader packs. No preset enables it.
+        number("core:radiance_cascades", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab 11-29, fast flight; no page, for A/B runs): far tiles asked nearest first,
         // and tiles not made yet split on the height envelope (`client::lod`), live.
         number("core:lod_near_first", ck::BOOL, 1.0, 0.0, 1.0, 0.0),

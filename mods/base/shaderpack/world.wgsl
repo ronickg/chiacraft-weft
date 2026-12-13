@@ -1068,9 +1068,50 @@ fn shadow_normal(n: vec3<f32>) -> vec3<f32> {
     return select(n, SHADOW_N, SHADOW_FOR.w > 0.5 && all(SHADOW_FOR.xyz == n));
 }
 
+// client::radiance packs 24 Y slices horizontally and six face normals vertically.
+// A second set below the first holds lamp light. Filter XZ in hardware and Y here.
+// Alpha is the fraction of usable probes (solid and unloaded cells have zero weight).
+fn cascade_slice_pair(tex: u32, q: vec3<f32>, face: f32) -> vec4<f32> {
+    let uv = (q.xz + vec2(0.5) + 24.0 * vec2(floor(q.y), face)) / vec2(576.0, 288.0);
+    let a = textureSampleLevel(textures[tex], linear_clamp, uv, 0.0);
+    let b = textureSampleLevel(textures[tex], linear_clamp, uv + vec2(1.0 / 24.0, 0.0), 0.0);
+    return mix(a, b, fract(q.y));
+}
+
 fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32) -> vec3<f32> {
     let shadow = sun_shadow(in, shadow_normal(n));
-    var light = paint * light_on(n, in.light, shadow, ao, in.pos, in.rel);
+    var levels = in.light;
+    var bounce = vec3(0.0);
+    let rc = scene.radiance_cascades;
+    if rc.x > 0.5 && in.kind.y == 0u && in.kind.z == 0u {
+        // Sample the air on this face's side of the wall. Use the geometric normal so a
+        // normal map can't move a sample into rock or flip between two irradiance lobes.
+        let normal = normalize(in.normal);
+        let q = in.rel - rc.yzw + 0.5 * normal - vec3(0.5);
+        let edge = min(q, vec3(23.0) - q);
+        // Keep the visible fade centered on the camera while the grid snaps by four blocks.
+        // The outer guard also keeps both Y taps in range if a fast camera outruns the worker.
+        let fade = (1.0 - smoothstep(5.0, 9.0, in.dist)) * smoothstep(0.0, 1.0, min(edge.x, min(edge.y, edge.z)));
+        if fade > 0.0 {
+            let axis = abs(normal);
+            let face = select(select(4.0, 5.0, normal.z > 0.0), select(2.0, 3.0, normal.y > 0.0), axis.y >= axis.z);
+            let side = select(face, select(0.0, 1.0, normal.x > 0.0), axis.x >= max(axis.y, axis.z));
+            let tex = u32(rc.x) - 1u;
+            let sky = cascade_slice_pair(tex, q, side);
+            let local = cascade_slice_pair(tex, q, side + 6.0);
+            let valid = max(sky.a, 0.001);
+            let weight = fade * smoothstep(0.0, 0.5, sky.a);
+            let reflected = sky.rgb / valid;
+            bounce = palette().ambient * reflected * reflected * (1.5 * weight * ao);
+            // Square-root lamp radiance is already in lightmap units. Retain some of the
+            // original fill for sub-voxel lights, then let the pack apply its lamp curve once.
+            let lamps = min(vec3(1.0), 1.6 * local.rgb / valid);
+            levels = vec4(levels.x, mix(levels.yzw, lamps, 0.55 * weight));
+        }
+    }
+    let incident = light_on(n, levels, shadow, ao, in.pos, in.rel);
+    LIGHT_ALL += bounce;
+    var light = paint * (incident + bounce);
     // Where the land is lit from the physical sky, leaves and plants as any block, as Ronald's Bliss
     // (SSS type 3 with no LabPBR pack: no light through them, no extra sun, no hold-back), apart
     // from the leaf light setting (`leaf_sss`, off as made): the crowns' back-light and leaf-sun

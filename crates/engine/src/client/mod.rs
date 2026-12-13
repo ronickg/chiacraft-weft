@@ -22,6 +22,7 @@ pub mod models;
 pub mod modui;
 pub mod particles;
 pub mod phase_b;
+mod radiance;
 mod receive;
 pub mod screen_shade;
 pub mod sky;
@@ -1054,6 +1055,7 @@ pub struct Client {
     shadow_far_map: Option<weft_render::TextureId>,
     /// The ground's height about the camera for packs (`core:ground_map`, chiacraft's mist).
     ground_map: ground_map::GroundMap,
+    radiance: radiance::Cascades,
     /// Mods' data textures for the pack (`Scene::pack_data`).
     data_textures: data_textures::DataTextures,
     shadow_far: (glam::Mat4, bool),
@@ -1627,6 +1629,7 @@ impl Client {
             shadow_tint: None,
             shadow_far_map: None,
             ground_map: Default::default(),
+            radiance: Default::default(),
             data_textures: Default::default(),
             shadow_far: (glam::Mat4::IDENTITY, false),
             shadow_far_bufs: Vec::new(),
@@ -2010,6 +2013,7 @@ impl Client {
         self.grabbed_body = None;
         self.grab_turn = Vec2::ZERO;
         self.world.clear();
+        self.radiance.invalidate();
         self.wires.clear();
         self.meshes.clear();
         self.col_wait.clear();
@@ -4589,6 +4593,7 @@ impl Client {
             }
         }
         self.ground_map.destroy(gpu);
+        self.radiance.destroy(gpu);
         self.shadow_mid.destroy(gpu);
         self.data_textures.destroy(gpu);
         self.shadow_far_drawn = None;
@@ -4872,6 +4877,7 @@ impl Client {
             atmosphere_cache: [0; 4],
             rain_cover: [0.0; 4],
             ground_map: self.ground_map.scene,
+            radiance_cascades: self.radiance.scene,
             pack_data: self.data_textures.scene,
             shadow_mid_view_proj: self.shadow_mid.scene_light(),
             shadow_mid: self.shadow_mid.scene_info(),
@@ -5638,6 +5644,11 @@ impl Client {
         // The ground's height for the pack (chiacraft's mist banks), before the scene reads it.
         self.ground_map
             .frame(gpu, crate::settings::ground_map(), cam.pos, &self.world);
+        let probes = self.render.uses_radiance
+            && self.has_world()
+            && shadow_setting("core:radiance_cascades", 0.0) > 0.5
+            && !(pt && shadow_setting("core:path_traced", 0.0) > 0.5);
+        self.radiance.frame(gpu, probes, cam.pos, &self.world, &self.sky.assets);
         self.data_textures.frame(gpu);
         let mut scene = self.scene(&cam, frame);
         (scene.taa, scene.taa_prev, scene.taa_prev_inv) = self.taa_frame(&cam, frame);
