@@ -5159,7 +5159,7 @@ impl Client {
 
     /// The plane the moon turns in (`settled`).
     fn moon_plane(&self) -> glam::Mat3 {
-        self.moon_body().map_or(SUN_LEAN, |s| sky::frame_of(s, 0.0))
+        self.moon_body().map_or_else(|| self.sun_plane(), |s| sky::frame_of(s, 0.0))
     }
 
     /// The plane the sun turns in (its x and y axes; `settled`).
@@ -6040,8 +6040,10 @@ fn settled(dir: Vec3, plane: glam::Mat3) -> Vec3 {
     let step = std::f32::consts::TAU / divisions;
     let l = plane.transpose() * dir;
     let a = (l.y.atan2(l.x) / step).round() * step;
-    let r = glam::Vec2::new(l.x, l.y).length();
-    (plane * Vec3::new(a.cos() * r, a.sin() * r, l.z)).normalize()
+    // Both bodies orbit in the plane's XY circle. Reconstruct from the
+    // stepped angle alone. Roundoff in l.z and the projected radius would
+    // otherwise invalidate the exact matrix cache even within one step.
+    (plane * Vec3::new(a.cos(), a.sin(), 0.0)).normalize()
 }
 
 /// From camera-relative positions to an orthographic box along the light `dir` (toward it), `reach`
