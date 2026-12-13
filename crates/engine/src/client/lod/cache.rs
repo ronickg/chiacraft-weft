@@ -43,6 +43,9 @@ pub(super) struct Entry {
     /// chiacraft (pack-early, 12-09): made before its imported columns came (`Lod`'s ask):
     /// never stored, and its place's last tile taken whatever its columns hash.
     early: bool,
+    /// Tree crowns reach beyond the column sampling margin. Keep the last complete
+    /// tile on disk until the wider footprint used by ImportSites::sig is ready.
+    sites_pending: bool,
 }
 
 /// Pack entries: signature, checksum, the parts, then the compressed tile.
@@ -59,7 +62,7 @@ impl Entry {
         columns: u64,
         cells: bool,
         form: (bool, bool, bool, bool, bool, bool, u8, u8),
-        past: u64,
+        (past, sites_pending): (u64, bool),
     ) -> Self {
         let mut hash = DefaultHasher::new();
         (dim, seed, key).hash(&mut hash);
@@ -83,13 +86,17 @@ impl Entry {
         // there); 0 outside one.
         (VERSION, code(), terrain, columns, cells, imported, form, past).hash(&mut hash);
         // chiacraft (far-relief, 12-09): `core:far_span_ao`, a structure's corner shade from its spans.
-        super::span_ao().hash(&mut hash);
+        let ao = super::span_ao();
+        ao.hash(&mut hash);
         // chiacraft (far-thin, 12-10): `core:far_thin`, thin blocks' own boxes in merged cells.
-        super::far_thin().hash(&mut hash);
+        let thin = super::far_thin();
+        thin.hash(&mut hash);
         // chiacraft (lod-redesign stage 2, 12-10): `core:far_glass_see`, far glass in the see-through part.
-        super::far_glass_see().hash(&mut hash);
+        let glass = super::far_glass_see();
+        glass.hash(&mut hash);
         // chiacraft (lod-redesign, 12-10): `core:lod_prefilter_wet`, where the tile is prefiltered.
-        (super::prefilter(key.level) && super::prefilter_wet()).hash(&mut hash);
+        let wet = super::prefilter(key.level) && super::prefilter_wet();
+        wet.hash(&mut hash);
         // chiacraft (pack-form, 12-09, `core:lod_cache_form_place`): in the pack a tile made in
         // merged cells and the same tile made a column wide have places of their own. PE: near the
         // camera on and after the 20x leg one replaced the other (stale by flags, 60-210 a 10 s
@@ -112,7 +119,13 @@ impl Entry {
             .enumerate()
             .fold(0u64, |bits, (i, &on)| bits | (on as u64) << i)
             | (form.6 as u64) << 8
-            | (form.7 as u64) << 16;
+            | (form.7 as u64) << 16
+            // Stand-ins compare these flags before the full column signature is known.
+            | (ao as u64) << 24
+            | (thin as u64) << 25
+            | (glass as u64) << 26
+            | (wet as u64) << 27
+            | ((past != 0) as u64) << 28;
         Self {
             path: dir.join(format!("{slot:03x}")),
             alternate: dir.join(format!("{other:03x}")),
@@ -120,6 +133,7 @@ impl Entry {
             pack,
             parts: [build, terrain, columns, flags],
             early: false,
+            sites_pending,
         }
     }
 
@@ -222,7 +236,7 @@ impl Entry {
     }
 
     pub(super) fn store(&self, mesh: &LodMesh) {
-        if mesh.quads.len() > MAX_QUADS || no_write() || self.early {
+        if mesh.quads.len() > MAX_QUADS || no_write() || self.early || self.sites_pending {
             return;
         }
         let mut raw = Vec::with_capacity(HEADER + mesh.quads.len() * 16);

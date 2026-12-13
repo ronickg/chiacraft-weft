@@ -5578,9 +5578,11 @@ impl ImportSites {
 
     /// For the far tile cache's key (`cache::Entry::new`): over tile `key` and a pad round it (crowns
     /// across its edge), which regions are on their way and which hold saved columns there.
-    pub(crate) fn sig(&self, key: TileKey) -> u64 {
+    /// Return whether this footprint still intersects a pending region alongside its hash.
+    pub(crate) fn sig(&self, key: TileKey) -> (u64, bool) {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut pending = false;
         let pad = key.size().max(256);
         let (lo, hi) = (key.origin() - pad, key.origin() + key.size() - 1 + pad);
         let (a, b) = (lo.div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS)), hi.div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS)));
@@ -5591,21 +5593,23 @@ impl ImportSites {
                 let any = self
                     .columns
                     .any_in(r0.x, r0.y, r1.x - r0.x + 1, r1.y - r0.y + 1);
-                (self.pending.contains(&r), any).hash(&mut h);
+                let waiting = self.pending.contains(&r);
+                pending |= waiting;
+                (waiting, any).hash(&mut h);
             }
         }
-        h.finish() | 1
+        (h.finish() | 1, pending)
     }
 }
 
 /// chiacraft (far-trees-past-import): for the far tile cache's key, what our far trees over tile `key`
 /// of dimension `dim` depend on: 0 outside an imported world or with the key off, else whether the
 /// server's list has come (`sites`) and `ImportSites::sig`.
-pub(crate) fn past_import_sig(dim: u32, key: TileKey, sites: Option<&ImportSites>) -> u64 {
+pub(crate) fn past_import_sig(dim: u32, key: TileKey, sites: Option<&ImportSites>) -> (u64, bool) {
     if !imported(dim) || !far_trees_past_import() {
-        return 0;
+        return (0, false);
     }
-    sites.map_or(2, |s| s.sig(key))
+    sites.map_or((2, true), |s| s.sig(key))
 }
 
 /// Whether dimension `dim`'s world is an imported one (`IMPORTED_DIMS`).
