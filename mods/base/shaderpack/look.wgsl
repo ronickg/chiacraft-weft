@@ -3435,8 +3435,17 @@ fn bc_map_on() -> bool {
 // (at 250 / 0.05 the low plane is 5 km out along the sun) and back to the noise: the laptop's vista at
 // 12000 paid 13 ms for the shadow (cc11, 12-05). Around this point the scene's own lie within a span.
 fn bc_map_centre(h: f32) -> vec2<f32> {
-    let l = light_dir();
-    return l.xz / max(abs(l.y), 1e-3) * (h - scene.eye.y);
+    return bc_projection(light_dir()).xz * (h - scene.eye.y);
+}
+// A thin cloud sheet projected onto the ground moves as 1/sin(elevation).
+// Ease into a finite slope near the horizon, where a tiny sun rotation
+// can otherwise sweep a shadow across an island. All three map users and
+// the off-map noise lookup must project through the same point.
+fn bc_projection(l: vec3<f32>) -> vec3<f32> {
+    let y = abs(l.y);
+    let d = max(0.36 - y, 0.0);
+    let slope = l.xz / (y + d * d / 0.72);
+    return vec3(slope.x, sign(l.y), slope.y);
 }
 // The map's uv for camera-relative plane point `q` (x, z) of the plane at height `h`, at `span`, or -1 off
 // it (half a texel in).
@@ -3478,7 +3487,7 @@ fn bc_shadow_of(rel: vec3<f32>, fog: bool) -> f32 {
     }
     let l = light_dir();
     let w = rel + atmosphere_eye();
-    let along = l / max(abs(l.y), 1e-3);
+    let along = bc_projection(l);
     let h1 = BC_L1 + select(50.0, 30.0, fog);
     let alto_k = 0.1 * (1.0 - abs(l.y));
     // Each plane from the map where its point is on it, else from the noise. Each layer on its own:
@@ -3518,7 +3527,9 @@ fn bc_shadow_of(rel: vec3<f32>, fog: bool) -> f32 {
         s += bc_alto(w + along * max(BC_ALTO - w.y, 0.0)) * alto_k;
     }
     s = clamp(s, 0.0, 1.0);
-    return select(exp2(s * s * -100.0), exp(s * s * -100.0), fog);
+    // Soften the handover when the active light flips from sun to moon.
+    let shade = select(exp2(s * s * -100.0), exp(s * s * -100.0), fog);
+    return mix(1.0, shade, smoothstep(0.015, 0.12, abs(l.y)));
 }
 // `bc_shadow_of(dir * t, true)` along the eye's ray `dir` (unit, camera relative) for the one fog's march: each
 // plane's map uv is a + b t on the ray, worked out once (`bc_ray`), as `sun_ray` does for the sun's maps
@@ -3546,7 +3557,7 @@ struct BcRay {
 }
 fn bc_ray(dir: vec3<f32>) -> BcRay {
     let l = light_dir();
-    let along = l / max(abs(l.y), 1e-3);
+    let along = bc_projection(l);
     let ey = scene.eye.y;
     let h0 = BC_L0 + 30.0;
     let h1 = BC_L1 + 30.0;
@@ -3634,7 +3645,7 @@ fn bc_shadow_ray(r: BcRay, t: f32) -> f32 {
         s += bc_alto(w + along * max(BC_ALTO - w.y, 0.0)) * r.alto_k;
     }
     s = clamp(s, 0.0, 1.0);
-    return exp(s * s * -100.0);
+    return mix(1.0, exp(s * s * -100.0), smoothstep(0.015, 0.12, abs(light_dir().y)));
 }
 fn bc_shadow(rel: vec3<f32>) -> f32 {
     return bc_shadow_of(rel, false);
@@ -5710,6 +5721,10 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     var air = vec3(0.0);
     var air_k = vec3(0.0);
     var air_grey = 1.0;
+    // Retain the pack's blue horizon, with some wavelength-dependent
+    // attenuation on long daylight paths. Keep the night palette intact.
+    var air_rgb = vec3(1.0);
+    let spectral = 0.32 * smoothstep(0.08, 0.4, scene.sun.y) * (1.0 - rain_amount());
     // A storm in the air (`storm`): its floor and colour once for the march.
     let gale = storm();
     let gale_floor = fog_floor(dir * span);
@@ -5808,10 +5823,9 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
             let ext = r_k + vec3(m_k);
             let a_kept = exp(-ext * step);
             let light = sun * lit * sun_phase * (ray_phase * r_k + vec3(sun_phase * m_k));
-            // What the air ahead lets through, as one grey running mean (Bliss's atmosphereAbsorbance,
-            // overworld_fog.glsl:265-267): taken per colour, far haze lost its blue (0.13 kept at 2000
-            // blocks against Bliss's 0.43; gap table #10).
-            let held = (1.0 - a_kept) / max(ext, vec3(1e-9)) * air_grey * seen;
+            let scatter = mix(vec3(air_grey), air_rgb, spectral);
+            let held = (1.0 - a_kept) / max(ext, vec3(1e-9)) * scatter * seen;
+            air_rgb *= a_kept;
             air += light * held * open;
             air_k += ext * eye_k * held * open;
             air_grey *= dot(a_kept, vec3(1.0 / 3.0));
