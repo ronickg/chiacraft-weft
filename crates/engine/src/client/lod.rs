@@ -820,7 +820,7 @@ const TP_PROBE: Duration = Duration::from_millis(500);
 const TP_PROBE_LONG: Duration = Duration::from_secs(8);
 /// chiacraft (near lane, 12-12, `core:lod_near_lane`, off): `IN_FLIGHT`'s last `NEAR_LANE` slots are kept for
 /// tiles within `NEAR_LANE_REACH` of the camera (nearest edge), which are asked before the rest and started
-/// first (`jobs::mark_near`). tfCEb1 tpopen: the 256 slots were filled at +0.5 s by farther tiles (the 4-thread
+/// first (`jobs::Lane`). tfCEb1 tpopen: the 256 slots were filled at +0.5 s by farther tiles (the 4-thread
 /// start pool flat out, 252 in flight), so the children the L6 box under the camera needed, wanted from +1.5 s
 /// (rank ~84), were asked only at +3.2 s and the box stood 4.9 s (Glitch finder: pink crown box f3-f301). Far
 /// tiles keep `IN_FLIGHT - NEAR_LANE`; near ones may take the whole cap, never past it.
@@ -1592,6 +1592,7 @@ pub struct LodJob {
     /// chiacraft (lod-error-order, 12-11): its place in `Lod::error_ranked`'s order when it was asked, for the
     /// GPU queue (`queue_key`); None with `core:lod_error_order` off.
     order: Option<JobOrder>,
+    lane: jobs::Lane,
     // tile-key: skip (request diagnostics only)
     pub(super) slot: trace::Slot,
     // tile-key: end skip
@@ -2028,8 +2029,19 @@ pub(super) mod jobs {
         Start,
     }
 
+    /// A request carries its place through both queues. A cache hit or dropped job
+    /// never reaches the finish queue, so marks keyed only by location could leak
+    /// priority to another request at that location.
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    pub(super) enum Lane {
+        Cover,
+        Near,
+        Normal,
+    }
+
     struct Job {
         key: TileKey,
+        lane: Lane,
         seq: u64,
         run: Box<dyn FnOnce() + Send>,
     }
@@ -2062,7 +2074,7 @@ pub(super) mod jobs {
     }
 
     /// Queues `f` for `key` and starts one puller on `pool`, which runs the best job queued then.
-    pub fn spawn(kind: Kind, key: TileKey, pool: &'static rayon::ThreadPool, f: impl FnOnce() + Send + 'static) {
+    pub(super) fn spawn(kind: Kind, key: TileKey, lane: Lane, pool: &'static rayon::ThreadPool, f: impl FnOnce() + Send + 'static) {
         if !on() {
             pool.spawn(f);
             return;
@@ -2070,7 +2082,7 @@ pub(super) mod jobs {
         {
             let mut q = Q.lock().unwrap_or_else(|e| e.into_inner());
             q.seq += 1;
-            let job = Job { key, seq: q.seq, run: Box::new(f) };
+            let job = Job { key, lane, seq: q.seq, run: Box::new(f) };
             match kind {
                 Kind::Finish => q.finish.push(job),
                 Kind::Start => q.start.push(job),
@@ -2081,18 +2093,6 @@ pub(super) mod jobs {
 
     /// One puller per job queued: there is always one to take.
     fn run_best() {
-        // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
-        // chiacraft (near lane, 12-12): a near-lane job first, finishing before starting as below.
-        let near = {
-            let mut q = Q.lock().unwrap_or_else(|e| e.into_inner());
-            let view = q.view;
-            if q.finish.is_empty() { best_near(&mut q.start, view, false) } else { best_near(&mut q.finish, view, true) }
-        };
-        if let Some(job) = near {
-            (job.run)();
-            return;
-        }
-        // tile-key: end skip
         let job = {
             let mut q = Q.lock().unwrap_or_else(|e| e.into_inner());
             let view = q.view;
@@ -2103,47 +2103,18 @@ pub(super) mod jobs {
         }
     }
 
-    // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
-    /// chiacraft (near lane, 12-12, `core:lod_near_lane`): tiles asked in the near lane, started and finished
-    /// before the rest (nearest the camera first): off screen beside the camera they were last in `best`'s
-    /// order, behind every in-view start. A tile leaves when its finish is taken; at most `NEAR_MARKS` (oldest
-    /// go first: a dropped tile's mark).
-    static NEAR: Mutex<Vec<TileKey>> = Mutex::new(Vec::new());
-    const NEAR_MARKS: usize = 1024;
-
-    pub fn mark_near(key: TileKey) {
-        let mut near = NEAR.lock().unwrap_or_else(|e| e.into_inner());
-        if !near.contains(&key) {
-            if near.len() >= NEAR_MARKS {
-                near.remove(0);
-            }
-            near.push(key);
-        }
-    }
-
-    /// The nearest near-lane job queued, taken out (and, a finish, its mark with it).
-    fn best_near(jobs: &mut Vec<Job>, view: Option<View>, finish: bool) -> Option<Job> {
-        let mut near = NEAR.lock().unwrap_or_else(|e| e.into_inner());
-        if near.is_empty() {
-            return None;
-        }
+    /// Finish work still wins over starts. Within a queue, missing cover goes
+    /// first, then nearby detail, then the usual view and lead score.
+    fn best(jobs: &mut Vec<Job>, view: Option<View>) -> Option<Job> {
         let at = view.map_or(DVec2::ZERO, |v| DVec2::new(v.pos.x, v.pos.z));
-        let i = jobs
+        if let Some((i, _)) = jobs
             .iter()
             .enumerate()
-            .filter(|(_, j)| near.contains(&j.key))
-            .min_by(|a, b| a.1.key.distance(at).0.total_cmp(&b.1.key.distance(at).0).then(a.1.seq.cmp(&b.1.seq)))?
-            .0;
-        let job = jobs.swap_remove(i);
-        if finish {
-            near.retain(|k| *k != job.key);
+            .filter(|(_, j)| j.lane != Lane::Normal)
+            .min_by_key(|(_, j)| (j.lane, j.key.distance(at).0.to_bits(), j.seq))
+        {
+            return Some(jobs.swap_remove(i));
         }
-        Some(job)
-    }
-    // tile-key: end skip
-
-    /// In view first, then nearest the lead point; with no view yet, the oldest.
-    fn best(jobs: &mut Vec<Job>, view: Option<View>) -> Option<Job> {
         let score = |j: &Job| match view {
             Some(v) => {
                 let o = j.key.origin().as_dvec2();
@@ -2300,7 +2271,7 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
     trace::step(job.key, "gpu-made", 0, false);
     timing::stamp(job.key, timing::Stage::Read);
     let key = job.key;
-    jobs::spawn(jobs::Kind::Finish, key, made_pool(), move || {
+    jobs::spawn(jobs::Kind::Finish, key, job.lane, made_pool(), move || {
         let busy = timing::start();
         // tile-key: skip (request diagnostics only)
         job.slot.set(trace::Phase::Mesh);
@@ -6918,6 +6889,17 @@ impl Lod {
         below(&self.frontier, key, 2)
     }
 
+    /// While a nearby root is absent, its immediate child can fill the gap
+    /// sooner. Only prioritize tiles already requested for this view.
+    fn missing_near_cover(&self, key: TileKey, at: DVec2) -> bool {
+        key.level > 0
+            && (key.level == self.max_level || key.level + 1 == self.max_level)
+            && key.distance(at).0 <= NEAR_LANE_REACH
+            && !self.ready.contains_key(&key)
+            && (key.level == self.max_level || !self.ready.contains_key(&key.parent()))
+            && !self.drawn_over(key)
+    }
+
     /// chiacraft (rf1 hole fix): whether tile `key`, or one under it, waits for its imported region
     /// (`import_held`): not being made, so a group missing it must not be kept drawn without it (`cover`).
     fn held_under(&self, key: TileKey) -> bool {
@@ -8039,11 +8021,13 @@ impl Lod {
             let resort = !flag("core:inbox_sort_once") || self.inbox.len() != before || self.inbox_sorted != Some(sorted_for);
             if self.inbox.len() > 1 && resort {
                 self.inbox_sorted = Some(sorted_for);
+                let mut inbox = std::mem::take(&mut self.inbox);
                 let wanted = self.alive.read();
                 let frontier = &self.frontier;
                 let p = glam::DVec2::new(cam.x, cam.z);
                 let near_first = near_first();
                 let stretch = (p, ahead::points().1);
+                let cover_first = near_lane() && backpressure::error_order();
                 let rank = |r: &TileResult| {
                     let key = match r {
                         Ok(BuiltTile::Meshed(m)) => m.key,
@@ -8055,9 +8039,11 @@ impl Lod {
                     // Sorted descending: popped from the end, the most needed last. Near first, the
                     // coarser first only among tiles as near (as `pick` asks them).
                     let (a, b) = if near_first { (near as i64, -(key.level as i64)) } else { (-(key.level as i64), near as i64) };
-                    (std::cmp::Reverse((!shown, a, b)), key)
+                    let cover = cover_first && shown && self.missing_near_cover(key, p);
+                    (std::cmp::Reverse((!shown, !cover, a, b)), key)
                 };
-                self.inbox.sort_by_cached_key(|r| rank(r));
+                inbox.sort_by_cached_key(rank);
+                self.inbox = inbox;
             }
         }
         while self.baking.is_none()
@@ -13379,18 +13365,27 @@ impl Lod {
             k.distance(lane_at).0 <= NEAR_LANE_REACH || siblings && camera_sibling(*k, camera, max_level)
         };
         let mut near_pending = if lane { self.pending.iter().filter(|k| is_near(k)).count() } else { 0 };
-        if lane {
-            let mut near: Vec<(f64, usize, TileKey)> = self
+        if lane && self.pending.len() < IN_FLIGHT + retired {
+            // The near list precedes error_ranked. Preserve a missing root's hole
+            // priority here too, or its ordinary near entry consumes the request
+            // before the hole entry is reached. Do not promote stale replacements.
+            let mut near: Vec<_> = self
                 .wanted
                 .iter()
                 .enumerate()
                 .filter(|(_, k)| {
                     is_near(k) && !self.pending.contains(k) && (!self.ready.contains_key(k) || self.stale.contains(k))
                 })
-                .map(|(r, &k)| (k.distance(lane_at).0, r, k))
+                .map(|(r, &k)| {
+                    let cover = error_order && self.missing_near_cover(k, lane_at);
+                    (std::cmp::Reverse(cover), k.distance(lane_at).0.to_bits(), r, k)
+                })
                 .collect();
-            near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            let front: Vec<AskOrder> = near.into_iter().map(|(_, r, k)| (r, k, false, Some((0u8, f32::MAX)))).collect();
+            near.sort_unstable();
+            let front = near.into_iter().map(|(std::cmp::Reverse(cover), _, r, k)| {
+                let error = if cover { f32::INFINITY } else { f32::MAX };
+                (r, k, cover, Some((0u8, error)))
+            });
             order.splice(0..0, front);
         }
         // tile-key: end skip
@@ -13551,10 +13546,12 @@ impl Lod {
             self.pending.insert(key);
             // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
             let slot = trace::Slot::begin(&mut self.slot_trace, key);
-            if near_tile {
+            let job_lane = if near_tile {
                 near_pending += 1;
-                jobs::mark_near(key);
-            }
+                if cover { jobs::Lane::Cover } else { jobs::Lane::Near }
+            } else {
+                jobs::Lane::Normal
+            };
             // tile-key: end skip
             self.asked_at.insert(key, Instant::now());
             trace::asked(key, rank, self.pending.len(), wanted_len);
@@ -13585,7 +13582,7 @@ impl Lod {
             let sites = sites.clone();
             self.ask_seq += 1;
             let order = ranked.map(|(class, error)| JobOrder { class, error, seq: self.ask_seq });
-            jobs::spawn(jobs::Kind::Start, key, start_pool(), move || {
+            jobs::spawn(jobs::Kind::Start, key, job_lane, start_pool(), move || {
                 let busy = timing::start();
                 timing::stamp(key, timing::Stage::Started);
                 if !alive.read().contains(&key) {
@@ -13720,6 +13717,7 @@ impl Lod {
                         slot,
                         // tile-key: end skip
                         order,
+                        lane: job_lane,
                     });
                 }
                 timing::busy(false, busy);
