@@ -3169,6 +3169,22 @@ fn bc_bfk(q: vec2<f32>, cell: f32, k: f32) -> f32 {
     // sqrt(1 + 0.25 + 0.0625 + 0.015625) = 1.1524; x 0.874 to the texture's 0.181.
     return clamp(0.5 + s / 1.1524 * k, 0.0, 1.0);
 }
+// The surface and the focused light on the floor use the same three wavelengths.
+fn wave_samples(p_in: vec2<f32>, t: f32) -> vec4<f32> {
+    let cell = 23.4 / 512.0;
+    let large = max(bc_b(p_in / 600.0, cell), 0.1);
+    let a = 2.39996;
+    let rot = mat2x2<f32>(cos(a), sin(a), -sin(a), cos(a));
+    // Fixed rotations and wavelengths. Keep the three independent samples visible
+    // to the compiler instead of dynamically indexing a local array per ripple.
+    let phase = vec2(large * 0.5 + t * 0.035);
+    let p1 = rot * p_in;
+    let p2 = rot * p1;
+    let p3 = rot * p2;
+    return vec4(bc_b(p1 / vec2(48.0, 12.0) + phase, cell),
+                bc_b(p2 / vec2(12.0, 48.0) + phase, cell),
+                bc_b(p3 / 32.0 + phase, cell), large);
+}
 // Bliss's caustics (waterBump.glsl's waterCaustics, method only), where the land is lit from the
 // physical sky (the water's floor, `water()`, and the beams under water, `water_view_bliss`-style march): the floor point slid along the light to the y = 0 plane, the same three turned taps
 // of its wave noise as `wave_bliss_height`, each folded to ((|2n - 1| x 2 - 1)^2), and
@@ -3176,20 +3192,10 @@ fn bc_bfk(q: vec2<f32>, cell: f32, k: f32) -> f32 {
 // drift with the waves and lean with the sun.
 fn caustics_bliss(w: vec3<f32>) -> f32 {
     let l = light_dir();
-    var p = (w - l / select(l.y, -1e-3, abs(l.y) < 1e-3) * w.y).xz;
-    let cell = 23.4 / 512.0;
-    let large = max(bc_b(p / 600.0, cell), 0.1);
-    let a = 2.39996;
-    let rot = mat2x2<f32>(cos(a), sin(a), -sin(a), cos(a));
-    let tiles = array<vec2<f32>, 3>(vec2(48.0, 12.0), vec2(12.0, 48.0), vec2(32.0, 32.0));
-    var sum = 0.0;
-    for (var i = 0; i < 3; i++) {
-        p = rot * p;
-        let n = bc_b(p / tiles[i] + vec2(large * 0.5 + scene.params.w * 0.035), cell);
-        let f = abs(abs(n * 2.0 - 1.0) * 2.0 - 1.0);
-        sum += f * f;
-    }
-    return exp((1.0 + 5.0 * sqrt(large)) * (sum / 3.0 - 0.5));
+    let p = (w - l / select(l.y, -1e-3, abs(l.y) < 1e-3) * w.y).xz;
+    let samples = wave_samples(p, scene.params.w);
+    let f = abs(abs(samples.xyz * 2.0 - 1.0) * 2.0 - 1.0);
+    return exp((1.0 + 5.0 * sqrt(samples.w)) * (dot(f, f) / 3.0 - 0.5));
 }
 fn bc_r3(p: vec3<f32>, cell: vec2<f32>) -> f32 {
     return max(0.235 + (noise3(vec3(p.x / cell.x, p.y / cell.y, p.z / cell.x)) - 0.5) * 0.725, 0.0);
@@ -3486,6 +3492,10 @@ fn bc_shadow_of(rel: vec3<f32>, fog: bool) -> f32 {
         return 1.0;
     }
     let l = light_dir();
+    // The final blend is exactly unshadowed at the sun/moon handover.
+    if abs(l.y) <= 0.015 {
+        return 1.0;
+    }
     let w = rel + atmosphere_eye();
     let along = bc_projection(l);
     let h1 = BC_L1 + select(50.0, 30.0, fog);
@@ -3521,7 +3531,10 @@ fn bc_shadow_of(rel: vec3<f32>, fog: bool) -> f32 {
     } else if !(on && w.y >= BC_L1 + BC_WIDTH) {
         s += bc_cumulus(1u, w + along * max(h1 - w.y, 0.0), 0u) * bc_density(1u);
     }
-    if u2.x >= 0.0 {
+    // As in the fog ray, the high layer cannot add to saturated coverage.
+    if s >= 1.0 {
+        s = 1.0;
+    } else if u2.x >= 0.0 {
         s += textureSampleLevel(textures[u32(scene.cloud_shadow.x) - 1u], linear_clamp, u2, 0.0).a * alto_k;
     } else {
         s += bc_alto(w + along * max(BC_ALTO - w.y, 0.0)) * alto_k;

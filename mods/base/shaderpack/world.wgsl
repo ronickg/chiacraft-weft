@@ -2119,20 +2119,8 @@ fn wave_height(p: vec2<f32>, t: f32, detail: f32) -> f32 {
 // second; a 600-block tile (cells 27 blocks) of the same noise, at least 0.1, shifts them by half
 // itself and scales the sum / 60: calm patches and rough ones.
 fn wave_bliss_height(p_in: vec2<f32>, t: f32) -> f32 {
-    let cell = 23.4 / 512.0;
-    let large = max(bc_b(p_in / 600.0, cell), 0.1);
-    let a = 2.39996;
-    let rot = mat2x2<f32>(cos(a), sin(a), -sin(a), cos(a));
-    // Fixed rotations and wavelengths. Keep the three independent samples visible
-    // to the compiler instead of dynamically indexing a local array per ripple.
-    let phase = vec2(large * 0.5 + t * 0.035);
-    let p1 = rot * p_in;
-    let p2 = rot * p1;
-    let p3 = rot * p2;
-    let sum = bc_b(p1 / vec2(48.0, 12.0) + phase, cell)
-        + bc_b(p2 / vec2(12.0, 48.0) + phase, cell)
-        + bc_b(p3 / 32.0 + phase, cell);
-    return sum / 60.0 * large;
+    let samples = wave_samples(p_in, t);
+    return (samples.x + samples.y + samples.z) / 60.0 * samples.w;
 }
 // Its normal (getWaveNormal and the water's x 10, all_translucent.fsh): forward differences over a
 // step of dist / 224 (at most 3) + 0.15, the slopes made ten times steeper.
@@ -2531,7 +2519,11 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool, cs: f32) -> WaterLit {
     // coarse texels shaded far water wrongly (duller, no sun's path), and the near map's edge, a
     // square seen at a slant, showed as a hard-edged rectangle of bright water (the LOD worker's
     // sea views, very likely Ronald's lake; it went with shadows off, 11-05).
-    var near_map = shadow_in(scene.shadow_view_proj, scene.shadow, near_reach(), 400.0, in.rel, vec3(0.0, 1.0, 0.0), false);
+    var near_map = vec2(1.0, 0.0);
+    // Beyond the round cutoff shadow_in always returns full visibility.
+    if length(in.rel.xz) <= near_reach() * 0.97 {
+        near_map = shadow_in(scene.shadow_view_proj, scene.shadow, near_reach(), 400.0, in.rel, vec3(0.0, 1.0, 0.0), false);
+    }
     // Traced (`core:rt_shadows`): the water's surface everywhere, as the land.
     if scene.rt.x > 0.5 && in.dist < RT_REACH {
         let up = vec3(0.0, 1.0, 0.0);
@@ -2592,28 +2584,30 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool, cs: f32) -> WaterLit {
         let amount = min(fresnel + 0.15 * (1.0 - smoothstep(0.5, 0.9, ndv)) * (1.0 - water_mirror()), 0.97);
         refl = mix(traced * amount / max(fresnel, 1e-3), refl, smoothstep(160.0, 256.0, in.dist));
     }
-    // The sun's glitter: a narrow highlight (GGX) on the waves, so it lies in a path toward the sun.
-    let l = light_dir();
-    // Never a zero vector (light exactly behind the eye): its normalize would be NaN.
-    let hv = normalize(l + v + vec3(0.0, 1e-4, 0.0));
-    let nh = max(dot(n, hv), 0.0);
-    let a2 = 0.0016;
-    let dd = nh * nh * (a2 - 1.0) + 1.0;
-    let spec = a2 / (3.14159 * dd * dd) * (0.02 + 0.98 * pow(1.0 - max(dot(v, hv), 0.0), 5.0)) * 0.25;
-    // Toward a low sun the path stays orange: capped at 1.5 then (it was 8, and every channel went
-    // white through the curve: Tester 2's golden-hour shots), so only its red nears white.
-    // Sparkle: a much sharper highlight on the fine ripples close by, flickering as they move.
-    let a2s = 0.00012;
-    let ds = nh * nh * (a2s - 1.0) + 1.0;
-    let near = 1.0 - smoothstep(12.0, 40.0, in.dist);
-    let sparkle = a2s / (3.14159 * ds * ds) * 0.02 * near;
-    var glint = palette().sun * light_strength() * min(spec + sparkle, mix(40.0, 1.5, golden())) * shadow * smoothstep(0.0, 0.1, l.y + 0.05);
+    var glint: vec3<f32>;
     // Bliss's sun on water (all_translucent's WATER_SUN_SPECULAR, method only): its direct light (the
     // sun x n.l x the shadows) x one GGX at roughness 0.035 (^2.5, as its GGX takes it) from 0.02,
     // Schlick in its exp2 form, its visibility term; no cap, no sparkle lobe, no horizon fade: a very
     // bright, narrow path that the bloom spreads.
     if land_from_sky() {
         glint = bliss_water_glint(n, v, shadow);
+    } else {
+        // The sun's glitter: a narrow highlight (GGX) on the waves, so it lies in a path toward the sun.
+        let l = light_dir();
+        // Never a zero vector (light exactly behind the eye): its normalize would be NaN.
+        let hv = normalize(l + v + vec3(0.0, 1e-4, 0.0));
+        let nh = max(dot(n, hv), 0.0);
+        let a2 = 0.0016;
+        let dd = nh * nh * (a2 - 1.0) + 1.0;
+        let spec = a2 / (3.14159 * dd * dd) * (0.02 + 0.98 * pow(1.0 - max(dot(v, hv), 0.0), 5.0)) * 0.25;
+        // Toward a low sun the path stays orange: capped at 1.5 then (it was 8, and every channel went
+        // white through the curve: Tester 2's golden-hour shots), so only its red nears white.
+        // Sparkle: a much sharper highlight on the fine ripples close by, flickering as they move.
+        let a2s = 0.00012;
+        let ds = nh * nh * (a2s - 1.0) + 1.0;
+        let near = 1.0 - smoothstep(12.0, 40.0, in.dist);
+        let sparkle = a2s / (3.14159 * ds * ds) * 0.02 * near;
+        glint = palette().sun * light_strength() * min(spec + sparkle, mix(40.0, 1.5, golden())) * shadow * smoothstep(0.0, 0.1, l.y + 0.05);
     }
     // Foam where it laps the land, in a wobbling line on the pixel grid.
     let px = floor(in.pos.xz * 16.0) / 16.0;
@@ -2981,12 +2975,20 @@ fn fs_opaque_fade(in: VOut) -> WorldOut {
 
 // A see-through face's picture, before it is lit.
 fn translucent_albedo(in: VOut) -> vec4<f32> {
+    return translucent_texel(in, false);
+}
+
+fn translucent_texel(in: VOut, skip_sample: bool) -> vec4<f32> {
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
     // Ice and glass sink into their relief as opaque blocks do (`pom_uv`; water never: its swell is
     // its own), with their maps read where the ray lands.
     let nuv = nearest_uv(in.size, pom_uv(in, du, dv), du, dv);
     mat_place(in, nuv, du, dv);
+    // Keep derivatives and material placement in uniform control flow.
+    if skip_sample {
+        return vec4(1.0);
+    }
     return with_overlay(in, sample(in, nuv, du, dv), nuv, du, dv);
 }
 // Water lit as glass is (`water`'s plain case): seen from under its top or with the eye in a liquid,
@@ -3091,7 +3093,6 @@ fn translucent(in: VOut) -> vec4<f32> {
     if scene.rt.x > 2.5 {
         return plain_translucent(in);
     }
-    let albedo = translucent_albedo(in);
     // Water and glass each lit, then one haze for both (one copy of it in the shader, as for distant
     // terrain in `lod_color`; Android port, 11-06). The same colours.
     var pre: vec3<f32>;
@@ -3105,6 +3106,9 @@ fn translucent(in: VOut) -> vec4<f32> {
     let is_water = in.kind.x == TINT_WATER;
     let remix = !is_water && glass_remix();
     let lit_water = is_water && !water_plain(in);
+    // Only legacy water uses the animated texture. Physical water gets its
+    // tint from the biome, including where the bottom is visible.
+    let albedo = translucent_texel(in, lit_water && land_from_sky());
     // (pack-translucent, 12-05) The clouds' shadow at the pixel asked here once for the Remix glass
     // and the water, which each had their own copy of it (22k expressions); only one of them runs.
     var cs = 1.0;
