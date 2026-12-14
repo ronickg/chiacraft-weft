@@ -1316,7 +1316,7 @@ pub struct Client {
     pub environment: environment::Environment,
     frame_dt: f32,
     lightning: lightning::LightningEffects,
-    /// Lightning strikes seen so far: mods hear a new one as thunder.
+    /// Lightning strikes reported to mods. Sound is emitted by the discharge itself.
     lightnings: u32,
     /// The last strike for packs (`Scene::lightning`, chiacraft; set by upstream's strikes,
     /// `ToClient::Lightning`): seconds since it began (real time, so tests'
@@ -2023,6 +2023,10 @@ impl Client {
         self.landings.clear();
         self.weather_override = None;
         self.lightning.clear();
+        self.lightning_seen = (1.0e4, 0.0, 0.0);
+        self.gloom = 0.0;
+        self.look = Default::default();
+        self.wet_sky = Default::default();
         self.sounds.clear();
         self.soundscape = acoustics::Soundscape::default();
         self.world.dim = dim;
@@ -5699,6 +5703,8 @@ impl Client {
         let hand = scene.hand_light;
         let calm = scene.weather[2] <= 0.0
             && scene.lightning[2] < 0.05
+            // A distant bolt can illuminate terrain while the listener is still dry.
+            && scene.lightning_start[0][3] <= 0.0
             && hand[0].max(hand[1]).max(hand[2]) <= 0.0
             && (scene.params[0] - 0.6 * scene.params[1]).abs() <= 0.5;
         // And dry (`gpu_layout::DRY_OFF`): no rain, the ground dry, no puddles, no snow lying here.
