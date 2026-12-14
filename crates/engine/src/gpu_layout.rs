@@ -1849,18 +1849,30 @@ bindings! {
 /// within about 112 blocks of the camera; false beyond, for unloaded cubes and while no shader
 /// pack asks (`client::world_render::Solid`).
 const SOLID_AT: &str = "
-fn solid_at(p: vec3<i32>) -> bool {
+// Zero marks an absent cube. The bitsets start after all 4096 tags.
+// Keep the tag check separate so a ray can reuse it within a cube.
+fn solid_cube_base(c: vec3<i32>) -> u32 {
     if arrayLength(&solid) < 4096u * 132u {
-        return false;
+        return 0u;
     }
-    let c = p >> vec3(4u);
     let s = u32(c.y & 15) * 256u + u32(c.z & 15) * 16u + u32(c.x & 15);
-    if solid[s * 4u + 3u] == 0u || bitcast<i32>(solid[s * 4u]) != c.x || bitcast<i32>(solid[s * 4u + 1u]) != c.y || bitcast<i32>(solid[s * 4u + 2u]) != c.z {
+    let tag = s * 4u;
+    let coords = vec3(solid[tag], solid[tag + 1u], solid[tag + 2u]);
+    let valid = all(coords == bitcast<vec3<u32>>(c)) & (solid[tag + 3u] != 0u);
+    return select(0u, 4096u * 4u + s * 128u, valid);
+}
+
+fn solid_at_base(p: vec3<i32>, base: u32) -> bool {
+    if base == 0u {
         return false;
     }
     let l = p & vec3(15);
     let i = u32((l.y * 16 + l.z) * 16 + l.x);
-    return ((solid[4096u * 4u + s * 128u + i / 32u] >> (i % 32u)) & 1u) != 0u;
+    return ((solid[base + i / 32u] >> (i % 32u)) & 1u) != 0u;
+}
+
+fn solid_at(p: vec3<i32>) -> bool {
+    return solid_at_base(p, solid_cube_base(p >> vec3(4u)));
 }
 ";
 

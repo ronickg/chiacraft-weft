@@ -1118,6 +1118,11 @@ fn lamp_path(emitter: vec3<f32>, receiver: vec3<f32>) -> f32 {
     var cell = vec3<i32>(floor(p)) + g.cam_cube.xyz * 16;
     let len = length(delta);
     var transmission = 1.0;
+    // The occupancy buffer is tagged per 16-cubed region. A short
+    // ray usually stays in one region, even when it crosses many blocks.
+    // The sentinel is outside the range of a signed cell shifted by four.
+    var previous = vec3<i32>(0x7fffffff);
+    var base = 0u;
     // Skip the emitter's own voxel. A ten-block segment crosses at
     // most ceil(10 * sqrt(3)) + 2 planes. Ties cross together.
     for (var i = 0; i < 22; i++) {
@@ -1128,7 +1133,12 @@ fn lamp_path(emitter: vec3<f32>, receiver: vec3<f32>) -> f32 {
         let crossed = next <= vec3(t + 1e-6);
         cell += select(vec3(0), vec3<i32>(step_dir), crossed);
         next += select(vec3(0.0), stride, crossed);
-        if solid_at(cell) {
+        let cube = cell >> vec3(4u);
+        if any(cube != previous) {
+            base = solid_cube_base(cube);
+            previous = cube;
+        }
+        if solid_at_base(cell, base) {
             let leave = min(1.0, min(next.x, min(next.y, next.z)));
             // A grazing corner should not flicker at full contrast.
             let vis = 1.0 - smoothstep(0.0, 0.075, (leave - t) * len);

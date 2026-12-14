@@ -5598,6 +5598,29 @@ fn bn_tex(uv: vec2<f32>) -> vec4<f32> {
     let d = textureLoad(textures[t], hi, 0);
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
+// Density only needs green and red. Gather each channel at the
+// centre of the four texels, then use the original full-precision
+// weights. At a tile seam the clamping sampler cannot wrap a gather.
+fn bn_density_gr(uv: vec2<f32>) -> vec2<f32> {
+    if scene.cloud_shadow.w < 0.5 {
+        return vec2(0.5);
+    }
+    let index = u32(scene.cloud_shadow.w) - 1u;
+    let size = vec2<i32>(textureDimensions(textures[index]));
+    let x = uv * vec2<f32>(size) - 0.5;
+    let last = size - vec2(1);
+    let lo = vec2<i32>(floor(x)) & last;
+    if any((size & last) != vec2(0)) || any(lo == last) {
+        return bn_tex(uv).yx;
+    }
+    let centre = vec2<f32>(lo + vec2(1)) / vec2<f32>(size);
+    let g = textureGather(1, textures[index], nearest_clamp, centre);
+    let r = textureGather(0, textures[index], nearest_clamp, centre);
+    let f = fract(x);
+    let a = mix(vec2(g.w, r.w), vec2(g.z, r.z), f.x);
+    let b = mix(vec2(g.x, r.x), vec2(g.y, r.y), f.x);
+    return mix(a, b, f.y);
+}
 // Its 3D noise from the 2D texture (Bliss's densityAtPos / densityAtPosFog, method): x and z at half
 // the scale of y, both / 18; each whole y a row offset of 193 texels; the two channels' ends blended
 // by y's fraction (`eased`: by its smoothstep, the fog's).
@@ -5610,7 +5633,7 @@ fn bn_density(pos_in: vec3<f32>, eased: bool) -> f32 {
         f = f * f * (3.0 - 2.0 * f);
     }
     let uv = p.xz + f.xz + vec2(0.0, p.y * 193.0);
-    let gr = bn_tex(uv / 512.0).yx;
+    let gr = bn_density_gr(uv / 512.0);
     return mix(gr.x, gr.y, f.y);
 }
 fn fog_drift() -> vec3<f32> {
