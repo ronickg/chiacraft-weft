@@ -9753,16 +9753,22 @@ impl Lod {
             .iter()
             .map(|(p, _)| self.transitions.get(p).map_or(&[][..], |f| &f.fine[..]))
             .collect();
-        let indexes: Vec<Option<FineIndex>> = pending
-            .iter()
-            .zip(&fines)
-            .map(|((_, slots), fine)| (hoist && (!fast || slots.iter().any(|s| s.1.is_none()))).then(|| FineIndex::new(grounds, fine)))
-            .collect();
-        let jobs: Vec<(usize, usize)> = pending
-            .iter()
-            .enumerate()
-            .flat_map(|(g, (_, slots))| slots.iter().enumerate().filter(|(_, s)| s.1.is_none()).map(move |(i, _)| (g, i)))
-            .collect();
+        // GPU-only terrain can have no CPU heights at either end of a
+        // transition. Count only buildable grids toward the parallel threshold.
+        // Missing slots stay empty and are reconsidered on the next update.
+        let mut jobs = Vec::new();
+        let mut indexes = Vec::with_capacity(pending.len());
+        for (g, (parent, slots)) in pending.iter().enumerate() {
+            let start = jobs.len();
+            if grounds.contains_key(parent) {
+                for (i, (key, grid)) in slots.iter().enumerate() {
+                    if grid.is_none() && grounds.contains_key(key) {
+                        jobs.push((g, i));
+                    }
+                }
+            }
+            indexes.push((hoist && jobs.len() > start).then(|| FineIndex::new(grounds, fines[g])));
+        }
         let make = |&(g, i): &(usize, usize)| {
             let t = Instant::now();
             let (parent, slots) = &pending[g];
