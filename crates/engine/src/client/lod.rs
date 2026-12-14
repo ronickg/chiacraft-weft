@@ -22,6 +22,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use weft_abi::{BlockModel, FACE_DIRS, entry_kind as ek};
 
 use crate::background;
+use crate::chiacraft::mc_import::FarTerrain;
 use crate::config;
 use crate::content::{Content, StateInfo, content};
 use crate::gpu_layout::terrain::lod as lod_gpu;
@@ -42,6 +43,10 @@ pub mod replay;
 
 /// Columns that differ from the terrain, as the server said.
 type Columns = FxHashMap<IVec2, Arc<LodColumn>>;
+
+/// Decode once on the tile workers. A large world's grid can exceed 100 MB unpacked.
+type ImportGrid = std::sync::LazyLock<Option<FarTerrain>, Box<dyn FnOnce() -> Option<FarTerrain> + Send>>;
+
 // A failed warm-cache probe goes back through normal coarse-first generation.
 enum BuiltTile {
     Meshed(Arc<LodMesh>),
@@ -5534,6 +5539,7 @@ pub(crate) fn import_regions(dim: u32) -> Option<std::sync::Arc<FxHashSet<IVec2>
 pub(crate) struct ImportSites {
     /// The client's saved columns of this dimension (`Lod::columns`).
     columns: Arc<SavedColumns>,
+    grid: Option<Arc<ImportGrid>>,
     /// Index regions listed and not in yet (`Lod::import_pending`): their columns are on their way.
     pending: FxHashSet<IVec2>,
 }
@@ -5561,7 +5567,9 @@ impl ImportSites {
                 .contains(&p.div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS)))
         {
             Site::Pending
-        } else if self.columns.contains(p.x, p.y) {
+        } else if self.columns.contains(p.x, p.y)
+            || self.grid.as_deref().and_then(|g| g.as_ref()).is_some_and(|g| g.cell(p.x, p.y).is_some())
+        {
             Site::Imported
         } else {
             Site::Ours
@@ -5677,6 +5685,7 @@ pub struct Lod {
     /// (`import_sites`), with what it was made from; dropped before the columns change, so the store
     /// isn't copied for it (`Arc::make_mut`).
     import_sites: Option<(ImportSitesFrom, Arc<ImportSites>)>,
+    import_grid: Option<(u32, Arc<ImportGrid>)>,
     import_held: FxHashMap<TileKey, Instant>,
     import_wake: Option<Instant>,
     import_probe: ImportHoldProbe,
@@ -6436,6 +6445,7 @@ impl Lod {
             import_pending: FxHashSet::default(),
             import_pending_dim: u32::MAX,
             import_sites: None,
+            import_grid: None,
             import_held: FxHashMap::default(),
             import_wake: None,
             import_probe: ImportHoldProbe::default(),
@@ -6650,7 +6660,19 @@ impl Lod {
     /// a whole list (chiacraft, lod-ab 11-28), every tile already made again by its first.
     /// chiacraft (lod-ab fb1): dimension `dim` is (or isn't) an imported world (`IMPORTED_DIMS`); on
     /// a change every tile is made again, as its far forest differs.
-    pub fn set_imported(&mut self, dim: u32, on: bool) {
+    pub fn set_imported(&mut self, dim: u32, grid: Vec<u8>) {
+        self.import_sites = None;
+        let on = !grid.is_empty();
+        self.import_grid = on.then(|| {
+            let decode = move || {
+                let far = FarTerrain::read(content(), &grid);
+                if far.is_none() {
+                    log::warn!("lod: invalid or oversized imported grid for dimension {dim}");
+                }
+                far
+            };
+            (dim, Arc::new(ImportGrid::new(Box::new(decode))))
+        });
         if dim >= 64 {
             return;
         }
@@ -6663,7 +6685,7 @@ impl Lod {
         // chiacraft (cube-ground, 12-08): known only after the imported bit is set, so the terrain
         // thread never sees "known, not imported" in an imported world (`core:import_wait_ms`).
         IMPORT_KNOWN.fetch_or(bit, std::sync::atomic::Ordering::Relaxed);
-        if new == old {
+        if new == old && !on {
             return;
         }
         self.import_wait = (on && !(self.columns_dim == dim && self.columns_seen)).then(|| (dim, Instant::now()));
@@ -6681,6 +6703,10 @@ impl Lod {
         if !self.stale.is_empty() {
             self.dirty = true;
         }
+    }
+
+    fn grid_for(&self, dim: u32) -> Option<Arc<ImportGrid>> {
+        self.import_grid.as_ref().filter(|(d, _)| *d == dim).map(|(_, grid)| grid.clone())
     }
 
     /// chiacraft (far-trees-past-import, 12-10): the far tree jobs' view of the import
@@ -6702,6 +6728,7 @@ impl Lod {
         }
         let sites = Arc::new(ImportSites {
             columns: self.columns.clone(),
+            grid: self.grid_for(self.dim),
             pending: if pending { self.import_pending.clone() } else { FxHashSet::default() },
         });
         self.import_sites = Some((from, sites.clone()));
@@ -13683,6 +13710,7 @@ impl Lod {
             }
             let (dim, seed) = (self.dim, self.seed);
             let (done, terrain, columns) = (self.done.0.clone(), terrain.clone(), columns.cloned());
+            let grid = self.grid_for(dim);
             let cells = self.cells_for(key, self.near);
             self.made_cells.insert(key, cells);
             let crowns = cells && merge::crowns_on();
@@ -13718,7 +13746,7 @@ impl Lod {
                 // tile-key: skip (request diagnostics only)
                 slot.set(trace::Phase::Columns);
                 // tile-key: end skip
-                let (columns, column_hash) = tile_columns(
+                let (mut columns, mut column_hash) = tile_columns(
                     key,
                     columns.as_deref(),
                     terrain.detail_margin,
@@ -13726,6 +13754,10 @@ impl Lod {
                         .as_ref()
                         .map(|(m, v)| (m.as_ref(), *v, &terrain.fill, crowns)),
                 );
+                if let Some(grid) = grid.as_deref().and_then(|g| g.as_ref()) {
+                    let areas = edits.as_deref().map_or(&[][..], |e| e.as_slice());
+                    column_hash = fill_import_grid(key, grid, terrain.stone, &mut columns, column_hash, areas);
+                }
                 tile_columns_timed(cells, t0.elapsed());
                 trace::step(key, "columns", 0, false);
                 // tile-key: skip (request diagnostics only)
@@ -14053,6 +14085,41 @@ fn tile_meets_edit(key: TileKey, edit: &crate::server::area::AreaFill, detail_ma
     let lower = at - margin;
     let upper = at + (key.size() as f64 + margin);
     hi.x >= lower.x && hi.z >= lower.y && lo.x <= upper.x && lo.z <= upper.y
+}
+
+/// Use the export at every tile level, including the meshing border. Finer
+/// tiles reuse the nearest grid sample, so crossing a level boundary never
+/// switches terrain generators. Saved columns and live edits win.
+/// Do this before selecting the formula-only GPU path and before the cache lookup.
+fn fill_import_grid(
+    key: TileKey,
+    grid: &FarTerrain,
+    stone: u32,
+    columns: &mut Columns,
+    saved_hash: u64,
+    edits: &[crate::server::area::AreaFill],
+) -> u64 {
+    let step = 1 << key.level;
+    let origin = key.origin();
+    let mut hash = DefaultHasher::new();
+    saved_hash.hash(&mut hash);
+    let before = columns.len();
+    let c = content();
+    for k in 0..SIDE * SIDE {
+        let at = origin + IVec2::new(k % SIDE - BORDER, k / SIDE - BORDER) * step + step / 2;
+        if columns.contains_key(&at) || edits.iter().any(|edit| {
+            let (lo, hi) = edit.shape.bounds();
+            let (x, z) = (at.x as f64 + 0.5, at.y as f64 + 0.5);
+            x >= lo.x && x <= hi.x && z >= lo.z && z <= hi.z
+        }) {
+            continue;
+        }
+        if let Some(col) = grid.column(c, at, stone) {
+            col.hash(&mut hash);
+            columns.insert(at, Arc::new(col));
+        }
+    }
+    if columns.len() == before { saved_hash } else { hash.finish() }
 }
 
 /// Snapshot only columns in the tile and its sampling border, in a stable order for the disk key.

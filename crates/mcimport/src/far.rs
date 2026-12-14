@@ -52,11 +52,11 @@ impl FarGrid {
     /// The cell for column (x, z): exact on either grid, else the nearest corner; none outside
     /// the square or where nothing shows.
     pub fn sample(&self, x: i32, z: i32) -> Option<Cell> {
-        let (dx, dz) = (x - self.x0, z - self.z0);
+        let (dx, dz) = (x.checked_sub(self.x0)?, z.checked_sub(self.z0)?);
         let (grid, i, j) = if dx.rem_euclid(4) == 2 && dz.rem_euclid(4) == 2 {
             (&self.mid, dx.div_euclid(4), dz.div_euclid(4))
         } else {
-            (&self.corner, (dx + 2).div_euclid(4), (dz + 2).div_euclid(4))
+            (&self.corner, dx.checked_add(2)?.div_euclid(4), dz.checked_add(2)?.div_euclid(4))
         };
         if i < 0 || j < 0 || i >= self.w4 as i32 || j >= self.h4 as i32 {
             return None;
@@ -91,6 +91,11 @@ impl FarGrid {
 
     pub fn read(data: &[u8]) -> Option<FarGrid> {
         if data.get(..8) != Some(b"CCFAR003") {
+            return None;
+        }
+        // A server can send this grid. Bound the advertised size before LZ4 allocates.
+        let size = u32::from_le_bytes(data.get(8..12)?.try_into().ok()?);
+        if size > 256 * 1024 * 1024 {
             return None;
         }
         let b = lz4_flex::decompress_size_prepended(&data[8..]).ok()?;
@@ -129,8 +134,9 @@ impl FarGrid {
                     .collect(),
             )
         };
-        let mid = cells((w4 * h4) as usize)?;
-        let corner = cells((w4 * h4) as usize)?;
+        let count = w4.checked_mul(h4)? as usize;
+        let mid = cells(count)?;
+        let corner = cells(count)?;
         let [states, biomes] = lists;
         Some(FarGrid { x0: head[0], z0: head[1], w4, h4, states, biomes, mid, corner })
     }
@@ -209,7 +215,7 @@ pub fn from_dh(
                 if shows != Shows::Top {
                     continue;
                 }
-                let under = runs
+                let mut under = runs
                     .get(k + 1)
                     .and_then(|u| entries.get(u.id as usize))
                     .filter(|u| u.1 == Shows::Top)
@@ -219,6 +225,9 @@ pub fn from_dh(
                     let bed = runs[k..]
                         .iter()
                         .find(|b| !wet.get(b.id as usize).copied().unwrap_or(false));
+                    if let Some(&(state, Shows::Top, _)) = bed.and_then(|b| entries.get(b.id as usize)) {
+                        under = state;
+                    }
                     bed.map_or(0, |b| (r.top() - b.top()).clamp(0, u8::MAX as i32)) as u8
                 } else {
                     0

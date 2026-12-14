@@ -515,11 +515,7 @@ impl Client {
             // (`take_lod_columns`): a big world's join sent every saved far column at once (92
             // million on the imported world), all taken in one frame, 8.6 s before the entry (lc9).
             ToClient::LodColumns { dim, all, part, cols } => self.lod_inbox.push_back((dim, all, part, cols, 0, Instant::now(), None)),
-            // chiacraft, test only: an imported world's far grid; upstream's distant terrain
-            // doesn't read it (yet, `notes/ENGINE_CHANGES.md`).
-            // chiacraft (lod-ab fb1): its grid isn't read (yet), but a far grid at all says the
-            // dimension's world is an imported one (`lod::imported`).
-            ToClient::LodFar { dim, grid } => self.lod.set_imported(dim, !grid.is_empty()),
+            ToClient::LodFar { dim, grid } => self.lod.set_imported(dim, grid),
             // chiacraft (import-hold, 12-08): taken at once; the columns' own regions are marked in as
             // they are taken from `lod_inbox`.
             ToClient::LodRegions { dim, pending, done } => self.lod.set_regions(dim, &pending, &done),

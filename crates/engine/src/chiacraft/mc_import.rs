@@ -816,6 +816,33 @@ impl FarTerrain {
         Some(self.grid.sample(x, z)?.depth as u32)
     }
 
+    /// Turn the grid's visible surface into the mesher's ground plus optional liquid.
+    /// Older exports can have water itself as the block below the surface.
+    pub fn column(&self, c: &Content, at: IVec2, stone: u32) -> Option<crate::server::lod_tops::LodColumn> {
+        use crate::server::lod_tops::{BIOME_SHIFT, LodColumn, NO_PLANT, NO_WATER};
+        let (y, top, under, biome) = self.cell(at.x, at.y)?;
+        if top == AIR {
+            return None;
+        }
+        let wet = c.states[top as usize].liquid.is_some();
+        let depth = if wet { self.depth(at.x, at.y)?.max(1) as i32 } else { 0 };
+        let solid_under = under != AIR && c.states[under as usize].liquid.is_none();
+        let ground = if !wet { top } else if solid_under { under } else { stone };
+        Some(LodColumn {
+            x: at.x,
+            z: at.y,
+            y: (y - depth).max(i16::MIN as i32),
+            top: ground,
+            under: if solid_under { under } else { ground },
+            light: if biome < 255 { (biome + 1) << BIOME_SHIFT } else { 0 },
+            spans: Vec::new(),
+            removed_scatter: Vec::new(),
+            plant: NO_PLANT,
+            water: if wet { top } else { NO_WATER },
+            water_y: y,
+        })
+    }
+
     pub fn cell(&self, x: i32, z: i32) -> Option<(i32, u32, u32, u32)> {
         let cell = self.grid.sample(x, z)?;
         let st = |i: u16| self.states.get(i as usize).copied().unwrap_or(AIR);
