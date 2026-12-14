@@ -102,12 +102,8 @@ fn fall_hash(seed: u32, cell: vec2<i32>) -> f32 {
     return f32(h & 0xffffffu) / 16777215.0;
 }
 
-// Drawn here, not from the picture's texels: as texels, rain's drops were thin vertical rectangles
-// with hard edges, a stretch here and there of each strip, and snow's flakes a pixel or two, lost
-// against a grey sky (Tester 2's weather sheet, 11-05). Rain is fine streaks, three lanes to a
-// block, each a drop blurred by its fall (a block or so long, soft across and at its ends); snow
-// round flakes a few centimetres across, tumbling a little as they come down. Both thinner than a
-// pixel far off go fainter rather than wider, so a column far away is a soft veil, not a bar.
+// Analytic flakes and motion-blurred drops. Subpixel coverage scales
+// with the projected width so a distant shower doesn't turn into bars.
 // Which is which by the precipitation's density (the engine's rain 0.1, snow 0.5; a mod's own
 // picture, like ash, as flakes).
 // Rain and snow over the world, and how much of the pixel they cover in the motion image's w
@@ -142,6 +138,11 @@ fn runoff_drop(in: VOut, px: f32) -> f32 {
     let bead = exp(-1.65 * dot(uv, uv)) * radius / width;
     let run = select(0.26 * exp(-x * x / 0.00005 - 4.0 * y) * local_rain(), 0.0, leaf);
     return min(1.0, bead + run);
+}
+
+// Keep both splash beads inside their lane even in a strong gust.
+fn rain_center(seed: u32, id: vec2<i32>) -> f32 {
+    return 0.44 + 0.12 * fall_hash(seed + 7u, id);
 }
 
 @fragment
@@ -194,45 +195,46 @@ fn fs(in: VOut) -> WeatherOut {
             cover = (1.0 - smoothstep(soft * 0.5, soft, d)) * min((r * r) / (soft * soft), 1.0);
         }
     } else {
-        // Each drop owns a landing point for its entire fall. Four
-        // blocks per cycle divides the engine's 4096-block phase wrap.
-        let lane = i32(floor(x * 3.0));
-        let phase = fall_hash(seed, vec2(lane, 0));
-        let cycle = y * 0.25 + phase;
-        let id = vec2(lane, i32(floor(cycle)) & 1023);
-        let jitter = fall_hash(seed + 13u, id);
-        let lx = fract(x * 3.0);
-        let dx = (lx - (0.34 + 0.32 * fall_hash(seed + 7u, id))) / 3.0;
-        // Keep nearby streaks fine, with the original subpixel
-        // coverage at distance so the storm still reads beyond lamps.
+        // Four lanes with a two-block cycle. The 2048 distinct rows
+        // wrap exactly at the CPU's 4096-block phase boundary. A single
+        // cell lookup per fragment covers the denser shower.
+        let lane = i32(floor(x * 4.0));
+        let lx = fract(x * 4.0);
+        let cycle = y * 0.5 + fall_hash(seed, vec2(lane, 0));
+        let id = vec2(lane, i32(floor(cycle)) & 2047);
+        let size = fall_hash(seed + 13u, id);
         let proximity = 1.0 - smoothstep(1.5, 6.0, length(in.rel));
-        let width = mix(0.004, 0.009, jitter) * (1.0 - 0.43 * proximity);
-        let soft = max(width, px * 0.72);
-        let along = fract(cycle) * 4.0 / ((0.32 + 0.44 * jitter) * (1.0 - 0.32 * proximity));
+        // Follow the falling phase: the head is at zero, with the
+        // exposure trailing upwards. Vary exposure separately from size
+        // so large drops aren't always the longest and brightest.
+        let speed = 10.5 + 3.5 * f32(seed & 255u) / 255.0;
+        let exposure = mix(0.012, 0.022, fall_hash(seed + 41u, id));
+        let along = fract(cycle) * 2.0 / (speed * exposure * (1.0 - 0.26 * proximity));
         if along < 1.0 {
-            let across = exp(-1.65 * (dx / soft) * (dx / soft));
-            let ends = smoothstep(0.0, 0.22, along) * (1.0 - smoothstep(0.78, 1.0, along));
-            cover = across * ends * (width / soft) * (1.0 - 0.30 * proximity);
+            let dx = (lx - rain_center(seed, id)) * 0.25;
+            let radius = mix(0.0038, 0.0070, size) * (1.0 - 0.40 * proximity);
+            let width = sqrt(radius * radius + 0.64 * px * px);
+            let across = exp(-1.20 * (dx / width) * (dx / width));
+            let profile = smoothstep(0.0, 0.23, along) * (1.0 - smoothstep(0.23, 1.0, along));
+            cover = across * profile * (radius / width) * (0.68 + 0.32 * size);
         }
         if in.air.w == 1u && in.above_base < 0.10 {
-            // Follow the last drop to its own lane and landing point.
-            // Each side has an independent speed, lift and lifetime.
-            // The second bead is occasional. No continuous jet connects
-            // the beads to the floor.
-            let landing = cycle + in.above_base * 0.25;
-            let age = fract(-landing) * 4.0;
-            if age < 2.1 {
-                let hit = vec2(lane, i32(ceil(landing)) & 1023);
-                let side = (lx - (0.34 + 0.32 * fall_hash(seed + 7u, hit))) / 3.0;
+            // Recover the last head at ground level. Only larger drops
+            // throw visible spray, keeping the extra rain off the road.
+            let landing = cycle + in.above_base * 0.5;
+            let age = fract(-landing) * 2.0;
+            let hit = vec2(lane, i32(ceil(landing)) & 2047);
+            let energy = fall_hash(seed + 13u, hit);
+            if age < 1.8 && energy > 0.5 {
+                let side = (lx - rain_center(seed, hit)) * 0.25;
                 let split = fall_hash(seed + 19u, hit);
                 let primary = (side < 0.0) == (split < 0.5);
                 let scatter = fall_hash(seed + select(23u, 29u, primary), hit);
-                let energy = fall_hash(seed + 13u, hit);
                 let lift = (0.025 + 0.063 * energy) * select(0.48, 1.0, primary);
-                let t = min(age / (2.1 * sqrt(lift / 0.088)), 1.0);
+                let t = min(age / (1.8 * sqrt(lift / 0.088)), 1.0);
                 // Only airborne beads drift downwind. The impact itself
                 // stays fixed even as the gust tilts the falling rain.
-                let drift = in.drift * 0.045 * t * t;
+                let drift = in.drift * 0.032 * t * t;
                 let reach = (0.034 + 0.044 * scatter) * t + select(drift, -drift, side < 0.0);
                 let radius = (0.004 + 0.004 * energy) * select(0.78, 1.0, primary);
                 let blur = max(radius, px * 0.72);
@@ -271,27 +273,21 @@ fn fs(in: VOut) -> WeatherOut {
     // (Rain at 0.6 drew bright white lines over a storm's dark deck.)
     var strength = select(0.42, 0.95, snow);
     if land_from_sky() {
-        // Over Bliss's mask (above) the flakes as before and the rain a faint streak, x the setting
-        // (`base:look_weather`; 0 Bliss's own, the mask alone): with no colour at all neither rain
-        // nor snow showed in a storm (wx_snow_B2, Planner 11-26).
-        // (Rain at 0.12 did not show on open ground in a downpour, lksp_passBw lp_field_rain; dev's
-        // 0.42 drew clear streaks. At 0.3 x 3 they still hardly showed; at 0.3 x 8 they read as rain,
-        // grey over the stone and pale over the dark hillside, lksp_rainweightw. Thin as they are, a
-        // pixel holds only part of a drop, so the rain's own strength is 2.4; snow stays as made.)
+        // Preserve the independent weather mask when colour is disabled.
         strength = select(2.4, 0.95, snow) * max(fantasy_opt(OPT_WEATHER), 0.0);
         let near_mask = 1.0 - smoothstep(8.0, 10.0, length(in.rel.xz));
         let mask = min(cover * in.alpha * near_mask, 1.0);
         var a = min(visible * in.alpha * strength, 1.0);
-        // Keep the daylight silhouette faint. Only locally lit
-        // rain gets a bright core. Taper before the CPU column radius.
+        // Local light already contributes to light_weather. Keep the
+        // extra glint subtle and cap opacity even at full intensity.
         if !snow {
-            a = min(a * (0.28 + 0.52 * glint + 0.14 * impact), 0.62)
-                * (1.0 - smoothstep(7.5, 10.0, length(in.rel.xz)));
+            let scatter = select(0.44 + 0.18 * glint, 0.43, drip);
+            a = min(a * scatter, 0.35) * (1.0 - smoothstep(7.5, 10.0, length(in.rel.xz)));
         }
-        // Rain lit as the air round it (the sky's light, not a shaded surface's): a drop is clear, so it
-        // reads pale, not as a dark line over a bright sky.
-        let wet_light = select(max(light, palette().ambient * 0.9 + palette().horizon * 0.25), light, snow);
-        return WeatherOut(vec4(display(mix(tint, vec3(1.0), glint) * wet_light * select(1.0 + 0.95 * glint, 1.15, snow)), a), vec4(0.0, 0.0, -1.0, min(max(mask, a) * 2.5, 1.0)));
+        let sky = palette().ambient * 0.9 + palette().horizon * 0.25;
+        let wet_light = select(max(light, sky * (1.0 - 0.20 * glint)), light, snow);
+        let colour = mix(tint, vec3(1.0, 0.98, 0.94), glint) * wet_light * select(1.0 + 0.28 * glint, 1.15, snow);
+        return WeatherOut(vec4(display(colour), a), vec4(0.0, 0.0, -1.0, min(max(mask, a) * 2.5, 1.0)));
     }
     let a = min(visible * in.alpha * strength, 1.0);
     return WeatherOut(vec4(display(haze(tint * light * select(1.0, 1.15, snow), in.rel)), a), vec4(0.0, 0.0, -1.0, min(a * 2.5, 1.0)));
