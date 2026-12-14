@@ -1428,11 +1428,19 @@ fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32, lamps_mask: 
             let valid = max(sky.a, 0.001);
             let weight = fade * smoothstep(0.0, 0.5, sky.a);
             let reflected = sky.rgb / valid;
-            bounce = palette().ambient * reflected * reflected * (1.5 * weight * ao);
-            // Square-root lamp radiance is already in lightmap units. Retain some of the
-            // original fill for sub-voxel lights, then let the pack apply its lamp curve once.
+            // The atlas already contains the colour of the surface that
+            // bounced the sky. Give that term more weight on sheltered
+            // faces without raising the ambient floor or lighting a sealed room.
+            let shelter = 1.0 - smoothstep(0.72, 1.0, in.light.x) * (0.5 + 0.5 * normal.y);
+            bounce = palette().ambient * reflected * reflected * ((1.5 + 1.35 * shelter) * weight * ao);
+
+            // Both the block levels and the probe RGB encode square roots
+            // of energy (radiance.rs). Blend in linear space before the
+            // pack's light curve. The old sqrt-space blend lost the most
+            // light where an occluded lamp met a bright indirect sample.
             let lamps = min(vec3(1.0), 1.6 * local.rgb / valid);
-            levels = vec4(levels.x, mix(levels.yzw, lamps, 0.55 * weight));
+            let energy = mix(levels.yzw * levels.yzw, lamps * lamps, 0.55 * weight);
+            levels = vec4(levels.x, sqrt(max(energy, vec3(0.0))));
         }
     }
     let incident = light_on_surface(n, levels, shadow, ao, in.pos, in.rel, lamps_mask.held);
@@ -1628,7 +1636,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     if slot_shader(in) == 0u {
         lit = vec4(albedo.rgb * light, albedo.a);
         if mat.has {
-            let shine = mat_shine(in, mat, n, albedo.rgb, light);
+            let shine = mat_shine(in, mat, n, albedo.rgb, light, ao);
             lit = vec4(lit.rgb * (1.0 - 0.5 * mat.metal) * MAT_SKY_KEEP + shine, lit.a);
             lit = vec4(lit.rgb + mat_through(in, mat, albedo.rgb), lit.a);
         } else if land_from_sky() {
@@ -1791,8 +1799,13 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     let diffuse = lit.rgb * (1.0 - absorbed);
     let wet = rain_on_ground(diffuse, wet_n, in.rel, in.pos, in.light.x, leafy);
     lit = vec4(mix(diffuse, wet, FILM_SHARE), lit.a);
-    if film > 0.0 && in.dist < 14.0 {
-        lit = vec4(lit.rgb + wet_lamp_sheen(in, wet_n, film, mat, lamps_mask), lit.a);
+    // An exposed water film and the dry surface share one lamp loop.
+    // No second local highlight over a traced reflection or a light source.
+    let dry_spec = mat.has && mat.smoothness > 0.0 && in.glow == 0xffffffffu
+        && scene.rt.w < 0.5 && scene.rt.x < 1.5 && !leafy && !in_liquid();
+    if (film > 0.0 || dry_spec) && in.dist < 14.0 {
+        let finish = select(0.0, (1.0 - snow) * ao, dry_spec);
+        lit = vec4(lit.rgb + lamp_sheen(in, wet_n, film, mat, lamps_mask, finish), lit.a);
     }
     if fantasy_opt(OPT_RAIN_DARK) < 0.5 && !(land_from_sky() && slot_shader(in) == 0u && !mat.has) {
         lit = vec4(lit.rgb + rain_sun(in, wet_n) * FILM_SHARE, lit.a);
@@ -2282,7 +2295,7 @@ fn mat_fresnel(f0: vec3<f32>, cos_v: f32) -> vec3<f32> {
 // the hall's copper columns came out pale lavender like glass (PC rsb_hall_rt0, 11-06).
 // What of the lit colour `mat_shine`'s mirror leaves (1 where it only adds; Bliss's rule replaces).
 var<private> MAT_SKY_KEEP: vec3<f32> = vec3(1.0);
-fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
+fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f32>, ao: f32) -> vec3<f32> {
     var m = m_in;
     if m.metal > 0.5 {
         m.f0 = albedo;
@@ -2319,6 +2332,9 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
         }
     }
     let r = reflect(-v, n);
+    // Rough surfaces integrate a wider, more occluded hemisphere.
+    // Keep direct sun and traced hits independent of ambient occlusion.
+    let spec_open = select(mix(1.0, ao, 0.28 + 0.72 * a), 1.0, scene.rt.w > 0.5);
     MAT_SKY_KEEP = vec3(1.0);
     // Bliss's rule (`base:mat_sky_bliss` 1, default; bliss_source_diff row 3, 11-28; specular.glsl's
     // DoSpecularReflections, method only): a texel mirrors the sky only if F0 (1 - 1.3 r) > 0.01
@@ -2352,7 +2368,7 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
     if bliss {
         if mirror {
             let horizon_b = smoothstep(-0.05, 0.3, dot(r, normalize(in.normal)));
-            let k = gate * horizon_b * mat_fresnel(m.f0, ndv);
+            let k = spec_open * gate * horizon_b * mat_fresnel(m.f0, ndv);
             MAT_SKY_KEEP = 1.0 - k;
             out += sky * k;
         }
@@ -2365,7 +2381,7 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
     // blue line at every vertical joint (rt-sun-shadows' crop of NVIDIA's cathedral, 11-06; its path
     // tracer has the same term).
     let horizon = smoothstep(-0.05, 0.3, dot(r, normalize(in.normal)));
-    out += mat_fresnel(m.f0, ndv) * sky * gloss * horizon;
+    out += mat_fresnel(m.f0, ndv) * sky * gloss * horizon * spec_open;
     return out;
 }
 
@@ -2414,24 +2430,33 @@ fn wet_coverage(in: VOut, film: f32, pores: f32, mat: Mat) -> f32 {
     return mix(coat, 1.0, smoothstep(12.0, 24.0, in.dist));
 }
 
-fn wet_lobe(to: vec3<f32>, mirror: vec3<f32>, n: vec3<f32>, gloss: f32) -> f32 {
+// Local area lights. Roughness spreads the highlight, whereas a
+// continuous water coat takes over the narrower reflection at grazing angles.
+struct LampFinish {
+    dry: vec3<f32>,
+    sharpness: f32,
+    film: f32,
+    gloss: f32,
+}
+
+fn lamp_lobe(to: vec3<f32>, mirror: vec3<f32>, n: vec3<f32>, coat: LampFinish) -> vec3<f32> {
     let d2 = max(0.01, dot(to, to));
     let l = to * inverseSqrt(d2);
     let cosine = clamp(dot(l, mirror), 0.0, 1.0);
-    // Broaden along the reflection path at grazing angles. Keep a
-    // narrower core across it, with no singularity looking straight down.
-    let lateral = dot(l, cross(n, mirror));
-    let spread = (1.0 - cosine) * 0.60 + lateral * lateral * 0.95;
-    // A narrow reflection over a rougher skirt. The virtual image
-    // of a lamp loses much less radiance than its diffuse footprint.
-    let core = exp2(-spread * gloss * 3.6);
-    let skirt = exp2(-spread * gloss * 0.48);
-    return (2.2 * core + 0.26 * skirt) * max(0.0, dot(l, n)) / (1.0 + d2 * 0.09);
+    let facing = max(0.0, dot(l, n));
+    let base = coat.dry * exp2((cosine - 1.0) * coat.sharpness);
+    var water = 0.0;
+    if coat.film > 0.0 {
+        let lateral = dot(l, cross(n, mirror));
+        let spread = (1.0 - cosine) * 0.60 + lateral * lateral * 0.95;
+        let core = exp2(-spread * coat.gloss * 3.6);
+        let skirt = exp2(-spread * coat.gloss * 0.48);
+        water = (2.2 * core + 0.26 * skirt) * coat.film;
+    }
+    return (base + vec3(water)) * facing / (1.0 + d2 * 0.09);
 }
 
-// Use the existing near flame list and the block light at the receiver.
-// Limit the work to nearby wet surfaces with a local light source.
-fn wet_lamp_sheen(in: VOut, n: vec3<f32>, film: f32, mat: Mat, lamps_mask: LampMask) -> vec3<f32> {
+fn lamp_sheen(in: VOut, n: vec3<f32>, film: f32, mat: Mat, lamps_mask: LampMask, finish: f32) -> vec3<f32> {
     let bulbs = min(4u, u32(local_lamp_count()));
     let level = max(in.light.y, max(in.light.z, in.light.w));
     let hand = max(scene.hand_light.r, max(scene.hand_light.g, scene.hand_light.b));
@@ -2439,41 +2464,52 @@ fn wet_lamp_sheen(in: VOut, n: vec3<f32>, film: f32, mat: Mat, lamps_mask: LampM
         return vec3(0.0);
     }
     let mirror = reflect(normalize(in.rel), n);
-    let texture_k = noise3(in.pos * 3.5);
-    let polish = select(1.0, mix(0.55, 1.15, 1.0 - mat.rough), mat.has);
-    let gloss = mix(44.0 * polish, 135.0, film * FILM_SHARE);
-    // Flat diffuse packs lack roughness maps. Vary the reflection in
-    // world space and fade fine features before they become subpixel.
-    let relief = fire_noise2(in.pos.xz * 13.0, 141u);
-    let breakup = mix(1.0, smoothstep(-0.62, 0.37, relief),
-        0.84 * (1.0 - smoothstep(3.0, 8.0, in.dist)));
+    let ndv = clamp(dot(n, mirror), 0.0, 1.0);
+    let wet = clamp(film * FILM_SHARE, 0.0, 1.0);
+    let rough = sqrt(min(1.0, mat.rough * mat.rough + MAT_NVAR));
+    let polish = 1.0 - rough;
+    // Fade the dry lobe under standing water. Keep rough stone broad,
+    // and preserve a conductor's coloured Fresnel response.
+    let f = mat_fresnel(mat.f0, max(0.35, ndv));
+    let dry = f * (finish * (1.0 - wet) * polish * (0.5 + 2.5 * polish));
+    var coat = LampFinish(dry, 3.0 + 68.0 * polish * polish, 0.0, 0.0);
+    if film > 0.0 {
+        let texture_k = noise3(in.pos * 3.5);
+        let relief = fire_noise2(in.pos.xz * 13.0, 141u);
+        let breakup = mix(1.0, smoothstep(-0.62, 0.37, relief),
+            0.84 * (1.0 - smoothstep(3.0, 8.0, in.dist)));
+        let grazing = 1.0 - ndv;
+        let gain = (0.48 + 4.4 * FILM_SHARE) * (1.0 + grazing * grazing);
+        let finish_gloss = select(1.0, mix(0.42, 1.35, polish), mat.has);
+        coat.gloss = mix(44.0 * finish_gloss, 135.0, wet);
+        coat.film = film * gain * breakup * (0.22 + texture_k * 0.78);
+    }
     var sheen = vec3(0.0);
     if hand > 0.0 {
-        sheen = lamps_mask.held * bliss_block_light(bliss_held_light(in.rel)) * wet_lobe(scene.hand.xyz - in.rel, mirror, n, gloss);
+        sheen = lamps_mask.held * bliss_block_light(bliss_held_light(in.rel)) * lamp_lobe(scene.hand.xyz - in.rel, mirror, n, coat);
     }
     if level > 0.2 && bulbs > 0u {
-        var peak = 0.0;
+        var peak = vec3(0.0);
         for (var i = 0u; i < bulbs; i++) {
             let f = local_lamp(i);
             let to = f.xyz - in.rel;
             let predicted = floor(f.w) - dot(abs(to), vec3(1.0));
             let match_k = 1.0 - smoothstep(1.0, 4.0, abs(predicted - level * 15.0));
             let weight = lamp_weight(i) * lamps_mask.sheen[i];
-            peak = max(peak, weight * match_k * wet_lobe(to, mirror, n, gloss));
+            peak = max(peak, weight * match_k * lamp_lobe(to, mirror, n, coat));
         }
-        if peak > 0.0 {
+        if any(peak > vec3(0.0)) {
             // Use the local light's hue but avoid attenuating its reflection
             // a second time by the diffuse lightmap's distance falloff.
             // The baked colour at the receiver has lost more blue and
             // green than the reflection of the lamp glass itself.
             let hue = in.light.yzw / level;
-            let source = mix(hue, sqrt(hue), 0.83) * max(level, 0.94);
+            let water = smoothstep(0.0, 0.48, film);
+            let source = mix(hue, sqrt(hue), 0.83 * water) * mix(level, max(level, 0.94), water);
             sheen += bliss_block_light(source) * peak * smoothstep(0.2, 0.36, level);
         }
     }
-    let grazing = 1.0 - clamp(dot(n, mirror), 0.0, 1.0);
-    let gain = (0.48 + 4.4 * FILM_SHARE) * (1.0 + grazing * grazing);
-    return sheen * film * gain * breakup * (0.22 + texture_k * 0.78) * (1.0 - smoothstep(9.0, 14.0, length(in.rel)));
+    return sheen * (1.0 - smoothstep(9.0, 14.0, in.dist));
 }
 
 // Bliss's rain's sun on the wet ground (`rain_on_ground`'s smoothness, look.wgsl): GGX with

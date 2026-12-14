@@ -37,10 +37,25 @@ The CPU worker walks voxel crossings for each distance interval. From far to nea
 each group of four child directions with solid-angle weights, interpolates the eight surrounding
 coarser probes and merges the result as `near radiance + near transmittance × far radiance`.
 The finest level projects onto six cosine-weighted face directions. The shader filters valid
-probes half a block outside the face. It adds reflected skylight and blends up to 55% of the
-lamp input toward the probe estimate before applying the usual lighting curve. An unfiltered
+probes half a block outside the face. Sheltered faces give more weight to reflected skylight
+using the sky level and geometric normal. This only scales light that the probes found.
+The shader squares both the block light levels and the decoded probe levels, mixes up to
+55% probe energy, then takes the square root for the usual lighting curve. An unfiltered
 emitter mask keeps the block's own lighting intact even when solid probes are excluded.
 Nearby receivers still sample the light it emits.
+
+### Comparing materials
+
+Use the same camera path and time of day for each take. Start with the same surface moisture too.
+Paving can keep drying after the rain stops, changing its colour and reflections during the comparison.
+
+- `core:radiance_cascades` changes diffuse lighting. Look at the underside of a roof over coloured paving.
+- `base:mat_specular` enables material reflections. In the raster shader, nearby lamps produce broad
+  glints on rough finishes and tighter highlights on smooth ones. The water film takes over as a
+  surface wets. This local approximation fades out from 9 to 14 blocks.
+- `base:mat_pom` selects 0 (Off), 1 (Low), 2 (High, default) or 3 (Ultra). Move sideways near
+  mortar joints to see their apparent depth. At High the effect fades out by 24 blocks. Height maps
+  shift texture detail inside a face and leave the block silhouette unchanged.
 
 ## Cost and limitations
 
