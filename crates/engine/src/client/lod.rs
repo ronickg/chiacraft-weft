@@ -8024,6 +8024,7 @@ impl Lod {
         let mut far_built = 0;
         // chiacraft (far-tree-cover, 12-07): far tiles' groves made since (`far_groves`), into their tiles.
         // Only for tiles still wanted or shown: a tile cut since gets none, and none are kept for it.
+        let waiting_before = self.grove_wait.len();
         for (key, seq, trees) in far_groves().1.try_iter() {
             // Groves often beat their tile's ground through the upload queue: noted, so its upload
             // doesn't wait for groves already in (ftc13: most of the 52 "the cap" lines).
@@ -8146,6 +8147,10 @@ impl Lod {
                 !late
             });
         }
+        // showable() can now replace an ancestor with its children. This drain and
+        // the timeout above only remove waits. Re-cover once for the whole batch,
+        // even when the last ground upload finished while the camera was still.
+        self.arrived |= self.grove_wait.len() < waiting_before;
         if !self.groves_missing.is_empty() {
             let now = Instant::now();
             let (ready, frontier, since) = (&self.ready, &self.frontier, &mut self.bare_since);
@@ -8996,6 +9001,9 @@ impl Lod {
                 // chiacraft (import-wait): nor while an imported dimension's saved columns are awaited.
                 && self.import_wait.is_none_or(|(d, _)| d != self.dim)
                 && self.pending.is_empty()
+                // Ground can be resident while the frontier still shows a coarse
+                // parent. Ignore waits for tiles outside the current selection.
+                && self.grove_wait.keys().all(|k| !self.wanted.contains(k))
                 // Stale tiles the view no longer wants wait for the trim, never for a remake.
                 && !self.wanted.iter().any(|k| self.stale.contains(k))
                 && self.wanted.iter().all(|k| k.level < floor || self.ready.contains_key(k)),
