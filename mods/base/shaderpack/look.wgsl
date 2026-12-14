@@ -1374,7 +1374,10 @@ fn land_sun(sun: vec3<f32>, moon_k: f32) -> vec3<f32> {
         if remix_sun() > 4.5 {
             return remix_mod_sun_hue(e) * luma(c0) * LAND_SUN * sun_vis;
         }
-        let c = sun_white(c0);
+        // Adapt more to the illuminant under the high sun, while
+        // retaining the warm horizon and the explicit white point control.
+        let balance = mix(0.16, 0.58, smoothstep(0.05, 0.58, e));
+        let c = sun_white(mix(c0, vec3(luma(c0)), balance));
         return select(c, vec3(luma(c)), remix_sun() > 0.5) * LAND_SUN * sun_vis;
     }
     let moon_vis = pow(clamp(-e, 0.0, 0.05) / 0.05, 2.0);
@@ -1395,7 +1398,12 @@ fn land_ambient(mean: vec3<f32>) -> vec3<f32> {
         amb = vec3(luma(amb)) + (amb - vec3(luma(amb))) * REMIX_SKY_CHROMA;
     }
     // To the land's light: its / 30 of the stored (x 150), / 41.
-    return amb * 0.122;
+    // Diffuse daylight from the open sky fills shadow independently of
+    // the direct sun. Keep a cool component as the sun drops behind a hill.
+    let day = smoothstep(-0.06, 0.18, scene.sun.y);
+    let sky_fill = vec3(0.76, 0.99, 1.37) * luma(amb);
+    amb = mix(amb, sky_fill, day * 0.28 * (1.0 - rain_amount()));
+    return amb * (0.122 * mix(1.12, 1.10, day));
 }
 // The HDR world's sunlight (Bliss's 4300 K through the air along the sun's path, `c`) kept at
 // `base:look_sun_white` of its colour toward grey, its brightness kept (as made Bliss's whole colour,
@@ -3769,7 +3777,12 @@ fn bc_lighting(density: f32, sky: vec3<f32>, sky_scatter: f32, od: f32, sun1: ve
     let powder = 1.0 - exp(-10.0 * density);
     let direct = sun1 * exp(-10.0 * od) + sun_multi * exp(-3.0 * od) * powder;
     let indirect = sky * mix(1.0, 2.0 * (1.0 - sqrt(sky_scatter * sky_scatter * sky_scatter * density)), pow(distant, 1.0 - bc_rain() * 0.5));
-    return direct + indirect;
+    // Use optical depth from the existing sun taps to distinguish
+    // shaded cloud cores from thin edges even under diffuse storm light.
+    let core = 1.0 - exp(-2.2 * max(od, 0.0));
+    let shade = core * clamp(sky_scatter, 0.0, 1.0);
+    let ambient = max(indirect, vec3(0.0)) * mix(vec3(1.02, 1.04, 1.08), vec3(0.53, 0.64, 0.81), shade);
+    return direct + ambient;
 }
 // Where a look starting at the camera (absolute height `cam_y`) enters a slab, plus its dither.
 fn bc_start(step: vec3<f32>, cam_y: f32, dither: f32, lo: f32, hi: f32) -> vec3<f32> {
@@ -6030,16 +6043,20 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     // the deck. Use the same visibility taps and extinction as the fog.
     let clearing = scene.weather_flow.w * (1.0 - local_rain()) * rain_fog_at(scene.eye.y)
         * smoothstep(0.0, 0.12, scene.sun.y) * (1.0 - smoothstep(0.32, 0.78, scene.sun.y));
-    let direct_fog = sun * sun_phase;
+    // Soften the forward aureole without dimming side-lit fog.
+    let direct_fog = sun * (sun_phase / (1.0 + 0.28 * sun_phase));
     let direct_live = any(sun != vec3(0.0));
     let steps = select(n, 4u, cost == 5u);
     let storm_map = scene.storm_map.x > 0.5 && open > 0.0 && span > 48.0;
     let horizontal = length(dir.xz);
     let strength = fog_strength();
-    let air_base = rayleigh * air_amt;
+    // A longer path through the lower air washes out distant hills.
+    // Scale the optical depth, so adjacent terrain has no distance cutoff.
+    let clear_day = smoothstep(0.03, 0.38, scene.sun.y) * (1.0 - fk.rain);
+    let air_base = rayleigh * air_amt * (1.0 + 0.55 * clear_day);
     // Thin lower-atmosphere aerosol layer. Let local storm fog take over
     // in rain and keep clear views from high elevations.
-    let aerosol = air_amt * 0.000010 * (1.0 - fk.rain) * open;
+    let aerosol = air_amt * (0.000010 + 0.000006 * clear_day) * (1.0 - fk.rain) * open;
     let growth = pow(e, 1.0 / f32(steps));
     let skip = look_opt(OPT_FOG_SKIP, 1.0) > 0.75;
     let cloud_ray = look_opt(OPT_FOG_CLOUD_RAY, 1.0) > 0.75 && from_sky;
@@ -7153,7 +7170,11 @@ fn bliss_saturate(t: vec3<f32>) -> vec3<f32> {
     let g = pow(max(t, vec3(0.0)), vec3(1.0 / 2.2));
     let gy = dot(g, vec3(0.299, 0.587, 0.114));
     // `look_saturation` scales the colour (0: grey; 1 Bliss's +30 % as made).
-    return pow(max(vec3(gy) + (g - vec3(gy)) * 1.3 * look_knob(OPT_SATURATION), vec3(0.0)), vec3(2.2));
+    // Back off the default chroma boost in sunlit midtones and
+    // highlights. Preserve the saturation control and dark colour detail.
+    let daylight = smoothstep(-0.04, 0.22, scene.sun.y);
+    let boost = 1.30 - 0.19 * daylight * smoothstep(0.16, 0.64, gy);
+    return pow(max(vec3(gy) + (g - vec3(gy)) * boost * look_knob(OPT_SATURATION), vec3(0.0)), vec3(2.2));
 }
 // Off while the sharpening reads the picture before Bliss's saturation (`base:look_sharpen_first` 1).
 var<private> FINISH_SATURATE: bool = true;
@@ -7188,7 +7209,8 @@ fn finish_k() -> FinishK {
     let night = (1.0 - smoothstep(-0.18, -0.02, scene.sun.y)) * smoothstep(0.38, 0.86, scene.frame_look.y);
     // Keep a clear moonlit shore readable as the storm clears. Only
     // compensate the additional light loss from clouds once it rains.
-    let night_fill = select(night * mix(3.6, 7.5, rain_amount()), 0.0, in_liquid());
+    let moon = 1.0 - dark_night_cover();
+    let night_fill = select(night * mix(6.8, 10.2, rain_amount()) * mix(0.78, 1.0, moon), 0.0, in_liquid());
     return FinishK(look_opt(OPT_EXPOSURE, 1.0), purk, night_fill, fantasy_opt(OPT_EXPOSURE_FIXED) > 0.0, curve,
         hue_keep(), tint);
 }
@@ -7207,8 +7229,11 @@ fn finish_bliss(c_in: vec3<f32>, k: FinishK) -> vec3<f32> {
             // Recover detail without raising black. The extra light rolls
             // off relative to highlights and softens the blue rod response.
             let y = luma(x);
-            let fill = mix(x, vec3(0.93, 0.99, 1.08) * y, 0.74);
-            x += fill * (k.night_fill / (1.0 + 55.0 * y));
+            let fill = mix(x, vec3(0.98, 1.0, 1.03) * y, 0.65);
+            // Keep the toe steeper for moonlit surfaces. The rational
+            // shoulder limits added energy on lanterns and bright rain.
+            let shoulder = 28.0 * y;
+            x += fill * (k.night_fill / (1.0 + shoulder * (1.0 + 0.24 * shoulder)));
         }
     }
     // `hejl_bliss` with its white and hue keep given.

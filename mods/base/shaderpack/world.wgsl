@@ -3428,10 +3428,7 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool, cs: f32) -> WaterLit {
         refl = mix(traced * amount / max(fresnel, 1e-3), refl, smoothstep(160.0, 256.0, in.dist));
     }
     var glint: vec3<f32>;
-    // Bliss's sun on water (all_translucent's WATER_SUN_SPECULAR, method only): its direct light (the
-    // sun x n.l x the shadows) x one GGX at roughness 0.035 (^2.5, as its GGX takes it) from 0.02,
-    // Schlick in its exp2 form, its visibility term; no cap, no sparkle lobe, no horizon fade: a very
-    // bright, narrow path that the bloom spreads.
+    // Use the same filtered sun reflection as the distant water.
     if land_from_sky() {
         glint = water_glint(n, v, shadow, water_footprint(in.dist, v.y));
     } else {
@@ -4560,13 +4557,16 @@ fn water_sky(bliss: bool, dir: vec3<f32>) -> vec3<f32> {
     return sky_color(dir);
 }
 
-// Glass also uses the sharp lobe. Only water with unresolved ripples
-// broadens it. Keep the GGX normalization instead of clipping highlights.
+// Glass retains its original highlight and visibility response.
 fn bliss_water_glint(n: vec3<f32>, v: vec3<f32>, shadow: f32) -> vec3<f32> {
-    return water_glint(n, v, shadow, 0.0);
+    return surface_glint(n, v, shadow, 0.0, false);
 }
 
 fn water_glint(n: vec3<f32>, v: vec3<f32>, shadow: f32, footprint: f32) -> vec3<f32> {
+    return surface_glint(n, v, shadow, footprint, true);
+}
+
+fn surface_glint(n: vec3<f32>, v: vec3<f32>, shadow: f32, footprint: f32, water: bool) -> vec3<f32> {
     let l = light_dir();
     let nl = clamp(dot(n, l), 0.0, 1.0);
     if nl == 0.0 || shadow == 0.0 {
@@ -4576,11 +4576,35 @@ fn water_glint(n: vec3<f32>, v: vec3<f32>, shadow: f32, footprint: f32) -> vec3<
     let nh = max(dot(n, hv), 0.0);
     // The shortest wave cells are about 0.55 blocks across. Use a
     // bounded slope variance estimate as the footprint spans those cells.
-    let r = pow(0.035, 2.5) + 0.00055 * smoothstep(0.16, 1.1, footprint);
+    let variance = smoothstep(0.10, 0.85, footprint);
+    let rough = 0.00013 + 0.00045 * variance + 0.00032 * local_rain();
+    let r = select(pow(0.035, 2.5), rough, water);
     let lh = clamp(dot(hv, l), 0.0, 1.0);
+    let f_ggx = 0.02 + 0.98 * exp2((-5.55473 * lh - 6.98316) * lh);
+    if water {
+        // The sky draws a finite solar disc. In half-vector space its
+        // transverse radius grows at grazing incidence. Broaden only
+        // that axis, conserving the GGX lobe's integral. Without this
+        // the sun can fall between samples across the reflection.
+        let side = cross(n, v);
+        let cross_slope = dot(hv, side);
+        let tangent2 = max(1.0 - nh * nh, 0.0);
+        let across2 = min(tangent2, cross_slope * cross_slope / max(dot(side, side), 1e-6));
+        let disc = 0.000055 * smoothstep(0.0, 0.04, scene.sun.y) * clamp(fantasy_opt(OPT_SUN_DISC), 0.0, 1.0);
+        let along = r + disc;
+        let across = r + disc / max(lh * lh, 0.0025);
+        let den = nh * nh + (tangent2 - across2) / along + across2 / across;
+        let d_water = inverseSqrt(along * across) / (3.14159265 * den * den);
+        // Height-correlated Smith visibility. Apply the incident cosine
+        // once so the reflected sun stays visible at grazing angles.
+        let nv = clamp(dot(n, v), 0.001, 1.0);
+        let gv = nl * sqrt(nv * nv * (1.0 - r) + r);
+        let gl = nv * sqrt(nl * nl * (1.0 - r) + r);
+        let vis = 0.5 / max(gv + gl, 1e-5);
+        return palette().sun * light_strength() * (shadow * nl * d_water * f_ggx * vis);
+    }
     let den = nh * nh * r - nh * nh + 1.0;
     let d_ggx = r / (3.14159265 * den * den);
-    let f_ggx = 0.02 + 0.98 * exp2((-5.55473 * lh - 6.98316) * lh);
     let k2 = 0.25 * r;
     return palette().sun * light_strength() * nl * shadow * (nl * d_ggx * f_ggx / (lh * lh * (1.0 - k2) + k2));
 }
