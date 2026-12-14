@@ -13,8 +13,6 @@ struct VOut {
     @location(2) alpha: f32,
     @location(3) above_base: f32,
     @location(4) rel: vec3<f32>,
-    // How far the strip's picture has fallen (its own offset, in its texture's units).
-    @location(5) @interpolate(flat) fall: f32,
     @location(6) @interpolate(flat) air: vec4<u32>,
 }
 
@@ -37,7 +35,9 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     world -= vec3(offset.x, 0.0, offset.y);
     var out: VOut;
     out.clip = scene.view_proj * vec4(world, 1.0);
-    out.uv = vec2(w.uv.x + c.x * 0.25, w.uv.y + (c.y - 1.0) * w.uv.z);
+    // The CPU supplies the phase at the top (c.y = 0). Subtracting
+    // the strip length here made the whole shower jump on a climb.
+    out.uv = vec2(w.uv.x + c.x * 0.25, w.uv.y + c.y * w.uv.z);
     out.data = w.data;
     let r = length(w.place.xz);
     // Hide changes to the set of columns as the camera crosses a block.
@@ -46,7 +46,6 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     out.above_base = dy;
     out.air = w.air;
     out.rel = world;
-    out.fall = w.uv.y;
     return out;
 }
 
@@ -89,7 +88,9 @@ fn fs(in: VOut) -> WeatherOut {
     // the air's lapse, `vitals::air::LAPSE`), over a band about twelve blocks deep where both fall
     // (the Recrafted study, item 6). Its flakes come down at a fifth of the rain's pace.
     let height = scene.eye.y + in.rel.y - (SEA_LEVEL + scene.canopy.w);
-    let mixed = fall_hash(seed + 53u, vec2<i32>(floor(vec2(x * 4.0, y))));
+    // Give each column a stable threshold. Sampling the falling rain
+    // texture here made slow flakes blink across the mixed band.
+    let mixed = fall_hash(seed + 53u, vec2<i32>(0));
     let above = in.data.w < 64u && height > (mixed - 0.5) * 12.0;
     let snow = in.data.w >= 64u || above;
     var cover = 0.0;
@@ -98,14 +99,18 @@ fn fs(in: VOut) -> WeatherOut {
         // Cells a quarter block each way; a flake in some of them, somewhere in the cell.
         // Above the line on a rain strip: the flakes' places along it in the strip's own blocks, and
         // only their fall slowed (scaling the whole of it stretched each flake five times tall).
-        let slow = (in.uv.y - in.fall) * 4.0 + in.fall * 4.0 * 0.2;
+        // y = falling phase - world height. Slow only the phase.
+        // 3/16 gives 3072 flake cells per 4096-block phase wrap.
+        let slow = y * 0.1875 - (scene.eye.y + in.rel.y) * 0.8125;
         let q = vec2(x * 4.0, select(y, slow, above) * 4.0);
-        let cell = vec2<i32>(floor(q));
+        let period = select(16384, 3072, above);
+        let row = i32(floor(q.y));
+        let cell = vec2(i32(floor(q.x)), (row % period + period) % period);
         let h = fall_hash(seed, cell);
         if h < 0.45 {
             let h2 = fall_hash(seed + 17u, cell);
             let h3 = fall_hash(seed + 31u, cell);
-            let sway = sin(q.y * 0.575 + h * 40.0) * 0.12;
+            let sway = sin(fract(q.y) * 0.575 + h * 40.0) * 0.12;
             let at = vec2(0.25 + 0.5 * h2 + sway, 0.25 + 0.5 * h3);
             let r = mix(0.025, 0.05, h * 2.0) * 4.0;
             let d = length((fract(q) - at) * vec2(1.0, 1.0));
@@ -122,33 +127,41 @@ fn fs(in: VOut) -> WeatherOut {
         let jitter = fall_hash(seed + 13u, id);
         let lx = fract(x * 3.0);
         let dx = (lx - (0.34 + 0.32 * fall_hash(seed + 7u, id))) / 3.0;
-        let width = mix(0.004, 0.009, jitter);
+        // Keep nearby streaks fine, with the original subpixel
+        // coverage at distance so the storm still reads beyond lamps.
+        let proximity = 1.0 - smoothstep(1.5, 6.0, length(in.rel));
+        let width = mix(0.004, 0.009, jitter) * (1.0 - 0.43 * proximity);
         let soft = max(width, px * 0.72);
-        let along = fract(cycle) * 4.0 / (0.32 + 0.44 * jitter);
+        let along = fract(cycle) * 4.0 / ((0.32 + 0.44 * jitter) * (1.0 - 0.32 * proximity));
         if along < 1.0 {
             let across = exp(-1.65 * (dx / soft) * (dx / soft));
             let ends = smoothstep(0.0, 0.22, along) * (1.0 - smoothstep(0.78, 1.0, along));
-            cover = across * ends * width / soft;
+            cover = across * ends * (width / soft) * (1.0 - 0.30 * proximity);
         }
-        if in.air.w == 1u && in.above_base < 0.15 {
-            // Reconstruct the last drop to cross the floor here. Its
-            // trailing end launches a pair of short outward arcs.
+        if in.air.w == 1u && in.above_base < 0.10 {
+            // Follow the last drop to its own lane and landing point.
+            // Each side has an independent speed, lift and lifetime.
+            // The second bead is occasional. No continuous jet connects
+            // the beads to the floor.
             let landing = cycle + in.above_base * 0.25;
             let age = fract(-landing) * 4.0;
-            if age < 2.6 {
+            if age < 2.1 {
                 let hit = vec2(lane, i32(ceil(landing)) & 1023);
                 let side = (lx - (0.34 + 0.32 * fall_hash(seed + 7u, hit))) / 3.0;
-                let t = age / 2.6;
-                let reach = 0.09 * t;
-                let lift = (0.065 + 0.05 * fall_hash(seed + 13u, hit)) * 4.0 * t * (1.0 - t);
-                let radius = max(0.009, px * 0.7);
-                let delta = vec2(abs(side) - reach, in.above_base - lift);
-                let bead = exp(-dot(delta, delta) / (radius * radius));
-                let fork = abs(abs(side) - in.above_base * 0.62);
-                let jet = (1.0 - smoothstep(0.0, radius * 1.6, fork))
-                    * (1.0 - smoothstep(lift * 0.65, lift + 0.005, in.above_base));
-                impact = max(bead, jet * (1.0 - t)) * (1.0 - smoothstep(0.55, 1.0, t))
-                    * (0.009 / radius) * (1.0 - smoothstep(5.0, 9.0, length(in.rel)));
+                let split = fall_hash(seed + 19u, hit);
+                let primary = (side < 0.0) == (split < 0.5);
+                let scatter = fall_hash(seed + select(23u, 29u, primary), hit);
+                let energy = fall_hash(seed + 13u, hit);
+                let lift = (0.025 + 0.063 * energy) * select(0.48, 1.0, primary);
+                let t = min(age / (2.1 * sqrt(lift / 0.088)), 1.0);
+                let reach = (0.034 + 0.054 * scatter) * t;
+                let radius = (0.004 + 0.004 * energy) * select(0.78, 1.0, primary);
+                let blur = max(radius, px * 0.72);
+                let delta = vec2(abs(side) - reach, in.above_base - 4.0 * lift * t * (1.0 - t));
+                let bead = exp(-dot(delta, delta) / (blur * blur));
+                let weight = select(0.64 * smoothstep(0.58, 0.84, energy), 1.0, primary);
+                impact = bead * weight * (radius * radius / (blur * blur))
+                    * (1.0 - smoothstep(0.55, 1.0, t)) * (1.0 - smoothstep(5.0, 9.0, length(in.rel)));
                 cover = max(cover, impact);
             }
         }
@@ -192,13 +205,13 @@ fn fs(in: VOut) -> WeatherOut {
         // Keep the daylight silhouette faint. Only locally lit
         // rain gets a bright core. Taper before the CPU column radius.
         if !snow {
-            a = min(a * (0.28 + 0.68 * glint + 0.28 * impact), 0.77)
+            a = min(a * (0.28 + 0.52 * glint + 0.14 * impact), 0.62)
                 * (1.0 - smoothstep(7.5, 10.0, length(in.rel.xz)));
         }
         // Rain lit as the air round it (the sky's light, not a shaded surface's): a drop is clear, so it
         // reads pale, not as a dark line over a bright sky.
         let wet_light = select(max(light, palette().ambient * 0.9 + palette().horizon * 0.25), light, snow);
-        return WeatherOut(vec4(display(mix(tint, vec3(1.0), glint) * wet_light * select(1.0 + 1.35 * glint, 1.15, snow)), a), vec4(0.0, 0.0, -1.0, min(max(mask, a) * 2.5, 1.0)));
+        return WeatherOut(vec4(display(mix(tint, vec3(1.0), glint) * wet_light * select(1.0 + 0.95 * glint, 1.15, snow)), a), vec4(0.0, 0.0, -1.0, min(max(mask, a) * 2.5, 1.0)));
     }
     let a = min(visible * in.alpha * strength, 1.0);
     return WeatherOut(vec4(display(haze(tint * light * select(1.0, 1.15, snow), in.rel)), a), vec4(0.0, 0.0, -1.0, min(a * 2.5, 1.0)));

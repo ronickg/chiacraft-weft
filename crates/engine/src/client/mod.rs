@@ -1277,6 +1277,9 @@ pub struct Client {
     /// much dust blows, all eased (`air_flags`).
     snow_cover: f32,
     snowing: f32,
+    /// Fraction of local precipitation that is snow, independent of
+    /// how hard it falls. Used for sound, leaf drips and wet surfaces.
+    snow_fraction: f32,
     dust: f32,
     /// How strong an aurora is where the player is (a mod's air, `air_flags::AURORA_SHIFT`).
     aurora: f32,
@@ -1757,6 +1760,7 @@ impl Client {
             weather_drift: glam::DVec2::ZERO,
             snow_cover: 0.0,
             snowing: 0.0,
+            snow_fraction: 0.0,
             dust: 0.0,
             aurora: 0.0,
             canopy: 0.0,
@@ -2036,6 +2040,7 @@ impl Client {
         self.wet = 0.0;
         self.puddles = 0.0;
         self.snowing = 0.0;
+        self.snow_fraction = 0.0;
         self.snow_line = SNOW_LINE_NONE;
         self.snow_cover = 0.0;
         self.fog = 0.0;
@@ -4756,9 +4761,19 @@ impl Client {
         // The ground wets as the rain comes (in about twenty seconds) and dries after it at the
         // pace the air there gives (a mod's `DRYING_SHIFT`; 0, about two minutes): it stayed wet
         // only as long as the rain fell, gone 25 s after (Tester 2's after-rain shots, 11-05).
-        // Light snowfall at the edge of a front can be well below 0.5.
-        // Use the same phase as the precipitation columns.
-        let falling = if flags & weft_abi::air_flags::SNOWING != 0 { 0.0 } else { self.rain() };
+        let line = (flags >> weft_abi::air_flags::SNOWLINE_SHIFT) & 63;
+        let line = if line == 0 { SNOW_LINE_NONE } else { (line - 1) as f32 * 4.0 };
+        self.snow_line += (line - self.snow_line).clamp(-dt * 40.0, dt * 40.0);
+        // A snow column stays snow. On rain columns the pack picks a
+        // uniform per-column threshold within six blocks of the eased
+        // snow line. Use its expected share at the eye for local effects.
+        // Keep ground.y as the biome signal: distant surfaces evaluate
+        // their own height and should not follow the camera uphill.
+        let by_height = crate::packs::snow_line_sea_level().map_or(0.0, |sea| {
+            ((camera.y as f32 - sea - self.snow_line) / 12.0 + 0.5).clamp(0.0, 1.0)
+        });
+        self.snow_fraction = on(weft_abi::air_flags::SNOWING).max(by_height);
+        let falling = self.rain() * (1.0 - self.snow_fraction);
         let disperse = 1.0 + self.wind.length().min(16.0) * 0.08;
         let change = if falling > self.spray { dt / 6.0 } else { dt * disperse / 85.0 };
         go(&mut self.spray, falling, change);
@@ -4779,9 +4794,6 @@ impl Client {
             let secs = if drying == 0 { 120.0 } else { 3600.0 * (30.0f32 / 3600.0).powf((drying - 1) as f32 / 254.0) };
             self.puddles = (self.puddles - dt / (secs * 3.0)).max(0.0);
         }
-        let line = (flags >> weft_abi::air_flags::SNOWLINE_SHIFT) & 63;
-        let line = if line == 0 { SNOW_LINE_NONE } else { (line - 1) as f32 * 4.0 };
-        self.snow_line += (line - self.snow_line).clamp(-dt * 40.0, dt * 40.0);
         let heading = self.world.air.1.to_radians();
         let gust = front.as_ref().map_or(Vec2::ZERO, |f| f.gust * share);
         let wind = Vec2::new(heading.sin(), -heading.cos()) * speed + gust;
@@ -4808,7 +4820,7 @@ impl Client {
 
     /// The weather where the player is, as drawn (`ClientState::rain` and on, for mods' sound).
     pub fn weather_now(&self) -> (f32, f32, [f32; 2], f32, u32) {
-        (self.rain(), self.thunder(), self.wind.to_array(), self.snowing, self.lightnings)
+        (self.rain(), self.thunder(), self.wind.to_array(), self.snow_fraction, self.lightnings)
     }
 
     /// Precipitation at the camera, 0..1, used by rain audio, nearby drops

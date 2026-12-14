@@ -78,6 +78,7 @@ pub fn enabled(run_dir: &Path, ids: &[String]) -> Vec<PathBuf> {
 struct Pack {
     dir: PathBuf,
     flags: Vec<String>,
+    snow_line_sea_level: Option<f32>,
     options: Vec<String>,
     ids: Vec<Option<u32>>,
     catalog: usize,
@@ -103,7 +104,14 @@ impl Pack {
             (value.trim() == "true").then(|| name.trim().to_string())
         }).collect();
         let ids = options.iter().map(|n| crate::config::try_by_name(n)).collect();
-        Self { dir, flags, options, ids, catalog: catalog_key(), bake, stamp, checked: std::time::Instant::now() }
+        let snow_line_sea_level = text.lines().find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            if key.trim() != "snow_line_sea_level" {
+                return None;
+            }
+            value.trim().parse::<f32>().ok().filter(|y| y.is_finite())
+        });
+        Self { dir, flags, snow_line_sea_level, options, ids, catalog: catalog_key(), bake, stamp, checked: std::time::Instant::now() }
     }
 
     fn value(&self, i: usize) -> f64 {
@@ -152,6 +160,13 @@ pub static RECOMPILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// a crash compiling it (`Running::set_pack_held`, `Running::pack_crashed`). The screen effects
 /// mods ask for with it wait meanwhile (`Client::update_environment`).
 pub static CHOSEN_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Packs that turn rain into snow over a twelve-block band specify
+/// the world Y from which their shader measures the snow line.
+/// Other packs and the plain renderer use only the biome phase.
+pub(crate) fn snow_line_sea_level() -> Option<f32> {
+    SHADER_PACK.read().unwrap().as_ref().and_then(|p| p.snow_line_sea_level)
+}
 
 /// chiacraft: whether a shader pack is in use now (none while one is held back to compile,
 /// `Running::hold_pack_if_warming`).

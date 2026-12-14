@@ -291,7 +291,7 @@ fn frame(c: &Client) {
     if density <= 0.0 || st.player == 0 {
         return;
     }
-    let liquid = (st.rain - st.snowing).clamp(0.0, 1.0);
+    let liquid = st.rain * (1.0 - st.snowing);
     life.retained += (liquid - life.retained).clamp(-dt / wl::DRIP_AFTER, dt / 8.0);
     let view = c.view();
     let fall = view.component(&FALL).unwrap_or(1.0);

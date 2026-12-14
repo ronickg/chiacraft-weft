@@ -48,11 +48,12 @@ pub const FILES: [(&str, &str); 8] = [
     ("pathtrace.wgsl", include_str!("../shaderpack/pathtrace.wgsl")),
 ];
 
+// Keep snow_line_sea_level aligned with SEA_LEVEL in look.wgsl.
 // Water writes depth, so the reflections effect finds its surface.
 // The settings the pack reads (`look.rs`), in its order: `scene.options` in the shaders.
 pub fn cfg() -> String {
     format!(
-        "name = chiacraft\ndescription = Sun and shadows, sky, haze and water\ntranslucent_depth = true\nsun_shadows = true\nwater_behind = true\nmerge_effects = true\nmoon_opposite_sun = true\nshadow_warp = true\noptions = {}\nbake = {}\n",
+        "name = chiacraft\ndescription = Sun and shadows, sky, haze and water\ntranslucent_depth = true\nsun_shadows = true\nwater_behind = true\nmerge_effects = true\nmoon_opposite_sun = true\nshadow_warp = true\nsnow_line_sea_level = 63\noptions = {}\nbake = {}\n",
         OPTIONS,
         BAKE
     )

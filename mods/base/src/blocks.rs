@@ -1517,8 +1517,11 @@ pub fn register(r: &mut Registry) {
     );
     // Their own drawn flames flicker with their light (`shaders/block/flame_glow.wgsl`); the torch
     // has its own (`FLAME_SHADER`), drawing its flame.
-    for b in ["campfire", "mc_campfire", "mc_fire", "soul_fire", "lantern", "soul_lantern"] {
+    for b in ["campfire", "mc_campfire", "mc_fire", "soul_fire"] {
         r.shader_on(b, &FLAME_GLOW);
+    }
+    for b in ["lantern", "soul_lantern"] {
+        r.shader_on(b, &LANTERN_GLOW);
     }
     r.tag("furnaces", &["furnace"]);
     r.tag("crafting_tables", &["crafting_table"]);
@@ -1545,8 +1548,10 @@ pub const FLAME_TAG: &str = "flame";
 pub static FLAME_SHADER: Shader = Shader::named("flame");
 /// The soul torch's flame (`shaders/block/soul_flame.wgsl`): the same flame in soul fire's colours.
 pub static SOUL_FLAME_SHADER: Shader = Shader::named("soul_flame");
-/// The fire blocks' own art flickering (`shaders/block/flame_glow.wgsl`): campfires, fire, lanterns.
+/// The fire blocks' own art flickering (`shaders/block/flame_glow.wgsl`): campfires and fire.
 pub static FLAME_GLOW: Shader = Shader::named("flame_glow");
+/// Enclosed flames retain detail in the glass under bloom.
+pub static LANTERN_GLOW: Shader = Shader::named("lantern_glow");
 /// The planes' texture: clear (the shader draws the flame; with the pack off, none shows).
 const FLAME_TEX: &str = "torch_flame";
 /// Half the flame's width and its height on the head, in pixels (16 a block): 5 x 7.5, on the
