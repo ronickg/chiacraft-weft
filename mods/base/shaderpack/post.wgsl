@@ -492,16 +492,30 @@ fn cloud_fog_span(uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
     if front == d && d > 1e-7 {
         return rel;
     }
-    if cloud_drawn_at(uv) <= 0.0 {
+    let cover = cloud_drawn_at(uv);
+    if cover <= 0.0 {
         return rel;
     }
+    var behind: vec3<f32>;
     if d <= 1e-7 {
-        return normalize(rel) * MIST_MARCH_FAR;
+        behind = normalize(rel) * MIST_MARCH_FAR;
+    } else {
+        let w = scene.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+        behind = w.xyz / w.w;
+        // Water and anything drawn after the copy keep their own depth.
+        if length(behind) <= length(rel) + 1.0 {
+            return rel;
+        }
     }
-    let w = scene.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
-    let behind = w.xyz / w.w;
-    // Only farther: water and anything drawn after the copy stand nearer and keep their own depth.
-    return select(rel, behind, length(behind) > length(rel) + 1.0);
+    // From above the low deck, marching to the ground projects shafts
+    // through opaque clouds. Approach the cloud depth continuously as
+    // coverage grows, retaining the full span through holes and wisps.
+    if scene.eye.y > BC_L0 + 0.5 * BC_WIDTH && rel.y < 0.0 && land_from_sky() {
+        let above = smoothstep(BC_L0 + 0.5 * BC_WIDTH, BC_L0 + BC_WIDTH, scene.eye.y);
+        let down = smoothstep(0.0, 0.09, -normalize(rel).y);
+        return mix(behind, rel, above * down * smoothstep(0.35, 0.98, cover));
+    }
+    return behind;
 }
 
 // Whether the clouds' pass drew at `uv` (any cloud there): Bliss's gather (`bliss_cloud_gather`,
