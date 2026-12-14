@@ -403,7 +403,11 @@ fn fs_pre_taa(in: VOut) -> @location(0) vec4<f32> {
     // state are only needed by the pass that actually marches the ray.
     if pass_.low != 0u && dbg != 3u && dbg != 4u && dbg != 5u {
         let f = fog_from_half(px, pass_);
-        return vec4(color.rgb * f.a + f.rgb, color.a);
+        if f.a >= 0.0 {
+            return vec4(color.rgb * f.a + f.rgb, color.a);
+        }
+        // A thin silhouette may have no representative coarse sample.
+        // Use the same full-resolution ray and mist as fog_res 1 there.
     }
     look_init();
     let rel = cloud_fog_span(in.uv, pass_);
@@ -421,7 +425,7 @@ fn fog_pass_enabled() -> bool {
 // The one fog at half size each way (`core:fog_res` 2, effects-cost 12-05; Bliss's VL_RENDER_RESOLUTION 0.5,
 // its default, method only): each half-size pixel marched for the top-left pixel of its 2 x 2, rgb what the
 // fog adds and a what it lets through (`one_fog_parts`), for `fs_pre_taa` to bring up by depth. A quarter of
-// the marches; the fog's edges against near things a little softer.
+// the regular marches, plus full-resolution repairs at depth discontinuities.
 @fragment
 fn fs_pre_taa_half(in: VOut) -> @location(0) vec4<f32> {
     post_fog_weights = in.fog_weights;
@@ -434,42 +438,51 @@ fn fs_pre_taa_half(in: VOut) -> @location(0) vec4<f32> {
     let at = min(vec2<i32>(in.clip.xy) * 2, full - vec2(1));
     let uv = (vec2<f32>(at) + 0.5) / vec2<f32>(full);
     let rel = cloud_fog_span(uv, pass_);
-    let fog = one_fog_parts(rel);
+    // Decimating the full-size jitter sequence produces a visible grid
+    // in bright mist. Stratify in the actual march grid instead.
+    let px = floor(in.clip.xy) + 5.588238 * scene.frame.w;
+    let fog = one_fog_parts(rel, px);
     return vec4(fog.rgb + shower_light(rel, in), fog.a);
 }
 
-// The half-size fog at full pixel `px` (Bliss's BilateralUpscale, method only): its own half pixel and the
-// four diagonal to it, each weighed 1 where the world's depth it was marched for is within a tenth of this
-// pixel's (the sky's with the sky's), else 1e-5, so the fog over a near trunk is not the far land's beside it.
+// Interpolate between coarse rays centred at even full-resolution pixels.
+// A separable tent also filters the jitter at the ray centres themselves,
+// so alternating pixels don't retain the full variance of a single ray.
+// Exclude unrelated depths, especially sky behind a leaf or a thin trunk.
 fn fog_from_half(px: vec2<i32>, pass_: Pass) -> vec4<f32> {
     let half = textures[render_target(pass_.low - 1u)];
-    let hs = vec2<i32>(textureDimensions(half));
     let dt = textures[render_target(pass_.depth)];
-    let full = vec2<i32>(textureDimensions(dt));
-    let d = textureLoad(dt, px, 0).r;
+    let edge = vec2<i32>(textureDimensions(half)) - vec2(1);
     let c = px / 2;
-    // Fixed neighbours let the depth and fog reads overlap. Keep the
-    // original accumulation order and clamp both edges for odd sizes.
-    let edge = hs - vec2(1);
-    let a = clamp(c, vec2(0), edge);
-    let b = clamp(c - vec2(1), vec2(0), edge);
-    let e = clamp(c + vec2(1), vec2(0), edge);
-    let u = vec2(e.x, b.y);
-    let v = vec2(b.x, e.y);
-    let end = full - vec2(1);
-    let wa = fog_weight(d, textureLoad(dt, min(a * 2, end), 0).r);
-    let wb = fog_weight(d, textureLoad(dt, min(b * 2, end), 0).r);
-    let wu = fog_weight(d, textureLoad(dt, min(u * 2, end), 0).r);
-    let wv = fog_weight(d, textureLoad(dt, min(v * 2, end), 0).r);
-    let we = fog_weight(d, textureLoad(dt, min(e * 2, end), 0).r);
-    let sum = textureLoad(half, a, 0) * wa + textureLoad(half, b, 0) * wb
-        + textureLoad(half, u, 0) * wu + textureLoad(half, v, 0) * wv + textureLoad(half, e, 0) * we;
-    return sum / (wa + wb + wu + wv + we);
-}
-
-fn fog_weight(d: f32, dq: f32) -> f32 {
-    let same = select(abs(dq - d) < 0.1 * d, dq <= 1e-7, d <= 1e-7);
-    return select(1e-5, 1.0, same);
+    let a = max(c - vec2(1), vec2(0));
+    let b = min(c + vec2(1), edge);
+    let phase = vec2<f32>(px % vec2(2));
+    let wx = vec3(0.25 - 0.25 * phase.x, 0.5, 0.25 + 0.25 * phase.x);
+    let wy = vec3(0.25 - 0.25 * phase.y, 0.5, 0.25 + 0.25 * phase.y);
+    let d = textureLoad(dt, px, 0).r;
+    var sum = vec4(0.0);
+    var support = 0.0;
+    let rows = vec3(a.y, c.y, b.y);
+    for (var i = 0u; i < 3u; i++) {
+        let l = vec2(a.x, rows[i]);
+        let m = vec2(c.x, rows[i]);
+        let r = vec2(b.x, rows[i]);
+        let depths = vec3(textureLoad(dt, l * 2, 0).r, textureLoad(dt, m * 2, 0).r,
+                          textureLoad(dt, r * 2, 0).r);
+        let delta = abs(depths - vec3(d)) / max(d, 1e-7);
+        let similarity = vec3(1.0) - smoothstep(vec3(0.01), vec3(0.08), delta);
+        let sky = depths <= vec3(1e-7);
+        let weights = wx * wy[i] * select(select(similarity, vec3(0.0), sky),
+                                          select(vec3(0.0), vec3(1.0), sky), d <= 1e-7);
+        support += dot(weights, vec3(1.0));
+        sum += textureLoad(half, l, 0) * weights.x + textureLoad(half, m, 0) * weights.y
+             + textureLoad(half, r, 0) * weights.z;
+    }
+    // Negative transmission requests the original full-resolution ray.
+    if support < 0.05 {
+        return vec4(0.0, 0.0, 0.0, -1.0);
+    }
+    return sum / support;
 }
 
 // Where the front is only a cloud, the fog marched to what stands behind it (Bliss: its clouds have

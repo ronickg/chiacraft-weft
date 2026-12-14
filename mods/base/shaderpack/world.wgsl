@@ -735,18 +735,15 @@ fn wall_foot(pos: vec3<f32>, n: vec3<f32>) -> f32 {
         v = vec3(0, 1, 0);
         fv = f.y;
     }
-    var d = 1.0;
-    if solid_at(c - u) {
-        d = min(d, fu);
+    // Only the nearer neighbour on each axis can affect the 0.3-block ramp.
+    let du = min(fu, 1.0 - fu);
+    let dv = min(fv, 1.0 - fv);
+    var d = 0.3;
+    if du < d && solid_at(c + select(-u, u, fu > 0.5)) {
+        d = du;
     }
-    if solid_at(c + u) {
-        d = min(d, 1.0 - fu);
-    }
-    if solid_at(c - v) {
-        d = min(d, fv);
-    }
-    if solid_at(c + v) {
-        d = min(d, 1.0 - fv);
+    if dv < d && solid_at(c + select(-v, v, fv > 0.5)) {
+        d = dv;
     }
     return 1.0 - smoothstep(0.05, 0.3, d);
 }
@@ -760,7 +757,6 @@ fn sun_shadow_again() -> f32 {
 }
 
 fn sun_shadow_once(in: VOut, n: vec3<f32>) -> f32 {
-    SHADOW_SLIVER = wall_foot(in.pos, n);
     let s = sun_shadow_mapped_or_mask(in, n);
     // Bliss's contact shadows toward the sun on top, the darker of the two (its min()), also past
     // the map's reach and on the far land (`screen_contact`; `base:look_contact_sun`).
@@ -780,8 +776,7 @@ fn sun_shadow_once(in: VOut, n: vec3<f32>) -> f32 {
 fn far_trees_shadow(in: VOut, n: vec3<f32>) -> f32 {
     var mid = vec2(1.0, 0.0);
     if scene.shadow_mid.z > 0.5 {
-        let mid_reach = max(scene.shadow_mid.w * scene.shadow_mid.y * 0.5, 1.0);
-        mid = shadow_in(scene.shadow_mid_view_proj, scene.shadow_mid, mid_reach, mid_reach * 3.0, in.rel, n, true);
+        var coverage = 1.0;
         // The middle map contains only loaded cubes. Near the streaming
         // edge its empty texels can light a whole beach until the next
         // column arrives. Hand off to the map with distant casters before
@@ -789,7 +784,12 @@ fn far_trees_shadow(in: VOut, n: vec3<f32>) -> f32 {
         let edge = f32(g.extra.y & 65535u);
         if edge > 0.0 && scene.shadow_far.z >= 1.5 {
             let band = max(32.0, f32(g.extra.y >> 16u));
-            mid.y *= 1.0 - smoothstep(max(0.0, edge - band), edge, length(in.rel.xz));
+            coverage = 1.0 - smoothstep(max(0.0, edge - band), edge, length(in.rel.xz));
+        }
+        if coverage > 0.0 {
+            let mid_reach = max(scene.shadow_mid.w * scene.shadow_mid.y * 0.5, 1.0);
+            mid = shadow_in(scene.shadow_mid_view_proj, scene.shadow_mid, mid_reach, mid_reach * 3.0, in.rel, n, true);
+            mid.y *= coverage;
         }
         if mid.y >= 0.999 {
             return mid.x;
@@ -823,7 +823,10 @@ fn sun_shadow_mapped_or_mask(in: VOut, n: vec3<f32>) -> f32 {
     }
     var far = 0.0;
     if past > 0.0 {
-        far = sky_sun_mask_cs(in, cs) * far_trees_shadow(in, n);
+        let mask = sky_sun_mask_cs(in, cs);
+        if mask != 0.0 {
+            far = mask * far_trees_shadow(in, n);
+        }
     }
     if past >= 1.0 {
         return far;
@@ -895,6 +898,7 @@ fn sun_shadow_mapped(in: VOut, n: vec3<f32>, cs: f32) -> f32 {
         at = in.rel + (0.25 - 0.5 * fract(in.pos + n * reach * 0.25));
         at_n = vec3(0.0);
     }
+    SHADOW_SLIVER = wall_foot(in.pos, n);
     let mapped = shadow_at(at, at_n);
     // Under a forest's canopy the map's gaps let the sun through where the leaves cut the sky light
     // (`light_on`'s sunflecks).
@@ -1059,6 +1063,10 @@ fn far_crown_sss(in: VOut, col: vec3<f32>, shadow: f32) -> vec3<f32> {
 // smoothness, 0 dry. It replaced `rain_sun` added on top of the dry sheen on this path.
 fn bliss_sun_sheen(n: vec3<f32>, rel: vec3<f32>, wet: f32) -> vec3<f32> {
     let l = light_dir();
+    let ndl = clamp((dot(n, l) * 255.0 - 15.0) / 240.0, 0.0, 1.0);
+    if ndl == 0.0 || all(LIGHT_SUN == vec3(0.0)) {
+        return vec3(0.0);
+    }
     let v = -normalize(rel + vec3(0.0, 1e-6, 0.0));
     let h = normalize(l + v);
     let lh = clamp(dot(l, h), 0.0, 1.0);
@@ -1069,7 +1077,6 @@ fn bliss_sun_sheen(n: vec3<f32>, rel: vec3<f32>, wet: f32) -> vec3<f32> {
     let den = nh * nh * (a2 - 1.0) + 1.0;
     let d = a2 / (3.14159 * den * den);
     let vis = 1.0 / (lh * lh * (1.0 - 0.25 * a2) + 0.25 * a2);
-    let ndl = clamp((dot(n, l) * 255.0 - 15.0) / 240.0, 0.0, 1.0);
     return LIGHT_SUN * ndl * d * f * vis * 10.0;
 }
 
@@ -1647,7 +1654,8 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32, mat: Mat) -> vec4<f
     // grass colour, snow on grass tops and leaves came out green, and past the snow layers the
     // land stayed green at any cover (Terrain's edge look, 11-04).
     var snow = 0.0;
-    if in.kind.z == 0u {
+    // Both factors in snow_on must be nonzero before looking up biome cover.
+    if in.kind.z == 0u && n.y > 0.55 && in.light.x > 0.85 {
         snow = snow_on(n, in.pos, in.light.x, snow_cover(in.slot >> 16u, in.pos));
         albedo = vec4(mix(albedo.rgb, vec3(0.86, 0.9, 0.95), snow), albedo.a);
     }
@@ -3599,29 +3607,28 @@ fn fs_opaque(in: VOut) -> WorldOut {
 
 @fragment
 fn fs_cutout(in_leaf: VOut) -> WorldOut {
+    // Keep derivatives ahead of discard. Stand tint affects only blocks
+    // without overlays, so coverage never needs the colour adjustment.
+    let blade = blade_normal(in_leaf);
+    let du = dpdx(in_leaf.uv) * mip_scale();
+    let dv = dpdy(in_leaf.uv) * mip_scale();
+    if cutout_hidden(in_leaf) {
+        discard;
+    }
+    let nuv = nearest_uv(in_leaf.size, in_leaf.uv, du, dv);
+    let texel = sample_cutout(in_leaf, nuv, du, dv);
+    var albedo = shader_cut(in_leaf, with_overlay(in_leaf, texel, nuv, du, dv));
+    if albedo.a <= cutout_edge(in_leaf, nuv, du, dv, texel.a) {
+        if in_leaf.kind.w != 2u {
+            discard;
+        }
+        albedo = backed_hole(in_leaf, nuv);
+    }
     look_init();
     let in = stand_leaf(in_leaf);
     LEAF_CUBE = in.kind.z == 0u;
-    BLADE_N = blade_normal(in);
-    // Also where the cubes end (`band_left`): the engine draws the fading band's cutout blocks
-    // with this too (no fading twin: one compile, first-compile-2).
-    if cutout_hidden(in) {
-        discard;
-    }
-    let du = dpdx(in.uv) * mip_scale();
-    let dv = dpdy(in.uv) * mip_scale();
-    let nuv = nearest_uv(in.size, in.uv, du, dv);
+    BLADE_N = blade;
     mat_place(in, nuv, du, dv);
-    var albedo = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv));
-    if albedo.a <= cutout_edge(in, nuv, du, dv) {
-        if in.kind.w != 2u {
-            discard;
-        }
-        albedo = backed_hole(in, nuv);
-    }
-    if in.kind.z == 0u {
-        albedo = far_flat(in, albedo);
-    }
     return world_out(in, pass_tint(vec4(shade(in, albedo, false).rgb, SOLID_ALPHA), vec3(1.0, 0.15, 0.15), false));
 }
 
@@ -3687,7 +3694,7 @@ fn fs_gb_cutout(in: VOut) -> GbOut {
     let nuv = nearest_uv(in.size, in.uv, du, dv);
     mat_place(in, nuv, du, dv);
     var albedo = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv));
-    if albedo.a <= cutout_edge(in, nuv, du, dv) {
+    if albedo.a <= cutout_edge(in, nuv, du, dv, albedo.a) {
         if in.kind.w != 2u {
             discard;
         }
@@ -3729,7 +3736,7 @@ fn cutout_albedo(in: VOut) -> vec4<f32> {
     let nuv = nearest_uv(in.size, in.uv, du, dv);
     mat_place(in, nuv, du, dv);
     let albedo = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv));
-    if in.kind.w == 2u && albedo.a <= cutout_edge(in, nuv, du, dv) {
+    if in.kind.w == 2u && albedo.a <= cutout_edge(in, nuv, du, dv, albedo.a) {
         return backed_hole(in, nuv);
     }
     return albedo;
@@ -3748,7 +3755,7 @@ fn fs_cutout_depth(in: VOut) {
     // depth, so no albedo, overlay or custom block shading is needed.
     if in.kind.w != 2u {
         let a = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv)).a;
-        if a <= cutout_edge(in, nuv, du, dv) {
+        if a <= cutout_edge(in, nuv, du, dv, a) {
             discard;
         }
     }
@@ -3760,10 +3767,7 @@ fn fs_cutout_shade(in_leaf: VOut) -> WorldOut {
     let in = stand_leaf(in_leaf);
     LEAF_CUBE = in.kind.z == 0u;
     BLADE_N = blade_normal(in);
-    var albedo = cutout_albedo(in);
-    if in.kind.z == 0u {
-        albedo = far_flat(in, albedo);
-    }
+    let albedo = cutout_albedo(in);
     return world_out(in, pass_tint(vec4(shade(in, albedo, false).rgb, SOLID_ALPHA), vec3(1.0, 0.15, 0.15), false));
 }
 
@@ -3773,13 +3777,18 @@ fn fs_cutout_shade(in_leaf: VOut) -> WorldOut {
 // mips average the holes away a level sooner, and at the 0.1 test from about 50 blocks every crown
 // was a solid mat, where Bliss's stay speckled through to the dark inside (Trees' roughness gap,
 // 11-06). `base:look_leaf_holes` 0 the old cut.
-fn cutout_edge(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>) -> f32 {
+fn cutout_edge(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>, alpha: f32) -> f32 {
     // (Vanilla's 0.1 path traced plain, `scene.rt.x` 3, as the engine's `fs_cutout`.)
     if scene.frame.x < 0.5 || in.kind.z != 0u || fantasy_opt(OPT_LEAF_HOLES) < 0.5 || scene.rt.x > 2.5 {
         return 0.1;
     }
     let lod = max(log2(max(min(length(du * in.size), length(dv * in.size)), 1e-6)), 0.0);
-    let a = textureSampleLevel(textures[in.layer], linear_mipped, nuv, max(lod - 1.0, 0.0)).a;
+    // At mip zero the sharper tap is exactly the base sample. Overlays
+    // preserve alpha, but a custom block shader or animation can change it.
+    var a = alpha;
+    if lod > 0.0 || in.blend > 0.0 || slot_shader(in) != 0u {
+        a = textureSampleLevel(textures[in.layer], linear_mipped, nuv, max(lod - 1.0, 0.0)).a;
+    }
     // The cut moved instead of the alpha: the same test, the sharper mip's alpha against 0.5.
     return select(1.0, -1.0, a > 0.5);
 }
@@ -4070,7 +4079,7 @@ fn fs_layers(in: VOut) -> @location(0) vec4<f32> {
         let nuv = nearest_uv(in.size, in.uv, du, dv);
         mat_place(in, nuv, du, dv);
         let albedo = sample_cutout(in, nuv, du, dv);
-        if albedo.a <= cutout_edge(in, nuv, du, dv) {
+        if albedo.a <= cutout_edge(in, nuv, du, dv, albedo.a) {
             discard;
         }
         if scene.rt.x > 2.5 {
@@ -5398,7 +5407,6 @@ fn cell_crown_share() -> f32 {
 
 @fragment
 fn fs_forest(in_forest: VOut) -> @location(0) vec4<f32> {
-    look_init();
     let du = dpdx(in_forest.uv);
     let dv = dpdy(in_forest.uv);
     let footprint = max(length(du), length(dv)) * f32(FOREST_FRAME);
@@ -5413,8 +5421,8 @@ fn fs_forest(in_forest: VOut) -> @location(0) vec4<f32> {
     weight = select(weight, vec2(0.0), weight == vec2(1.0));
     let frame = vec2(base.x % FOREST_VIEWS, min(base.y, FOREST_ELEVATIONS - 1u));
     var p = forest_row(in_forest.layer, uv, frame, weight.x, level);
-    if weight.y > 0.0 {
-        let next = vec2(frame.x, min(frame.y + 1u, FOREST_ELEVATIONS - 1u));
+    if weight.y > 0.0 && frame.y + 1u < FOREST_ELEVATIONS {
+        let next = vec2(frame.x, frame.y + 1u);
         p = mix(p, forest_row(in_forest.layer, uv, next, weight.x, level), weight.y);
     }
     if p.a < 0.32 {
@@ -5425,6 +5433,7 @@ fn fs_forest(in_forest: VOut) -> @location(0) vec4<f32> {
     // the leaves' extra sun on lit faces and the sun and sky through them (`far_crown_sss`), as near
     // leaf cubes take theirs (`LEAF_CUBE`); without it they had only the plants' light through and
     // stood a darker olive than the near crowns beside them (pk2, lod-ab 11-28).
+    look_init();
     var in = in_forest;
     in.kind = vec4(TINT_FOLIAGE, 1u, 0u, 1u);
     in.layer = 0u;

@@ -6316,12 +6316,10 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
 // `one_fog`'s fog alone, for any picture behind it: rgb what it adds, a what it lets through (the picture
 // `c` comes out c x a + rgb; the cave's fog, added to `c` before, is in rgb, dimmed as it was). Apart, so its
 // half-size march (`fs_pre_taa_half`, `core:fog_res` 2) can be brought up to the full picture by depth.
-fn one_fog_parts(rel: vec3<f32>) -> vec4<f32> {
+fn one_fog_parts(rel: vec3<f32>, px: vec2<f32>) -> vec4<f32> {
     let dist = length(rel);
     let dir = rel / max(dist, 1e-4);
     let eye = scene.eye.xyz;
-    let clip = scene.view_proj * vec4(rel, 1.0);
-    let px = jitter_px(clip);
     let jitter = fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
     let p = palette();
     let sun = p.sun * light_strength() * rain_sun_k(OPT_RAIN_AIR_SUN, RAIN_AIR_SUN);
@@ -6359,7 +6357,7 @@ fn one_fog(c: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     // (pack-translucent, 12-05) The fog's march asked once, for the picture and the debug views: as
     // two calls it was two inlined copies of the whole march (45k expressions each) in every shader
     // that fogs a picture, the pack's fs_translucent among them.
-    let q = one_fog_parts(rel);
+    let q = one_fog_parts(rel, jitter_px(scene.view_proj * vec4(rel, 1.0)));
     let dbg = look_debug();
     if dbg == 3u || dbg == 4u || dbg == 5u {
         let eye = scene.eye.xyz;
