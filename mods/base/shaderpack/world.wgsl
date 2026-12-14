@@ -1682,6 +1682,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32, mat: Mat) -> vec4<f
         let own = bliss_block_light(vec3(level / 15.0)) / vec3(1.0, 0.75, 0.65);
         light = max(light, select(pow(in.tint, vec3(2.2)), vec3(1.0), in.overlay != 0u) * own * e);
     }
+    let leafy = in.kind.z != 0u || in.kind.x == TINT_FOLIAGE || (LEAF_CUBE && in.kind.x != 0u);
     var lit: vec4<f32>;
     if slot_shader(in) == 0u {
         lit = vec4(albedo.rgb * light, albedo.a);
@@ -1690,7 +1691,8 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32, mat: Mat) -> vec4<f
             lit = vec4(lit.rgb * (1.0 - 0.5 * mat.metal) * MAT_SKY_KEEP + shine, lit.a);
             lit = vec4(lit.rgb + mat_through(in, mat, albedo.rgb), lit.a);
         } else if land_from_sky() {
-            lit = vec4(lit.rgb + bliss_sun_sheen(n, in.rel, rain_smooth(in.light.x, in.pos)), lit.a);
+            let wet = rain_smooth(in.light.x, in.pos);
+            lit = vec4(lit.rgb + bliss_sun_sheen(n, in.rel, select(wet, min(wet, 0.3), leafy)), lit.a);
         }
         // A low sun full on a bright, saturated yellow-green (the birch's untinted leaves, whose
         // own picture is that green, so `surface_light` never sees them as leaves): some of its
@@ -1757,20 +1759,29 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32, mat: Mat) -> vec4<f
     let crown = in.kind.y == 1u && in.kind.w == 1u;
     let foliage = in.kind.x == TINT_FOLIAGE || crown
         || (LEAF_CUBE && in.kind.x != 0u && in.kind.x != TINT_GRASS);
-    if land_from_sky() && (foliage || in.kind.x == TINT_GRASS) {
+    if land_from_sky() && (foliage || in.kind.x == TINT_GRASS || in.kind.z != 0u || LEAF_CUBE) {
+        // Some cutout vines carry their pigment entirely in the texture.
+        // Use only the green excess so flowers and other cutouts stay intact.
+        let pigment = albedo.rgb * in.color;
+        let green = smoothstep(0.35, 0.85, (pigment.g - max(pigment.r, pigment.b)) / max(pigment.g, 1e-5));
         let direct = clamp(luma(LIGHT_SUN) / max(luma(LIGHT_ALL), 1e-6), 0.0, 1.0);
         let day = smoothstep(0.0, 0.28, scene.sun.y);
-        let sky = smoothstep(0.10, 0.60, in.light.x);
+        let sky = smoothstep(0.0, 0.35, in.light.x);
         let lamps = max(in.light.y, max(in.light.z, in.light.w));
-        let fill = day * sky * (1.0 - direct) * (1.0 - smoothstep(0.15, 0.65, lamps))
-            * (1.0 - snow) * select(0.55, 1.0, foliage);
+        let ambient = day * (1.0 - smoothstep(0.15, 0.65, lamps)) * (1.0 - snow);
+        let weight = select(0.68 * green, 0.68, in.kind.x == TINT_GRASS);
+        let fill = ambient * sky * (1.0 - 0.65 * direct) * select(weight, 1.0, foliage);
         let cloudy = rain_amount();
         // Diffuse sky reflected off the cuticle has less pigment than
         // transmitted sun. Rain darkens the underlying diffuse response.
-        let sheen = vec3(0.80, 0.97, 1.15) * luma(lit.rgb);
-        let shaded = mix(lit.rgb, sheen, mix(0.24, 0.42, cloudy))
-            * mix(0.80, 0.60, cloudy);
-        lit = vec4(mix(lit.rgb, shaded, fill), lit.a);
+        let sheen = vec3(0.74, 0.97, 1.28) * luma(lit.rgb);
+        let shaded = mix(lit.rgb, sheen, mix(0.39, 0.56, cloudy))
+            * mix(0.80, 0.66, cloudy);
+        let leaf = mix(lit.rgb, shaded, fill);
+        // The display grade boosts chroma even when little skylight reaches
+        // the lower canopy. Compress the strongest greens before that grade.
+        let soften = green * ambient * mix(0.26, 0.42, cloudy) * (1.0 - 0.5 * direct);
+        lit = vec4(mix(leaf, vec3(0.78, 0.98, 1.18) * luma(leaf), soften), lit.a);
     }
     // The debug view: the sun's or the sky's light alone, on white (`look_debug` 1 and 2; 3 to 5 are
     // the mist banks', `bank_march`).
@@ -1816,7 +1827,6 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32, mat: Mat) -> vec4<f
         return vec4(in.light.x, sky_sun_mask_cs(in, CLOUD_PX), past, lit.a);
     }
     // Rain on the ground (`rain_on_ground`, look.wgsl: the path tracer's pixels take it too).
-    let leafy = in.kind.z != 0u || in.kind.x == TINT_FOLIAGE;
     FILM_SHARE = 1.0;
     var wet_n = n;
     var film = 0.0;
@@ -1886,7 +1896,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32, mat: Mat) -> vec4<f
         let finish = select(0.0, (1.0 - snow) * ao, dry_spec);
         lit = vec4(lit.rgb + lamp_sheen(in, wet_n, film, mat, lamps_mask, finish), lit.a);
     }
-    if fantasy_opt(OPT_RAIN_DARK) < 0.5 && !(land_from_sky() && slot_shader(in) == 0u && !mat.has) {
+    if !leafy && fantasy_opt(OPT_RAIN_DARK) < 0.5 && !(land_from_sky() && slot_shader(in) == 0u && !mat.has) {
         lit = vec4(lit.rgb + rain_sun(in, wet_n) * FILM_SHARE, lit.a);
     }
     // The older sky retains its surface glow. The physical sky
@@ -4204,6 +4214,7 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool, depth_only: bool) -> VOut {
         }
     }
     var tuft_normal = vec3(0.0, 1.0, 0.0);
+    var tuft_root = vec3(0.0);
     if cover {
         // An upright tuft (Ronald 12-03: tufts far out like Bliss): a plane turned to the eye at a
         // spot in the plant's cell, on the ground its block stands on, as tall as the plant's model
@@ -4217,13 +4228,16 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool, depth_only: bool) -> VOut {
         let edge = vec4<f32>(vec4<u32>(w3, w3 >> 5u, w3 >> 10u, w3 >> 15u) & vec4(31u)) / 16.0;
         let share = max(edge.y - edge.x, 1.0 / 16.0);
         let spot = select(0.5 * (edge.xz + edge.yw), far_cover_corner(cell, vec2(0.5)), share >= 1.0);
-        let foot = (cell + vec3(spot.x, 0.0, spot.y)) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
+        // Plant AO stores the packed cell width (0xff on older tiles).
+        let width = select(f32(ao_byte), 1.0, ao_byte == 255u);
+        let foot = (cell + vec3(spot.x, 0.0, spot.y) * width) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
+        tuft_root = foot;
         let eye = finish(foot, vec4<i32>(origin.xyz, 0)).xyz;
         // Turned so the top face's corners (x across, z up) keep their winding toward the eye.
         let side = normalize(vec2(eye.z, -eye.x) + vec2(1e-4, 0.0));
         let up = corner.z;
         let tall = lod_corner(w0, w2, w3, vec3(0.0, 1.0, 0.0)).y * FAR_TUFT_HEIGHT;
-        let half = 0.5 * FAR_TUFT_WIDTH * pow(scale * share, FAR_TUFT_SPREAD) * mix(1.0, FAR_TUFT_TAPER, up) * (corner.x * 2.0 - 1.0);
+        let half = 0.5 * FAR_TUFT_WIDTH * pow(scale * width * share, FAR_TUFT_SPREAD) * mix(1.0, FAR_TUFT_TAPER, up) * (corner.x * 2.0 - 1.0);
         local = foot + vec3(side.x * half, up * tall, side.y * half);
         pos = finish(local, vec4<i32>(origin.xyz, 0));
         // Lit as an upright blade facing the eye, tipped a little up (`FAR_TUFT_TIP`): a high sun
@@ -4263,7 +4277,9 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool, depth_only: bool) -> VOut {
     let o = origin + g.cam_cube;
     // A wall a little behind its box, as the engine's `lod_vertex`: it lies on the line between two
     // columns and is of the one it stands in (`lod_hidden`).
-    out.pos = vec3<f32>(o.xyz * 16) + local - FACE_DIRS[dir] * 0.25;
+    // A blade belongs to the block supporting its root. Testing its tip
+    // against the streamed cube or quadrant above could leave it floating.
+    out.pos = vec3<f32>(o.xyz * 16) + select(local - FACE_DIRS[dir] * 0.25, tuft_root, cover);
     out.normal = select(FACE_DIRS[dir], tuft_normal, cover);
     out.ao = mix(0.85, 0.95, clamp(out.normal.y, 0.0, 1.0)) * mix(0.55, 1.0, f32(a[c]) / 3.0);
     // Not traced: it is past the blocks the client keeps. Its tint kind, so far water is drawn as
@@ -4833,7 +4849,7 @@ fn lod_hidden(in: VOut) -> bool {
         return false;
     }
     let n = in.normal;
-    if (in.kind.y & 2u) != 0u || abs(n.y) > 0.5 {
+    if in.kind.y == FAR_COVER_MARK || (in.kind.y & 2u) != 0u || abs(n.y) > 0.5 {
         return true;
     }
     let beside = in.pos + n * 0.5;

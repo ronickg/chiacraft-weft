@@ -1008,7 +1008,7 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
         select(0u, ao_byte & 15u, !partial),
         water_mix
     );
-    let a = select(lod_ao(w3), vec4(3u), grass_wall || sea_depth != 0u || water_mix);
+    let a = select(lod_ao(w3), vec4(3u), plant || grass_wall || sea_depth != 0u || water_mix);
     var c = vi % 4u;
     if a.x + a.z < a.y + a.w {
         c = (c + 1u) % 4u;
@@ -1020,7 +1020,9 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     if plant {
         // The packed X/Z edge pairs are the endpoints of the plane.
         let edge = vec4<f32>(vec4<u32>(w3, w3 >> 5u, w3 >> 10u, w3 >> 15u) & vec4(LOD_FACE_EDGE_MASK)) / 16.0;
-        shape = vec3(mix(edge.x, edge.y, u), shape.y, mix(edge.z, edge.w, u));
+        // Plant AO stores the packed cell width (0xff on older tiles).
+        let width = select(f32(ao_byte), 1.0, ao_byte == 255u);
+        shape = vec3(mix(edge.x, edge.y, u) * width, shape.y, mix(edge.z, edge.w, u) * width);
     }
     // chiacraft (lod-morph): fading over its parent, the ground slides to it (`lod_morph`).
     shape.y += lod_morph(data, w0, w2, shape);

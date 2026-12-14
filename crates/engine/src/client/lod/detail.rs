@@ -227,6 +227,7 @@ impl<'a> Detail<'a> {
 pub(super) fn plant_record(
     c: &crate::content::Content,
     cell: IVec2,
+    cell_width: i32,
     y: i32,
     state: u32,
     biome: u32,
@@ -252,7 +253,11 @@ pub(super) fn plant_record(
     };
     let pic = mesher::face_layers(c, info, bx.textures[dir] & face::TEX_MASK, dir)[0];
     let rgb = c.kind_color(pic.tint, Some(biome as u16));
-    let mut q = quad(0, cell.x, y, cell.y, (1, 1, 1), pic.tex, 0, biome, 0xFF, light, 1);
+    // Match the ground's packed coordinates. The vertex shader applies
+    // the remaining tile scale. Store the width in the unused AO byte
+    // so the fractional endpoints span this cell, even above level zero.
+    let origin = cell * cell_width;
+    let mut q = quad(0, origin.x, y, origin.y, (1, 1, 1), pic.tex, 0, biome, cell_width as u32, light, 1);
     // The model's height in sixteenths (the pack stands an upright tuft this tall: `vs_lod`).
     let top = drawn.boxes.iter().map(|b| b.max[1]).fold(0.0f32, f32::max);
     let top = if top <= 1.0 { top * 16.0 } else { top };

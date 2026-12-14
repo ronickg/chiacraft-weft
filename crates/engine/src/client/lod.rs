@@ -2889,6 +2889,7 @@ fn mesh(
                     let top = detail::plant_record(
                         c,
                         IVec2::new(i, j),
+                        s / scale,
                         y,
                         state,
                         biome,

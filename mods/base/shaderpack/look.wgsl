@@ -119,6 +119,14 @@ fn rain_surface(c_in: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, pos: vec3<f32>, s
             c *= 1.0 + runoff * track * smoothstep(0.3, 0.8, key) * (0.32 * exp(-head * 16.0) - 0.14);
         }
     }
+    // Leaves and vines are two-sided cutouts. A back face would otherwise
+    // reflect the full horizon even under a closed canopy. Keep the glint
+    // proportional to received light, with no planar reflection in the gaps.
+    if leafy {
+        let wet = clamp(smoothness, 0.0, 1.0);
+        let rim = 1.0 - min(abs(dot(n, rel)) * inverseSqrt(max(dot(rel, rel), 1e-6)), 1.0);
+        return c * (1.0 - 0.12 * wet) + vec3(0.82, 0.94, 1.0) * luma(c) * wet * (0.04 + 0.20 * rim * rim);
+    }
     // Bliss's rain (as made, `base:look_rain_dark` 0): the ground is not darkened, only smoothed:
     // all_solid's smoothness goes to at least the rain's (rainStrength x noPuddleAreas x its sky
     // light past 0.9), so the face mirrors the sky by Schlick's Fresnel at F0 0.02, sharper the
@@ -7147,6 +7155,7 @@ var<private> SHARPEN_KEEP: f32 = 1.0;
 struct FinishK {
     expo: f32,
     purk: f32,
+    night_fill: f32,
     fixed_: bool,
     white_curve: f32,
     keep: f32,
@@ -7163,7 +7172,13 @@ fn finish_k() -> FinishK {
     let white = look_opt(OPT_HEJL_WHITE, 3.0);
     let a = 1.75 * white + 0.05;
     let curve = (white * a + 0.004) / (white * (a + 0.55) + 0.0491) - (0.0821 - 0.000633604888);
-    return FinishK(look_opt(OPT_EXPOSURE, 1.0), purk, fantasy_opt(OPT_EXPOSURE_FIXED) > 0.0, curve,
+    // The overcast sky cuts the moon, pushing outdoor shadows below
+    // the toe of the display curve. Use eased eye skylight for shelter.
+    let night = (1.0 - smoothstep(-0.18, -0.02, scene.sun.y)) * smoothstep(0.38, 0.86, scene.frame_look.y);
+    // Keep a clear moonlit shore readable as the storm clears. Only
+    // compensate the additional light loss from clouds once it rains.
+    let night_fill = select(night * mix(3.6, 7.5, rain_amount()), 0.0, in_liquid());
+    return FinishK(look_opt(OPT_EXPOSURE, 1.0), purk, night_fill, fantasy_opt(OPT_EXPOSURE_FIXED) > 0.0, curve,
         hue_keep(), tint);
 }
 fn finish_bliss(c_in: vec3<f32>, k: FinishK) -> vec3<f32> {
@@ -7177,6 +7192,13 @@ fn finish_bliss(c_in: vec3<f32>, k: FinishK) -> vec3<f32> {
         let rod_lum = dot(col, vec3(0.85, 0.7, 0.45)) * 200.0;
         let rod_curve = clamp(mix(1.0, rod_lum / (2.5 + rod_lum), k.purk), 0.0, 1.0);
         x = mix(lum * vec3(0.4, 0.7, 1.0) * 5.0, col, rod_curve) / 0.389;
+        if k.night_fill > 0.0 {
+            // Recover detail without raising black. The extra light rolls
+            // off relative to highlights and softens the blue rod response.
+            let y = luma(x);
+            let fill = mix(x, vec3(0.93, 0.99, 1.08) * y, 0.74);
+            x += fill * (k.night_fill / (1.0 + 55.0 * y));
+        }
     }
     // `hejl_bliss` with its white and hue keep given.
     let v = x * 0.389 * 0.85;
