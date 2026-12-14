@@ -313,7 +313,9 @@ fn desc(shader: &Shader) -> PipelineDesc<'_> {
         fragment: Some("fs"),
         color: Some(crate::post::world_format()),
         depth: Some(DepthState { write: false, compare: Compare::GreaterEqual }),
-        blend: Blend::Alpha,
+        // Precipitation blends RGB over the world. Preserve the signed
+        // reflection mask beneath it. Coverage for TAA is in motion.w.
+        blend: Blend::AlphaOver,
         cull_back: false,
         topology: Topology::Triangles,
         motion: crate::post::motion(),

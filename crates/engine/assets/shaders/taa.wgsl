@@ -7,7 +7,7 @@
 // (0: none, start anew), `bloom` the motion image + 1 (0: none, all from depth), `exposure` the
 // frames gathered so far + 1 (their count, in r), `size` the world's size, `strength` the least
 // share of this frame (0.1: about ten frames gathered). It writes the picture (its alpha the
-// world's, gathered too: the water mask chiacraft's reflections read) and the count beside it.
+// world's, gathered too: the signed reflection mask) and the count beside it.
 // `fs_taa_motion`'s: the same, writing the whole motion image for an upscaler (DLSS, Arm ASR).
 
 struct VOut {
@@ -44,7 +44,7 @@ fn taa_rgb(c: vec3<f32>) -> vec3<f32> {
 
 // This frame's color at a texel, finite, and weighed down where it is bright (Karis): one sun
 // glint or a lit leaf's edge then can't flicker the whole gathered pixel.
-// Its alpha (the world image's, chiacraft's water mask) as it is, in w: one load for both.
+// Its alpha (the world image's, chiacraft's signed reflection mask) as it is, in w: one load for both.
 fn taa_texel(tex: u32, at: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     let t = textureLoad(textures[tex], clamp(at, vec2(0), size - 1), 0);
     let f = select(vec3(0.0), min(t.rgb, vec3(6.0e4)), t.rgb == t.rgb);
@@ -117,7 +117,7 @@ fn taa_history(tex: u32, uv: vec2<f32>) -> vec4<f32> {
     s += textureSampleLevel(t, linear_clamp, vec2(t3.x, t12.y), 0.0) * (w3.x * w12.y);
     s += textureSampleLevel(t, linear_clamp, vec2(t12.x, t3.y), 0.0) * (w12.x * w3.y);
     let w = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
-    return vec4(max(s.rgb / w, vec3(0.0)), clamp(s.a / w, 0.0, 1.0));
+    return vec4(max(s.rgb / w, vec3(0.0)), clamp(s.a / w, -1.0, 1.0));
 }
 
 struct TaaOut {
@@ -175,7 +175,7 @@ fn fs_taa(in: VOut) -> TaaOut {
     var here = vec3(0.0);
     var here_a = 0.0;
     var lo_a = 1.0;
-    var hi_a = 0.0;
+    var hi_a = -1.0;
     var near = at;
     var near_d = -1.0;
     for (var j = -1; j <= 1; j++) {
@@ -183,7 +183,7 @@ fn fs_taa(in: VOut) -> TaaOut {
             let p = at + vec2(i, j);
             let texel = taa_texel(pass_.scene, p, isize);
             let c = taa_ycocg(taa_tone(texel.rgb));
-            let a = clamp(texel.a, 0.0, 1.0);
+            let a = clamp(texel.a, -1.0, 1.0);
             lo_a = min(lo_a, a);
             hi_a = max(hi_a, a);
             if i == 0 && j == 0 {
@@ -250,8 +250,11 @@ fn fs_taa(in: VOut) -> TaaOut {
     }
     let w = max(1.0 / (n + 1.0), reactive * 0.8);
     let out = taa_untone(taa_rgb(mix(clipped, here, w)));
-    // The alpha (the water mask) gathered as the color, held to this frame's neighbourhood.
-    let a = mix(clamp(hist.a, lo_a, hi_a), here_a, w);
+    // Negative values mirror solids, positive values mark water. Keep
+    // history within the current surface class, especially at a shore
+    // where averaging opposite signs would erase both reflections.
+    let prior = clamp(hist.a, lo_a, hi_a);
+    let a = select(here_a, mix(prior, here_a, w), sign(prior) == sign(here_a));
     return TaaOut(vec4(max(out, vec3(0.0)), a), vec4(mix(n + 1.0, 1.0, reactive), px, 0.0, 0.0));
 }
 

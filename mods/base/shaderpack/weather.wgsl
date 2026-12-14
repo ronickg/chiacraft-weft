@@ -13,7 +13,23 @@ struct VOut {
     @location(2) alpha: f32,
     @location(3) above_base: f32,
     @location(4) rel: vec3<f32>,
+    @location(5) @interpolate(flat) drift: f32,
     @location(6) @interpolate(flat) air: vec4<u32>,
+}
+
+// Advect coherent gusts with accumulated wind displacement. Multiplying
+// absolute time by the current speed would jump when a front changes
+// direction. Both ends of a strip sample the same world-space column.
+fn rain_slope(column: vec2<f32>, wind: vec2<f32>, seed: u32) -> vec2<f32> {
+    let drift = scene.weather_flow.xy;
+    let band = fire_noise2((column - drift) * 0.12, 51u);
+    let eddy = fire_noise2((column - 0.68 * drift) * 0.31, 77u);
+    let push = 1.0 + 0.56 * band + 0.15 * eddy;
+    let air = wind * push + vec2(-wind.y, wind.x) * (0.21 * eddy);
+    // Match the column's fall-rate variation. The soft limit keeps the
+    // top inside the neighbourhood during strong winds.
+    let speed = 10.5 + 3.5 * f32(seed & 255u) / 255.0;
+    return air * inverseSqrt(speed * speed + 2.56 * dot(air, air));
 }
 
 @vertex
@@ -26,7 +42,11 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     // camera height, so anchoring there dragged drops across roofs.
     let dy = world.y - w.place.y;
     let wind = wind_now();
-    let slope = wind / max(10.0, length(wind) * 2.0);
+    var slope = wind / max(10.0, length(wind) * 2.0);
+    if w.wind.w > 0.0 && dot(wind, wind) > 0.0001 {
+        let rain = 1.0 - smoothstep(-6.0, 6.0, scene.eye.y - SEA_LEVEL - scene.canopy.w);
+        slope = mix(slope, rain_slope(scene.eye.xz + w.place.xz, wind, w.data.z), rain);
+    }
     // When flying with no floor in range, the clip plane advances in
     // whole blocks. Use the continuous eye height for that case.
     let anchor = select(smoothstep(-10.0, -7.0, w.place.y), 0.0, w.air.w == 0u);
@@ -44,6 +64,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     let edge = smoothstep(0.72, 1.3, r) * (1.0 - smoothstep(8.2, 9.5, r));
     out.alpha = w.uv.w * select(1.0, edge, w.wind.w > 0.0);
     out.above_base = dy;
+    out.drift = dot(slope, across);
     out.air = w.air;
     out.rel = world;
     return out;
@@ -154,7 +175,10 @@ fn fs(in: VOut) -> WeatherOut {
                 let energy = fall_hash(seed + 13u, hit);
                 let lift = (0.025 + 0.063 * energy) * select(0.48, 1.0, primary);
                 let t = min(age / (2.1 * sqrt(lift / 0.088)), 1.0);
-                let reach = (0.034 + 0.054 * scatter) * t;
+                // Only airborne beads drift downwind. The impact itself
+                // stays fixed even as the gust tilts the falling rain.
+                let drift = in.drift * 0.045 * t * t;
+                let reach = (0.034 + 0.044 * scatter) * t + select(drift, -drift, side < 0.0);
                 let radius = (0.004 + 0.004 * energy) * select(0.78, 1.0, primary);
                 let blur = max(radius, px * 0.72);
                 let delta = vec2(abs(side) - reach, in.above_base - 4.0 * lift * t * (1.0 - t));

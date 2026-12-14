@@ -1605,12 +1605,24 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     }
     // Rain on the ground (`rain_on_ground`, look.wgsl: the path tracer's pixels take it too).
     let leafy = in.kind.z != 0u || in.kind.x == TINT_FOLIAGE;
-    lit = vec4(rain_on_ground(lit.rgb, n, in.rel, in.pos, in.light.x, leafy), lit.a);
-    if !DRY && !leafy && n.y > 0.6 && dot(in.rel, in.rel) < 196.0 {
+    let wet = rain_on_ground(lit.rgb, n, in.rel, in.pos, in.light.x, leafy);
+    FILM_SHARE = 1.0;
+    if !DRY && !leafy && n.y > 0.6 && in.dist < 24.0 {
         let film = rain_smooth(in.light.x, in.pos);
-        if film > 0.0 {
+        if film > 0.0 && fantasy_opt(OPT_RAIN_DARK) < 0.5 && !in_liquid() {
+            FILM_SHARE = wet_coverage(in, film);
+            // The thin film on rough areas darkens the diffuse texture.
+            // In hollows the reflected sky replaces more of that light.
+            let diffuse = lit.rgb * (1.0 - 0.23 * film);
+            lit = vec4(mix(diffuse, wet, FILM_SHARE), lit.a);
+        } else {
+            lit = vec4(wet, lit.a);
+        }
+        if film > 0.0 && in.dist < 14.0 {
             lit = vec4(lit.rgb + wet_lamp_sheen(in, n, film, lamps_mask), lit.a);
         }
+    } else {
+        lit = vec4(wet, lit.a);
     }
     if fantasy_opt(OPT_RAIN_DARK) < 0.5 && !(land_from_sky() && slot_shader(in) == 0u && !mat.has) {
         lit = vec4(lit.rgb + rain_sun(in, n), lit.a);
@@ -2187,11 +2199,31 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
     return out;
 }
 
+// Share the water film from shade_soft_lit with the opaque pass's
+// reflection mask. The sky, lamp highlights and screen hits must agree
+// about which parts of the stone are smooth enough to mirror.
+var<private> FILM_SHARE: f32 = 1.0;
+
+fn wet_coverage(in: VOut, film: f32) -> f32 {
+    // Anchor depressions to the paving, fading the fine grain first.
+    let p = in.pos.xz;
+    let basins = fire_noise2(p * 0.84, 137u);
+    let grain = fire_noise2(p * 5.8, 139u) * (1.0 - smoothstep(5.0, 13.0, in.dist));
+    let water = clamp(scene.canopy.z, 0.0, 1.0);
+    let filled = smoothstep(-0.14, 0.38, basins + 0.32 * grain + 0.4 * water - 0.38 * (1.0 - film));
+    let coat = mix(0.16, 0.92, filled) * (0.93 + 0.07 * grain);
+    return mix(coat, 1.0, smoothstep(12.0, 24.0, in.dist));
+}
+
 fn wet_lobe(to: vec3<f32>, mirror: vec3<f32>, n: vec3<f32>, gloss: f32) -> f32 {
     let d2 = max(0.01, dot(to, to));
     let l = to * inverseSqrt(d2);
     let cosine = clamp(dot(l, mirror), 0.0, 1.0);
-    return exp2((cosine - 1.0) * gloss) * max(0.0, dot(l, n)) / (1.0 + d2 * 0.35);
+    // Broaden along the reflection path at grazing angles. Keep a
+    // narrower core across it, with no singularity looking straight down.
+    let lateral = dot(l, cross(n, mirror));
+    let spread = (1.0 - cosine) * 0.60 + lateral * lateral * 0.95;
+    return exp2(-spread * gloss) * max(0.0, dot(l, n)) / (1.0 + d2 * 0.23);
 }
 
 // Use the existing near flame list and the block light at the receiver.
@@ -2205,7 +2237,7 @@ fn wet_lamp_sheen(in: VOut, n: vec3<f32>, film: f32, lamps_mask: LampMask) -> ve
     }
     let mirror = reflect(normalize(in.rel), n);
     let texture_k = noise3(in.pos * 3.5);
-    let gloss = mix(18.0, 85.0, film * texture_k);
+    let gloss = mix(30.0, 116.0, film * FILM_SHARE);
     var sheen = vec3(0.0);
     if hand > 0.0 {
         sheen = lamps_mask.held * bliss_block_light(bliss_held_light(in.rel)) * wet_lobe(scene.hand.xyz - in.rel, mirror, n, gloss);
@@ -2224,7 +2256,9 @@ fn wet_lamp_sheen(in: VOut, n: vec3<f32>, film: f32, lamps_mask: LampMask) -> ve
             sheen += bliss_block_light(in.light.yzw) * peak;
         }
     }
-    return sheen * film * (0.22 + texture_k * 0.78) * (1.0 - smoothstep(9.0, 14.0, length(in.rel)));
+    let grazing = 1.0 - clamp(dot(n, mirror), 0.0, 1.0);
+    let gain = (0.48 + 2.9 * FILM_SHARE) * (1.0 + grazing * grazing);
+    return sheen * film * gain * (0.22 + texture_k * 0.78) * (1.0 - smoothstep(9.0, 14.0, length(in.rel)));
 }
 
 // Bliss's rain's sun on the wet ground (`rain_on_ground`'s smoothness, look.wgsl): GGX with
@@ -2269,7 +2303,9 @@ fn rain_mirror_alpha(in: VOut) -> f32 {
     let ndv = max(dot(normalize(in.normal), -normalize(in.rel)), 0.0);
     let f = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
     let gloss = 1.0 - clamp((1.0 - w) * (1.0 - w) * 1.6, 0.0, 0.85);
-    return -f * gloss * smoothstep(0.55, 0.9, w);
+    // Taper the vertical faces too, as the sky reflection does.
+    let slope = clamp(0.5 + 0.5 * in.normal.y, 0.0, 1.0);
+    return -f * gloss * FILM_SHARE * slope * smoothstep(0.42, 0.9, w);
 }
 
 // Light that comes through a subsurface material (LabPBR `_s` blue over 64: blue ice, wax, the
@@ -3023,7 +3059,8 @@ fn opaque(in: VOut) -> vec4<f32> {
         albedo = backed_hole(in, nuv);
     }
     albedo = far_flat(in, albedo);
-    return vec4(shade(in, albedo).rgb, mirror_alpha(in, albedo.rgb));
+    let lit = shade(in, albedo);
+    return vec4(lit.rgb, mirror_alpha(in, albedo.rgb));
 }
 
 // What a hole in a face with the same block behind it shows (`FACE_BACKED`): that block's leaves
