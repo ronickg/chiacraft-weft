@@ -1751,6 +1751,27 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32, mat: Mat) -> vec4<f
     } else {
         lit = block_shade(slot_shader(in), BlockPixel(in.uv, albedo, light, in.pos, scene.params.w));
     }
+    // Apply the canopy response after texture, tint and transmission
+    // meet. Some leaf variants bake pigment into the texture, others
+    // use a biome tint. Treat the matching distant crown the same way.
+    let crown = in.kind.y == 1u && in.kind.w == 1u;
+    let foliage = in.kind.x == TINT_FOLIAGE || crown
+        || (LEAF_CUBE && in.kind.x != 0u && in.kind.x != TINT_GRASS);
+    if land_from_sky() && (foliage || in.kind.x == TINT_GRASS) {
+        let direct = clamp(luma(LIGHT_SUN) / max(luma(LIGHT_ALL), 1e-6), 0.0, 1.0);
+        let day = smoothstep(0.0, 0.28, scene.sun.y);
+        let sky = smoothstep(0.10, 0.60, in.light.x);
+        let lamps = max(in.light.y, max(in.light.z, in.light.w));
+        let fill = day * sky * (1.0 - direct) * (1.0 - smoothstep(0.15, 0.65, lamps))
+            * (1.0 - snow) * select(0.55, 1.0, foliage);
+        let cloudy = rain_amount();
+        // Diffuse sky reflected off the cuticle has less pigment than
+        // transmitted sun. Rain darkens the underlying diffuse response.
+        let sheen = vec3(0.80, 0.97, 1.15) * luma(lit.rgb);
+        let shaded = mix(lit.rgb, sheen, mix(0.24, 0.42, cloudy))
+            * mix(0.80, 0.60, cloudy);
+        lit = vec4(mix(lit.rgb, shaded, fill), lit.a);
+    }
     // The debug view: the sun's or the sky's light alone, on white (`look_debug` 1 and 2; 3 to 5 are
     // the mist banks', `bank_march`).
     let debug = look_debug();
@@ -2914,7 +2935,11 @@ fn water_sky_gate(lm: f32) -> f32 {
 fn wave_normal(pos: vec3<f32>, dist: f32, glance: f32) -> vec3<f32> {
     if land_from_sky() {
         let n = wave_bliss_normal(wave_bliss_parallax(pos), dist);
-        return weather_chop(n, pos.xz, dist, wind_now(), scene.weather_flow.xy);
+        // Keep the reflection stable at a low viewing angle without
+        // damping the wind-driven swells. Both water meshes use this normal.
+        let slope = mix(0.48, 0.82, smoothstep(0.05, 0.65, abs(glance)));
+        let ripple = normalize(vec3(n.x * slope, n.y, n.z * slope));
+        return weather_chop(ripple, pos.xz, dist, wind_now(), scene.weather_flow.xy);
     }
     let t = scene.params.w;
     let p = pos.xz;
@@ -3064,6 +3089,13 @@ fn water_body_bliss(rel: vec3<f32>, way: f32, shadow: f32, sky_light: f32, tint:
     return water_scattering(rel, way, shadow, sky_light, water_medium(way, tint));
 }
 
+// One Beer-Lambert path to the viewer and a shorter diffuse path to
+// the bed. Block skylight already accounts for depth on both meshes.
+// Do not multiply another grey extinction term into all three channels.
+fn water_transmission(medium: WaterMedium, through: f32, depth: f32) -> vec3<f32> {
+    return exp(-medium.eps * (through + 0.65 * depth));
+}
+
 // Integral of exp(-rate * t) over [0, len]. Extinction is positive in
 // every medium. Preserve the shallow limit where 1 - exp(-x) loses bits.
 fn water_integral(rate: vec3<f32>, len: f32) -> vec3<f32> {
@@ -3074,9 +3106,10 @@ fn water_integral(rate: vec3<f32>, len: f32) -> vec3<f32> {
 fn water_scattering(rel: vec3<f32>, way: f32, shadow: f32, sky_light: f32, medium: WaterMedium) -> vec3<f32> {
     let p = palette();
     let eps = medium.eps;
-    let scatter = medium.scatter;
+    // Less suspended sediment in clear water. Keep the murky preset.
+    let scatter = medium.scatter * select(0.62, 1.0, water_style() == 0u);
     let look = normalize(rel);
-    let len = min(2.0 * way, 12.0);
+    let len = min(way, 12.0);
     let slope = abs(look.y);
     let sun_slope = 1.1 * slope / max(abs(light_dir().y), 0.05);
     let lm = clamp(sky_light, 0.0, 1.0);
@@ -3134,7 +3167,11 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
     if land_from_sky() {
         detail = water_bed_detail(in.rel, v.y);
     }
-    let aim = scene.view_proj * vec4(in.rel + bent * (detail * min(through, 6.0)), 1.0);
+    // Intersect the bent ray with the estimated bed plane. At grazing
+    // angles the straight distance overshoots the bed by several blocks.
+    let drop = max(in.rel.y - straight.y, 0.0);
+    let ray_len = select(through, drop / max(-bent.y, 0.15), land_from_sky());
+    let aim = scene.view_proj * vec4(in.rel + bent * (detail * min(ray_len, 6.0)), 1.0);
     var at = uv;
     var fb = straight;
     if detail > 0.0 && aim.w > 0.0 {
@@ -3161,22 +3198,11 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
     }
     // Bliss's: the floor absorbed (below) and the body's own light added (`water_body_bliss`).
     if land_from_sky() {
-        // (A style's own medium, `water_medium`, for both: its clearer water shows more floor.)
         let medium = water_medium(through, water_biome_tint(in.color));
-        let coef = select(vec3(0.263, 0.0565, 0.0101) + 0.15 * vec3(0.65, 0.85, 1.05), medium.eps, water_style() > 0u);
-        let d = 2.0 * through * max(abs(v.y), 0.05);
-        // The body's own pass then dims what lies behind it once more, by the grey mean of its
-        // transmittance over the same ray it lights (min(2 x way, 12) blocks: Bliss's
-        // fogBehindTranslucent alpha, dot(exp(-len x eps), 0.335), applied at composite1.fsh:1333).
-        // Without it our shallows were 2-4x brighter than Bliss's navy lakes (gap table #2, 11-26).
-        let body_eps = medium.eps;
-        let body_t = dot(exp(-body_eps * min(2.0 * through, 12.0)), vec3(0.335));
-        let floor_t = mix(exp(-2.0 * coef * d), exp(-8.0 * coef), 1.0 - exp(-0.1 * d)) * body_t;
+        let d = max(in.rel.y - fb.y, 0.0);
+        let floor_t = water_transmission(medium, through, d);
         var seen_b = bottom * floor_t + display(water_scattering(in.rel, through, shadow, in.light.x, medium));
-        // Bliss's caustics scale only the floor's direct light, by mix(1, C + 0.25, depth) with its
-        // depth estimate (2 x through x |v.y| outdoors, the `d` above). The floor here is the screen's
-        // copy, light already in, so its direct share is told from the palette: sun x n.y x shadow
-        // against the sky's light (a floor faces up).
+        // Only the direct share of the light forms caustics.
         let floor_world_b = in.pos + (fb.xyz - in.rel);
         let pal = palette();
         let direct = bliss_luma(pal.sun) * max(light_dir().y, 0.0) * shadow;
@@ -4593,12 +4619,8 @@ fn far_bed_seen(in: VOut) {
     let bottom = behind_color(uv) * far_bed_light(max(in.rel.y - b.y, 0.0));
     FAR_THROUGH = through;
     if land_from_sky() {
-        let v = -normalize(in.rel);
         let medium = water_medium(through, water_biome_tint(in.color));
-        let coef = select(vec3(0.263, 0.0565, 0.0101) + 0.15 * vec3(0.65, 0.85, 1.05), medium.eps, water_style() > 0u);
-        let d = 2.0 * through * max(abs(v.y), 0.05);
-        let body_t = dot(exp(-medium.eps * min(2.0 * through, 12.0)), vec3(0.335));
-        FAR_BED = bottom * mix(exp(-2.0 * coef * d), exp(-8.0 * coef), 1.0 - exp(-0.1 * d)) * body_t;
+        FAR_BED = bottom * water_transmission(medium, through, max(in.rel.y - b.y, 0.0));
         return;
     }
     FAR_GONE = exp(-vec3(0.42, 0.11, 0.07) * through);

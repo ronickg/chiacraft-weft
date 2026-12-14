@@ -4845,6 +4845,14 @@ fn light_on_bliss(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao: f32, pos: vec
             + vec3(0.52, 0.29, 0.09) * sky_side;
         indirect *= mix(vec3(1.0), horizon, dusk * clear_sky * l);
     }
+    // Under overcast skies the diffuse fill loses the warm horizon
+    // cast. Keep the skylight gradient under cover, and leave lamps,
+    // lightning, direct sunlight and the night palette independent.
+    if open_sky() {
+        let cloudy = rain_amount() * smoothstep(0.0, 0.3, scene.sun.y);
+        let sky = mix(indirect, vec3(bliss_luma(indirect)) * vec3(0.86, 0.97, 1.1), 0.65);
+        indirect = mix(indirect, sky * mix(0.60, 0.87, l), cloudy);
+    }
     var held = vec3(0.0);
     if !CALM {
         indirect += lightning_glow_at(rel) * curve;
@@ -5913,7 +5921,9 @@ fn bliss_fog_density_k(p: vec3<f32>, k: FogK) -> f32 {
     // The rain's fog, not where it snows or never rains (Bliss's noPuddleAreas: its snowy and dry
     // biomes): there it whitened the snow fields to a milky grey (lkmxO1 snow rows).
     if k.rain > 0.0 {
-        d += (0.5 * exp2(-0.3 * h) + exp2(-0.06 * h)) * k.rain * 0.3 * rain_fog_at(p.y);
+        // Keep the ground mist, with a thinner upper layer where
+        // distant rain shafts also contribute to extinction.
+        d += (0.5 * exp2(-0.3 * h) + 0.48 * exp2(-0.06 * h)) * k.rain * 0.3 * rain_fog_at(p.y);
     }
     return d / 8.0 * k.amt;
 }
