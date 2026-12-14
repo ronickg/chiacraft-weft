@@ -3099,7 +3099,12 @@ fn water_medium(way: f32, tint: vec3<f32>) -> WaterMedium {
     let dirt = vec3(0.65, 0.85, 1.05);
     let s = water_style();
     if s == 1u {
-        return WaterMedium(vec3(0.30, 0.105, 0.055) + 0.05 * dirt, 0.044 * vec3(0.38, 0.72, 1.0) * tint);
+        // Keep a cyan shelf over sunlit beds, fading toward blue in deep
+        // channels. This changes only transmission and in-water scattering.
+        let shelf = 1.0 - smoothstep(2.0, 12.0, way);
+        let absorption = vec3(0.32, 0.086 - 0.030 * shelf, 0.052) + 0.045 * dirt;
+        let scatter = vec3(0.0167, 0.037 + 0.009 * shelf, 0.046);
+        return WaterMedium(absorption, scatter * tint);
     }
     if s == 2u {
         return WaterMedium(vec3(0.45, 0.15, 0.04) + 0.03 * dirt, 0.05 * vec3(0.22, 0.5, 1.0) * tint);
