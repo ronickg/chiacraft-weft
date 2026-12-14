@@ -7476,6 +7476,13 @@ impl Lod {
         cache::write_heights(&self.cache_dir, self.dim, self.seed, terrain.signature, ordinary.into_iter().chain(previous));
     }
 
+    pub(super) fn weather_sample(&self, dim: u32, cell: IVec2) -> Option<(u16, i16)> {
+        if self.columns_dim != dim {
+            return None;
+        }
+        self.columns.weather_sample(cell)
+    }
+
     pub fn columns_len(&self) -> usize {
         self.columns.len()
     }

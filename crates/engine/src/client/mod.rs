@@ -1053,6 +1053,7 @@ pub struct Client {
     shadow_far_map: Option<weft_render::TextureId>,
     /// The ground's height about the camera for packs (`core:ground_map`, chiacraft's mist).
     ground_map: ground_map::GroundMap,
+    storms: ground_map::StormMap,
     radiance: radiance::Cascades,
     /// Mods' data textures for the pack (`Scene::pack_data`).
     data_textures: data_textures::DataTextures,
@@ -1309,6 +1310,9 @@ pub struct Client {
     /// How far the weather's sky has come in where the player is, 0..1 (`weather_effects`): it
     /// gathers over `GLOOM_SECS` before anything falls.
     gloom: f32,
+    /// Last wet sky, retained while the rain clears. A clear preset has no
+    /// precipitation strength to fade from.
+    wet_sky: weft_abi::WeatherLook,
     pub environment: environment::Environment,
     frame_dt: f32,
     lightning: lightning::LightningEffects,
@@ -1626,6 +1630,7 @@ impl Client {
             shadow_tint: None,
             shadow_far_map: None,
             ground_map: Default::default(),
+            storms: Default::default(),
             radiance: Default::default(),
             data_textures: Default::default(),
             shadow_far: (glam::Mat4::IDENTITY, false),
@@ -1762,6 +1767,7 @@ impl Client {
             weather_id: 0,
             look: Default::default(),
             gloom: 0.0,
+            wet_sky: Default::default(),
             environment: Default::default(),
             lightning: lightning::LightningEffects::default(),
             lightnings: 0,
@@ -4591,6 +4597,7 @@ impl Client {
             }
         }
         self.ground_map.destroy(gpu);
+        self.storms.destroy(gpu);
         self.radiance.destroy(gpu);
         self.shadow_mid.destroy(gpu);
         self.data_textures.destroy(gpu);
@@ -4649,11 +4656,18 @@ impl Client {
         // rain level (0.01 a tick).
         let quick = crate::app::api::launch_options().contains_key("test") || crate::app::api::mc_121_look();
         let gather = if quick { 5.0 } else { GLOOM_SECS };
-        self.gloom += (share - self.gloom).clamp(-dt / gather, dt / gather);
-        let none = weft_abi::WeatherLook::default();
-        let to = weather.look;
-        let sky = |clear: f32, rain: f32| clear + (rain - clear) * self.gloom;
-        let falls_to = if weather.falls() { to.falls * share * smoothstep(0.55, 0.9, self.gloom) } else { 0.0 };
+        // rains_at is biome eligibility, including when the sky is clear.
+        // A dry day must not pre-charge the next rain front.
+        let raining = weather.falls() && weather.look.falls > 0.0;
+        if raining {
+            self.wet_sky = weather.look;
+        }
+        let target = if raining { share } else { 0.0 };
+        self.gloom += (target - self.gloom).clamp(-dt / gather, dt / gather);
+        let none = if raining { weft_abi::WeatherLook::default() } else { weather.look };
+        let to = self.wet_sky;
+        let sky = |clear: f32, rain: f32| clear + (rain - clear) * smoothstep(0.0, 1.0, self.gloom);
+        let falls_to = to.falls * target * smoothstep(0.55, 0.9, self.gloom);
         let step = dt / 5.0;
         let go = |v: &mut f32, t: f32, step: f32| *v += (t - *v).clamp(-step, step);
         let l = &mut self.look;
@@ -4668,11 +4682,19 @@ impl Client {
         // The air where the player is: fog rolls in over a few seconds (the weather itself changes
         // it slowly), the wind turns in seconds.
         let (fog, speed, cover, flags) = self.world.air_at(self.player.pos.floor().as_ivec3());
-        self.fog += (fog - self.fog).clamp(-dt / 8.0, dt / 8.0);
+        // A weak front used to vanish in a fraction of the full eight
+        // seconds. Ease the last part too, with a finite tail for CALM.
+        let air = |v: f32, target: f32, seconds: f32| {
+            let limit = dt / seconds;
+            let delta = target - v;
+            let k = if quick { 1.0 } else { 1.0 - (-dt / 2.5).exp() };
+            if delta.abs() < 0.0005 { target } else { v + (delta * k).clamp(-limit, limit) }
+        };
+        self.fog = air(self.fog, fog, 8.0);
         self.snow_cover += (cover - self.snow_cover).clamp(-dt / 20.0, dt / 20.0);
         let on = |f: u32| if flags & f != 0 { 1.0 } else { 0.0 };
-        self.snowing += (on(weft_abi::air_flags::SNOWING) - self.snowing).clamp(-dt / 5.0, dt / 5.0);
-        self.dust += (on(weft_abi::air_flags::DUST) - self.dust).clamp(-dt / 5.0, dt / 5.0);
+        self.snowing = air(self.snowing, on(weft_abi::air_flags::SNOWING), 5.0);
+        self.dust = air(self.dust, on(weft_abi::air_flags::DUST), 5.0);
         let aurora = ((flags >> weft_abi::air_flags::AURORA_SHIFT) & 255) as f32 / 255.0;
         self.aurora += (aurora - self.aurora).clamp(-dt / 20.0, dt / 20.0);
         let canopy = ((flags >> weft_abi::air_flags::CANOPY_SHIFT) & 255) as f32 / 255.0;
@@ -4748,9 +4770,7 @@ impl Client {
     /// `scene.fog_color.w`: its sky's gray, its clouds, the far rain's mist): ahead of what falls,
     /// so the sky darkens before the drops (`weather_effects`), never behind it.
     fn sky_rain(&self) -> f32 {
-        let weather = &content().game.weathers[self.weather_id as usize];
-        let full = if weather.falls() { weather.look.falls } else { 0.0 };
-        (self.gloom * full).max(self.look.falls).clamp(0.0, 1.0)
+        (smoothstep(0.0, 1.0, self.gloom) * self.wet_sky.falls).max(self.look.falls).clamp(0.0, 1.0)
     }
 
     /// How stormy it is, 0..1: thunder's clouds go 0.95 dark (`scene.weather.w` for packs).
@@ -4881,6 +4901,7 @@ impl Client {
             rain_cover: [0.0; 4],
             ground_map: self.ground_map.scene,
             radiance_cascades: self.radiance.scene,
+            storm_map: self.storms.scene,
             pack_data: self.data_textures.scene,
             shadow_mid_view_proj: self.shadow_mid.scene_light(),
             shadow_mid: self.shadow_mid.scene_info(),
@@ -5651,6 +5672,9 @@ impl Client {
         // The ground's height for the pack (chiacraft's mist banks), before the scene reads it.
         self.ground_map
             .frame(gpu, crate::settings::ground_map(), cam.pos, &self.world);
+        let field = self.weather_field(self.world.ticks as f64);
+        let storm_on = crate::packs::in_use() && !crate::app::api::plain() && self.has_world();
+        self.storms.frame(gpu, storm_on, cam.pos, &self.world, &self.lod, field, self.frame_dt);
         let probes = self.render.uses_radiance
             && self.has_world()
             && shadow_setting("core:radiance_cascades", 0.0) > 0.5
@@ -5753,7 +5777,8 @@ impl Client {
         // chiacraft: the sky draws the dimension's cloud picture (our soft clouds and the pack's
         // boxes read it) unless `--weather-clouds` asks for upstream's volumetric weather clouds
         // (the clouds A/B, notes/ENGINE_CHANGES.md 10b). Weather itself still uses the field.
-        let mut weather = self.weather_field(weather_ticks);
+        let precipitation = self.weather_field(weather_ticks);
+        let mut weather = precipitation;
         if !crate::app::api::launch_options().contains_key("weather-clouds") {
             weather.clouds = None;
         }
@@ -5883,7 +5908,7 @@ impl Client {
         over.clear();
         self.particles.draw(list, &mut over, scene_buf);
         self.weather_render
-            .draw(gpu, &mut over, frame, &cam, scene_buf, &self.world, weather, weather_ticks, self.frame_dt);
+            .draw(gpu, &mut over, frame, &cam, scene_buf, &self.world, precipitation, weather_ticks, self.frame_dt, self.rain());
         drop(s);
         self.sky.draw_overlay(&mut hand_late, scene_buf);
         // Drawn by the app once the solid world's depth was taken for the next frame's occlusion

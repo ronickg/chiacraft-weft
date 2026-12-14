@@ -2075,137 +2075,69 @@ const SOFT_LIFT: f32 = 220.0;
 // depth is held there, so what stands at this distance is cloud, never land (`sky_or_cloud`).
 const SOFT_REACH: f32 = 4000.0;
 
-// ---- lightning (`scene.lightning`, the engine's flash where the player is) ----
-// Ronald, 11-05: "add lightning flashes" (Tester 2's four storm shots showed none: the engine's
-// flash only lifted the daylight for 0.15 s, which the pack's light never read). A flash is two to
-// four strokes over half a second, each a sharp rise and a fast fade, as real return strokes; it
-// lights the land and the deck, and two strikes in three show their bolt in the sky, the rest a
-// glow inside the clouds. Where and how far is the flash's own random number.
-
-fn lightning_stroke(t: f32, at: f32, k: f32, fade: f32) -> f32 {
-    return select(0.0, k * exp(-(t - at) / fade), t >= at);
-}
-
-// The strokes of the flash, each fading over `fade` seconds.
-fn lightning_strokes(fade: f32) -> f32 {
-    let t = scene.lightning.x;
-    if t > 1.2 || scene.lightning.z < 0.05 {
-        return 0.0;
-    }
-    let r = scene.lightning.y;
-    var f = lightning_stroke(t, 0.0, 1.0, fade) + lightning_stroke(t, 0.06 + 0.06 * fract(r * 7.3), 0.75, fade);
-    f += select(0.0, lightning_stroke(t, 0.2 + 0.1 * fract(r * 13.7), 0.6, fade), fract(r * 3.1) > 0.3);
-    f += select(0.0, lightning_stroke(t, 0.42 + 0.15 * fract(r * 29.1), 0.45, fade), fract(r * 5.7) > 0.55);
-    return f * lightning_near() * smoothstep(0.05, 0.4, scene.lightning.z);
-}
-
-// How bright the flash is now, 0 (none) to about 1.5 at a stroke, times how near it struck.
+// The strongest visible discharge. Use the simulation's world endpoints,
+// envelope and ground flag. Thunder already travels from the same channel
+// via Soundscape. A dry observer can see a storm over another valley.
 fn lightning_flash() -> f32 {
-    return lightning_strokes(0.055);
+    let strike = scene.lightning_start[0];
+    return strike.w / (1.0 + dot(strike.xyz, strike.xyz) / (950.0 * 950.0));
 }
 
-// How near the strike is, 1 close to 0.35 far.
-fn lightning_near() -> f32 {
-    return mix(1.0, 0.35, fract(scene.lightning.y * 47.3));
-}
-
-// Toward the strike along the horizon (a unit vector, x and z). Two strikes in three come down
-// within about 40° of where the camera looked as the flash began: anywhere round
-// the compass, a quarter of them were in view and a burst of 400 shots caught flashes but no bolt
-// (Tester 2's looks3, 11-05). The rest anywhere, so storms still flash all round.
-fn lightning_toward() -> vec2<f32> {
-    let r = scene.lightning.y;
-    var a = r * 6.2831853;
-    // Where the camera faced as the flash began (`scene.lightning.w`, the engine's), so the bolt
-    // stays put while the player turns (Ronald, 11-05: it followed the camera).
-    if fract(r * 61.3) < 0.67 {
-        a = scene.lightning.w + (fract(r * 23.1) - 0.5) * 1.4;
-    }
-    return vec2(sin(a), -cos(a));
-}
-
-// How far off the strike is (blocks).
-fn lightning_far() -> f32 {
-    return mix(250.0, 1200.0, fract(scene.lightning.y * 47.3));
-}
-
-// The bolt in front of land that lies beyond it (`haze_lit`): drawn in the sky alone, the land
-// covered all of it below the horizon and only a short piece showed between the horizon and the
-// deck (PC shbo2_bolts). Nothing while no flash is on.
-fn lightning_bolt_over(dir: vec3<f32>, dist: f32) -> vec3<f32> {
-    if scene.lightning.x > 1.2 || scene.lightning.z < 0.05 || dist < lightning_far() {
-        return vec3(0.0);
-    }
-    return lightning_bolt(dir);
-}
-
-// In the HDR world the strike lights the land and the air round where it hits (a bolt's flash is
-// thousands of times the night; the whole-sky flash is the deck's): camera-relative `rel`, a cold
-// white falling off over about 180 blocks from the strike, at the place `lightning_bolt` draws it.
-// None for a strike inside the clouds, or without the HDR world (`palette`'s even flash alone).
 fn lightning_glow_at(rel: vec3<f32>) -> vec3<f32> {
-    let r = scene.lightning.y;
-    if scene.frame.x < 0.5 || fract(r * 91.7) < 0.33 {
+    let end = scene.lightning_end[0];
+    if scene.frame.x < 0.5 || end.w < 0.5 || scene.lightning_start[0].w <= 0.0 {
         return vec3(0.0);
     }
-    let f = lightning_flash();
-    if f <= 0.0 {
-        return vec3(0.0);
-    }
-    let at = lightning_toward() * lightning_far();
-    let d = length(rel.xz - at);
-    let near = 180.0 * 180.0 / (180.0 * 180.0 + d * d);
-    return vec3(0.75, 0.8, 1.0) * f * 3.0 * near;
+    let d = rel - end.xyz;
+    return vec3(0.75, 0.8, 1.0) * scene.lightning_start[0].w * 3.0 / (1.0 + dot(d, d) / (180.0 * 180.0));
 }
 
-// The bolt in the sky along `dir` (linear light): a jagged line from the deck's underside down to
-// the ground where it struck, a few hundred to two and a half thousand blocks off, with one branch;
-// none for a strike inside the clouds.
+// Project the segment onto the ray, clipped by opaque terrain. Keep the
+// forks stable as the observer flies past. Cloud-only strikes light the deck.
+fn lightning_bolt_over(dir: vec3<f32>, dist: f32) -> vec3<f32> {
+    let start = scene.lightning_start[0];
+    let end = scene.lightning_end[0];
+    if start.w <= 0.0 || end.w < 0.5 {
+        return vec3(0.0);
+    }
+    let axis = start.xyz - end.xyz;
+    let side = axis - dir * dot(dir, axis);
+    let u = clamp(-dot(end.xyz, side) / max(dot(side, side), 1e-5), 0.0, 1.0);
+    let point = end.xyz + u * axis;
+    let t = dot(point, dir);
+    if t < 1.0 || t > dist {
+        return vec3(0.0);
+    }
+    let edge = length(point - dir * t);
+    let scale = min(length(axis), 350.0);
+    if edge > 0.13 * scale + 0.018 * t {
+        return vec3(0.0);
+    }
+    let r = scene.lightning.y;
+    let normal = normalize(cross(axis, dir) + vec3(1e-6));
+    let wander = (noise3(vec3(u * 5.0, r * 97.0, 1.0)) - 0.5) * 0.07
+        + (noise3(vec3(u * 19.0, r * 53.0, 2.0)) - 0.5) * 0.02;
+    let dx = dot(point, normal) - wander * scale * sin(u * 3.141593);
+    let branch = 1.0 - smoothstep(0.1, 0.16, abs(u - 0.53));
+    let dx2 = dx - (0.68 - u) * 0.2 * scale;
+    let width = max(0.24, 0.0011 * t);
+    let core = exp(-dx * dx / (width * width)) + 0.5 * branch * exp(-dx2 * dx2 / (width * width));
+    let glow = exp(-abs(dx) / (width * 8.0)) * 0.35;
+    let fade = smoothstep(0.0, 0.02, u) * (1.0 - smoothstep(0.92, 1.0, u));
+    return vec3(0.82, 0.86, 1.0) * (core * 9.0 + glow) * lightning_flash() * fade;
+}
+
 fn lightning_bolt(dir: vec3<f32>) -> vec3<f32> {
-    // The channel glows on a little after each stroke's flash (0.12 s against 0.055), as a real
-    // bolt's afterimage does: it showed for a frame or two only.
-    let f = lightning_strokes(0.12);
-    let r = scene.lightning.y;
-    if f <= 0.0 || fract(r * 91.7) < 0.33 {
-        return vec3(0.0);
-    }
-    // Nearer than before (400-2500) and from the deck's underside, the soft one 220 higher, so the
-    // bolt stands tall in view: it was a short squiggle at the horizon (PC shbo_bolts).
-    let far = lightning_far();
-    let base = scene.clouds.z + select(0.0, SOFT_LIFT * (1.0 - 0.7 * max(min(rain_amount() * 0.75 + scene.weather.w * 0.25, 1.0), scene.weather.w)), scene.soft_clouds.x > 0.5);
-    let top = atan2(max(base, 40.0), far);
-    let bottom = atan2(-max(scene.eye.y - SEA_LEVEL, 2.0), far);
-    let el = asin(clamp(dir.y, -1.0, 1.0));
-    let u = (el - bottom) / max(top - bottom, 1e-3);
-    if u < 0.0 || u > 1.0 {
-        return vec3(0.0);
-    }
-    // The angle along the horizon from the strike, and the bolt's wander from it as it comes down.
-    let toward = lightning_toward();
-    let flat = normalize(vec2(dir.x, dir.z) + vec2(1e-5, 0.0));
-    let side = toward.x * flat.y - toward.y * flat.x;
-    let across = atan2(side, dot(toward, flat)) * cos(el);
-    let wander = (noise3(vec3(u * 5.0, r * 97.0, 1.0)) - 0.5) * 0.07 + (noise3(vec3(u * 19.0, r * 53.0, 2.0)) - 0.5) * 0.02;
-    let dx = across - wander * (top - bottom) * 2.5;
-    // A branch splitting off a third of the way down, drifting off to one side.
-    let fork = clamp((0.68 - u) / 0.3, 0.0, 1.0) * select(0.0, 1.0, u < 0.68 && u > 0.38);
-    let dx2 = dx - (0.68 - u) * select(-0.09, 0.09, fract(r * 17.0) > 0.5) * (top - bottom) * 2.0;
-    let w = 0.0011;
-    let core = exp(-(dx / w) * (dx / w)) + 0.5 * fork * exp(-(dx2 / w) * (dx2 / w));
-    let glow = exp(-abs(dx) / 0.012) * 0.35 + fork * exp(-abs(dx2) / 0.012) * 0.15;
-    let fade = smoothstep(0.0, 0.06, u) * smoothstep(1.0, 0.92, u);
-    return vec3(0.82, 0.86, 1.0) * (core * 9.0 + glow) * f * fade;
+    return lightning_bolt_over(dir, 5000.0);
 }
 
-// The flash inside the deck along `dir`: brightest toward the strike, all of it lit a little.
 fn lightning_in_clouds(dir: vec3<f32>) -> vec3<f32> {
-    let f = lightning_flash();
-    if f <= 0.0 {
+    let start = scene.lightning_start[0];
+    if start.w <= 0.0 {
         return vec3(0.0);
     }
-    let flat = normalize(vec2(dir.x, dir.z) + vec2(1e-5, 0.0));
-    let toward = dot(flat, lightning_toward()) * 0.5 + 0.5;
-    return vec3(0.62, 0.66, 0.85) * f * (0.18 + 0.9 * pow(toward, 6.0));
+    let toward = max(dot(dir, normalize(start.xyz + vec3(1e-5))), 0.0);
+    return vec3(0.62, 0.66, 0.85) * lightning_flash() * (0.06 + 1.8 * pow(toward, 18.0));
 }
 
 fn light_strength() -> f32 {
@@ -3344,6 +3276,22 @@ fn bc_cover_fill(uv: vec2<f32>) -> vec4<f32> {
         bc_cover_raw(1u, bc_cover_at(3u, uv)));
 }
 // A cumulus layer's cover at world point `w` (absolute y), ramped in its slab (cloudCov).
+// Sample the same fronts for the lower cloud deck, cloud shadows and
+// precipitation. Fade before the texture edge, so recentering is invisible.
+fn storm_cell(rel: vec2<f32>) -> vec4<f32> {
+    let m = scene.storm_map;
+    if m.x < 0.5 {
+        return vec4(0.0);
+    }
+    let range = dot(rel, rel);
+    if range >= 950.0 * 950.0 {
+        return vec4(0.0);
+    }
+    let cell = textureSampleLevel(textures[u32(m.x) - 1u], linear_clamp, (rel - m.zw) / m.y, 0.0);
+    let fade = 1.0 - smoothstep(680.0 * 680.0, 950.0 * 950.0, range);
+    return vec4(cell.rgb * fade, max(SEA_LEVEL, cell.a * 510.0));
+}
+
 fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
     let r = bc_rain();
     if layer == 0u {
@@ -3354,7 +3302,8 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
         }
         let lo = BC_L0;
         let hi = BC_L0 + BC_WIDTH;
-        let cov = bc_cover_read(0u, w.xz);
+        let front = storm_cell(w.xz - atmosphere_eye().xz);
+        let cov = bc_cover_read(0u, w.xz) + max(front.g - r, 0.0) * 0.45 + front.b * 0.12;
         let l = min(min(cov + bc_cover(0u), clamp(hi - w.y, 0.0, 1.0)), 1.0 - clamp(lo - w.y, 0.0, 1.0));
         let top = max(w.y - (hi - 75.0), 0.0) / 200.0 + max(w.y - (hi - 10.0), 0.0) / 15.0;
         let base = max(lo + 12.5 - w.y, 0.0) / 50.0;
@@ -5901,13 +5850,35 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         if gale > 0.0 {
             ds = storm_fog_density(at, gale_floor, gale);
         }
+        // Extend the near weather into world space. Density follows the
+        // saved surface, with a shallow dust layer and cooler rain shafts
+        // under the deck. The existing march supplies depth and sunlight.
+        var front_light = vec3(0.0);
+        var front_density = 0.0;
+        if scene.storm_map.x > 0.5 && t > 48.0 && t < 1200.0 && at.y < BC_L0 + 45.0 && open > 0.0 {
+            let reach_xz = length(dir.xz) * t;
+            let blend = smoothstep(48.0, 180.0, reach_xz);
+            let cell = storm_cell(dir.xz * t);
+            let height = max(0.0, at.y - cell.a);
+            let dust = cell.r * 0.014 * exp(-height / 38.0);
+            let rain = cell.g * (0.003 + 0.003 * cell.b) * (1.0 - smoothstep(BC_L0 - 12.0, BC_L0 + 45.0, at.y));
+            if dust + rain > 0.00001 {
+                let drift = wind_now() * scene.params.w;
+                let q = (at.xz + atmosphere_origin().xz - drift) * 0.018;
+                let shape = 0.62 + 0.65 * noise3(vec3(q, at.y * 0.003));
+                let factor = blend * open * shape * fog_strength();
+                front_density = (dust + rain) * factor;
+                front_light = (vec3(0.93, 0.62, 0.34) * dust + vec3(0.39, 0.49, 0.62) * rain * (1.0 - 0.4 * cell.b)) * factor;
+            }
+            ds *= 1.0 - blend * smoothstep(0.0, 0.1, scene.ground.z);
+        }
         // The air's share here (`below`), before the shadows: with no fog and no air the step adds
         // nothing and dims nothing, so it asks neither shadow (`OPT_FOG_SKIP`).
         var below = select(0.0, 1.0, at.y < air_top);
         if air_sky {
             below = select(1.0, clamp(air_cut - at.y, 0.0, 1.0), clouds);
         }
-        if skip && d + ds <= 0.0 && below <= 0.0 {
+        if skip && d + ds + front_density <= 0.0 && below <= 0.0 {
             continue;
         }
         var land = 1.0;
@@ -5933,10 +5904,11 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         } else {
             lit *= cloud_shadow_map(dir * t);
         }
-        if d + ds > 0.0 {
-            let kept = exp(-(d + ds) * step);
+        let density = d + ds + front_density;
+        if density > 0.0 {
+            let kept = exp(-density * step);
             let lit_by = direct_fog * lit + sky_fog;
-            gained += through * (1.0 - kept) * lit_by * (d + ds * gale_tint) / (d + ds);
+            gained += through * (1.0 - kept) * lit_by * (d + ds * gale_tint + front_light) / density;
             through *= kept;
             seen *= mix(1.0, kept, eye_lz);
         }

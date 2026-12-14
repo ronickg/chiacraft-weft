@@ -179,3 +179,101 @@ impl GroundMap {
         }
     }
 }
+
+/// A 2 km wide field of local weather, aligned to the saved terrain grid.
+/// The texture holds dust, rain, thunder and ground height. Keep the
+/// transition history in world cells so a moving camera does not drag it.
+#[derive(Default)]
+pub(super) struct StormMap {
+    texture: Option<(TextureId, u32)>,
+    history: Vec<(glam::IVec2, glam::Vec3)>,
+    origin: Option<(u32, glam::IVec2)>,
+    elapsed: f32,
+    active: bool,
+    pub scene: [f32; 4],
+}
+
+impl StormMap {
+    pub fn destroy(&mut self, gpu: &mut dyn Backend) {
+        if let Some((t, _)) = self.texture.take() {
+            gpu.destroy_texture(t);
+        }
+        *self = Self::default();
+    }
+
+    pub fn frame(
+        &mut self,
+        gpu: &mut dyn Backend,
+        on: bool,
+        cam: DVec3,
+        world: &ClientWorld,
+        lod: &super::lod::Lod,
+        field: crate::weather::WeatherField,
+        dt: f32,
+    ) {
+        use glam::{DVec2, IVec2, Vec3};
+        const N: i32 = 32;
+        const STEP: i32 = crate::server::lod_store::BLOCK_SIDE;
+        const WIDTH: i32 = STEP * N;
+        const CELL_COUNT: usize = (N * N) as usize;
+        if !on || !content().dims[world.dim as usize].has_weather() {
+            self.destroy(gpu);
+            return;
+        }
+        let eye = cam.floor().as_ivec3();
+        let origin = IVec2::new(eye.x, eye.z).div_euclid(IVec2::splat(STEP)) - IVec2::splat(N / 2);
+        let fresh = self.origin.is_none_or(|(dim, _)| dim != world.dim);
+        self.elapsed += dt;
+        if self.elapsed >= 0.1 || self.origin != Some((world.dim, origin)) {
+            let mut bytes = [0u8; CELL_COUNT * 4];
+            let k = 1.0 - (-self.elapsed / 4.0).exp();
+            self.history.resize(CELL_COUNT, (IVec2::MAX, Vec3::ZERO));
+            self.active = false;
+            let defs = &content().game.weathers;
+            for i in 0..CELL_COUNT {
+                let cell = origin + IVec2::new(i as i32 % N, i as i32 / N);
+                let p = cell * STEP + IVec2::splat(STEP / 2);
+                let sample = lod.weather_sample(world.dim, cell);
+                let biome = world.biome_at(IVec3::new(p.x, eye.y, p.y)).or_else(|| sample.map(|s| s.0));
+                let air = biome.and_then(|b| world.air.0.binary_search_by_key(&u32::from(b), |a| a.0).ok());
+                let dust = air.map_or(0.0, |j| {
+                    let a = world.air.0[j];
+                    if a.4 & weft_abi::air_flags::DUST != 0 { a.1 } else { 0.0 }
+                });
+                let wet = world.rain_in.as_ref().is_none_or(|ids| biome.is_some_and(|b| ids.contains(&u32::from(b))));
+                let w = &defs[field.at(DVec2::new(p.x as f64, p.y as f64)) as usize];
+                let rain = if wet && w.falls() { w.look.falls } else { 0.0 };
+                let target = Vec3::new(dust * (1.0 - rain), rain, if w.lightning() { rain } else { 0.0 });
+                let slot = (cell.y.rem_euclid(N) * N + cell.x.rem_euclid(N)) as usize;
+                let (key, previous) = self.history[slot];
+                let value = if fresh || key != cell { target } else { previous.lerp(target, k) };
+                self.history[slot] = (cell, value);
+                let rgb = (value.clamp(Vec3::ZERO, Vec3::ONE) * 255.0).round().as_uvec3();
+                self.active |= rgb.max_element() != 0;
+                let h = sample.map_or(63, |s| s.1.clamp(0, 510));
+                bytes[i * 4..i * 4 + 4].copy_from_slice(&[rgb.x as u8, rgb.y as u8, rgb.z as u8, (h / 2) as u8]);
+            }
+            if self.active {
+                let (tex, _) = *self.texture.get_or_insert_with(|| {
+                    let t = gpu.create_texture(
+                        &TextureDesc { width: N as u32, height: N as u32, mips: 1, format: Format::Rgba8Unorm, render_target: false },
+                        "storm map",
+                    );
+                    (t, gpu.texture_index(t))
+                });
+                gpu.write_texture(tex, 0, &bytes);
+            }
+            self.origin = Some((world.dim, origin));
+            self.elapsed = 0.0;
+        }
+        self.scene = match self.texture {
+            Some((_, index)) if self.active => [
+                index as f32 + 1.0,
+                WIDTH as f32,
+                (origin.x as f64 * STEP as f64 - cam.x) as f32,
+                (origin.y as f64 * STEP as f64 - cam.z) as f32,
+            ],
+            _ => [0.0; 4],
+        };
+    }
+}

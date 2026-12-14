@@ -2,7 +2,7 @@
 //! turned toward it only about the vertical, with its picture scrolling down. Nothing is simulated:
 //! the columns are looked up a few times a second, the strips are one instanced draw.
 
-use glam::{DVec2, DVec3, IVec3};
+use glam::{DVec3, IVec3};
 use weft_render::*;
 
 use crate::assets::{Assets, decode_png};
@@ -189,13 +189,11 @@ impl Weather {
         field: crate::weather::WeatherField,
         ticks: f64,
         dt: f32,
+        intensity: f32,
     ) {
         let Some(pipe) = self.pipe else { return };
         let content = content();
-        if field
-            .forced
-            .map_or(field.clouds.is_none(), |id| !content.game.weathers[id as usize].falls())
-        {
+        if intensity <= 0.0 {
             self.built = None;
             return;
         }
@@ -217,10 +215,10 @@ impl Weather {
         let gust = [(-0.23 - 0.09 * (ticks * 0.027).sin()) as f32, (0.13 + 0.11 * (ticks * 0.016).sin()) as f32];
         self.gpu.clear();
         for c in &self.columns {
-            let xz = DVec2::new(c.x as f64 + 0.5, c.z as f64 + 0.5);
-            let weather = &content.game.weathers[field.at(xz) as usize];
+            // These strips span only the listener's immediate surroundings.
+            // Use the same envelope as the rain sound, including its tail.
             let top_y = (c.top as f64).min(ceiling);
-            if !weather.falls() || weather.look.falls <= 0.0 || top_y <= c.bottom as f64 {
+            if top_y <= c.bottom as f64 {
                 continue;
             }
             let Some(Some((_, picture))) = self.pictures.get(c.kind as usize) else { continue };
@@ -246,7 +244,7 @@ impl Weather {
             // vanilla's), in its picture's own colour and straight down; the soft grey leaning rain
             // is the shader pack's.
             let vanilla = rain && crate::app::api::plain();
-            let alpha = ((1.0 - dist * dist) * 0.5 + 0.5) * weather.look.falls * if rain && !vanilla { 0.34 } else { 1.0 };
+            let alpha = ((1.0 - dist * dist) * 0.5 + 0.5) * intensity * if rain && !vanilla { 0.34 } else { 1.0 };
             let (bottom, top) = ((c.bottom as f64 - cam.pos.y) as f32, (top_y - cam.pos.y) as f32);
             self.gpu.push(GpuWeather {
                 place: [rel.x as f32, bottom, rel.z as f32, top],
