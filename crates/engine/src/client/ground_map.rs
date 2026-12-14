@@ -191,6 +191,9 @@ pub(super) struct StormMap {
     elapsed: f32,
     active: bool,
     wet: bool,
+    /// Bounds of charged cells in blocks from the map corner, padded
+    /// for bilinear filtering. Empty bounds skip the extra cloud slab.
+    pub charged: [f32; 4],
     pub scene: [f32; 4],
 }
 
@@ -240,6 +243,7 @@ impl StormMap {
                 * (1.0 - super::smoothstep(0.12, 0.48, sun[1]));
             let blend = Vec3::new(dust_k, rain_k, rain_k);
             self.wet = false;
+            self.charged = [WIDTH as f32, WIDTH as f32, 0.0, 0.0];
             self.history.resize(CELL_COUNT, (IVec2::MAX, Vec3::ZERO));
             self.active = false;
             let defs = &content().game.weathers;
@@ -286,6 +290,14 @@ impl StormMap {
                 // the boundary between dry and humid biomes.
                 let bank = (128.0 + 127.0 * value.x.clamp(-1.0, 1.0)).round() as u8;
                 self.wet |= rgb.y != 0 || rgb.z != 0;
+                // 153 / 255 is the highest uncharged shelf (bc_coverage).
+                if rgb.z > 153 {
+                    let q = ((cell - origin) * STEP).as_vec2();
+                    self.charged[0] = self.charged[0].min(q.x - STEP as f32);
+                    self.charged[1] = self.charged[1].min(q.y - STEP as f32);
+                    self.charged[2] = self.charged[2].max(q.x + 2.0 * STEP as f32);
+                    self.charged[3] = self.charged[3].max(q.y + 2.0 * STEP as f32);
+                }
                 self.active |= bank != 128 || self.wet;
                 bytes[i * 4..i * 4 + 4].copy_from_slice(&[bank, rgb.y as u8, rgb.z as u8, (h / 2) as u8]);
             }

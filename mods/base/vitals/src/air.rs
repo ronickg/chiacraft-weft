@@ -370,16 +370,28 @@ impl Place {
                 // the snow it found melts by the day's mean warmth, today's over the hours gone (by
                 // the hour's own air, as other days, spring's leftovers lay again each cold night).
                 (0.0, self.day_mean(d).max(0.0) * if d == day { hour / 24.0 } else { 1.0 })
-            } else if d == day {
-                // Today so far: what has fallen by now, and the melt of the hours gone.
-                let fell = climate::spell(self.rain, self.season(d), key, d)
-                    .filter(|&(from, to)| self.air(d, (from + to) / 2.0, true) < SNOWS_BELOW)
-                    .map_or(0.0, |(from, to)| ((hour - from) / (to - from)).clamp(0.0, 1.0));
-                (fell, self.air(d, hour, false).max(0.0) * hour / 24.0)
             } else {
-                let fell = climate::spell(self.rain, self.season(d), key, d)
-                    .is_some_and(|(from, to)| self.air(d, (from + to) / 2.0, true) < SNOWS_BELOW);
-                (if fell { 1.0 } else { 0.0 }, self.day_mean(d).max(0.0))
+                // A spell can start cold and turn to rain. Integrate the
+                // cold share in fixed quarters so the estimate is stable
+                // when revisiting a biome or crossing midnight.
+                let until = if d == day { hour } else { 24.0 };
+                let fell = climate::spell(self.rain, self.season(d), key, d).map_or(0.0, |(from, to)| {
+                    let step = (to - from) * 0.25;
+                    let mut total = 0.0;
+                    for i in 0..4 {
+                        let start = from + step * i as f32;
+                        if start >= until {
+                            break;
+                        }
+                        let air = self.air(d, start + step * 0.5, true);
+                        // The same twelve-block mixed band as the rain shader.
+                        let cold = (0.5 + (SNOWS_BELOW - air) / (12.0 * LAPSE)).clamp(0.0, 1.0);
+                        total += cold * ((until - start) / step).min(1.0) * 0.25;
+                    }
+                    total
+                });
+                let warmth = if d == day { self.air(d, hour, false).max(0.0) * hour / 24.0 } else { self.day_mean(d).max(0.0) };
+                (fell, warmth)
             };
             snow = (snow + fell * SNOWFALL - warmth * MELT).clamp(0.0, 1.0);
         }

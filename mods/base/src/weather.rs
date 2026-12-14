@@ -175,14 +175,25 @@ fn air_of(w: &World, id: u32, c: &Climate) -> BiomeAir {
         .is_some_and(|(from, to)| ((from - if c.humidity < air::DRY { 1.0 } else { 0.0 })..to).contains(&hour))
         && climate::thunders(c.celsius, c.seasons, season, key, day);
     let wind = air::wind(c.wind, season, key, day, hour, storm);
-    let mut fog = air::fog(c.fog, climate::Fog::from_index(c.fog_kind), season, key, day, hour, wind);
+    let kind = climate::Fog::from_index(c.fog_kind);
+    let mut fog = air::fog(c.fog, kind, season, key, day, hour, wind);
     // A thin dawn mist on every calm, clear morning that is no fog day, at the season's sunrise.
     let sunrise = if season.is_some() {
         12.0 - calendar::daylight_hours((day % calendar::YEAR_DAYS as u64) as f32 + hour / 24.0, base_api::calendars::FOUR_SWING) / 2.0
     } else {
         6.0
     };
-    fog = fog.max(air::dawn_mist(c.humidity, sunrise, hour, wind, raining));
+    // A marine inversion tolerates a breeze. Arctic ice fog lingers
+    // through a cold dawn, weakening as the air warms toward freezing.
+    let dawn = match kind {
+        climate::Fog::Sea => air::dawn_mist(c.humidity, sunrise, hour, wind * 0.5, raining),
+        climate::Fog::Ice => {
+            let chill = (-place.air(day, hour, raining) / 12.0).clamp(0.0, 1.0);
+            air::dawn_mist(c.humidity, sunrise + 0.5 * chill, hour, wind, raining) * (1.0 + 0.3 * chill)
+        }
+        climate::Fog::Dawn => air::dawn_mist(c.humidity, sunrise, hour, wind, raining),
+    };
+    fog = fog.max(dawn);
     let mut flags = 0;
     if raining && place.air(day, hour, true) < air::SNOWS_BELOW {
         flags |= air_flags::SNOWING;

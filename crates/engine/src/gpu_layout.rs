@@ -1145,7 +1145,9 @@ gpu_struct! {
         /// Local weather texture + 1 (zero when clear), width in blocks (negative for dust or mist only)
         /// and the map corner relative to the eye.
         pub storm_map: [f32; 4],
-        /// Integrated wind displacement in x,z, actual local rain, unused.
+        /// Min xz, max xz of thunderheads relative to the storm map corner, in blocks.
+        pub storm_bounds: [f32; 4],
+        /// Integrated wind displacement in x,z, local precipitation, lingering liquid spray.
         pub weather_flow: [f32; 4],
     }
 }
@@ -1540,6 +1542,9 @@ gpu_struct! {
         /// x texture index, y light of the column (as `GpuParticle`), z a number of its own, w how
         /// much of the picture shows (0..255).
         pub data: [u32; 4],
+        /// Light 4, 8 and 16 blocks up, then the base kind. 0 means clipped in air,
+        /// 1 an exposed full cube for impacts and 2 any other actual surface.
+        pub air: [u32; 4],
     }
 }
 

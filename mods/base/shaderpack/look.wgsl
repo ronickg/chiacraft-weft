@@ -65,6 +65,33 @@ fn rain_on_ground(c_in: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, pos: vec3<f32>,
     if remix_rain_on() {
         return c;
     }
+    // The fine film is local and world anchored. It fades well before
+    // the distant terrain transition. Use lit colour so it cannot glow.
+    if (!CALM || scene.weather_flow.w > 0.0) && sky > 0.82 && dot(rel, rel) < 576.0 && !in_liquid() {
+        let nearby = (1.0 - smoothstep(12.0, 24.0, length(rel))) * smoothstep(0.82, 1.0, sky);
+        if n.y > 0.5 && air_mist() > 0.0 && scene.sun.x > 0.0 && scene.ground.z < 0.01 {
+            let dawn = smoothstep(-0.33, -0.1, scene.sun.y) * (1.0 - smoothstep(0.08, 0.42, scene.sun.y));
+            let dew = dawn * smoothstep(0.01, 0.1, air_mist()) * (1.0 - smoothstep(2.0, 7.0, length(wind_now())))
+                * nearby * n.y * (1.0 - local_rain());
+            if dew > 0.0 {
+                let grain = noise3(pos * 6.0);
+                let ice = smoothstep(-5.0, 14.0, pos.y - SEA_LEVEL - scene.canopy.w);
+                let rim = pow(1.0 - clamp(dot(n, -normalize(rel)), 0.0, 1.0), 3.0);
+                let bead = smoothstep(0.46, 0.82, grain);
+                let frost = vec3(0.86, 0.95, 1.0) * luma(c) * 1.65;
+                c = mix(c * (1.0 + dew * bead * (0.4 * rim - 0.055)), frost, 0.62 * ice * dew * bead);
+            }
+        }
+        if !leafy && abs(n.y) < 0.25 && scene.weather_flow.w > 0.0 {
+            let runoff = nearby * scene.weather_flow.w * rain_fog_at(pos.y);
+            let horizontal = select(pos.x, pos.z, abs(n.x) > abs(n.z));
+            let strip = horizontal * 4.0 + 0.09 * sin(pos.y * 3.0 + horizontal);
+            let key = hash3(vec3<i32>(i32(floor(strip)), 13, 8));
+            let track = 1.0 - smoothstep(0.015, 0.11, abs(fract(strip) - (0.2 + key * 0.6)));
+            let head = fract(pos.y * 0.72 + scene.params.w * (0.48 + 0.58 * key) + key);
+            c *= 1.0 + runoff * track * smoothstep(0.3, 0.8, key) * (0.32 * exp(-head * 16.0) - 0.14);
+        }
+    }
     // Bliss's rain (as made, `base:look_rain_dark` 0): the ground is not darkened, only smoothed:
     // all_solid's smoothness goes to at least the rain's (rainStrength x noPuddleAreas x its sky
     // light past 0.9), so the face mirrors the sky by Schlick's Fresnel at F0 0.02, sharper the
@@ -3027,6 +3054,8 @@ fn atmosphere_eye() -> vec3<f32> {
 const BC_L0: f32 = 250.0;
 const BC_L1: f32 = 500.0;
 const BC_WIDTH: f32 = 100.0;
+const BC_TOWER_BASE: f32 = BC_L0 + BC_WIDTH;
+const BC_TOWER_TOP: f32 = BC_L1 - 12.0;
 const BC_ALTO: f32 = 2000.0;
 // How far a sky pixel's clouds reach: Bliss's clouds stop at the pixel's depth, for the sky the far
 // plane, with Distant Horizons its far end (ours: distant terrain's, about 8 km).
@@ -3319,11 +3348,26 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
         // The shelf precedes the rain curtain. Local cover already
         // includes the darkening at the observer.
         let shelf = max(front.g, front.b);
-        let cov = bc_cover_read(0u, w.xz) + max(shelf - r, 0.0) * 0.54 + front.b * 0.12;
+        // A travelling shower contributes at most 0.6 to the shelf.
+        // Only the charged part can push above the ordinary cloud top.
+        let charge = smoothstep(0.60, 0.98, front.b);
+        if w.y >= hi && charge <= 0.0 {
+            return 0.0;
+        }
+        let structure = bc_cover_read(0u, w.xz);
+        let cov = structure + max(shelf - r, 0.0) * 0.54 + front.b * 0.12;
         let l = min(min(cov + bc_cover(0u), clamp(hi - w.y, 0.0, 1.0)), 1.0 - clamp(lo - w.y, 0.0, 1.0));
         let top = max(w.y - (hi - 75.0), 0.0) / 200.0 + max(w.y - (hi - 10.0), 0.0) / 15.0;
         let base = max(lo + 12.5 - w.y, 0.0) / 50.0;
-        return max(l - top - base * (1.0 - r), 0.0);
+        let deck = max(l - top - base * (1.0 - r), 0.0);
+        if charge <= 0.0 || w.y < hi - 48.0 {
+            return deck;
+        }
+        let plume = smoothstep(0.15, 0.74, structure);
+        let summit = hi + (BC_TOWER_TOP - hi) * charge * (0.48 + 0.52 * plume);
+        let taper = 1.0 - smoothstep(summit - 42.0, summit, w.y);
+        let core = charge * smoothstep(hi - 48.0, hi - 14.0, w.y) * taper;
+        return max(deck, core * (0.44 + 0.52 * plume));
     }
     // `base:look_cloud_l1` 0: the upper layer off, as Bliss with CloudLayer1 undefined (a measuring
     // pin for the cloud split, 11-27).
@@ -3353,7 +3397,8 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
     // Both coverage ramps are identically zero outside this range,
     // including light taps outside the cloud and the one-block lower skirt.
     let base_y = select(BC_L1, BC_L0, layer == 0u);
-    if w.y >= base_y + BC_WIDTH || w.y <= base_y - 1.0 {
+    let ceiling = select(base_y + BC_WIDTH, BC_TOWER_TOP, layer == 0u && scene.storm_map.y > 0.0);
+    if w.y >= ceiling || w.y <= base_y - 1.0 {
         return 0.0;
     }
     let cov = bc_coverage(layer, w);
@@ -3695,14 +3740,18 @@ fn bc_start(step: vec3<f32>, cam_y: f32, dither: f32, lo: f32, hi: f32) -> vec3<
 // One cumulus layer along the look (renderLayer): its own 15 steps through the slab, three light
 // taps each and the layers above's shadows; rgb its light, a what shows through. Positions are
 // camera relative in x and z, absolute in y (`eye_xz` added for the noise).
-fn bc_layer(layer: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32, dither: f32, sky: vec3<f32>, sun1: vec3<f32>, sun_multi: vec3<f32>, distant: f32, far: f32, hidden: bool) -> vec4<f32> {
+fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32, dither: f32, sky: vec3<f32>, sun1: vec3<f32>, sun_multi: vec3<f32>, distant: f32, far: f32, hidden: bool) -> vec4<f32> {
     var color = vec3(0.0);
     var through = 1.0;
     if hidden {
         return vec4(color, through);
     }
-    let lo = select(BC_L1, BC_L0, layer == 0u);
-    let hi = lo + BC_WIDTH;
+    // Slab 2 is the continuation of the lower cumulus through
+    // the gap. Leave both regular layers' sampling phases untouched.
+    let tower = slab == 2u;
+    let layer = select(slab, 0u, tower);
+    let lo = select(select(BC_L1, BC_L0, layer == 0u), BC_TOWER_BASE, tower);
+    let hi = select(lo + BC_WIDTH, BC_TOWER_TOP, tower);
     let cam = vec3(0.0, scene.eye.y, 0.0);
     // The march is monotone in height. Avoid even the upper-layer shadow
     // sample if the first tap is past the depth limit or leaving the slab.
@@ -3726,7 +3775,7 @@ fn bc_layer(layer: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32
         if pos.y > lo && pos.y < hi {
             let w = pos + eye;
             let cumulus = bc_cumulus(layer, w, 1u);
-            let faded = dens * pow(clamp((pos.y - lo) / 25.0, 0.0, 1.0), 2.0);
+            let faded = dens * select(pow(clamp((pos.y - lo) / 25.0, 0.0, 1.0), 2.0), 1.0, tower);
             let with_density = dens * cumulus;
             if with_density > 1e-5 {
                 let mu_e = cumulus * faded;
@@ -3738,7 +3787,8 @@ fn bc_layer(layer: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32
                     od += bc_density(1u) * 2.0 * bc_cumulus(1u, w + l / abs(l.y) * max(BC_L1 + 70.0 * dither - w.y, 0.0), 0u);
                 }
                 od += bc_alto(w + l / abs(l.y) * max(BC_ALTO - w.y, 0.0)) * 0.1 * (1.0 - abs(l.y));
-                let sky_scatter = clamp((hi - pos.y) / 100.0, 0.0, 1.0);
+                let slab_y = clamp((pos.y - lo) / (hi - lo), 0.0, 1.0);
+                let sky_scatter = select(1.0 - slab_y, 2.0 * slab_y * (1.0 - slab_y), tower);
                 let lit = bc_lighting(with_density, sky * occlusion, sky_scatter, od, sun1, sun_multi, distant);
                 let kept = exp(-mult * mu_e);
                 color += max(lit - lit * kept, vec3(0.0)) * through;
@@ -3791,8 +3841,7 @@ fn bc_alto_layer(start: vec3<f32>, dir: vec3<f32>, mult: f32, dither: f32, sky: 
 // out of the slab (or `far`) in `steps`, the extinction by the step's own length at the same 90 / 100
 // of it. Bliss's 100 / |y| steps from inside put a near-level look's samples 600+ blocks apart, and
 // the low layer ended at a hard curve of one height across the sky (wx_snow y300, lksd_mrgw).
-fn bc_inside_step(d: vec3<f32>, cam_y: f32, lo: f32, steps: i32, far: f32, outside: vec3<f32>, mult: f32) -> vec4<f32> {
-    let hi = lo + BC_WIDTH;
+fn bc_inside_step(d: vec3<f32>, cam_y: f32, lo: f32, hi: f32, steps: i32, far: f32, outside: vec3<f32>, mult: f32) -> vec4<f32> {
     if cam_y <= lo || cam_y >= hi {
         return vec4(outside, mult);
     }
@@ -3818,7 +3867,9 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
     d.y += 0.025 * above_low;
     // From inside a cumulus slab a level look still runs through it (`bc_inside_step`): kept just off
     // level, where clear sky drew a line across the deck.
-    let in_slab = (cam_y > BC_L0 && cam_y < BC_L0 + BC_WIDTH) || (cam_y > BC_L1 && cam_y < BC_L1 + BC_WIDTH);
+    let bounds = scene.storm_bounds;
+    let towers = scene.storm_map.y > 0.0 && bounds.x < bounds.z && fantasy_opt(OPT_CLOUD_L0) >= 0.5;
+    let in_slab = (cam_y > BC_L0 && cam_y < select(BC_TOWER_BASE, BC_TOWER_TOP, towers)) || (cam_y > BC_L1 && cam_y < BC_L1 + BC_WIDTH);
     if in_slab && abs(d.y) < 1e-4 {
         d.y = select(-1e-4, 1e-4, d.y >= 0.0);
     }
@@ -3854,13 +3905,32 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
     sun1 *= scatter;
     sun_multi *= scatter;
     let sky = sky_in * mix(1.0, 1.25 - 0.75 * pow(1.0 - clamp(scene.sun.y, 0.0, 1.0), 5.0), distant) * select(1.0, 0.0, dbg_light == 24u);
-    let below0 = cam_y < BC_L0 + BC_WIDTH;
+    let below0 = cam_y < select(BC_TOWER_BASE, BC_TOWER_TOP, towers);
     let below1 = cam_y < BC_L1;
     let below2 = cam_y < BC_ALTO;
     let step0 = d * (BC_WIDTH / abs(d.y) / f32(steps));
-    let in0 = bc_inside_step(d, cam_y, BC_L0, steps, far, step0, mult);
-    let in1 = bc_inside_step(d, cam_y, BC_L1, steps, far, step0, mult);
-    let l0 = bc_layer(0u, bc_start(in0.xyz, cam_y, dither.y, BC_L0, BC_L0 + BC_WIDTH), in0.xyz, in0.w, steps, dither.x, sky, sun1, sun_multi, distant, far, false);
+    let in0 = bc_inside_step(d, cam_y, BC_L0, BC_L0 + BC_WIDTH, steps, far, step0, mult);
+    let in1 = bc_inside_step(d, cam_y, BC_L1, BC_L1 + BC_WIDTH, steps, far, step0, mult);
+    var l0 = bc_layer(0u, bc_start(in0.xyz, cam_y, dither.y, BC_L0, BC_L0 + BC_WIDTH), in0.xyz, in0.w, steps, dither.x, sky, sun1, sun_multi, distant, far, false);
+    // Cull rays that cannot reach a mapped storm or enter behind an
+    // opaque deck. Eight coarser intervals only in the gap.
+    if towers && (d.y < 0.0 || l0.a > 1e-5) {
+        let entry = select(max(0.0, cam_y - BC_TOWER_TOP), max(0.0, BC_TOWER_BASE - cam_y), d.y > 0.0) / abs(d.y);
+        let exit_t = min(far, select(BC_TOWER_BASE - cam_y, BC_TOWER_TOP - cam_y, d.y > 0.0) / d.y);
+        let a = d.xz * entry - scene.storm_map.zw;
+        let b = d.xz * exit_t - scene.storm_map.zw;
+        if entry < exit_t && entry * length(d.xz) < 950.0
+            && all(max(a, b) >= bounds.xy) && all(min(a, b) <= bounds.zw) {
+            let stride = d * ((BC_TOWER_TOP - BC_TOWER_BASE) / abs(d.y) / 8.0);
+            let march = bc_inside_step(d, cam_y, BC_TOWER_BASE, BC_TOWER_TOP, 8, far, stride, length(stride) * 0.9);
+            if abs(march.y) > 0.0 {
+                let start = bc_start(march.xyz, cam_y, dither.y, BC_TOWER_BASE, BC_TOWER_TOP);
+                let cap = bc_layer(2u, start, march.xyz, march.w, 8, dither.x, sky, sun1, sun_multi, distant, far, false);
+                let rgb = select(cap.rgb + l0.rgb * cap.a, l0.rgb + cap.rgb * l0.a, d.y > 0.0);
+                l0 = vec4(rgb, l0.a * cap.a);
+            }
+        }
+    }
     let hidden1 = l0.a < 1e-5 && below1;
     var l1 = bc_layer(1u, bc_start(in1.xyz, cam_y, dither.y, BC_L1, BC_L1 + BC_WIDTH), in1.xyz, in1.w, steps, dither.x, sky, sun1, sun_multi, distant, far, hidden1 || bc_density(1u) <= 0.0);
     let hidden2 = (l1.a < 1e-5 || hidden1) && below1;
@@ -5846,6 +5916,10 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     let no_banks = cost == 4u || open == 0.0 || (!per_step && fog_empty(fk));
     // Both direct terms share this phase. No map or noise query can
     // affect the indirect light when the direct source is black.
+    // Low light catches the last suspended droplets through gaps in
+    // the deck. Use the same visibility taps and extinction as the fog.
+    let clearing = scene.weather_flow.w * (1.0 - local_rain()) * rain_fog_at(scene.eye.y)
+        * smoothstep(0.0, 0.12, scene.sun.y) * (1.0 - smoothstep(0.32, 0.78, scene.sun.y));
     let direct_fog = sun * sun_phase;
     let direct_live = any(sun != vec3(0.0));
     let steps = select(n, 4u, cost == 5u);
@@ -5864,6 +5938,10 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
             d = bliss_fog_density(at) * open;
         } else {
             d = bliss_fog_density_k(at, fk) * open;
+        }
+        if clearing > 0.0 && cost != 4u {
+            d += 0.00042 * clearing * open * fog_strength() * (1.0 - smoothstep(40.0, 200.0, t))
+                * (1.0 - smoothstep(BC_L0 - 80.0, BC_L0, at.y));
         }
         // A storm's dust or blowing snow (ours: Bliss has none), in the same march, its own colour.
         var ds = 0.0;

@@ -1297,6 +1297,8 @@ pub struct Client {
     bliss_noise: (bool, f32),
     /// How wet the ground is where the player is, 0..1 (`weather_effects`, `Scene::canopy.y`).
     wet: f32,
+    /// Suspended droplets disperse much faster than standing water dries.
+    spray: f32,
     /// How far puddles have grown where the player is, 0..1 (`weather_effects`, `Scene::canopy.z`):
     /// over minutes of rain, drying slower than the ground after.
     puddles: f32,
@@ -1763,6 +1765,7 @@ impl Client {
             cave: 0.0,
             bliss_noise: (false, 0.0),
             wet: 0.0,
+            spray: 0.0,
             puddles: 0.0,
             snow_line: SNOW_LINE_NONE,
             sky_event: (0, 0.0, 0.0),
@@ -2029,6 +2032,15 @@ impl Client {
         self.weather_override = None;
         self.front = None;
         self.weather_drift = glam::DVec2::ZERO;
+        self.spray = 0.0;
+        self.wet = 0.0;
+        self.puddles = 0.0;
+        self.snowing = 0.0;
+        self.snow_line = SNOW_LINE_NONE;
+        self.snow_cover = 0.0;
+        self.fog = 0.0;
+        self.dust = 0.0;
+        self.wind = Vec2::ZERO;
         self.world.rain_in = None;
         self.lightning.clear();
         self.lightning_seen = (1.0e4, 0.0, 0.0);
@@ -4744,7 +4756,12 @@ impl Client {
         // The ground wets as the rain comes (in about twenty seconds) and dries after it at the
         // pace the air there gives (a mod's `DRYING_SHIFT`; 0, about two minutes): it stayed wet
         // only as long as the rain fell, gone 25 s after (Tester 2's after-rain shots, 11-05).
-        let falling = if self.snowing > 0.5 { 0.0 } else { self.look.falls };
+        // Light snowfall at the edge of a front can be well below 0.5.
+        // Use the same phase as the precipitation columns.
+        let falling = if flags & weft_abi::air_flags::SNOWING != 0 { 0.0 } else { self.rain() };
+        let disperse = 1.0 + self.wind.length().min(16.0) * 0.08;
+        let change = if falling > self.spray { dt / 6.0 } else { dt * disperse / 85.0 };
+        go(&mut self.spray, falling, change);
         if falling > self.wet {
             self.wet = (self.wet + dt / 20.0).min(falling);
         } else {
@@ -4939,7 +4956,8 @@ impl Client {
             ground_map: self.ground_map.scene,
             radiance_cascades: self.radiance.scene,
             storm_map: self.storms.scene,
-            weather_flow: [self.weather_drift.x as f32, self.weather_drift.y as f32, self.rain(), 0.0],
+            storm_bounds: self.storms.charged,
+            weather_flow: [self.weather_drift.x as f32, self.weather_drift.y as f32, self.rain(), self.spray],
             pack_data: self.data_textures.scene,
             shadow_mid_view_proj: self.shadow_mid.scene_light(),
             shadow_mid: self.shadow_mid.scene_info(),

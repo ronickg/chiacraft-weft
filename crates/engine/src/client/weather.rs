@@ -29,6 +29,7 @@ struct Column {
     /// What falls there (`registry::PrecipitationDef`).
     kind: u16,
     light: u32,
+    air: [u32; 4],
     /// A number of its own: which part of the picture, how fast.
     seed: u32,
 }
@@ -115,10 +116,13 @@ impl Weather {
         // the camera's own and its neighbours too: the drops there are vanilla's wide near streaks
         // (mc1202 r3, rain: ours thin without them).
         let mc = crate::app::api::mc_look();
+        let plain = crate::app::api::plain();
         for dz in -RADIUS..=RADIUS {
             for dx in -RADIUS..=RADIUS {
-                // Not right in front of the eyes, where a drop would be as wide as a block.
-                if !mc && !(9..=RADIUS * RADIUS).contains(&(dx * dx + dz * dz)) {
+                // The pack fades nearby drops in the shader and needs close
+                // columns for the small splashes at the player's feet.
+                let inner = if plain { 9 } else { 1 };
+                if !mc && !(inner..=RADIUS * RADIUS).contains(&(dx * dx + dz * dz)) {
                     continue;
                 }
                 let (x, z) = (eye.x + dx, eye.z + dz);
@@ -170,8 +174,24 @@ impl Weather {
                 if keep < 1.0 && (seed.wrapping_mul(0x85EB_CA6B) >> 24) as f64 >= keep * 256.0 {
                     continue;
                 }
-                self.columns
-                    .push(Column { x, z, bottom, top, kind, light: world.light(cell), seed: seed.wrapping_mul(0x9E37_79B1) >> 8 });
+                let light = world.light(cell);
+                // Only resample on a column refresh. A lantern on the ground
+                // should not light the entire line of rain above it.
+                let air = if plain {
+                    [light, light, light, 0]
+                } else {
+                    let sample = |dy: i32| world.light(IVec3::new(x, (bottom + dy).min(top), z));
+                    let base = match floor {
+                        None => 0,
+                        Some(_) if weft_abi::light::sky(light) == 15
+                            && world.block_or_air(cell - IVec3::Y).is_some_and(|s| {
+                                c.states[s as usize].flags & weft_abi::block_flags::OPAQUE != 0
+                            }) => 1,
+                        Some(_) => 2,
+                    };
+                    [sample(4), sample(8), sample(16), base]
+                };
+                self.columns.push(Column { x, z, bottom, top, kind, light, air, seed: seed.wrapping_mul(0x9E37_79B1) >> 8 });
             }
         }
     }
@@ -267,6 +287,7 @@ impl Weather {
                     [0.0; 4]
                 },
                 data: [*picture, c.light, c.seed, if vanilla { 255 } else { (p.density * 255.0) as u32 }],
+                air: c.air,
             });
         }
         if self.gpu.is_empty() {

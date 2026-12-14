@@ -1096,10 +1096,8 @@ fn fireball(dir: vec3<f32>) -> vec3<f32> {
 
 // A rainbow opposite the sun while a shower passes with the sun out (Research round 15, 5): the
 // primary bow 39.5-42.5° from the point opposite the sun, red outside, and a faint second one at
-// 50-53.6° with its colours the other way; the sky inside the primary a little brighter. Six flat
-// bands, pixel-snapped as the aurora is, to suit the blocks (Complementary's pixel rainbow). Only in
-// light rain: a downpour hides the sun, and a thunderstorm makes none. Once the scene carries how
-// wet the land still is (after the sync), it lingers as the rain clears.
+// 50-53.6° with its colours the other way; the sky inside the primary a little brighter. The spectrum
+// varies continuously as the camera turns.
 const BOW: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
     vec3(0.45, 0.2, 0.9), vec3(0.2, 0.35, 1.0), vec3(0.25, 0.9, 0.35), vec3(1.0, 0.95, 0.25), vec3(1.0, 0.55, 0.12), vec3(1.0, 0.18, 0.1),
 );
@@ -1108,32 +1106,33 @@ const BOW: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
 // shower cloud a bow only added on top showed no colour) and brightened. Ronald, 11-05: "Rainbow
 // stronger first": at a quarter of the sun's light, added, it was a faint thread on the sheet.
 fn rainbow_on(c: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
-    let r = rain_amount();
-    // A shower with the sun out: the rain coming and going (a downpour hides the sun), none in a
-    // thunderstorm.
-    let showers = smoothstep(0.03, 0.15, r) * (1.0 - smoothstep(0.65, 0.97, r)) * (1.0 - scene.weather.w);
-    // The sun out and under 42°, so the bow stands above the horizon.
-    let low_sun = smoothstep(0.0, 0.08, scene.sun.y) * (1.0 - smoothstep(0.5, 0.67, scene.sun.y));
-    let strength = showers * low_sun * light_strength();
-    if strength <= 0.0 || dir.y <= 0.0 {
+    if dir.y <= 0.0 || in_liquid() || !open_sky() || (scene.storm_map.y <= 0.0 && scene.weather_flow.w <= 0.0 && local_rain() <= 0.0) {
         return c;
     }
-    let d = normalize(floor(dir * 100.0) / 100.0);
-    let deg = degrees(acos(clamp(dot(d, -scene.sun.xyz), -1.0, 1.0)));
-    // It thins toward the horizon, where less rain lies along the look.
-    let k = strength * smoothstep(0.0, 0.06, d.y);
-    var band = vec3(0.0);
-    var weight = 0.0;
-    let one = (deg - 39.5) / (3.0 / 6.0);
-    if one >= 0.0 && one < 6.0 {
-        band = BOW[u32(one)];
-        weight = 1.0;
+    let low = smoothstep(0.0, 0.08, scene.sun.y) * (1.0 - smoothstep(0.5, 0.67, scene.sun.y));
+    let light_k = low * light_strength() * (1.0 - smoothstep(0.55, 0.95, rain_amount()))
+        * (1.0 - scene.weather.w) * (1.0 - cave_k());
+    if light_k <= 0.0 {
+        return c;
     }
-    let two = (deg - 50.0) / (3.6 / 6.0);
-    if two >= 0.0 && two < 6.0 {
-        band = BOW[5u - u32(two)];
-        weight = 0.45;
+    let deg = degrees(acos(clamp(dot(dir, -scene.sun.xyz), -1.0, 1.0)));
+    if deg >= 53.6 {
+        return c;
     }
+    // Look for droplets in the direction of the bow, including
+    // showers beyond a clearing. The observer can already be dry.
+    var drops = max(local_rain(), scene.weather_flow.w * 0.72);
+    if scene.storm_map.y > 0.0 && scene.eye.y < BC_L0 {
+        let reach = clamp((BC_L0 - scene.eye.y) / max(dir.y, 0.01), 0.0, 640.0);
+        drops = max(drops, max(storm_cell(dir.xz * reach * 0.45).g, storm_cell(dir.xz * reach).g));
+    }
+    let k = light_k * smoothstep(0.0, 0.07, dir.y) * smoothstep(0.0, 0.55, drops) * rain_fog_at(scene.eye.y);
+    let second = deg > 46.0;
+    let u = select((deg - 39.5) / 3.0, (53.6 - deg) / 3.6, second);
+    let x = clamp(6.0 * u - 0.5, 0.0, 5.0);
+    let i = min(u32(x), 4u);
+    let band = mix(BOW[i], BOW[i + 1u], x - f32(i));
+    let weight = select(1.0, 0.38, second) * smoothstep(0.0, 0.16, u) * (1.0 - smoothstep(0.84, 1.0, u));
     // Inside the bow the sky is lit a little by the light it bends there; between the two bows it
     // is darker (Alexander's band).
     var out = c * (1.0 + 0.18 * k * (1.0 - smoothstep(30.0, 40.0, deg)));

@@ -1421,6 +1421,12 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     // Rain on the ground (`rain_on_ground`, look.wgsl: the path tracer's pixels take it too).
     let leafy = in.kind.z != 0u || in.kind.x == TINT_FOLIAGE;
     lit = vec4(rain_on_ground(lit.rgb, n, in.rel, in.pos, in.light.x, leafy), lit.a);
+    if !DRY && !leafy && n.y > 0.6 && dot(in.rel, in.rel) < 196.0 {
+        let film = rain_smooth(in.light.x, in.pos);
+        if film > 0.0 {
+            lit = vec4(lit.rgb + wet_lamp_sheen(in, n, film), lit.a);
+        }
+    }
     if fantasy_opt(OPT_RAIN_DARK) < 0.5 && !(land_from_sky() && slot_shader(in) == 0u && !mat.has) {
         lit = vec4(lit.rgb + rain_sun(in, n), lit.a);
     }
@@ -1993,6 +1999,52 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
     let horizon = smoothstep(-0.05, 0.3, dot(r, normalize(in.normal)));
     out += mat_fresnel(m.f0, ndv) * sky * gloss * horizon;
     return out;
+}
+
+fn wet_lobe(to: vec3<f32>, mirror: vec3<f32>, n: vec3<f32>, gloss: f32) -> f32 {
+    let d2 = max(0.01, dot(to, to));
+    let l = to * inverseSqrt(d2);
+    let cosine = clamp(dot(l, mirror), 0.0, 1.0);
+    return exp2((cosine - 1.0) * gloss) * max(0.0, dot(l, n)) / (1.0 + d2 * 0.35);
+}
+
+// Use the existing near flame list and the block light at the receiver.
+// Limit the work to nearby wet surfaces with a local light source.
+fn wet_lamp_sheen(in: VOut, n: vec3<f32>, film: f32) -> vec3<f32> {
+    let bulbs = min(4u, u32(scene.flame_info.x));
+    let level = max(in.light.y, max(in.light.z, in.light.w));
+    let hand = max(scene.hand_light.r, max(scene.hand_light.g, scene.hand_light.b));
+    if (bulbs == 0u || level < 0.2) && hand <= 0.0 {
+        return vec3(0.0);
+    }
+    let mirror = reflect(normalize(in.rel), n);
+    let texture_k = noise3(in.pos * 3.5);
+    let gloss = mix(18.0, 85.0, film * texture_k);
+    var sheen = vec3(0.0);
+    if hand > 0.0 {
+        sheen = bliss_block_light(bliss_held_light(in.rel)) * wet_lobe(scene.hand.xyz - in.rel, mirror, n, gloss);
+    }
+    if level > 0.2 && bulbs > 0u {
+        var peak = 0.0;
+        // Fade out before the fourth and fifth nearest flames exchange
+        // places. Both have zero weight at the crossing.
+        var limit = 28.0;
+        if scene.flame_info.x > 4.0 {
+            limit = length(scene.flames[4].xyz);
+        }
+        for (var i = 0u; i < bulbs; i++) {
+            let f = scene.flames[i];
+            let to = f.xyz - in.rel;
+            let predicted = floor(f.w) - dot(abs(to), vec3(1.0));
+            let match_k = 1.0 - smoothstep(1.0, 4.0, abs(predicted - level * 15.0));
+            let weight = smoothstep(0.0, 1.5, limit - length(f.xyz));
+            peak = max(peak, weight * match_k * wet_lobe(to, mirror, n, gloss));
+        }
+        if peak > 0.0 {
+            sheen += bliss_block_light(in.light.yzw) * peak;
+        }
+    }
+    return sheen * film * (0.22 + texture_k * 0.78) * (1.0 - smoothstep(9.0, 14.0, length(in.rel)));
 }
 
 // Bliss's rain's sun on the wet ground (`rain_on_ground`'s smoothness, look.wgsl): GGX with
