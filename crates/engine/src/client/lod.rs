@@ -13367,16 +13367,32 @@ impl Lod {
     fn error_ranked(&self, view: LodView, heights: (f64, f64), take: usize) -> Vec<AskOrder> {
         let p = glam::DVec2::new(view.pos.x, view.pos.z);
         let planes = super::world_render::projection_planes(view.projection);
-        let dy = (heights.0 - view.pos.y).max(view.pos.y - heights.1).max(0.0);
+        // Use the same lead segment as near meshing. Only the order changes:
+        // keep the all-around tree and its memory limits intact on turns.
+        let stretch = ahead::points();
+        let moving = stretch.0.distance_squared(stretch.1) > (CELLS as f64).powi(2);
         // The tile drawn over a key's area from it or above (None: nothing), filled on the way up.
         let mut drawn: FxHashMap<TileKey, Option<TileKey>> = FxHashMap::default();
         // Each drawn tile's (on screen, error), once.
         let mut boxes: FxHashMap<TileKey, (bool, f64)> = FxHashMap::default();
         let judge = |k: TileKey| {
             let (o, size) = (k.origin(), k.size() as f64);
-            let min = (DVec3::new(o.x as f64, heights.0, o.y as f64) - view.pos).as_vec3();
-            let max = (DVec3::new(o.x as f64 + size, heights.1, o.y as f64 + size) - view.pos).as_vec3();
-            let flat = k.distance(p).0;
+            // Through a narrow lens the dimension-wide height range makes
+            // every intervening valley look visible. Rank the drawn parent's
+            // measured bounds (including crowns) with a cell of tolerance.
+            // Keep the conservative envelope for missing coverage.
+            let (lo, hi) = if self.zooming && self.frontier.contains(&k) {
+                self.ready.get(&k).filter(|t| t.y.0 <= t.y.1).map_or(heights, |t| {
+                    let pad = (size / f64::from(CELLS)).max(2.0);
+                    (f64::from(t.y.0) - pad, f64::from(t.y.1) + pad)
+                })
+            } else {
+                heights
+            };
+            let min = (DVec3::new(o.x as f64, lo, o.y as f64) - view.pos).as_vec3();
+            let max = (DVec3::new(o.x as f64 + size, hi, o.y as f64 + size) - view.pos).as_vec3();
+            let dy = (lo - view.pos.y).max(view.pos.y - hi).max(0.0);
+            let flat = if moving { ahead_distance(k, stretch) } else { k.distance(p).0 };
             (in_planes(min, max, &planes), size / (flat * flat + dy * dy).sqrt().max(16.0))
         };
         type Ranked = (u8, f64, bool, usize, TileKey, bool);
