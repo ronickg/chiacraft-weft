@@ -2083,7 +2083,11 @@ impl WorldRenderer {
     /// server had already let the player in (Ronald's first start of a CI build, 11-29). The
     /// opening world waits for the ticket (`Backend::warming`) with frames still drawn.
     /// The plain shader only: `new` opens with it, the traced one compiling behind after.
-    pub fn warm_ahead(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Option<(u64, crate::gpu_layout::Bake)> {
+    pub fn warm_ahead(
+        gpu: &mut dyn Backend,
+        assets: &crate::assets::Assets,
+        in_world: bool,
+    ) -> Option<(u64, crate::gpu_layout::Bake)> {
         let rt = false;
         crate::gpu_layout::set_rt_prelude(rt);
         crate::gpu_layout::set_ground_prelude(crate::settings::ground_map());
@@ -2160,7 +2164,11 @@ impl WorldRenderer {
                 .map(super::entity_render::warm_entity_descs)
                 .unwrap_or_default(),
         );
-        let ticket = Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), others, true, false);
+        // A new world can defer the cube prepass until after join. An
+        // in-game pack switch installs it immediately in finish_reload_now,
+        // so include both depth-tested face pipelines in the same ticket.
+        let prepass = in_world && pre_raster_warm();
+        let ticket = Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), others, true, prepass);
         Some((ticket, bake))
     }
 

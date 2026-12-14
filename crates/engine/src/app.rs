@@ -1594,7 +1594,7 @@ impl Running {
         }
         let using = crate::packs::shader_pack_in_use();
         crate::packs::set_shader_pack(None);
-        let warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets);
+        let warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets, self.game.is_some());
         crate::packs::set_shader_pack(using);
         let Some((t, _)) = warm else { return false };
         log::info!("shader pack turned off in a world: the engine's own shaders compile behind, the pack drawing meanwhile");
@@ -1655,7 +1655,7 @@ impl Running {
         };
         let using = crate::packs::shader_pack_in_use();
         crate::packs::set_shader_pack(Some(pack.clone()));
-        let warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets);
+        let warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets, self.game.is_some());
         crate::packs::set_shader_pack(using);
         let Some((t, bake)) = warm else {
             self.reload_requested = true;
@@ -1696,7 +1696,7 @@ impl Running {
         }
         let using = crate::packs::shader_pack_in_use();
         crate::packs::set_shader_pack(Some(pack.clone()));
-        let warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets);
+        let warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets, self.game.is_some());
         crate::packs::set_shader_pack(using);
         let Some((t, bake)) = warm else { return false };
         // A marker for this compile too (`pack_marker`), after one cleared for a pack in use.
@@ -1751,7 +1751,8 @@ impl Running {
             self.gpu.cancel_warm(t);
         }
         crate::packs::set_shader_pack(using.clone());
-        self.world_warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets).map(|(t, bake)| (t, using, bake));
+        self.world_warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets, false)
+            .map(|(t, bake)| (t, using, bake));
     }
 
     /// Shaders a world being opened waits for, frames drawn meanwhile: the engine's own world
@@ -1864,7 +1865,7 @@ impl Running {
         }
         let using = crate::packs::shader_pack_in_use();
         crate::packs::set_shader_pack(Some(pack.clone()));
-        let warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets);
+        let warm = crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets, self.game.is_some());
         crate::packs::set_shader_pack(using);
         let Some((t, bake)) = warm else { return };
         let waited = Instant::now();
@@ -2032,7 +2033,7 @@ impl Running {
         let using = crate::packs::shader_pack_in_use();
         crate::packs::set_shader_pack(Some(pack.clone()));
         let retry = if bake.opts != crate::packs::bake_options() {
-            crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets)
+            crate::client::world_render::WorldRenderer::warm_ahead(&mut *self.gpu, &self.assets, self.game.is_some())
         } else {
             None
         };
