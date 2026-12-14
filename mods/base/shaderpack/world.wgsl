@@ -1203,9 +1203,22 @@ fn face_contact(in: VOut) -> f32 {
     let dir = select(vec3(-1), vec3(1), f > vec3(0.0));
     let du = dir * u;
     let dv = dir * v;
-    let side_u = solid_at(cell + du);
-    let side_v = solid_at(cell + dv);
-    let diagonal = solid_at(cell + du + dv);
+    // Neighbours usually share one 16³ cube. At a boundary either
+    // side may share the diagonal's tag, even at negative coordinates.
+    let pu = cell + du;
+    let pv = cell + dv;
+    let pd = pu + dv;
+    let cu = pu >> vec3(4u);
+    let cv = pv >> vec3(4u);
+    let cd = pd >> vec3(4u);
+    let base = solid_cube_base(cd);
+    var bu = base;
+    var bv = base;
+    if any(cu != cd) { bu = solid_cube_base(cu); }
+    if any(cv != cd) { bv = solid_cube_base(cv); }
+    let side_u = solid_at_base(pu, bu);
+    let side_v = solid_at_base(pv, bv);
+    let diagonal = solid_at_base(pd, base);
     let edges = select(0.0, a * (1.0 - b), side_u)
         + select(0.0, b * (1.0 - a), side_v);
     let closed = edges + select(0.0, a * b, diagonal);
@@ -1240,7 +1253,10 @@ fn lamp_mask(in: VOut) -> LampMask {
     if any(scene.hand_light.rgb > vec3(0.0)) {
         let hand_range = distance(q, scene.hand.xyz);
         if hand_range < 10.0 {
-            let visibility = lamp_path(scene.hand.xyz, q) * lamp_relief(in, scene.hand.xyz - in.rel);
+            var visibility = lamp_path(scene.hand.xyz, q);
+            if visibility > 0.0 {
+                visibility *= lamp_relief(in, scene.hand.xyz - in.rel);
+            }
             mask.held = mix(visibility, 1.0, smoothstep(9.0, 10.0, hand_range));
         }
     }
@@ -1573,10 +1589,6 @@ fn far_soft(in: VOut) -> f32 {
     return smoothstep(48.0, 160.0, in.dist);
 }
 
-fn shade(in: VOut, albedo_in: vec4<f32>) -> vec4<f32> {
-    return shade_soft(in, albedo_in, far_soft(in));
-}
-
 // The lamp is close to the camera even when the backdrop is far
 // away. Dimming its glow by the entire distance to that backdrop
 // changes its brightness when the view crosses a distant ridge.
@@ -1584,30 +1596,38 @@ fn terrain_display(c: vec3<f32>, in: VOut) -> vec3<f32> {
     return display(haze_lit(c, in.rel, in.light.x) + lamp_mist(in.rel));
 }
 
-// `shade` with the cubes' shading softened by `soft` (distant terrain's boxes too, `fs_lod`).
-fn shade_soft(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
-    if scene.rt.x > 2.5 {
-        return plain_shade(in, albedo_in, in.ao);
+// Only opaque faces write a reflection mask. Decode the parallax-adjusted
+// material once and use the same texel for lighting and reflection.
+fn shade(in: VOut, albedo: vec4<f32>, mirror: bool) -> vec4<f32> {
+    if scene.rt.x > 2.5 && !mirror {
+        return plain_shade(in, albedo, in.ao);
     }
-    let lit = shade_soft_lit(in, albedo_in, soft);
-    return vec4(terrain_display(lit.rgb, in), lit.a);
+    let mat = shade_mat(in, albedo.rgb);
+    var lit: vec4<f32>;
+    if scene.rt.x > 2.5 {
+        lit = plain_shade(in, albedo, in.ao);
+    } else {
+        let surface = shade_soft_lit(in, albedo, far_soft(in), mat);
+        lit = vec4(terrain_display(surface.rgb, in), surface.a);
+    }
+    if mirror {
+        return vec4(lit.rgb, mirror_alpha(in, albedo.rgb, mat));
+    }
+    return lit;
 }
 
-// `shade_soft` before the haze: the light on the surface and the placed lights' glow in the air
-// before it (distant terrain hazes it once for land and water alike, `lod_color`).
 // Differentiate the face's continuous UVs. Wrapping in a helper lane
 // flips the frame for a 2x2 quad, leaving dashes in wet highlights.
 fn mat_frame_uv(in: VOut) -> vec2<f32> {
     return select(fract(in.uv), in.uv, fantasy_opt(OPT_MAT_SEAM_UV) > 0.5);
 }
 
-fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
+fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32, mat: Mat) -> vec4<f32> {
     let n0 = normalize(mix(normalize(in.normal), vec3(0.0, 1.0, 0.0), soft * 0.5));
     // A texture's material maps (LabPBR `_s`/`_n`, the showcase blocks': polished stone, glazed
     // tiles, metals, glass; `mat_at` in the prelude): its normal tilts the face's, and below a
     // metal loses its own diffuse light to the sun's highlight and the sky's reflection. Textures
     // without maps are as before.
-    let mat = shade_mat(in, albedo_in.rgb);
     let n = eased_normal(in, mat, mat_normal(mat, n0, in.rel, mat_frame_uv(in)));
     let dnx = dpdx(n);
     let dny = dpdy(n);
@@ -2022,6 +2042,7 @@ fn relief_visibility(n: vec3<f32>, l: vec3<f32>, taps: i32, softness: f32) -> f3
         let excess = h - (1.0 - hit.recess + rise);
         let width = 0.012 + softness * rise;
         blocked = max(blocked, smoothstep(0.005, 0.005 + width, excess));
+        if blocked >= 1.0 { break; }
     }
     return 1.0 - blocked * hit.strength * smoothstep(0.02, 0.10, cosine);
 }
@@ -2501,7 +2522,8 @@ fn film_finish(in: VOut) -> f32 {
     if FILM_FINISH >= 0.0 {
         return FILM_FINISH;
     }
-    return rain_smooth(in.light.x, in.pos);
+    FILM_FINISH = rain_smooth(in.light.x, in.pos);
+    return FILM_FINISH;
 }
 
 // Share the actual film normal with the screen reflection's Fresnel term.
@@ -2773,10 +2795,9 @@ fn mat_through(in: VOut, m: Mat, albedo: vec3<f32>) -> vec3<f32> {
 // floor, a metal, a glazed tile) minus how much it mirrors, which the screen's reflections then
 // trace (`post/reflect.wgsl`; water writes its own positive share). Only with the HDR world, whose
 // image keeps a negative alpha.
-fn mirror_alpha(in: VOut, albedo: vec3<f32>) -> f32 {
-    let m = shade_mat(in, albedo);
+fn mirror_alpha(in: VOut, albedo: vec3<f32>, m: Mat) -> f32 {
     let wet = rain_mirror_alpha(in);
-    if !m.has || scene.frame.x < 0.5 {
+    if !m.has || scene.frame.x < 0.5 || m.smoothness <= 0.55 {
         return min(SOLID_ALPHA, wet);
     }
     let ndv = max(dot(normalize(in.normal), -normalize(in.rel)), 0.0);
@@ -3500,8 +3521,7 @@ fn opaque(in: VOut) -> vec4<f32> {
     }
     albedo = far_flat(in, albedo);
     FILM_NORMAL = in.normal;
-    let lit = shade(in, albedo);
-    return vec4(lit.rgb, mirror_alpha(in, albedo.rgb));
+    return shade(in, albedo, true);
 }
 
 // What a hole in a face with the same block behind it shows (`FACE_BACKED`): that block's leaves
@@ -3557,7 +3577,7 @@ fn fs_cutout(in_leaf: VOut) -> WorldOut {
     if in.kind.z == 0u {
         albedo = far_flat(in, albedo);
     }
-    return world_out(in, pass_tint(vec4(shade(in, albedo).rgb, SOLID_ALPHA), vec3(1.0, 0.15, 0.15), false));
+    return world_out(in, pass_tint(vec4(shade(in, albedo, false).rgb, SOLID_ALPHA), vec3(1.0, 0.15, 0.15), false));
 }
 
 // ---- the path tracer's G-buffer (`core:path_traced`, the engine's `draw_gbuffer`) ----
@@ -3699,7 +3719,7 @@ fn fs_cutout_shade(in_leaf: VOut) -> WorldOut {
     if in.kind.z == 0u {
         albedo = far_flat(in, albedo);
     }
-    return world_out(in, pass_tint(vec4(shade(in, albedo).rgb, SOLID_ALPHA), vec3(1.0, 0.15, 0.15), false));
+    return world_out(in, pass_tint(vec4(shade(in, albedo, false).rgb, SOLID_ALPHA), vec3(1.0, 0.15, 0.15), false));
 }
 
 // Where a cutout's texel is cut: at alpha 0.1, but in the HDR world a leaf cube (a cutout cube:
@@ -3797,13 +3817,13 @@ fn water_plain(in: VOut) -> bool {
 // Glass (anything see-through but water, and `water_plain`'s water) lit: its colour before the
 // haze, and its alpha.
 fn glass_lit(in: VOut, albedo: vec4<f32>, glass: bool) -> vec4<f32> {
-    let l = shade_soft_lit(in, albedo, far_soft(in));
+    let m = shade_mat(in, albedo.rgb);
+    let l = shade_soft_lit(in, albedo, far_soft(in), m);
     var a = l.a;
     // Glass with a material (the showcase's): what it mirrors isn't let through, so its share
     // of the pixel grows by its Fresnel, the more the glossier (a clear pane mirrors the sky
     // at a glancing look instead of fading with its alpha).
     if glass {
-        let m = shade_mat(in, albedo.rgb);
         // Plain glass and ice where the land is lit from the physical sky, as Bliss's translucents
         // (all_translucent, method only; gap table #17, 11-26): Schlick from f0 0.04 mirrors the sky
         // (dimming under cover as the water's does) and Bliss's sun glint, on top of the pane's own
@@ -4011,7 +4031,7 @@ fn fs_layers(in: VOut) -> @location(0) vec4<f32> {
         if scene.rt.x > 2.5 {
             return pass_tint(plain_shade(in, vec4(albedo.rgb, 1.0), in.ao), vec3(1.0, 0.15, 0.15), false);
         }
-        return pass_tint(vec4(shade(in, vec4(albedo.rgb, 1.0)).rgb, 1.0), vec3(1.0, 0.15, 0.15), false);
+        return pass_tint(vec4(shade(in, vec4(albedo.rgb, 1.0), false).rgb, 1.0), vec3(1.0, 0.15, 0.15), false);
     }
     if scene.rt.x > 2.5 {
         return pass_tint(plain_shade(in, translucent_albedo(in), in.ao), vec3(1.0, 0.15, 0.15), false);
@@ -5026,7 +5046,7 @@ fn far_tile_color(in_far: VOut, water: bool) -> vec4<f32> {
     if water {
         pre = far_water_lit(in);
     } else {
-        pre = shade_soft_lit(in, albedo, far_soft(in) * smoothstep(450.0, 800.0, in.dist)).rgb;
+        pre = shade_soft_lit(in, albedo, far_soft(in) * smoothstep(450.0, 800.0, in.dist), shade_mat(in, albedo.rgb)).rgb;
     }
     return vec4(terrain_display(pre, in), SOLID_ALPHA);
 }
@@ -5256,7 +5276,7 @@ fn far_land_pre(in: VOut, albedo_in: vec4<f32>, avg: vec4<f32>, leaf_cell: bool,
     // walls they got no sun at midday and a far snow range read stone-grey under thin white lines
     // (Far view, 11-05; the smooth tiles' facets had leaned toward the sun). Nearer, the 2-4 block
     // steps are steps and keep their shade: leaned there too, the land within 500 lost its relief.
-    return shade_soft_lit(lit_in, albedo, far_soft(in) * smoothstep(450.0, 800.0, in.dist)).rgb;
+    return shade_soft_lit(lit_in, albedo, far_soft(in) * smoothstep(450.0, 800.0, in.dist), shade_mat(lit_in, albedo.rgb)).rgb;
 }
 
 // The crown light's share in a merged leaf cell's mix (`vs_lod`'s w 6): half, or 0.3 / 0.7 with
@@ -5305,7 +5325,7 @@ fn fs_forest(in_forest: VOut) -> @location(0) vec4<f32> {
     if scene.rt.x > 2.5 {
         return pass_tint(vec4(plain_shade(in, albedo, 1.0).rgb, SOLID_ALPHA), vec3(1.0, 1.0, 0.1), false);
     }
-    let pre = shade_soft_lit(in, albedo, 0.0).rgb;
+    let pre = shade_soft_lit(in, albedo, 0.0, shade_mat(in, albedo.rgb)).rgb;
     return pass_tint(vec4(terrain_display(pre, in), SOLID_ALPHA), vec3(1.0, 1.0, 0.1), false);
 }
 

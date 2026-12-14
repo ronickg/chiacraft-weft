@@ -406,7 +406,7 @@ fn fs_pre_taa(in: VOut) -> @location(0) vec4<f32> {
         return vec4(color.rgb * f.a + f.rgb, color.a);
     }
     look_init();
-    let rel = cloud_fog_span(in.uv, view_rel(in.uv, pass_));
+    let rel = cloud_fog_span(in.uv, pass_);
     let fogged = one_fog(color.rgb, rel);
     if dbg == 3u || dbg == 4u || dbg == 5u {
         return vec4(fogged, color.a);
@@ -433,7 +433,7 @@ fn fs_pre_taa_half(in: VOut) -> @location(0) vec4<f32> {
     let full = vec2<i32>(textureDimensions(textures[render_target(pass_.depth)]));
     let at = min(vec2<i32>(in.clip.xy) * 2, full - vec2(1));
     let uv = (vec2<f32>(at) + 0.5) / vec2<f32>(full);
-    let rel = cloud_fog_span(uv, view_rel(uv, pass_));
+    let rel = cloud_fog_span(uv, pass_);
     let fog = one_fog_parts(rel);
     return vec4(fog.rgb + shower_light(rel, in), fog.a);
 }
@@ -478,16 +478,23 @@ fn fog_weight(d: f32, dq: f32) -> f32 {
 // land is. As made (`base:look_fog_cloud_span` 2) a pixel with 0.5 % of cloud was marched to the
 // cloud (300-2000 blocks) and the sky beside it to 1500 with another estimate: an edge along the
 // cover line, the noon disc's (bliss_source_diff row 2, 11-28). The clouds keep their depth for TAA.
-fn cloud_fog_span(uv: vec2<f32>, rel: vec3<f32>) -> vec3<f32> {
+fn cloud_fog_span(uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
+    let front = view_depth(uv, pass_);
+    let rel = view_from_depth(uv, front);
     if look_opt(OPT_FOG_CLOUD_SPAN, 1.0) > 1.5 || scene.soft_clouds.x < 0.5 || scene.behind.z < 0.5 {
-        return rel;
-    }
-    if cloud_drawn_at(uv) <= 0.0 {
         return rel;
     }
     let size = vec2<i32>(textureDimensions(textures[render_target(u32(scene.behind.y))]));
     let at = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2(0), size - vec2(1));
     let d = textureLoad(textures[render_target(u32(scene.behind.y))], at, 0).r;
+    // Unchanged opaque depth gives exactly the same reconstructed point.
+    // No cloud coverage taps or second unprojection can extend that ray.
+    if front == d && d > 1e-7 {
+        return rel;
+    }
+    if cloud_drawn_at(uv) <= 0.0 {
+        return rel;
+    }
     if d <= 1e-7 {
         return normalize(rel) * MIST_MARCH_FAR;
     }
@@ -1143,9 +1150,16 @@ fn bloomy_fog(uv: vec2<f32>, pass_: Pass) -> f32 {
 }
 // The point the pixel at `uv` shows, camera relative: on the sky (depth 0), the march's far end.
 fn view_rel(uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
+    return view_from_depth(uv, view_depth(uv, pass_));
+}
+
+fn view_depth(uv: vec2<f32>, pass_: Pass) -> f32 {
     let size = vec2<i32>(textureDimensions(textures[render_target(pass_.depth)]));
     let at = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2(0), size - vec2(1));
-    let d = textureLoad(textures[render_target(pass_.depth)], at, 0).r;
+    return textureLoad(textures[render_target(pass_.depth)], at, 0).r;
+}
+
+fn view_from_depth(uv: vec2<f32>, d: f32) -> vec3<f32> {
     let w = scene.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, max(d, 1e-7), 1.0);
     let rel = w.xyz / w.w;
     if d <= 1e-7 {

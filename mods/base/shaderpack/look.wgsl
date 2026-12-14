@@ -137,7 +137,14 @@ fn rain_surface(c_in: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, pos: vec3<f32>, s
             // its mean (deferred.fsh: mix(mean x 0.5, sky, (y + 1)^5)); a side face seen from above
             // mirrors a look down. Ours mirrored the bright horizon itself there: pale, flat slabs on
             // the wet hillside's step faces (lksp_rainconfw, Planner 11-26).
-            let seen = mix(bliss_map_sky(r), sky_color(vec3(0.0, 1.0, 0.0)), clamp(rough * 2.0, 0.0, 1.0));
+            // Below the horizon the sky weight is zero. A fully rough
+            // film uses only the zenith, so skip the directional lookup.
+            if r.y <= -0.2 { return c; }
+            let blur = clamp(rough * 2.0, 0.0, 1.0);
+            var seen = sky_color(vec3(0.0, 1.0, 0.0));
+            if blur < 1.0 {
+                seen = mix(bliss_map_sky(r), seen, blur);
+            }
             let f = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 5.0);
             // As `mat_shine`: a rough face mirrors little (leaves and plants as the rest, as Bliss).
             let gloss = 1.0 - clamp(rough * 1.6, 0.0, 0.85);
@@ -1412,7 +1419,13 @@ fn sky_phys(dir: vec3<f32>) -> vec3<f32> {
     let t = textures[max(u32(scene.frame_look.x), 1u) - 1u];
     let el = asin(clamp(dir.y, -1.0, 1.0));
     let v = 0.5 + 0.5 * sign(el) * sqrt(abs(el) / 1.5708);
-    let fx = (atan2(dir.z, dir.x) + 3.14159) / 6.28318 * 128.0 - 0.5;
+    // At the poles (including the wet film's zenith sample) azimuth
+    // is undefined. Use zero consistently across shader backends.
+    var azimuth = 0.0;
+    if dir.x != 0.0 || dir.z != 0.0 {
+        azimuth = atan2(dir.z, dir.x);
+    }
+    let fx = (azimuth + 3.14159) / 6.28318 * 128.0 - 0.5;
     let fy = clamp(v * 64.0 - 0.5, 0.0, 63.0);
     let x0 = i32(floor(fx));
     let y0 = i32(floor(fy));
@@ -3631,11 +3644,8 @@ struct BcRay {
     dir: vec3<f32>,
     along: vec3<f32>,
     // Plane 0 (the low cumulus), plane 1 (the high's fog plane), the altostratus under it and over it.
-    a0: vec2<f32>,
     b0: vec2<f32>,
-    a1: vec2<f32>,
     b1: vec2<f32>,
-    a2: vec2<f32>,
     b2: vec2<f32>,
     a2o: vec2<f32>,
     b2o: vec2<f32>,
@@ -3652,22 +3662,16 @@ struct BcRay {
 fn bc_ray(dir: vec3<f32>) -> BcRay {
     let l = light_dir();
     let along = bc_projection(l);
-    let ey = scene.eye.y;
-    let h0 = BC_L0 + 30.0;
-    let h1 = BC_L1 + 30.0;
-    // q(t) = dir.xz t + along.xz (h - eye.y - dir.y t): a + b t.
+    // bc_map_centre(h) is the projected eye at each layer, so
+    // below a layer its ray starts exactly at the map centre.
+    // Above the alto layer the lookup is unprojected.
+    let c2 = along.xz * (BC_ALTO - scene.eye.y);
     let slope = dir.xz - along.xz * dir.y;
-    let c0 = bc_map_centre(h0);
-    let c1 = bc_map_centre(h1);
-    let c2 = bc_map_centre(BC_ALTO);
     return BcRay(
         dir,
         along,
-        (along.xz * (h0 - ey) - c0) / BC_MAP_SPAN.x + 0.5,
         slope / BC_MAP_SPAN.x,
-        (along.xz * (h1 - ey) - c1) / BC_MAP_SPAN.z + 0.5,
         slope / BC_MAP_SPAN.z,
-        (along.xz * (BC_ALTO - ey) - c2) / BC_MAP_SPAN.w + 0.5,
         slope / BC_MAP_SPAN.w,
         -c2 / BC_MAP_SPAN.w + 0.5,
         dir.xz / BC_MAP_SPAN.w,
@@ -3701,13 +3705,13 @@ fn bc_shadow_ray(r: BcRay, t: f32) -> f32 {
     var u2 = vec2(-1.0);
     if on {
         if w.y <= BC_L0 + 30.0 {
-            u0 = bc_map_in(r.a0 + r.b0 * t, r.margin);
+            u0 = bc_map_in(vec2(0.5) + r.b0 * t, r.margin);
         }
         if w.y <= h1 {
-            u1 = bc_map_in(r.a1 + r.b1 * t, r.margin);
+            u1 = bc_map_in(vec2(0.5) + r.b1 * t, r.margin);
         }
         if w.y <= BC_ALTO {
-            u2 = bc_map_in(r.a2 + r.b2 * t, r.margin);
+            u2 = bc_map_in(vec2(0.5) + r.b2 * t, r.margin);
         } else {
             u2 = bc_map_in(r.a2o + r.b2o * t, r.margin);
         }
@@ -6011,6 +6015,10 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     let direct_fog = sun * sun_phase;
     let direct_live = any(sun != vec3(0.0));
     let steps = select(n, 4u, cost == 5u);
+    let storm_map = scene.storm_map.x > 0.5 && open > 0.0 && span > 48.0;
+    let horizontal = length(dir.xz);
+    let strength = fog_strength();
+    let air_base = rayleigh * air_amt;
     let skip = look_opt(OPT_FOG_SKIP, 1.0) > 0.75;
     let cloud_ray = look_opt(OPT_FOG_CLOUD_RAY, 1.0) > 0.75 && from_sky;
     let cray = bc_ray(dir);
@@ -6028,7 +6036,7 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
             d = bliss_fog_density_k(at, fk) * open;
         }
         if clearing > 0.0 && cost != 4u {
-            d += 0.00042 * clearing * open * fog_strength() * (1.0 - smoothstep(40.0, 200.0, t))
+            d += 0.00042 * clearing * open * strength * (1.0 - smoothstep(40.0, 200.0, t))
                 * (1.0 - smoothstep(BC_L0 - 80.0, BC_L0, at.y));
         }
         // A storm's dust or blowing snow (ours: Bliss has none), in the same march, its own colour.
@@ -6041,8 +6049,8 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         // under the deck. The existing march supplies depth and sunlight.
         var front_light = vec3(0.0);
         var front_density = 0.0;
-        if scene.storm_map.x > 0.5 && t > 48.0 && t < 1200.0 && at.y < BC_L0 + 45.0 && open > 0.0 {
-            let reach_xz = length(dir.xz) * t;
+        if storm_map && t > 48.0 && t < 1200.0 && at.y < BC_L0 + 45.0 {
+            let reach_xz = horizontal * t;
             let blend = smoothstep(48.0, 180.0, reach_xz);
             let cell = storm_cell(dir.xz * t);
             let height = max(0.0, at.y - cell.a);
@@ -6055,7 +6063,7 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
                 let drift = scene.weather_flow.xy;
                 let q = (at.xz + atmosphere_origin().xz - drift) * 0.018;
                 let shape = 0.62 + 0.65 * noise3(vec3(q, at.y * 0.003));
-                let factor = blend * open * shape * fog_strength();
+                let factor = blend * open * shape * strength;
                 front_density = (dust + rain + mist) * factor;
                 front_light = (vec3(0.93, 0.62, 0.34) * dust + vec3(0.88, 0.93, 1.0) * mist
                     + vec3(0.39, 0.49, 0.62) * rain * (1.0 - 0.4 * cell.b)) * factor;
@@ -6110,7 +6118,7 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         // raised with the eye (CloudLayer0_height + max(eyeAltitude - (height - 100), 0)).
         if cost != 3u {
             let up = max(at.y - BLISS_AIR_FLOOR, 0.0);
-            let r_k = rayleigh * air_amt * exp2(-up / 8000.0 * 6.0) * below;
+            let r_k = air_base * exp2(-up / 8000.0 * 6.0) * below;
             let m_k = ATM_MIE * (air_amt * exp2(-up / 1200.0 * 7.0) * below + 300.0 * d * 8.0);
             let ext = r_k + vec3(m_k);
             let a_kept = exp(-ext * step);
