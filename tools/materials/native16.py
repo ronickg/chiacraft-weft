@@ -116,9 +116,14 @@ def build(resourcepacks):
     for wood, polish in [('oak', 63), ('spruce', 54)]:
         write_maps(folder, [f'planks_{wood}'], joints(4, 13), 13, polish, 42)
         write_maps(folder, [f'log_{wood}'], carved(BARK, 16, vertical=True), 16, polish - 30, 51)
+    # Porous soil has a weak dry reflection. Its albedo doesn't provide
+    # a reliable height field, so leave the normal channel untouched.
+    for tile, pores in [('dirt', 61), ('coarse_dirt', 57), ('rooted_dirt', 60),
+                        ('dirt_path_top', 53), ('grass_top', 59)]:
+        Image.new('RGBA', (16, 16), (20, 10, pores, 255)).save(folder / f'{tile}_s.png')
     (pack / 'pack.cfg').write_text(
         'name = Native 16 relief\nmaterial_overlay = mcvanilla\n'
-        'description = Brick, cobble, oak and spruce maps. Place above mcvanilla.\n')
+        'description = Brick, cobble, soil, oak and spruce maps. Place above mcvanilla.\n')
 
 
 if __name__ == '__main__':

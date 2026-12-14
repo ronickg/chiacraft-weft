@@ -79,3 +79,22 @@ Reload packs with F3+T after editing files. Keep the original Minecraft art loca
 
 ## Shader packs
 A shader pack is a different thing: it replaces the engine's own shaders (blocks, mobs, particles, the interface) rather than assets. It lives in `shaderpacks/`, is picked in **Settings > Shader Packs** and only one can be on at a time. Everything about it is in the [shaders guide](shaders.md#shader-packs).
+
+### Native 16 in ChiaCraft
+
+Select the ChiaCraft shader pack and High or Ultra parallax. Keep material normals
+and specular enabled. The sun and nearby lamps use the eye ray's height hit to
+shade recesses. Local lights require lamp shadows. The bevel is a shading effect
+on exposed full blocks and does not alter collision or the block silhouette.
+
+For the standard rain look, leave Remix rain and the alternate rain darkening
+off. Height in normal alpha controls where water pools. Porosity in specular blue
+controls darkening and how long surfaces look damp. Native 16 adds specular-only
+maps for soil and grass, so the dirt colours don't become pits. A slope sheds
+standing water and sky light estimates shelter. This is a local approximation
+using the weather system's moisture and puddle history, without per-block fluid
+simulation. Near detail blends back to the ordinary rain appearance by 24 blocks.
+
+References for the technique include [Tatarchuk on filtered parallax visibility](https://www.realtimerendering.com/advances/s2006/Tatarchuk-POM.pdf),
+[Lagarde on wet materials](https://seblagarde.wordpress.com/2013/04/14/water-drop-3b-physically-based-wet-surfaces/)
+and the [LabPBR channel definitions](https://shaderlabs.org/wiki/LabPBR_Material_Standard).

@@ -61,6 +61,11 @@ fn ground_wet() -> f32 {
 // `leafy`: leaves and plants, wet less. The world's pass and the path tracer both (`pathtrace.wgsl`:
 // traced, the ground stayed dry and bright in the rain, w27).
 fn rain_on_ground(c_in: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, pos: vec3<f32>, sky: f32, leafy: bool) -> vec3<f32> {
+    return rain_surface(c_in, n, rel, pos, sky, leafy, rain_smooth(sky, pos));
+}
+
+fn rain_surface(c_in: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, pos: vec3<f32>, sky: f32,
+                leafy: bool, smoothness: f32) -> vec3<f32> {
     var c = c_in;
     if remix_rain_on() {
         return c;
@@ -101,7 +106,7 @@ fn rain_on_ground(c_in: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, pos: vec3<f32>,
         // Side faces half as smooth (Bliss's own (n.y / 2 + 1/2), from its puddles' shape): fully wet
         // and mirror-smooth, a wall seen edge-on mirrored the bright sky as a flat pale slab, brighter
         // than anything on the slope (lksp_rainconfw, lksp_wetfacesw; Planner 11-26: a roughness floor).
-        let w = rain_smooth(sky, pos) * clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+        let w = smoothness * clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
         if w > 0.0 {
             let v = -normalize(rel);
             let rough = (1.0 - w) * (1.0 - w);

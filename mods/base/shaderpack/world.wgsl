@@ -1172,6 +1172,37 @@ fn lamp_weight(i: u32) -> f32 {
     return smoothstep(0.0, 1.5, length(local_lamp(4u).xyz) - length(local_lamp(i).xyz));
 }
 
+// Round only convex edges of full, solid material cubes. A neighbouring
+// cube on the same plane keeps the shared edge perfectly flat. Use the
+// geometric face for visibility, precipitation and the texture frame.
+fn eased_normal(in: VOut, m: Mat, mapped: vec3<f32>) -> vec3<f32> {
+    if !m.has || in.dist >= 10.0 || pom_level() < 2u || in.glow != 0xffffffffu ||
+        fantasy_opt(OPT_MAT_NORMALS) < 0.5 || scene.rt.x > 1.5 || LEAF_CUBE {
+        return mapped;
+    }
+    let p = in.rel + g.cam_frac.xyz;
+    let axis = round(in.normal);
+    if dot(axis, axis) != 1.0 || abs(dot(p - round(p), axis)) > 0.001 {
+        return mapped;
+    }
+    let offset = fract(p) - 0.5;
+    let gap = vec3(0.5) - abs(offset) + abs(axis);
+    let radius = 0.016;
+    if min(gap.x, min(gap.y, gap.z)) >= radius {
+        return mapped;
+    }
+    let cell = vec3<i32>(floor(p - axis * 0.01)) + g.cam_cube.xyz * 16;
+    if !solid_at(cell) {
+        return mapped;
+    }
+    var bend = sign(offset) * (vec3(1.0) - smoothstep(vec3(0.0), vec3(radius), gap));
+    if bend.x != 0.0 && solid_at(cell + vec3(i32(sign(offset.x)), 0, 0)) { bend.x = 0.0; }
+    if bend.y != 0.0 && solid_at(cell + vec3(0, i32(sign(offset.y)), 0)) { bend.y = 0.0; }
+    if bend.z != 0.0 && solid_at(cell + vec3(0, 0, i32(sign(offset.z)))) { bend.z = 0.0; }
+    let weight = 0.65 * max(dot(mapped, axis), 0.0) * (1.0 - smoothstep(5.0, 10.0, in.dist));
+    return normalize(mapped + bend * weight);
+}
+
 // Integrate a small footprint on the air side of a block face. The
 // centre cell is open, so only its three nearest neighbours can cover
 // the footprint. The weights vanish at each neighbour change, including
@@ -1203,12 +1234,15 @@ fn face_contact(in: VOut) -> f32 {
     // Add a tight core using the same blockers. Taper along the edge
     // where a post ends, but keep coverage constant on a continuous wall.
     let gap = vec2(0.5) - abs(vec2(dot(f, vec3<f32>(u)), dot(f, vec3<f32>(v))));
-    let tight = vec2(1.0) - smoothstep(vec2(0.0), vec2(0.18), gap);
+    // A narrow contact and a softer shoulder. Reuse the same occupancy
+    // samples so a line can only form beside a real blocker.
+    let tight = vec2(1.0) - mix(smoothstep(vec2(0.0), vec2(0.06), gap),
+                                smoothstep(vec2(0.0), vec2(0.23), gap), 0.56);
     let seam = max(select(0.0, tight.x * select(1.0 - b, 1.0, diagonal), side_u),
                    select(0.0, tight.y * select(1.0 - a, 1.0, diagonal), side_v));
     let contact = max(seam, select(0.0, tight.x * tight.y * 0.5, diagonal));
     let fade = 1.0 - smoothstep(14.0, 23.0, in.dist);
-    return 1.0 - min(0.91, closed * 1.08 + contact * 0.29) * fade;
+    return 1.0 - min(0.91, closed * 1.04 + contact * 0.36) * fade;
 }
 
 struct LampMask {
@@ -1227,7 +1261,8 @@ fn lamp_mask(in: VOut) -> LampMask {
     if any(scene.hand_light.rgb > vec3(0.0)) {
         let hand_range = distance(q, scene.hand.xyz);
         if hand_range < 10.0 {
-            mask.held = mix(lamp_path(scene.hand.xyz, q), 1.0, smoothstep(9.0, 10.0, hand_range));
+            let visibility = lamp_path(scene.hand.xyz, q) * lamp_relief(in, scene.hand.xyz - in.rel);
+            mask.held = mix(visibility, 1.0, smoothstep(9.0, 10.0, hand_range));
         }
     }
     let level = max(in.light.y, max(in.light.z, in.light.w)) * 15.0;
@@ -1252,7 +1287,7 @@ fn lamp_mask(in: VOut) -> LampMask {
         if share <= 0.0 {
             continue;
         }
-        let vis = mix(1.0, lamp_path(f.xyz, q), reach);
+        let vis = mix(1.0, lamp_path(f.xyz, q) * lamp_relief(in, f.xyz - in.rel), reach);
         mask.sheen[i] = vis;
         covered = max(covered, share);
         visible = max(visible, share * vis);
@@ -1292,8 +1327,13 @@ fn wood_axis(in: VOut, n: vec3<f32>, m: Mat) -> vec3<f32> {
 // light and view have opposite projections along a fibre. Squaring the
 // mismatch keeps the response invariant to mirroring a tile.
 fn fibre_peak(axis: vec3<f32>, v: vec3<f32>, l: vec3<f32>, sharpness: f32) -> f32 {
-    let mismatch = dot(axis, v + l);
-    return exp2(-sharpness * mismatch * mismatch);
+    // Normalise by the half-vector length. The original response
+    // broadened to a flat band as view and light became opposed.
+    let sum = v + l;
+    let h2 = dot(sum, sum);
+    let along = dot(axis, sum);
+    let peak = exp2(-3.0 * sharpness * along * along / max(h2, 0.08));
+    return peak * smoothstep(0.0, 0.08, h2);
 }
 
 // Shape only the light reaching the receiver. Keep the coloured lobe
@@ -1301,7 +1341,7 @@ fn fibre_peak(axis: vec3<f32>, v: vec3<f32>, l: vec3<f32>, sharpness: f32) -> f3
 fn wood_sheen(in: VOut, m: Mat, n: vec3<f32>, axis: vec3<f32>, light: vec3<f32>,
               mask: LampMask, wet: f32) -> vec3<f32> {
     let v = -normalize(in.rel);
-    let sharpness = mix(6.0, 16.0, m.smoothness + 0.5 * wet) / (1.0 + 18.0 * MAT_NVAR);
+    let sharpness = mix(6.0, 18.0, min(1.0, m.smoothness + 0.5 * wet)) / (1.0 + 18.0 * MAT_NVAR);
     let sun = min(light, LIGHT_SUN);
     let fill = max(light - sun, vec3(0.0));
     let direct = sun * fibre_peak(axis, v, light_dir(), sharpness);
@@ -1329,7 +1369,8 @@ fn wood_sheen(in: VOut, m: Mat, n: vec3<f32>, axis: vec3<f32>, light: vec3<f32>,
         let k = max(held.r, max(held.g, held.b)) * mask.held * max(dot(n, l), 0.0);
         lamps = max(lamps, k * fibre_peak(axis, v, l, sharpness));
     }
-    let amount = (0.12 + 1.8 * m.smoothness) * (1.0 + 0.65 * wet);
+    // A continuous water layer hides the fibres under its own reflection.
+    let amount = (0.12 + 1.8 * m.smoothness) * m.ao * (1.0 - 0.55 * wet * FILM_SHARE);
     let fade = 1.0 - smoothstep(10.0, 24.0, in.dist);
     return (direct + fill * max(0.78 * sky * sky_peak, lamps)) * amount * fade;
 }
@@ -1578,7 +1619,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     // metal loses its own diffuse light to the sun's highlight and the sky's reflection. Textures
     // without maps are as before.
     let mat = shade_mat(in, albedo_in.rgb);
-    let n = mat_normal(mat, n0, in.rel, mat_frame_uv(in));
+    let n = eased_normal(in, mat, mat_normal(mat, n0, in.rel, mat_frame_uv(in)));
     let dnx = dpdx(n);
     let dny = dpdy(n);
     MAT_NVAR = min(0.5 * (dot(dnx, dnx) + dot(dny, dny)), 0.18);
@@ -1759,21 +1800,23 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
         && fantasy_opt(OPT_RAIN_DARK) < 0.5 && !in_liquid() {
         let near = 1.0 - smoothstep(12.0, 24.0, in.dist);
         if top {
-            film = rain_smooth(in.light.x, in.pos);
-            if film > 0.0 {
-                let pores = select(select(0.25, 0.92, in.kind.x == TINT_GRASS), mat.porosity, mat.has);
-                absorbed = film * (0.26 + 0.23 * pores) * near;
-                FILM_SHARE = wet_coverage(in, film, pores, mat);
-                // A continuous film levels fine relief before drop rings
-                // disturb it. Thin wet spots still follow individual stones.
-                let filled = smoothstep(0.31, 0.85, FILM_SHARE);
-                // Floor the smoothing on rough wet stone to keep its
-                // texel normals from flashing at grazing angles.
+            let exposure = rain_fog_at(in.pos.y) * smoothstep(0.9, 1.0, in.light.x) * (1.0 - snow);
+            if !remix_rain_on() &&
+                max(local_rain(), max(ground_wet(), scene.canopy.z)) > 0.0 {
+                var layer = WaterLayer(0.0, 0.0, 0.0, 0.0);
+                if exposure > 0.0 {
+                    layer = water_layer(in, mat, exposure, n0.y);
+                }
+                absorbed = layer.darkening * near;
+                FILM_SHARE = mix(1.0, layer.coverage, near);
+                FILM_FINISH = mix(rain_smooth(in.light.x, in.pos), layer.finish, near);
+                film = FILM_FINISH;
+                // The meniscus rises over fine bumps, with no change to
+                // dry texels. Only active rainfall excites the water.
                 let blur = clamp(MAT_NVAR * 4.0, 0.0, 0.62);
-                let level = near * film * mix(0.26 + blur, 0.92, filled);
+                let level = near * mix(film * (0.19 + blur), 0.97, layer.filled);
                 wet_n = normalize(mix(n, n0, level));
-                let strength = local_rain() * smoothstep(0.35, 0.85, FILM_SHARE)
-                    * smoothstep(0.8, 0.98, n0.y) * (1.0 - smoothstep(5.0, 10.0, in.dist));
+                let strength = local_rain() * layer.filled * (1.0 - smoothstep(5.0, 10.0, in.dist));
                 if strength > 0.001 {
                     let ripple = film_rings(in.pos.xz, scene.params.w) * strength;
                     wet_n = normalize(wet_n + vec3(ripple.x, 0.0, ripple.y));
@@ -1784,11 +1827,13 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
             // decays independently of gust direction once the rain stops.
             let facing = clamp(-dot(wind_now(), n0.xz) * 0.14, 0.0, 1.0);
             let rain = local_rain() * (0.24 + 0.76 * facing);
-            let damp = max(rain, 0.28 * ground_wet()) * rain_fog_at(in.pos.y)
-                * smoothstep(0.82, 1.0, in.light.x) * near;
+            let retained = mix(ground_wet(), sqrt(ground_wet()), mat.porosity);
+            let damp = max(rain, 0.40 * retained) * rain_fog_at(in.pos.y)
+                * smoothstep(0.82, 1.0, in.light.x) * near * (1.0 - snow);
             absorbed = damp * (0.21 + 0.44 * mat.porosity);
             FILM_SHARE = 1.0 - damp * mat.porosity * 0.76;
             film = damp * (1.0 - mat.porosity) * 0.35;
+            FILM_FINISH = mix(rain_smooth(in.light.x, in.pos), film, near);
         }
     }
     // A coating near a blocker sees less of the sky.
@@ -1801,7 +1846,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
         lit = vec4(lit.rgb + sheen * sqrt(max(albedo.rgb, vec3(0.0))) * (1.0 - snow), lit.a);
     }
     let diffuse = lit.rgb * (1.0 - absorbed);
-    let wet = rain_on_ground(diffuse, wet_n, in.rel, in.pos, in.light.x, leafy);
+    let wet = rain_surface(diffuse, wet_n, in.rel, in.pos, in.light.x, leafy, film_finish(in));
     lit = vec4(mix(diffuse, wet, FILM_SHARE), lit.a);
     // An exposed water film and the dry surface share one lamp loop.
     // No second local highlight over a traced reflection or a light source.
@@ -1956,6 +2001,50 @@ fn shade_mat(in: VOut, albedo: vec3<f32>) -> Mat {
 var<private> MAT_UV: vec2<f32> = vec2(0.0);
 var<private> MAT_LOD: f32 = -1.0;
 var<private> POM_SUN: f32 = 1.0;
+
+// Reuse the eye ray's hit for the sun and matched nearby lamps. Tangents
+// convert a world-space direction to UV travel per unit of height.
+struct ReliefHit {
+    ni: u32,
+    uv: vec2<f32>,
+    lod: f32,
+    u: vec3<f32>,
+    v: vec3<f32>,
+    recess: f32,
+    strength: f32,
+}
+var<private> RELIEF_HIT: ReliefHit;
+
+fn relief_visibility(n: vec3<f32>, l: vec3<f32>, taps: i32, softness: f32) -> f32 {
+    let hit = RELIEF_HIT;
+    let cosine = dot(n, l);
+    if hit.strength <= 0.0 || cosine <= 0.02 {
+        return 1.0;
+    }
+    let travel = vec2(dot(l, hit.u), dot(l, hit.v)) / max(cosine, 0.14);
+    // Use the largest blocker, so a wider sampling budget refines the
+    // horizon without repeatedly darkening the very same occluder.
+    var blocked = 0.0;
+    for (var i = 1; i <= rolled(8); i++) {
+        if i > taps { break; }
+        let rise = hit.recess * f32(i) / f32(taps + 1);
+        let uv = pom_wrap(hit.uv + travel * rise);
+        let h = mat_height(hit.ni, uv, hit.lod);
+        let excess = h - (1.0 - hit.recess + rise);
+        let width = 0.012 + softness * rise;
+        blocked = max(blocked, smoothstep(0.005, 0.005 + width, excess));
+    }
+    return 1.0 - blocked * hit.strength * smoothstep(0.02, 0.10, cosine);
+}
+
+fn lamp_relief(in: VOut, delta: vec3<f32>) -> f32 {
+    if RELIEF_HIT.strength <= 0.0 || in.dist >= 10.0 {
+        return 1.0;
+    }
+    let l = delta * inverseSqrt(max(dot(delta, delta), 0.001));
+    let vis = relief_visibility(in.normal, l, 3, 0.55);
+    return mix(1.0, vis, 0.76 * (1.0 - smoothstep(5.0, 10.0, in.dist)));
+}
 // Sharp parallax's wall (`base:mat_pom_sharp`): where the ray met a texel's side, that side's normal in
 // the texture's frame (x along u, y along v, as `Mat.n`) times how much of it to take (by the step's
 // size), which `shade_mat` blends into the map's; zero elsewhere.
@@ -2059,7 +2148,9 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
     let fade = smoothstep(far * 0.6, far, in.dist);
     // The depth at height 0 (blocks): LabPBR's quarter block times `base:mat_pom_depth`.
     // Relief also fades out at near-grazing angles, where long rays tore the tiles (mm3 shots).
-    let graze = smoothstep(0.03, 0.2, cos_v);
+    // Bound the lateral travel smoothly at grazing angles. Keep the
+    // colour, normal and material maps on the same displaced coordinate.
+    let graze = smoothstep(0.045, 0.26, cos_v);
     var depth = 0.25 * look_opt(OPT_MAT_POM_DEPTH, 1.0) * (1.0 - fade) * graze;
     // Framed lights have a shallow inset. Deep repeating relief wraps the
     // bright panel around the corner as the camera passes the lantern.
@@ -2070,7 +2161,7 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
     // Along the view ray, uv per block of depth; the full depth's offset (grazing capped at
     // about 2.9x depth: 5x tore iron and slate edges).
     let tdir = vec2(dot(d, t) / max(dot(t, t), 1e-8), dot(d, b) / max(dot(b, b), 1e-8));
-    let span = tdir * depth / max(cos_v, 0.35);
+    let span = tdir * depth * inverseSqrt(0.10 + 0.90 * cos_v * cos_v);
     let lod = mat_lod(in.size, du, dv);
     // More steps where the ray is long (grazing), Tatarchuk's rule, and for the smooth march at
     // least two a texel it crosses at the mip (up to twice the level's count): a rivet's top
@@ -2208,20 +2299,11 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
     // over the ray darkens it, softly (Complementary's 1 - 4 * rise per step).
     let l = light_dir();
     let cos_l = dot(l, n);
-    if level >= 2u && cos_l > 0.02 {
-        let h0 = 1.0 - f_hit;
-        let ldir = vec2(dot(l, t) / max(dot(t, t), 1e-8), dot(l, b) / max(dot(b, b), 1e-8)) * depth / max(cos_l, 0.2);
-        let k = select(4, 8, level >= 3u);
-        var lit = 1.0;
-        for (var j = 1; j <= rolled(8); j++) {
-            if j > k {
-                break;
-            }
-            let rise = (1.0 - h0) * f32(j) / f32(k + 1);
-            let hj = mat_height(ni, pom_wrap(uv + ldir * rise), lod);
-            lit *= clamp(1.0 - 4.0 * (hj - (h0 + rise)), 0.0, 1.0);
-        }
-        POM_SUN = mix(lit, 1.0, fade);
+    if level >= 2u && f_hit > 0.005 && depth > 0.0 {
+        let weight = smoothstep(0.005, 0.035, f_hit) * (1.0 - fade) * graze;
+        RELIEF_HIT = ReliefHit(ni, uv, lod, t * (depth / max(dot(t, t), 1e-8)),
+            b * (depth / max(dot(b, b), 1e-8)), f_hit, weight);
+        POM_SUN = relief_visibility(n, l, select(4, 8, level >= 3u), 0.20);
     }
     // Deep texels out of the sun (`base:mat_pom_deep`), as Bliss's grout: its POM writes the hit's depth
     // (all_solid.fsh, gl_FragDepth) and its shadow lookup pushes the point out by its normal offset,
@@ -2340,12 +2422,10 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
     // Keep direct sun and traced hits independent of ambient occlusion.
     let spec_open = select(mix(1.0, ao, 0.28 + 0.72 * a), 1.0, scene.rt.w > 0.5);
     MAT_SKY_KEEP = vec3(1.0);
-    // Bliss's rule (`base:mat_sky_bliss` 1, default; bliss_source_diff row 3, 11-28; specular.glsl's
-    // DoSpecularReflections, method only): a texel mirrors the sky only if F0 (1 - 1.3 r) > 0.01
-    // (rough slate never does), it sees the sky with its clouds at the mirror direction (not the zenith),
-    // gated by the sky light (L - 0.8) x 7, and that mirror takes the place of the diffuse by
-    // F0 + (1 - F0) Fresnel rather than adding to it. As made (2) every texel added at least 15 % x
-    // Fresnel of the zenith's blue: sunlit slate's walls and bevels went cyan.
+    // The dry dielectric's mirror share should approach zero smoothly
+    // with roughness. The old binary cutoff reflected sharp clouds on
+    // matte stone at grazing angles. Only the separate water layer
+    // should recover those reflections when the joints fill.
     // (chiacraft, mac-shader-compile) Both ways ask the traced view at one place, after each one's own
     // sky and in the same order as before: Metal's compiler inlines every call, and the two calls
     // had been two copies of the whole traced view in the water and glass shaders.
@@ -2355,7 +2435,13 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
     var sky = vec3(0.0);
     if bliss {
         gate = clamp((in.light.x - 0.8) * 7.0, 0.0, 1.0);
-        mirror = gate > 0.0 && luma(m.f0) * (1.0 - m.rough * 1.3) > 0.01;
+        let response = luma(m.f0) * (1.0 - m.rough * 1.3);
+        if m.metal < 0.5 && scene.rt.w < 0.5 {
+            gate *= smoothstep(0.003, 0.024, response) * (1.0 - smoothstep(0.17, 0.70, sqrt(a2)));
+            mirror = gate > 0.0;
+        } else {
+            mirror = gate > 0.0 && response > 0.01;
+        }
         if mirror {
             sky = sky_map_at(r);
         }
@@ -2393,6 +2479,15 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
 // reflection mask. The sky, lamp highlights and screen hits must agree
 // about which parts of the stone are smooth enough to mirror.
 var<private> FILM_SHARE: f32 = 1.0;
+// Negative outside the near material path. All reflections on a
+// wet surface must agree about how smooth its water layer is.
+var<private> FILM_FINISH: f32 = -1.0;
+fn film_finish(in: VOut) -> f32 {
+    if FILM_FINISH >= 0.0 {
+        return FILM_FINISH;
+    }
+    return rain_smooth(in.light.x, in.pos);
+}
 
 // Share the actual film normal with the screen reflection's Fresnel term.
 var<private> FILM_NORMAL: vec3<f32> = vec3(0.0, 1.0, 0.0);
@@ -2421,26 +2516,44 @@ fn film_rings(xz: vec2<f32>, time: f32) -> vec2<f32> {
     return slope * 1.45;
 }
 
-fn wet_coverage(in: VOut, film: f32, pores: f32, mat: Mat) -> f32 {
-    // Anchor depressions to the paving, fading the fine grain first.
-    let p = in.pos.xz;
-    let basins = fire_noise2(p * 0.84, 137u);
-    let grain = fire_noise2(p * 5.8, 139u) * (1.0 - smoothstep(5.0, 13.0, in.dist));
-    let water = clamp(scene.canopy.z, 0.0, 1.0);
-    // Retain water in shallow joints without needing exaggerated POM.
-    let hollow = select(0.0, max(1.0 - mat.height, 1.0 - mat.ao), mat.has);
-    // Rain joins small depressions first. A porous raised face
-    // retains a thin, rough film between the pools.
-    let pool = 0.78 * basins + 0.21 * grain + 0.65 * hollow + 0.52 * water
-        + 0.10 * film - 0.38 * (1.0 - film) - 0.24 * pores;
-    let filled = smoothstep(-0.19, 0.48, pool);
-    let skin = mix(0.42, 0.15, pores);
-    let coat = mix(skin, 0.98, filled) * (0.96 + 0.04 * grain);
-    return mix(coat, 1.0, smoothstep(12.0, 24.0, in.dist));
+// Damp pores change diffuse colour before enough water accumulates
+// to form a smooth interface. Puddles outlive the faster ground-wet
+// channel. Both amounts use the engine's weather history, never frame age.
+struct WaterLayer {
+    darkening: f32,
+    coverage: f32,
+    finish: f32,
+    filled: f32,
 }
 
-// Local area lights. Roughness spreads the highlight, whereas a
-// continuous water coat takes over the narrower reflection at grazing angles.
+fn water_layer(in: VOut, mat: Mat, exposure: f32, slope: f32) -> WaterLayer {
+    let soil = in.kind.x == TINT_GRASS;
+    let pores = clamp(select(select(0.25, 0.92, soil), mat.porosity, mat.has), 0.0, 1.0);
+    let polish = select(0.18, mat.smoothness, mat.has);
+    let stored = clamp(scene.canopy.z, 0.0, 1.0);
+    let rain = local_rain();
+    let damp = ground_wet();
+    let saturation = mix(damp, sqrt(damp), pores);
+    let absorbed = exposure * max(saturation, rain * (0.48 + 0.32 * pores));
+
+    // A shared water line crosses recessed joints before the raised
+    // surfaces. Work in LabPBR height units, independent of painted AO.
+    let p = in.pos.xz;
+    let basin = fire_noise2(p * 0.84, 137u);
+    let grit = fire_noise2(p * 5.8, 139u) * (1.0 - smoothstep(5.0, 13.0, in.dist));
+    let recess = select(0.0, smoothstep(0.006, 0.100, 1.0 - mat.height), mat.has);
+    let flat = smoothstep(0.84, 0.995, slope);
+    let supply = exposure * min(1.0, 0.26 * rain + 0.28 * damp + 0.86 * stored);
+    let line = supply + 0.31 * basin + 0.055 * grit + 0.49 * recess - 0.25 * pores;
+    let filled = flat * smoothstep(0.045, 0.34, supply) * smoothstep(0.40, 0.70, line);
+    let skin = exposure * max(rain, damp * damp * 0.55);
+    let coat = skin * (0.54 - 0.36 * pores + 0.15 * polish);
+    let coverage = mix(coat, 0.99, filled);
+    let finish = mix(skin * mix(0.56, 0.94, polish), 0.97, filled);
+    let stain = max(absorbed, filled) * (0.13 + 0.43 * pores) * (1.0 - mat.metal);
+    return WaterLayer(stain, coverage, finish, filled);
+}
+
 struct LampFinish {
     dry: vec3<f32>,
     sharpness: f32,
@@ -2494,7 +2607,7 @@ fn lamp_sheen(in: VOut, n: vec3<f32>, film: f32, mat: Mat, lamps_mask: LampMask,
         let gain = (0.62 + 4.0 * FILM_SHARE) * (0.84 + 1.30 * grazing * grazing);
         let finish_gloss = select(1.0, mix(0.42, 1.35, polish), mat.has);
         coat.gloss = mix(39.0 * finish_gloss, 152.0, wet);
-        coat.film = film * gain * breakup;
+        coat.film = wet * gain * breakup;
     }
     var sheen = vec3(0.0);
     if hand > 0.0 {
@@ -2529,7 +2642,7 @@ fn lamp_sheen(in: VOut, n: vec3<f32>, film: f32, mat: Mat, lamps_mask: LampMask,
 // rain strengthens; through the sun's shadow. Faded in over the first fifth of the wetness, where
 // a nearly rough lobe would only add a grey sheen (a face without maps has no highlight dry).
 fn rain_sun(in: VOut, n: vec3<f32>) -> vec3<f32> {
-    let w = rain_smooth(in.light.x, in.pos);
+    let w = film_finish(in);
     if w <= 0.0 || scene.sun.w <= 0.0 {
         return vec3(0.0);
     }
@@ -2558,7 +2671,7 @@ fn rain_mirror_alpha(in: VOut) -> f32 {
     if scene.frame.x < 0.5 || fantasy_opt(OPT_RAIN_DARK) >= 0.5 || fantasy_opt(OPT_RAIN_MIRROR) < 0.5 {
         return 0.0;
     }
-    let w = rain_smooth(in.light.x, in.pos);
+    let w = film_finish(in);
     // Not leaves and plants: their holes and crossed quads trace as broken mirrors.
     if w <= 0.0 || in.kind.z != 0u || in.kind.x == TINT_FOLIAGE {
         return 0.0;
