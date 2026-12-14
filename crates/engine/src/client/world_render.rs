@@ -3004,7 +3004,11 @@ impl WorldRenderer {
         if cascade == 1 && self.lod_shadow_pipe.is_some() {
             use super::lod::{ALWAYS, BESIDE_CUBES, FOREST, PLANTS, SURFACE};
             let trees = self.forest_shadows();
-            self.far_forest_quads = 0;
+            // The diagnostic is read at the start of the next refresh.
+            // Count every share of this map, including the first after a restart.
+            if part.0 == 0 {
+                self.far_forest_quads = 0;
+            }
             // chiacraft (masked parent, `core:lod_masked_parent`): the parents drawn over part of themselves cast
             // over that part (`lod_masked`; the pack's `fs_lod_shadow` cuts the rest), their crowns left out.
             let tiles = self
