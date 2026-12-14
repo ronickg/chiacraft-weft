@@ -2102,7 +2102,12 @@ impl WorldRenderer {
             let particles = s.spawn(|| super::particles::warm_shader(assets));
             let weather = s.spawn(|| super::weather::warm_shader(assets));
             let sky = s.spawn(|| super::sky::warm_shader(assets));
-            let post = crate::post::warm_shader(assets);
+            // The live world may still use the fallback pack. Warm post
+            // with this incoming world's HDR and grading switches.
+            let post = crate::post::warm_shader(assets, crate::gpu_layout::PostBake {
+                bake: Some(bake.clone()),
+                low_only: crate::settings::post_low(),
+            });
             let join = |h: std::thread::ScopedJoinHandle<'_, Option<Shader>>| h.join().ok().flatten();
             (world.join(), join(models), join(entities), join(particles), join(weather), join(sky), post)
         });

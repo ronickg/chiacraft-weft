@@ -1382,8 +1382,6 @@ impl Running {
         part("hud");
         self.ui.reload(&mut *self.gpu, &self.assets);
         part("ui");
-        self.post.reload(&mut *self.gpu, &self.assets);
-        part("post");
         self.lang = Lang::load(&self.assets, &crate::settings::language(), self.lang.dev);
         self.look = Look::new(&self.assets, &mod_ids(), &self.lang);
         part("lang+look");
@@ -1438,6 +1436,11 @@ impl Running {
                 .for_each(|s| s.remesh_all());
             part("remesh");
         }
+        // The world publishes its active bake when its shaders load.
+        // Compose post afterwards so a pack swap cannot briefly grade
+        // the new HDR image with the previous world's settings.
+        self.post.reload(&mut *self.gpu, &self.assets);
+        part("post");
         self.rebuild_all();
         part("rebuild_all");
         if started.elapsed() > Duration::from_millis(100) {
