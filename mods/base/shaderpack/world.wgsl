@@ -2947,9 +2947,8 @@ fn wave_normal(pos: vec3<f32>, dist: f32, glance: f32) -> vec3<f32> {
         let n = wave_bliss_normal(wave_bliss_parallax(pos), dist);
         // Keep the reflection stable at a low viewing angle without
         // damping the wind-driven swells. Both water meshes use this normal.
-        let slope = mix(0.48, 0.82, smoothstep(0.05, 0.65, abs(glance)));
-        let ripple = normalize(vec3(n.x * slope, n.y, n.z * slope));
-        return weather_chop(ripple, pos.xz, dist, wind_now(), scene.weather_flow.xy);
+        return water_ripple_normal(n, pos.xz, normalize(scene.eye.xyz - pos), dist,
+            scene.weather.xy, scene.weather_flow.xyz, scene.params.w);
     }
     let t = scene.params.w;
     let p = pos.xz;
@@ -3069,7 +3068,7 @@ fn water_medium(way: f32, tint: vec3<f32>) -> WaterMedium {
     let dirt = vec3(0.65, 0.85, 1.05);
     let s = water_style();
     if s == 1u {
-        return WaterMedium(vec3(0.36, 0.075, 0.028) + 0.04 * dirt, 0.06 * vec3(0.5, 0.82, 1.0) * tint);
+        return WaterMedium(vec3(0.30, 0.105, 0.055) + 0.05 * dirt, 0.044 * vec3(0.38, 0.72, 1.0) * tint);
     }
     if s == 2u {
         return WaterMedium(vec3(0.45, 0.15, 0.04) + 0.03 * dirt, 0.05 * vec3(0.22, 0.5, 1.0) * tint);
@@ -3120,8 +3119,12 @@ fn water_scattering(rel: vec3<f32>, way: f32, shadow: f32, sky_light: f32, mediu
     let scatter = medium.scatter * select(0.62, 1.0, water_style() == 0u);
     let look = normalize(rel);
     let len = min(way, 12.0);
-    let slope = abs(look.y);
-    let sun_slope = 1.1 * slope / max(abs(light_dir().y), 0.05);
+    // Both rays bend toward the surface normal as they enter water.
+    // The underwater path stays finite even with the sun on the horizon.
+    let cosines = vec2(look.y, light_dir().y);
+    let underwater = sqrt(vec2(1.0) - (vec2(1.0) - cosines * cosines) / (1.33 * 1.33));
+    let slope = underwater.x;
+    let sun_slope = slope / underwater.y;
     let lm = clamp(sky_light, 0.0, 1.0);
     let ambient = max(p.ambient * pow(1.0 - pow(1.0 - lm, 0.5), 3.0) * (look.y * 0.3 + 0.7), vec3(0.0));
     // The same positive extinction multiplies both ambient terms at each tap.
@@ -3185,7 +3188,12 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
     var at = uv;
     var fb = straight;
     if detail > 0.0 && aim.w > 0.0 {
-        let suv = vec2(aim.x / aim.w * 0.5 + 0.5, 0.5 - aim.y / aim.w * 0.5);
+        let target_uv = vec2(aim.x / aim.w * 0.5 + 0.5, 0.5 - aim.y / aim.w * 0.5);
+        // Feather refraction on the way out of the copied image. A hard
+        // fallback snaps a whole band of the lake bed to the straight ray.
+        let margin = min(target_uv, vec2(1.0) - target_uv);
+        let valid = smoothstep(0.0, 0.055, min(margin.x, margin.y));
+        let suv = mix(uv, target_uv, select(1.0, valid, land_from_sky()));
         let half_pixel = vec2(0.5) / size;
         if all(suv >= half_pixel) && all(suv <= vec2(1.0) - half_pixel) {
             let b = behind_at(suv, size);
@@ -3219,7 +3227,11 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
         let share = direct / max(direct + bliss_luma(pal.ambient) * clamp(in.light.x, 0.0, 1.0), 1e-6);
         // The caustic pattern modulates direct sunlight only.
         if share != 0.0 && d > 0.0 && detail > 0.0 {
-            let k = mix(1.0, caustics_bliss(floor_world_b) + 0.25, detail * clamp(d, 0.0, 1.0));
+            // Redistribute sunlight across the bed without overexposing
+            // the sand. Deep water and overcast conditions lose contrast.
+            let focus = clamp(caustics_bliss(floor_world_b), 0.35, 2.4);
+            let contrast = detail * smoothstep(0.0, 0.75, d) * exp(-0.13 * d);
+            let k = mix(1.0, focus, contrast);
             seen_b += bottom * floor_t * share * (k - 1.0);
         }
         return vec4(seen_b, through);

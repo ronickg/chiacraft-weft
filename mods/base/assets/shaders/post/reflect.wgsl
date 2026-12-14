@@ -255,11 +255,13 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
         if reflect_bliss_path() {
             // With Bliss's one-step parallax, as the pack's water (`wave_bliss_parallax`).
             let at = pos.xz + scene.eye.xz;
-            n = reflect_bliss_normal(at, v.xz, scene.params.w, length(pos));
+            let swell = reflect_bliss_normal(at, v.xz, scene.params.w, length(pos));
+            n = water_ripple_normal(swell, at, -v, length(pos),
+                scene.weather.xy, scene.weather_flow.xyz, scene.params.w);
         } else {
             n = reflect_swell(pos.xz + scene.eye.xz, scene.params.w, length(pos), -v.y);
+            n = weather_chop(n, pos.xz + scene.eye.xz, length(pos), scene.weather.xy, scene.weather_flow.xy);
         }
-        n = weather_chop(n, pos.xz + scene.eye.xz, length(pos), scene.weather.xy, scene.weather_flow.xy);
     }
     var r = reflect(v, n);
     // A swell tilted so far that the ray would go down: mirror as if it were flat.
@@ -267,7 +269,7 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
         n = vec3(0.0, 1.0, 0.0);
         r = reflect(v, n);
     }
-    let fresnel = select(reflect_fresnel(dot(-v, n)), 1.0, solid);
+    let fresnel = select(reflect_fresnel(max(dot(-v, n), 0.02)), 1.0, solid);
     // Strength under 0.75 (the Low setting): as strong, in 16 longer steps that reach as far.
     let steps = select(REFLECT_STEPS, 16, cheap);
     let grow = select(1.245, 1.5, cheap);
@@ -380,7 +382,10 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
         // What the water shows of the sky that way swapped for what the screen shows (alpha 0:
         // added, `apply`).
         let swap = clamp(fresnel, 0.0, 0.97) * mask * edge * near;
-        return vec4((mirrored - reflect_map_sky(normalize(vec3(r.x, max(r.y, 0.03), r.z)))) * swap, 0.0);
+        // Subtract the same sky direction used in the surface pass.
+        let lift = mix(0.85, 1.0, reflect_bliss());
+        let sky_ray = normalize(vec3(r.x, max(r.y * lift, 0.03), r.z));
+        return vec4((mirrored - reflect_map_sky(sky_ray)) * swap, 0.0);
     }
     let amount = clamp(fresnel + select(0.15 * (1.0 - steep) * (1.0 - reflect_bliss()), 0.0, solid), 0.0, 0.97) * mask * edge * near;
     return vec4(mirrored * amount, amount);

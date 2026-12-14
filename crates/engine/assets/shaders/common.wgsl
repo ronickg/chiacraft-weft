@@ -97,6 +97,35 @@ fn weather_chop(n: vec3<f32>, at: vec2<f32>, dist: f32, wind: vec2<f32>, drift: 
     return normalize(vec3(n.x * gain, n.y, n.z * gain));
 }
 
+// The water pass and its screen-space reflection must trace the same
+// surface. The large waves are supplied by the pack. Add shorter waves
+// in world space, advected by accumulated drift rather than wind * time.
+fn water_ripple_normal(swell: vec3<f32>, at: vec2<f32>, to_eye: vec3<f32>, dist: f32,
+                       wind: vec2<f32>, flow: vec3<f32>, time: f32) -> vec3<f32> {
+    let glance = abs(to_eye.y);
+    let drift = flow.xy;
+    let rain = clamp(flow.z, 0.0, 1.0);
+    let gain = mix(0.30, 0.59, smoothstep(0.04, 0.65, glance));
+    var slope = swell.xz * (gain / max(swell.y, 0.25));
+    // Fade the shortest ripples first as the projected footprint grows.
+    let stretch = dist / max(glance, 0.08);
+    if stretch < 90.0 {
+        let p = at - 0.08 * drift;
+        let a = vec2(0.8, 0.6);
+        let b = vec2(-0.28, 0.96);
+        let phase = vec2(dot(p, a), dot(p, b)) * vec2(10.4, 18.3)
+            - time * vec2(5.1, 7.3);
+        let waves = cos(phase) * (vec2(1.0) - smoothstep(vec2(24.0, 12.0), vec2(90.0, 50.0), vec2(stretch)));
+        slope += (a * waves.x + b * waves.y * 0.65) * (0.014 + 0.010 * rain);
+    }
+    let n = weather_chop(normalize(vec3(slope.x, 1.0, slope.y)), at, dist, wind, drift);
+    // Limit slopes facing away from the eye smoothly at grazing angles.
+    // A sudden fallback to a flat normal makes the shore reflection snap.
+    let away = max(-dot(n.xz, to_eye.xz), 0.0);
+    let ratio = away / max(0.45 * glance * n.y, 1e-4);
+    return normalize(vec3(n.x, n.y * sqrt(1.0 + ratio * ratio), n.z));
+}
+
 // Match weather.rs. Each square column has one footprint and weather type.
 const CLOUD_COLUMNS: f32 = 24.0;
 

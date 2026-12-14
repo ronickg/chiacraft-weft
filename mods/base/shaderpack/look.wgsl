@@ -5959,9 +5959,9 @@ struct FogParts {
 fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_fog_in: vec3<f32>, eye_k: f32, shadows: bool) -> FogParts {
     let eye = scene.eye.xyz;
     let mu = dot(dir, light_dir());
-    // The fog's forward phase (Bliss's, x5) and Rayleigh's (its (0.1 c + 0.28) / pi).
+    // Droplets scatter forward. Molecular scattering is symmetric.
     let sun_phase = bank_phase(mu);
-    let ray_phase = (0.1 * mu + 0.28) / 3.14159;
+    let ray_phase = (3.0 / (16.0 * 3.14159265)) * (1.0 + mu * mu);
     let sky_fog = sky_fog_in * (1.0 + 5.0 * pow(clamp(dir.y * 0.5 + 0.5, 0.0, 1.0), 4.0)) * eye_k * look_opt(OPT_FOG_SKY, 1.0);
     let n = 8u;
     let e = 11.0;
@@ -6037,14 +6037,19 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     let horizontal = length(dir.xz);
     let strength = fog_strength();
     let air_base = rayleigh * air_amt;
+    // Thin lower-atmosphere aerosol layer. Let local storm fog take over
+    // in rain and keep clear views from high elevations.
+    let aerosol = air_amt * 0.000010 * (1.0 - fk.rain) * open;
+    let growth = pow(e, 1.0 / f32(steps));
     let skip = look_opt(OPT_FOG_SKIP, 1.0) > 0.75;
     let cloud_ray = look_opt(OPT_FOG_CLOUD_RAY, 1.0) > 0.75 && from_sky;
     let cray = bc_ray(dir);
     for (var i = 0u; i < rolled_u(steps); i++) {
-        let u = (f32(i) + jitter) / f32(steps);
-        let eu = pow(e, u);
-        let t = span * (eu - 1.0) / (e - 1.0);
-        let step = span * eu * log(e) / (f32(steps) * (e - 1.0));
+        // Jitter the sample within fixed logarithmic intervals. Their
+        // lengths sum to span for every pixel and every jitter sequence.
+        let eu = pow(e, f32(i) / f32(steps));
+        let step = span * eu * (growth - 1.0) / (e - 1.0);
+        let t = span * (eu - 1.0) / (e - 1.0) + jitter * step;
         let at = eye + dir * t;
         var d = 0.0;
         if no_banks {
@@ -6137,10 +6142,16 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         if cost != 3u {
             let up = max(at.y - BLISS_AIR_FLOOR, 0.0);
             let r_k = air_base * exp2(-up / 8000.0 * 6.0) * below;
-            let m_k = ATM_MIE * (air_amt * exp2(-up / 1200.0 * 7.0) * below + 300.0 * d * 8.0);
+            let low = aerosol * exp2(-up / 48.0);
+            let m_k = ATM_MIE * (air_amt * exp2(-up / 1200.0 * 7.0) * below + 300.0 * d * 8.0) + low * below;
             let ext = r_k + vec3(m_k);
             let a_kept = exp(-ext * step);
-            let light = direct_fog * lit * (ray_phase * r_k + vec3(sun_phase * m_k));
+            // direct_fog already includes the droplet phase. Applying
+            // that again squared the forward peak around the setting sun.
+            // Calibrate the surface sun to the air pass independently
+            // of ambient sky illumination and the local fog banks.
+            let air_sun = 0.20;
+            let light = (sun * (ray_phase * r_k) + direct_fog * m_k) * (lit * air_sun);
             let scatter = mix(vec3(air_grey), air_rgb, spectral);
             let held = (1.0 - a_kept) / max(ext, vec3(1e-9)) * scatter * seen;
             air_rgb *= a_kept;
