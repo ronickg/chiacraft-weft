@@ -461,6 +461,35 @@ fn interval(cells: &[Cell], origin: i32, ray: &[Crossing]) -> (Light, f32) {
     (light, through)
 }
 
+// One local diffuse exchange between faces bordering the same air voxel.
+// Use the untouched first pass for every wall, so neither iteration order
+// nor the previous frame can feed energy back into the grid. Only perpendicular
+// directions see the shared corner. Four white neighbours can return at most
+// half of a uniform field, before absorption and the lamp emission discount.
+fn corner_bounce(cells: &[Cell], origin: i32, grid: i32, incident: &[Light; 6]) -> [Light; 6] {
+    let mut out = *incident;
+    for (face, normal) in DIRS.iter().enumerate() {
+        let wall = &cells[(origin + offset(*normal, grid)) as usize];
+        if wall.opacity < 15 || wall.albedo.max_element() <= 0.0 || wall.emission.max_element() > 0.0 {
+            continue;
+        }
+        // The normal pointing from the wall back into the air is the
+        // opposite face. The lamp field includes direct emitters already
+        // present in the lightmap, so discount that component.
+        let incoming = incident[face ^ 1];
+        let reflected = Light {
+            sky: incoming.sky * wall.albedo,
+            lamps: incoming.lamps * wall.albedo * 0.5,
+        };
+        for (bin, light) in out.iter_mut().enumerate() {
+            if bin / 2 != face / 2 {
+                light.add(reflected, 0.125);
+            }
+        }
+    }
+    out
+}
+
 struct Field {
     side: i32,
     step: i32,
@@ -563,16 +592,22 @@ fn solve(cells: &[Cell], shells: &[Shell; 3], size: i32) -> Vec<u8> {
                 }
                 merged[j] = light;
             }
+            let mut incident = [Light::default(); 6];
             for (bin, samples) in shell.weights.iter().enumerate() {
                 let mut out = Light::default();
                 for &(j, w) in samples {
                     out.add(merged[j], w);
                 }
                 if step == 1 {
-                    encode(&mut atlas, size, p, bin, out.sky);
-                    encode(&mut atlas, size, p, bin + 6, out.lamps);
+                    incident[bin] = out;
                 } else {
                     values[i * stride + bin] = out;
+                }
+            }
+            if step == 1 {
+                for (bin, light) in corner_bounce(cells, origin, grid, &incident).into_iter().enumerate() {
+                    encode(&mut atlas, size, p, bin, light.sky);
+                    encode(&mut atlas, size, p, bin + 6, light.lamps);
                 }
             }
         }

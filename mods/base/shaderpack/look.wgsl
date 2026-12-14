@@ -7158,6 +7158,13 @@ fn finish_bliss(c_in: vec3<f32>, k: FinishK) -> vec3<f32> {
         t = bliss_saturate(t);
     }
     t *= k.tint;
+    // Roll the brightest tinted highlights into display range together.
+    // Unit slope at the knee keeps dimmer colours and contrast unchanged.
+    let peak = max(t.r, max(t.g, t.b));
+    if peak > 0.82 {
+        let excess = peak - 0.82;
+        t *= (0.82 + 0.18 * excess / (0.18 + excess)) / peak;
+    }
     return clamp(t, vec3(0.0), vec3(1.0));
 }
 

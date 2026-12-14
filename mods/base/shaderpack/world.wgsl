@@ -1211,7 +1211,7 @@ fn face_contact(in: VOut) -> f32 {
                    select(0.0, tight.y * select(1.0 - a, 1.0, diagonal), side_v));
     let contact = max(seam, select(0.0, tight.x * tight.y * 0.5, diagonal));
     let fade = 1.0 - smoothstep(14.0, 23.0, in.dist);
-    return 1.0 - min(0.91, closed * 1.04 + contact * 0.36) * fade;
+    return 1.0 - min(0.91, closed * 0.94 + contact * 0.46) * fade;
 }
 
 struct LampMask {
@@ -1451,7 +1451,9 @@ fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32, lamps_mask: 
             // of energy (radiance.rs). Blend in linear space before the
             // pack's light curve. The old sqrt-space blend lost the most
             // light where an occluded lamp met a bright indirect sample.
-            let lamps = min(vec3(1.0), 1.6 * local.rgb / valid);
+            // Limit the brightest channel without bleaching the bounce.
+            let rgb = 1.6 * local.rgb / valid;
+            let lamps = rgb / max(1.0, max(rgb.r, max(rgb.g, rgb.b)));
             let energy = mix(levels.yzw * levels.yzw, lamps * lamps, 0.55 * weight);
             levels = vec4(levels.x, sqrt(max(energy, vec3(0.0))));
         }
@@ -1786,7 +1788,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
                 // The meniscus rises over fine bumps, with no change to
                 // dry texels. Only active rainfall excites the water.
                 let blur = clamp(MAT_NVAR * 4.0, 0.0, 0.62);
-                let level = near * mix(film * (0.19 + blur), 0.97, layer.filled);
+                let level = near * mix(film * (0.14 + 0.65 * blur), 0.93, layer.filled);
                 wet_n = normalize(mix(n, n0, level));
                 let strength = local_rain() * layer.filled * (1.0 - smoothstep(4.0, 9.0, in.dist));
                 if strength > 0.001 {
@@ -2540,12 +2542,16 @@ fn water_layer(in: VOut, mat: Mat, exposure: f32, slope: f32) -> WaterLayer {
     let recess = select(0.0, smoothstep(0.006, 0.100, 1.0 - mat.height), mat.has);
     let flat = smoothstep(0.84, 0.995, slope);
     let supply = exposure * min(1.0, 0.26 * rain + 0.28 * damp + 0.86 * stored);
-    let line = supply + 0.31 * basin + 0.055 * grit + 0.49 * recess - 0.25 * pores;
-    let filled = flat * smoothstep(0.045, 0.34, supply) * smoothstep(0.40, 0.70, line);
+    // Local drainage caps the head on rough crowns even in sustained
+    // rain. Joints share the same water level and fill before the stone.
+    let crown = (1.0 - recess) * (1.0 - polish);
+    let line = supply * (1.0 - 0.29 * crown) + 0.36 * basin + 0.055 * grit
+        + 0.45 * recess - 0.28 * pores;
+    let filled = flat * smoothstep(0.045, 0.34, supply) * smoothstep(0.38, 0.83, line);
     let skin = exposure * max(rain, damp * damp * 0.55);
     let coat = skin * (0.54 - 0.36 * pores + 0.15 * polish);
     let coverage = mix(coat, 0.99, filled);
-    let finish = mix(skin * mix(0.56, 0.94, polish), 0.97, filled);
+    let finish = mix(skin * mix(0.44, 0.90, polish), 0.97, filled);
     let stain = max(absorbed, filled) * (0.13 + 0.43 * pores) * (1.0 - mat.metal);
     return WaterLayer(stain, coverage, finish, filled);
 }
@@ -2573,7 +2579,9 @@ fn lamp_lobe(to: vec3<f32>, mirror: vec3<f32>, n: vec3<f32>, coat: LampFinish) -
         // moving film normal steers it away from individual wave crests.
         let core = exp2(-spread * coat.gloss * 5.4);
         let skirt = exp2(-spread * coat.gloss * 0.48);
-        water = (2.65 * core + 0.22 * skirt) * coat.film;
+        // A broader reflection spreads the finite lamp over more area.
+        let focus = min(1.0, coat.gloss / 152.0);
+        water = (2.65 * core * focus + 0.22 * skirt) * coat.film;
     }
     return (base + vec3(water)) * facing / (1.0 + d2 * 0.09);
 }
@@ -2602,7 +2610,11 @@ fn lamp_sheen(in: VOut, n: vec3<f32>, film: f32, mat: Mat, lamps_mask: LampMask,
         let breakup = mix(1.0, smoothstep(-0.7, 0.36, relief),
             0.68 * (1.0 - wet) * (1.0 - smoothstep(3.0, 8.0, in.dist)));
         let grazing = 1.0 - ndv;
-        let gain = (0.62 + 4.0 * FILM_SHARE) * (0.84 + 1.30 * grazing * grazing);
+        // Same dielectric Fresnel as the reflected scene. Compress the
+        // peak of the unresolved lamp so it retains colour at grazing.
+        let g2 = grazing * grazing;
+        let fresnel = 0.02 + 0.98 * g2 * g2 * grazing;
+        let gain = (0.62 + 4.0 * FILM_SHARE) * (0.48 + 1.88 * fresnel / (0.26 + fresnel));
         let finish_gloss = select(1.0, mix(0.42, 1.35, polish), mat.has);
         coat.gloss = mix(39.0 * finish_gloss, 152.0, wet);
         coat.film = wet * gain * breakup;

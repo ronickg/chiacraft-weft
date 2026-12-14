@@ -304,25 +304,29 @@ fn shower_light(rel: vec3<f32>, pass_: Pass) -> vec3<f32> {
         let centre = dot(at, dir);
         let radius2 = 16.0;
         let d2 = max(0.0, dot(at, at) - centre * centre);
-        if d2 >= radius2 || centre <= 0.0 || centre >= depth + 4.0 {
+        if d2 >= radius2 || centre <= -4.0 || centre >= depth + 4.0 {
             continue;
         }
-        // Visibility of the lamp centre limits spill through nearby walls.
-        // Fade at screen edges where there is no depth to consult.
-        let clip = scene.view_proj * vec4(at, 1.0);
-        if clip.w <= 0.0 {
-            continue;
-        }
-        let ndc = clip.xy / clip.w;
-        let edge = 1.0 - smoothstep(0.78, 1.0, max(abs(ndc.x), abs(ndc.y)));
+        // The volume can overlap the ray even with the bulb outside
+        // the frustum. Let only the depth estimate depend on screen UV.
         let range = length(at);
-        let weight = lamp_weight(i) * edge * (1.0 - smoothstep(11.0, 16.0, range));
+        let weight = lamp_weight(i) * (1.0 - smoothstep(11.0, 16.0, range));
         if weight <= 0.0 {
             continue;
         }
-        let uv = ndc * vec2(0.5, -0.5) + 0.5;
-        let gap = range - length(view_rel(uv, pass_));
-        let visible = 1.0 - smoothstep(0.88, 1.8, gap);
+        // Without a depth sample, retain a subdued contribution. Taper
+        // it where the receiver is much nearer than the light.
+        var visible = 0.46 * smoothstep(-3.0, 0.0, depth - range);
+        let clip = scene.view_proj * vec4(at, 1.0);
+        if clip.w > 0.001 {
+            let ndc = clip.xy / clip.w;
+            let edge = 1.0 - smoothstep(0.80, 1.0, max(abs(ndc.x), abs(ndc.y)));
+            if edge > 0.0 {
+                let uv = ndc * vec2(0.5, -0.5) + 0.5;
+                let gap = range - length(view_rel(uv, pass_));
+                visible = mix(visible, 1.0 - smoothstep(0.88, 1.8, gap), edge);
+            }
+        }
         // Integrate a softened inverse-square falloff analytically,
         // clipping the segment at both the eye and the opaque depth.
         let span = sqrt(radius2 - d2);
@@ -330,7 +334,7 @@ fn shower_light(rel: vec3<f32>, pass_: Pass) -> vec3<f32> {
         let b = min(depth - centre, span);
         let inv = inverseSqrt(0.8 + d2);
         let integral = max(0.0, atan(b * inv) - atan(a * inv)) * inv;
-        let p = dir.xz * min(depth, centre) - at.xz;
+        let p = dir.xz * clamp(centre, 0.0, depth) - at.xz;
         let density = 1.0 + 0.23 * fire_noise2(p * 0.5 - scene.weather_flow.xy * 0.15, 157u);
         let radial = 1.0 - d2 / radius2;
         let power = floor(lamp.w) / 15.0;
@@ -841,8 +845,10 @@ fn fs_exposure(in: VOut) -> @location(0) vec4<f32> {
         // day than by night, d54, gap row 38).
         let before = last.r + select(0.0, last.a, last.a == last.a && abs(last.a) < 0.01);
         if before == before && abs(before) < 50.0 {
-            // Bliss's eye eases both ways alike, 0.95 of last frame's a frame (at 60 fps 0.33 s).
-            let tau = select(select(2.5, 0.8, now > before), 0.325, bliss_chain());
+            // Adapt faster on entering bright light than on returning
+            // to shade. Ease in log luminance using elapsed seconds.
+            let brighter = now > before;
+            let tau = select(select(2.5, 0.8, brighter), select(0.66, 0.28, brighter), bliss_chain());
             eased = mix(before, now, 1.0 - exp(-pass_.strength / tau));
         }
         // Eased as Bliss's, 0.985 of last frame's a frame at 60 fps (1.1 s), in light, not its log.
