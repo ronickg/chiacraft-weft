@@ -1697,6 +1697,9 @@ impl LodJob {
 }
 
 struct TileTerrain {
+    // tile-key: skip (worker cache handle)
+    far_inputs: Option<cache::FarInputs>,
+    // tile-key: end skip
     forest: forest::Forest,
     cover: Option<cover::Cover>,
     description: Vec<i32>,
@@ -1842,7 +1845,12 @@ impl TileTerrain {
             .unwrap_or(1);
         let fill = merge::Parts::new(c);
         Some((
-            Self { forest, cover, description, custom, land, faces, ctm, signature: hash.finish(), stone, detail_margin, fill, floors: std::sync::OnceLock::new(), floors_job: std::sync::atomic::AtomicU8::new(FLOORS_NONE), dim },
+            Self {
+                far_inputs: None,
+                forest, cover, description, custom, land, faces, ctm, signature: hash.finish(),
+                stone, detail_margin, fill, floors: std::sync::OnceLock::new(),
+                floors_job: std::sync::atomic::AtomicU8::new(FLOORS_NONE), dim,
+            },
             atlases,
         ))
     }
@@ -4946,7 +4954,11 @@ fn far_groves() -> &'static Groves {
                     if waited >= GROVE_SLOW {
                         log::info!("far trees: tile {key:?} groves waited {} ms in the queue ({behind} behind it)", waited.as_millis());
                     }
-                    let trees = terrain.forest.far_records(content(), key, sites.as_deref());
+                    let make = || terrain.forest.far_records(content(), key, sites.as_deref());
+                    let trees = match &terrain.far_inputs {
+                        Some(cache) if !imported(terrain.dim) && sites.is_none() => cache.groves(key, make),
+                        _ => make(),
+                    };
                     let took = t.elapsed();
                     if took >= Duration::from_millis(250) {
                         let g = forest::last_grove_cost();
@@ -7795,7 +7807,15 @@ impl Lod {
                 (self.terrain, self.baking) = self
                     .shader
                     .and_then(|s| TileTerrain::new(c, dim, seed, s, textures, tints, shapes))
-                    .map(|(terrain, rx)| (Arc::new(terrain), rx))
+                    .map(|(mut terrain, rx)| {
+                        // Imports can still be receiving columns and crown exclusion regions.
+                        if !imported(dim) && cache_pack::on() {
+                            terrain.far_inputs = Some(cache::FarInputs::new(
+                                &self.cache_dir, dim, seed, terrain.signature, &terrain.custom,
+                            ));
+                        }
+                        (Arc::new(terrain), rx)
+                    })
                     .unzip();
                 if let Some(terrain) = &self.terrain {
                     TileTerrain::make_floors_early(terrain);
@@ -8861,7 +8881,13 @@ impl Lod {
                     self.first_shown.clear();
                 }
             }
-            if animate && !(cut && cut_keep()) {
+            // Release discarded the lens-only meshes and reset the frontier above.
+            // These replacements already covered the view. Fading them in as first
+            // arrivals would expose the sky across the entire frame.
+            if released {
+                self.first_shown.clear();
+            }
+            if animate && !released && !(cut && cut_keep()) {
                 // chiacraft (TP1 diagnostic, 12-11): the pick's tree, lent to the pick-cut line and kept for the
                 // held tiles' line while any are tracked (`tp_log`), then taken back.
                 self.cut_tree = std::mem::take(&mut needed);
@@ -8871,7 +8897,7 @@ impl Lod {
                     self.tp_tree = needed.clone();
                 }
             } else {
-                // The world preview already provides the transition into this view.
+                // Preview, cuts and lens release supply their own transition.
                 self.transitions.clear();
                 self.frontier = next.into_iter().collect();
             }
@@ -12238,7 +12264,7 @@ impl Lod {
             self.pick_unmade = if tree == 0 { 0.0 } else { unmade as f64 / tree as f64 };
             self.pick_outside = self.outside_quads(true) as f64 / budget;
         }
-        if let Some(wide) = wide {
+        if let Some(wide) = &wide {
             self.wanted.extend(wide.difference(&needed).copied());
             if lean {
                 self.wanted_set.extend(wide.difference(&needed).copied());
@@ -12317,6 +12343,12 @@ impl Lod {
             |k| !self.ready.contains_key(k) || self.stale.contains(k),
             |k| self.cached_heights.contains_key(k),
         );
+        // Keep the lens requests first in the queue, but never replace the
+        // ordinary coverage tree with just the narrow frustum while zoomed.
+        // Both sets are already requested. Only the wide set is remembered.
+        if let Some(wide) = wide {
+            needed.extend(wide);
+        }
         needed
     }
 
@@ -13401,10 +13433,10 @@ impl Lod {
             // as flat slabs till +7 s. A root is the floor every turn falls back on, and there are only a few.
             let floor = hole && key.level >= self.max_level;
             let class = if hole && (seen || floor) { 0 } else if seen { 1 } else { 2 };
-            // In panoramas thousands of descendants can tie on one drawn
+            // In zoom and panoramas thousands of descendants can tie on one drawn
             // ancestor's error. Finish its immediate quartet before spending
             // those slots on grandchildren that cannot yet be displayed.
-            let unlock = view.reach > PANORAMA_ROOT
+            let unlock = (self.zooming || view.reach >= PANORAMA_ROOT)
                 && (floor || over.is_some_and(|parent| parent.level == key.level + 1));
             ranked.push((class, error, !unlock, rank, key, hole));
         }
@@ -13850,7 +13882,10 @@ impl Lod {
                     custom
                 };
                 if far && key.level >= FAR_LEVEL && columns.is_empty() && edge.is_empty() && edits.is_empty() {
-                    let custom = tile_custom(true);
+                    let custom = match &terrain.far_inputs {
+                        Some(cache) if !imported(dim) => cache.heights(key, terrain.custom.len(), || tile_custom(true)),
+                        _ => tile_custom(true),
+                    };
                     let trees = far_tree_layer_on();
                     trace::step(key, "far-made", 0, false);
                     let seq = GROVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

@@ -387,6 +387,82 @@ fn writer(rx: crossbeam_channel::Receiver<WriteJob>) {
     }
 }
 
+// tile-key: skip (storage only, no change to ordinary mesh contents)
+/// The native GPU far path bypasses Entry. Cache its two deterministic CPU
+/// inputs independently: terrain need not wait for the grove worker. GPU
+/// buffers and their frame-specific offsets are always rebuilt locally.
+pub(super) struct FarInputs {
+    dir: PathBuf,
+    dim: u32,
+    seed: u64,
+    signature: u64,
+}
+
+impl FarInputs {
+    pub(super) fn new(dir: &Path, dim: u32, seed: u64, terrain: u64, custom: &[usize]) -> Self {
+        let mut h = DefaultHasher::new();
+        (VERSION, code(), terrain, custom).hash(&mut h);
+        Self { dir: dir.to_owned(), dim, seed, signature: h.finish() }
+    }
+
+    pub(super) fn heights(&self, key: TileKey, features: usize, make: impl FnOnce() -> Vec<i32>) -> Vec<i32> {
+        let count = features * crate::gpu_layout::terrain::far_lod::SAMPLES as usize;
+        if count == 0 || crate::client::terrain_gpu::checking() {
+            return make();
+        }
+        self.cached(key, false, count..=count, make)
+    }
+
+    pub(super) fn groves(&self, key: TileKey, make: impl FnOnce() -> Vec<[u32; 4]>) -> Vec<[u32; 4]> {
+        self.cached(key, true, 0..=crate::gpu_layout::terrain::far_lod::TREES as usize, make)
+    }
+
+    fn cached<T: bytemuck::Pod>(
+        &self,
+        key: TileKey,
+        groves: bool,
+        count: std::ops::RangeInclusive<usize>,
+        make: impl FnOnce() -> Vec<T>,
+    ) -> Vec<T> {
+        let Some(pack) = super::cache_pack::get(&self.dir) else { return make() };
+        let mut h = DefaultHasher::new();
+        ("far-input-v1", self.dim, self.seed, key, groves).hash(&mut h);
+        let address = h.finish();
+        self.signature.hash(&mut h);
+        let signature = h.finish().to_le_bytes();
+        let decode = |bytes: Vec<u8>| -> Option<Vec<T>> {
+            let data = bytes.get(16..)?;
+            if bytes[..8] != signature || bytes[8..16] != checksum(data).to_le_bytes() {
+                return None;
+            }
+            let size = u32::from_le_bytes(data.get(..4)?.try_into().ok()?) as usize;
+            let n = size / size_of::<T>();
+            if size % size_of::<T>() != 0 || !count.contains(&n) {
+                return None;
+            }
+            let mut values = vec![T::zeroed(); n];
+            let read = lz4_flex::block::decompress_into(&data[4..], bytemuck::cast_slice_mut(&mut values)).ok()?;
+            (read == size).then_some(values)
+        };
+        let hit = pack.load(address).and_then(decode);
+        pack.note_input(groves, hit.is_some());
+        if let Some(values) = hit {
+            return values;
+        }
+        let values = make();
+        if !no_write() && count.contains(&values.len()) && std::mem::size_of_val(values.as_slice()) <= MAX_FILE {
+            let data = lz4_flex::compress_prepend_size(bytemuck::cast_slice(&values));
+            let mut bytes = Vec::with_capacity(16 + data.len());
+            bytes.extend_from_slice(&signature);
+            bytes.extend_from_slice(&checksum(&data).to_le_bytes());
+            bytes.extend_from_slice(&data);
+            pack.store(address, bytes);
+        }
+        values
+    }
+}
+// tile-key: end skip
+
 /// The small height index lets selection descend directly to cached detail on a new visit.
 /// Geometry still goes through Entry::load with the current terrain and saved-column signatures.
 pub(super) type Heights = FxHashMap<TileKey, (i32, i32)>;

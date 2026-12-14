@@ -1753,13 +1753,17 @@ impl ClientWorld {
             let held = &self.held;
             self.order
                 .extend(self.ready.iter().filter(|p| !held.contains(p)).copied());
+            // This sort gates frame submission. The global pool can be busy
+            // generating terrain, especially just after a fast turn. Compute
+            // each lead score once and keep the ordering on this thread.
+            let _sort = crate::diag::part("schedule meshing: order");
             if lead {
-                self.order.par_sort_unstable_by_key(|p| {
+                self.order.sort_by_cached_key(|p| {
                     std::cmp::Reverse(super::terrain_gpu::cube_score(*p, points) + 16 * (p.y - center.y).abs() as i64)
                 });
             } else {
                 self.order
-                    .par_sort_unstable_by_key(|p| std::cmp::Reverse((*p - center).length_squared()));
+                    .sort_unstable_by_key(|p| std::cmp::Reverse((*p - center).length_squared()));
             }
             (self.order_center, self.order_size, self.order_points) = (center, self.ready.len(), points);
         }
@@ -1839,9 +1843,10 @@ impl ClientWorld {
             self.ready.remove(pos);
             self.in_flight.insert(*pos);
         }
-        // Gathering fewer than two chunks of PAR_MIN cannot split across
-        // workers. Keep that synchronous read off the shared Rayon queue,
-        // which can be saturated by terrain generation during fast flight.
+        // A synchronous join on the shared generation pool can stall an
+        // entire flight frame. Gather ordinary streaming batches locally.
+        // Retain parallel gathering for large initial loads at rest.
+        let gather_timer = crate::diag::part("schedule meshing: neighbors");
         let (cubes, glow) = (&self.cubes, &self.glow);
         let gather = |&pos: &IVec3| {
             let around = std::array::from_fn(|i| {
@@ -1852,11 +1857,12 @@ impl ClientWorld {
             let s = &cubes[&pos];
             (pos, around, s.version, s.hidden, glow_around(glow, pos))
         };
-        let jobs: Vec<(IVec3, [Option<Arc<Cube>>; 27], u32, u32, Vec<(usize, [u8; 3])>)> = if start.len() < 2 * PAR_MIN {
+        let jobs: Vec<(IVec3, [Option<Arc<Cube>>; 27], u32, u32, Vec<(usize, [u8; 3])>)> = if start.len() < 8 * PAR_MIN || super::lod::ahead::speed() > 20.0 {
             start.iter().map(gather).collect()
         } else {
             start.par_iter().with_min_len(PAR_MIN).map(gather).collect()
         };
+        drop(gather_timer);
         // Structures (`bounded`) are meshed around their own origin: their own order, as before.
         let lead = mesh_lead_order() && !self.bounded;
         let points = if lead && !urgent { super::lod::ahead::points() } else { Default::default() };
