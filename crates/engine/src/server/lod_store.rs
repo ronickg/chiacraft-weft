@@ -580,6 +580,17 @@ impl ColumnStore {
         slot.has(i) && slot.block().get_into(i, x, z, out)
     }
 
+    /// Camera visibility must never page a block back in or wait on a worker.
+    /// Read only the ground record, ignoring canopies, buildings and water.
+    pub(crate) fn resident_ground(&self, x: i32, z: i32) -> Option<i32> {
+        let (b, i) = split(x, z);
+        let slot = self.blocks.get(&b)?;
+        let held = slot.block.try_lock().ok()?;
+        let block = held.as_ref()?;
+        let record = block.records.get(block.index.get(i)?.checked_sub(1)? as usize)?;
+        (record.top != 0).then_some(record.y as i32)
+    }
+
     pub(crate) fn weather_sample(&self, cell: IVec2) -> Option<(u16, i16)> {
         self.blocks.get(&cell)?.weather
     }

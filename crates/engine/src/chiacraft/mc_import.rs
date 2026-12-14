@@ -765,6 +765,7 @@ pub fn maybe_import(meta: &mut WorldMeta, c: &Content) {
 /// An imported world's far terrain on the client: the grid with its names as runtime ids.
 pub struct FarTerrain {
     grid: far::FarGrid,
+    edge: ImportEdge,
     states: Vec<u32>,
     biomes: Vec<u32>,
     /// Each biome's dark-grass variant for a swamp (`map::dark_swamp`), else itself.
@@ -806,7 +807,8 @@ impl FarTerrain {
             })
             .collect();
         log::info!("far terrain of an imported world: {} x {} blocks", grid.w4 * 4, grid.h4 * 4);
-        Some(FarTerrain { grid, states, biomes, dark })
+        let edge = ImportEdge::new(&grid);
+        Some(FarTerrain { grid, edge, states, biomes, dark })
     }
 
     /// Column (x, z)'s top height, top block, block under it and biome.
@@ -814,6 +816,11 @@ impl FarTerrain {
     /// whole depth); 0 where the top isn't water, `None` outside the grid.
     pub fn depth(&self, x: i32, z: i32) -> Option<u32> {
         Some(self.grid.sample(x, z)?.depth as u32)
+    }
+
+    /// Only called where the export and saved columns have no sample.
+    pub(crate) fn edge_height(&self, at: IVec2) -> Option<(i16, u16)> {
+        self.edge.sample(at)
     }
 
     /// Turn the grid's visible surface into the mesher's ground plus optional liquid.
@@ -849,5 +856,95 @@ impl FarTerrain {
         let b = cell.biome as usize;
         let biome = if self.dark.get(b) != self.biomes.get(b) && swamp::dark_grass(x, z) { self.dark.get(b) } else { self.biomes.get(b) };
         Some((cell.y as i32, st(cell.top), st(cell.under), biome.copied().unwrap_or(0)))
+    }
+}
+
+/// A one-chunk lattice extending the imported surface into unmapped areas.
+/// Build once on the decode worker. Every LOD samples the same field in
+/// world space, even on the far side of a tile border.
+#[derive(Default)]
+struct ImportEdge {
+    origin: IVec2,
+    size: IVec2,
+    // Premultiplied height and weight, so the last row fades to zero.
+    field: Vec<glam::Vec2>,
+}
+
+impl ImportEdge {
+    const RINGS: usize = 24;
+
+    fn new(grid: &far::FarGrid) -> Self {
+        const PAD: usize = ImportEdge::RINGS + 1;
+        let w = grid.w4.div_ceil(4) as usize + 2 * PAD;
+        let h = grid.h4.div_ceil(4) as usize + 2 * PAD;
+        // Keep malformed or extremely thin exports from amplifying allocations.
+        if grid.w4 == 0 || grid.h4 == 0 || w.saturating_mul(h) > 2_000_000 {
+            return Self::default();
+        }
+        let mut field = vec![glam::Vec2::ZERO; w * h];
+        for z in 0..grid.h4 as usize {
+            for x in 0..grid.w4 as usize {
+                let y = grid.mid[z * grid.w4 as usize + x].y;
+                if y != far::NONE {
+                    let a = &mut field[(PAD + z / 4) * w + PAD + x / 4];
+                    // Reduce the effect of scattered tree tops at the border.
+                    if a.y == 0.0 || (y as f32) < a.x {
+                        *a = glam::Vec2::new(y as f32, 1.0);
+                    }
+                }
+            }
+        }
+        let neighbours = |i: usize| [i - w - 1, i - w, i - w + 1, i - 1, i + 1, i + w - 1, i + w, i + w + 1];
+        let mut rim: Vec<_> = (w..field.len() - w)
+            .filter(|&i| field[i].y > 0.0 && neighbours(i).iter().any(|&j| field[j].y == 0.0))
+            .collect();
+        // Gather each ring before publishing its heights to the next ring.
+        for r in 1..Self::RINGS {
+            let mut next = Vec::new();
+            for i in rim {
+                for j in neighbours(i) {
+                    if field[j].y == 0.0 {
+                        field[j].y = -1.0;
+                        next.push(j);
+                    }
+                }
+            }
+            for &i in &next {
+                let mut sum = glam::Vec2::ZERO;
+                for j in neighbours(i) {
+                    if field[j].y > 0.0 {
+                        sum += field[j];
+                    }
+                }
+                field[i].x = sum.x / sum.y;
+            }
+            let t = r as f32 / Self::RINGS as f32;
+            let weight = 1.0 - t * t * (3.0 - 2.0 * t);
+            for &i in &next {
+                field[i] = glam::Vec2::new(field[i].x * weight, weight);
+            }
+            rim = next;
+        }
+        Self {
+            origin: IVec2::new(grid.x0, grid.z0),
+            size: IVec2::new(w as i32, h as i32),
+            field,
+        }
+    }
+
+    fn sample(&self, at: IVec2) -> Option<(i16, u16)> {
+        let delta = IVec2::new(at.x.checked_sub(self.origin.x)?, at.y.checked_sub(self.origin.y)?);
+        let p = delta.as_vec2() / 16.0 + (Self::RINGS as f32 + 0.5);
+        let cell = p.floor().as_ivec2();
+        if cell.min_element() < 0 || cell.cmpge(self.size - 1).any() {
+            return None;
+        }
+        let w = self.size.x as usize;
+        let i = cell.y as usize * w + cell.x as usize;
+        let f = p - cell.as_vec2();
+        let row = |i: usize| self.field[i].lerp(self.field[i + 1], f.x);
+        let v = row(i).lerp(row(i + w), f.y);
+        let weight = (v.y * 65535.0).round() as u16;
+        (weight > 0).then(|| ((v.x / v.y).round() as i16, weight))
     }
 }

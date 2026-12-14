@@ -123,6 +123,7 @@ impl<'a> Detail<'a> {
                         tally.ours += 1;
                         tally.ours_box = Some(forest::grow(tally.ours_box, root));
                     }
+                    let shift = sites.map_or(0, |s| s.root_shift(root, start.pos.y - 1));
                     let top = start.hi.y + 1;
                     let middle = start.pos.y + (top - start.pos.y).max(0) / 2;
                     let mut canopy = FxHashSet::default();
@@ -153,7 +154,7 @@ impl<'a> Detail<'a> {
                             generated
                                 .entry(at)
                                 .or_default()
-                                .push(Span { bottom: p.y, top: p.y, block: state, light: 0 });
+                                .push(Span { bottom: p.y + shift, top: p.y + shift, block: state, light: 0 });
                         }
                     }
                     if !canopy.is_empty() {
@@ -164,7 +165,7 @@ impl<'a> Detail<'a> {
                             .sum::<Vec2>()
                             / area;
                         let radius = (area / std::f32::consts::PI).sqrt().min(margin as f32);
-                        grove.shade(center, 1, radius, top, heights);
+                        grove.shade(center, 1, radius, top + shift, heights);
                     }
                 }
             }

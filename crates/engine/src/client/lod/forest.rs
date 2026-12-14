@@ -778,7 +778,8 @@ impl Forest {
                     let mid = start.pos + foot / 2;
                     let Some(col) = def.column(seed, mid.x, mid.z) else { continue };
                     let Some(b) = rule.biomes.get(col.biome as usize).and_then(Option::as_ref) else { continue };
-                    (b.trees[variant(random, rule.template, b.trees.len())], start.pos.y, col.biome as u32)
+                    let shift = import.map_or(0, |s| s.root_shift(site, col.height));
+                    (b.trees[variant(random, rule.template, b.trees.len())], start.pos.y + shift, col.biome as u32)
                 } else {
                     let (biome, base, water, ground) = if let Some((words, heights)) = tile {
                         let surface = words[k + 2];

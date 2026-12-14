@@ -1588,6 +1588,8 @@ pub struct LodJob {
     cache: cache::Entry,
     /// What the server said of columns, taken over the terrain's where the tile samples them.
     columns: Columns,
+    // Sample index, imported height and influence on the generated ground.
+    edge: Vec<(usize, i16, u16)>,
     edits: Vec<crate::server::area::AreaFill>,
     /// chiacraft: its CPU-made features' heights (`terrain_gpu::tile_custom`).
     pub(super) custom: Vec<i32>,
@@ -2296,6 +2298,21 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
         timing::stamp(job.key, timing::Stage::MeshStart);
         if !job.still_wanted() {
             return;
+        }
+        // Preserve the generated material and local relief while joining
+        // the export. Only missing samples without live edits enter this list.
+        for &(k, anchor, weight) in &job.edge {
+            let w = k * WORDS;
+            let natural = words[w] as i16 as i32;
+            let y = natural + ((anchor as i32 - natural) as f32 * (weight as f32 / 65535.0)).round() as i32;
+            if y != natural {
+                words[w] = (words[w] & 0xffff_0000) | (y as u16 as u32);
+                // Drop a buried liquid or a cave opening at the old elevation.
+                if words[w + 2] >> 16 == 0 || words[w + 2] as i16 as i32 <= y {
+                    words[w + 2] = 0;
+                }
+                words[w + 3] &= !0xffff;
+            }
         }
         if !job.columns.is_empty() || !job.edits.is_empty() {
             let (s, o) = (1 << job.key.level, job.key.origin());
@@ -5561,6 +5578,14 @@ pub(crate) enum Site {
 }
 
 impl ImportSites {
+    /// Offset the roots of generated templates by the same amount as their ground.
+    fn root_shift(&self, p: IVec2, height: i32) -> i32 {
+        let Some((anchor, weight)) = self.grid.as_deref().and_then(|g| g.as_ref()).and_then(|g| g.edge_height(p)) else {
+            return 0;
+        };
+        ((anchor as i32 - height) as f32 * (weight as f32 / 65535.0)).round() as i32
+    }
+
     pub(crate) fn site(&self, p: IVec2) -> Site {
         if !self.pending.is_empty()
             && self
@@ -10404,6 +10429,15 @@ impl Lod {
     /// How high the land is at the camera's column.
     fn land_height(&mut self, c: &Content, cam: DVec3) -> Option<i32> {
         let at = IVec2::new(cam.x.floor() as i32, cam.z.floor() as i32);
+        // The procedural mountain can be hundreds of blocks above an
+        // imported valley. Unknown ground must not hide the entire horizon.
+        if imported(self.dim) {
+            return if self.columns_dim == self.dim {
+                self.columns.resident_ground(at.x, at.y)
+            } else {
+                None
+            };
+        }
         if self.ground.is_none_or(|g| g.0 != (self.dim, at)) {
             let height = c.dims[self.dim as usize]
                 .column(self.seed, at.x, at.y)
@@ -13755,9 +13789,10 @@ impl Lod {
                         .as_ref()
                         .map(|(m, v)| (m.as_ref(), *v, &terrain.fill, crowns)),
                 );
+                let mut edge = Vec::new();
                 if let Some(grid) = grid.as_deref().and_then(|g| g.as_ref()) {
                     let areas = edits.as_deref().map_or(&[][..], |e| e.as_slice());
-                    column_hash = fill_import_grid(key, grid, terrain.stone, &mut columns, column_hash, areas);
+                    column_hash = fill_import_grid(key, grid, terrain.stone, &mut columns, column_hash, areas, &mut edge);
                 }
                 tile_columns_timed(cells, t0.elapsed());
                 trace::step(key, "columns", 0, false);
@@ -13790,7 +13825,7 @@ impl Lod {
                     timing::stamp(key, timing::Stage::Custom);
                     custom
                 };
-                if far && key.level >= FAR_LEVEL && columns.is_empty() && edits.is_empty() {
+                if far && key.level >= FAR_LEVEL && columns.is_empty() && edge.is_empty() && edits.is_empty() {
                     let custom = tile_custom(true);
                     let trees = far_tree_layer_on();
                     trace::step(key, "far-made", 0, false);
@@ -13862,6 +13897,7 @@ impl Lod {
                         terrain,
                         cache,
                         columns,
+                        edge,
                         edits,
                         custom,
                         cells,
@@ -14099,6 +14135,7 @@ fn fill_import_grid(
     columns: &mut Columns,
     saved_hash: u64,
     edits: &[crate::server::area::AreaFill],
+    edge: &mut Vec<(usize, i16, u16)>,
 ) -> u64 {
     let step = 1 << key.level;
     let origin = key.origin();
@@ -14118,9 +14155,14 @@ fn fill_import_grid(
         if let Some(col) = grid.column(c, at, stone) {
             col.hash(&mut hash);
             columns.insert(at, Arc::new(col));
+        } else if let Some((anchor, weight)) = grid.edge_height(at) {
+            edge.push((k as usize, anchor, weight));
         }
     }
-    if columns.len() == before { saved_hash } else { hash.finish() }
+    if !edge.is_empty() {
+        edge.hash(&mut hash);
+    }
+    if columns.len() == before && edge.is_empty() { saved_hash } else { hash.finish() }
 }
 
 /// Snapshot only columns in the tile and its sampling border, in a stable order for the disk key.
