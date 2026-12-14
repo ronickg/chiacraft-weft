@@ -4617,17 +4617,25 @@ fn surface_glint(n: vec3<f32>, v: vec3<f32>, shadow: f32, footprint: f32, water:
             let floor2 = mix(0.45, 0.075 + 0.10 * variance, grazing);
             let width2 = 4.0 * (disc + r * max(lh * lh, floor2));
             let height2 = 4.0 * (disc + r * mix(2.5, 1.35, grazing));
-            let dy2 = delta.y * delta.y;
-            let radius2 = (ray_error - dy2) / width2 + dy2 / height2;
-            let solar = exp(-0.5 * radius2) * inverseSqrt(width2 * height2) / 6.2831853;
+            // Resolve the reflected disc in its own tangent plane.
+            // Chord distance in world Y used to collapse the long axis
+            // as the sun rose. Horizontal and elevation slopes are
+            // orthogonal here even on tilted facets.
+            let horizontal = vec2(-l.z, l.x);
+            let lateral = dot(delta.xz, horizontal);
+            let dx2 = min(ray_error, lateral * lateral / max(dot(horizontal, horizontal), 1e-6));
+            let radius2 = dx2 / width2 + (ray_error - dx2) / height2;
+            let norm = inverseSqrt(width2 * height2) / 6.2831853;
+            let solar = exp(-0.5 * radius2) * norm;
             let weight = (0.55 + 0.22 * grazing) * (1.0 - smoothstep(0.04, 0.12, ray_error))
                 * smoothstep(0.0, 0.04, scene.sun.y) * smoothstep(0.0, 0.05, nl);
-            // Redistribute part of the broad sun response into a
-            // smaller normalized core. An unresolved pixel or rough
-            // rain surface keeps the wider lobe. Both see the same shadow.
-            let resolve = grazing * (1.0 - variance) * (1.0 - local_rain());
-            let core = exp(-1.6 * radius2) * inverseSqrt(width2 * height2) * (3.2 / 6.2831853);
-            filtered = mix(spec, mix(solar, core, 0.55 * resolve) * f_ggx, weight);
+            // Short ripples carry the sun down the water toward the
+            // viewer. Keep a narrow cross-section and a longer vertical
+            // tail. Normalize both axes and fade into rough water.
+            let resolve = grazing * (1.0 - local_rain()) * (1.0 - 0.65 * variance);
+            let streak = exp(-0.5 * (2.6 * dx2 / width2 + 0.33 * (ray_error - dx2) / height2))
+                * norm * sqrt(2.6 * 0.33);
+            filtered = mix(spec, mix(solar, streak, 0.72 * resolve) * f_ggx, weight);
         }
         return palette().sun * light_strength() * (shadow * filtered);
     }

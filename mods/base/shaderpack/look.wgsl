@@ -1406,7 +1406,7 @@ fn land_ambient(mean: vec3<f32>) -> vec3<f32> {
     // Preserve moonlit surface contrast instead of raising black in
     // the final grade. The lightmap still attenuates this under cover.
     let moonlit = (1.0 - day) * (1.0 - dark_night_cover());
-    return amb * (0.122 * mix(1.12, 1.10, day)) * (1.0 + 0.33 * moonlit);
+    return amb * (0.122 * mix(1.12, 1.10, day)) * (1.0 + 0.57 * moonlit);
 }
 // The HDR world's sunlight (Bliss's 4300 K through the air along the sun's path, `c`) kept at
 // `base:look_sun_white` of its colour toward grey, its brightness kept (as made Bliss's whole colour,
@@ -3792,7 +3792,13 @@ fn bc_shadow_ray(r: BcRay, t: f32, upper_live: bool) -> f32 {
     } else if !(on && w.y >= BC_L0 + BC_WIDTH) && pin != 7u {
         s += bc_cumulus(0u, w + along * max(BC_L0 + 30.0 - w.y, 0.0), 0u) * bc_density(0u);
     }
-    if upper_live && (s < 1.0 || pin == 10u) {
+    // Optical depth only grows. Below half an f32 ulp at one the
+    // remaining transmission is negligible, even with horizon blending.
+    // Keep the diagnostic path that forces all layer lookups.
+    if s >= 0.42 && pin != 10u {
+        return 1.0 - r.shadow_fade;
+    }
+    if upper_live {
         if u1.x >= 0.0 {
             if pin != 8u {
                 s += textureSampleLevel(textures[r.tex], linear_clamp, u1, 0.0).b;
@@ -3801,9 +3807,7 @@ fn bc_shadow_ray(r: BcRay, t: f32, upper_live: bool) -> f32 {
             s += bc_cumulus(1u, w + along * max(h1 - w.y, 0.0), 0u) * bc_density(1u);
         }
     }
-    // Every layer adds 0 or more and the sum is clamped to 1, so once the low layers fill it the altostratus can't
-    // change it: not looked up (fog-cloud-shadow 12-05; pin 10 looks it up as before). The same picture.
-    if pin == 9u || (s >= 1.0 && pin != 10u) {
+    if pin == 9u || (s >= 0.42 && pin != 10u) {
     } else if u2.x >= 0.0 {
         if pin != 8u {
             s += textureSampleLevel(textures[r.tex], linear_clamp, u2, 0.0).a * r.alto_k;
@@ -3903,14 +3907,26 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
                 // A thick roof blocks diffuse skylight even in overcast
                 // weather. Sample vertically across the slab boundary.
                 let roof = bc_cumulus(layer, w + vec3(0.0, 22.0, 0.0), 0u);
-                let sky_visibility = exp(-2.6 * dens * (0.75 * roof + 0.25 * cumulus));
+                // In rain, distinguish thick overhead columns from open
+                // fringes even when the direct beam is fully occluded.
+                let roof_depth = dens * (0.75 * roof + 0.25 * cumulus);
+                let sky_visibility = exp(-(2.6 + 1.45 * bc_rain()) * roof_depth);
                 if upper_live {
                     od += upper_density * 2.0 * bc_cumulus(1u, w + projected * max(BC_L1 + 70.0 * dither - w.y, 0.0), 0u);
                 }
                 od += bc_alto(w + projected * max(BC_ALTO - w.y, 0.0)) * 0.1 * (1.0 - abs(l.y));
                 let slab_y = clamp((pos.y - lo) / (hi - lo), 0.0, 1.0);
                 let sky_scatter = select(1.0 - slab_y, 2.0 * slab_y * (1.0 - slab_y), tower);
-                let lit = bc_lighting(with_density, sky * (occlusion * sky_visibility), sky_scatter, od, sun1, sun_multi, distant);
+                var lit = bc_lighting(with_density, sky * (occlusion * sky_visibility), sky_scatter, od, sun1, sun_multi, distant);
+                // Cloud-only and ground strokes both illuminate the deck
+                // from the real strike origin. Integrate at cloud samples
+                // so nearer folds can hide the flash, just like sunlight.
+                let strike = scene.lightning_start[0];
+                if strike.w > 0.0 && look_debug() != 24u && look_debug() != 25u {
+                    let offset = pos - cam - strike.xyz;
+                    let falloff = 1.0 / (1.0 + dot(offset, offset) / (105.0 * 105.0));
+                    lit += vec3(0.66, 0.76, 1.0) * (strike.w * 2.4 * falloff * falloff);
+                }
                 let kept = exp(-mult * mu_e);
                 color += max(lit, vec3(0.0)) * ((1.0 - kept) * through);
                 through *= kept;
@@ -4020,7 +4036,7 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
     // Toward the horizon they take the sky's light alone (its ground blend), and the sun reaching the
     // far ones is reddened by the air between (its rough Rayleigh).
     let ay = abs(normalize(d).y);
-    let distant = mix(1.0, max(1.0 - clamp(exp2(pow(ay, mix(1.5, 4.0, r)) * -mix(100.0, 35.0, r)), 0.0, 1.0), 0.0), above_low);
+    let distant = mix(1.0, max(1.0 - clamp(exp2(pow(ay, mix(1.5, 2.75, r)) * -mix(100.0, 46.0, r)), 0.0, 1.0), 0.0), above_low);
     let rc = vec3(5.8e-6, 1.35e-5, 3.31e-5) * 3.0;
     let scatter = distant * exp(-10000.0 * rc * exp(ay * -5.0));
     sun1 *= scatter;
@@ -6061,7 +6077,6 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     let ray_phase = (3.0 / (16.0 * 3.14159265)) * (1.0 + mu * mu);
     let sky_fog = sky_fog_in * (1.0 + 5.0 * pow(clamp(dir.y * 0.5 + 0.5, 0.0, 1.0), 4.0)) * eye_k * look_opt(OPT_FOG_SKY, 1.0);
     let n = 8u;
-    let e = 11.0;
     let reach = fantasy_opt(OPT_SHADOW_REACH);
     var through = 1.0;
     // What the fog lets through of the scene behind it: its dimming weakened by the eye's own sky
@@ -6131,7 +6146,7 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     // At low sun the long slant path amplifies forward scattering.
     // Compress its peak without dimming the solar disc or the water.
     let slant = 1.0 - smoothstep(0.0, 0.28, abs(scene.sun.y));
-    let direct_fog = sun * (sun_phase / (1.0 + (0.28 + 0.46 * slant) * sun_phase));
+    let direct_fog = sun * (sun_phase / (1.0 + (0.28 + 0.88 * slant) * sun_phase));
     // Thin the night veil near the camera while retaining a luminous
     // horizon. Local dust, storm shafts and cloud shadows stay separate.
     let night_air = (1.0 - smoothstep(-0.22, -0.02, scene.sun.y)) * open;
@@ -6147,10 +6162,12 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     // Thin lower-atmosphere aerosol layer. Let local storm fog take over
     // in rain and keep clear views from high elevations.
     let aerosol = air_amt * (0.000010 + 0.000006 * clear_day) * (1.0 - fk.rain) * open;
-    let growth = pow(e, 1.0 / f32(steps));
-    var interval = span * (growth - 1.0) / (e - 1.0);
+    // Fixed logarithmic cells. Compute each endpoint independently
+    // so a long march has no loop-carried interval or position error.
+    let log_stride = log2(11.0) / f32(steps);
+    let scale = 0.1 * span;
     var start_t = 0.0;
-    let night_sky = sky_fog * (1.0 - 0.36 * night_air);
+    let night_sky = sky_fog * (1.0 - 0.48 * night_air);
     let shaft_origin = atmosphere_origin();
     let upper_shadow = bc_density(1u) > 0.0 && fantasy_opt(OPT_CLOUD_L1) >= 0.5;
     let skip = look_opt(OPT_FOG_SKIP, 1.0) > 0.75;
@@ -6159,12 +6176,10 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     for (var i = 0u; i < rolled_u(steps); i++) {
         // Jitter the sample within fixed logarithmic intervals. Their
         // lengths sum to span for every pixel and every jitter sequence.
-        // March a geometric series with one multiply per interval.
-        // Advance before any early continue and close the last interval.
-        let step = select(interval, max(span - start_t, 0.0), i + 1u == steps);
+        let end_t = select(scale * (exp2(log_stride * f32(i + 1u)) - 1.0), span, i + 1u == steps);
+        let step = end_t - start_t;
         let t = start_t + jitter * step;
-        start_t += step;
-        interval *= growth;
+        start_t = end_t;
         let at = eye + dir * t;
         var d = 0.0;
         if no_banks {
@@ -6187,7 +6202,8 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         // under the deck. The existing march supplies depth and sunlight.
         var front_light = vec3(0.0);
         var front_density = 0.0;
-        if storm_map && t > 48.0 && horizontal * t < 950.0 && at.y < BC_L0 + 60.0 {
+        // The front blend is exactly zero inside 48 horizontal blocks.
+        if storm_map && horizontal * t > 48.0 && horizontal * t < 950.0 && at.y < BC_L0 + 60.0 {
             let reach_xz = horizontal * t;
             let blend = smoothstep(48.0, 180.0, reach_xz);
             let cell = storm_cell(dir.xz * t);
@@ -6245,11 +6261,14 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         } else {
             lit *= cloud_shadow_map(dir * t);
         }
-        d *= 1.0 - 0.78 * night_air * (1.0 - smoothstep(80.0, 430.0, t));
+        d *= 1.0 - 0.82 * night_air * (1.0 - smoothstep(140.0, 540.0, t));
         let density = d + ds + front_density;
         if density > 0.0 {
             let kept = exp(-density * step);
-            let lit_by = direct_fog * lit + night_sky;
+            // Cool the sheltered side of a rain shaft. The same terrain
+            // and cloud visibility preserves brighter sunlit gaps.
+            let shelter = fk.rain * (1.0 - lit);
+            let lit_by = direct_fog * lit + night_sky * mix(vec3(1.0), vec3(0.68, 0.77, 0.90), shelter);
             gained += through * (1.0 - kept) * lit_by * (d + ds * gale_tint + front_light) / density;
             through *= kept;
             seen *= mix(1.0, kept, eye_lz);
@@ -6274,10 +6293,12 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
             let air_sun = 0.20;
             let light = (sun * (ray_phase * r_k) + direct_fog * m_k) * (lit * air_sun);
             let scatter = mix(vec3(air_grey), air_rgb, spectral);
-            let held = (1.0 - a_kept) / max(ext, vec3(1e-9)) * scatter * seen;
+            // Cancel extinction analytically for the sky integral.
+            // Direct scattering still needs the componentwise albedo.
+            let absorbed = (1.0 - a_kept) * scatter * (seen * open);
             air_rgb *= a_kept;
-            air += light * held * open;
-            air_k += ext * eye_k * held * open;
+            air += light / max(ext, vec3(1e-9)) * absorbed;
+            air_k += eye_k * absorbed;
             air_grey *= dot(a_kept, vec3(1.0 / 3.0));
         }
         if max(through, seen) < 1e-5 {
@@ -7338,7 +7359,7 @@ fn finish_bliss(c_in: vec3<f32>, k: FinishK) -> vec3<f32> {
             // shoulder limits added energy on lanterns and bright rain.
             let shoulder = 28.0 * y;
             // Lift moonlit midtones relative to the shadow floor.
-            let contrast = mix(0.78, 1.12, smoothstep(0.0002, 0.003, y));
+            let contrast = mix(0.68, 1.34, smoothstep(0.0003, 0.004, y));
             x += fill * (contrast * k.night_fill / (1.0 + shoulder * (1.0 + 0.24 * shoulder)));
         }
     }
