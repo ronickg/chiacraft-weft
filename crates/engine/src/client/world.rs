@@ -953,42 +953,49 @@ impl ClientWorld {
         // reach far more cubes than the edit does.
         let resent = std::mem::take(&mut b.resent);
         let cubes = &self.cubes;
-        // Keep small streaming batches on this thread. A parallel iterator can
-        // wait behind unrelated work even when the slice cannot split.
+        // A small batch can fan out to 27 neighbours per cube. Keep all
+        // stages local for these streaming batches, including sorting and
+        // tagging, so they cannot queue behind background world generation.
+        let carry = carry && !(b.update && b.whole);
+        let local = carry && resent.len() + b.touched.len() + b.fresh.len() <= 8 * PAR_MIN;
         let changed = |(p, old): &(IVec3, Arc<Cube>)| {
             let now = &cubes.get(p)?.cube;
             now.changed_around(old)
                 .inspect(|&m| note_light_only(now, old, m))
                 .map(|m| (*p, m))
         };
-        if resent.len() < 2 * PAR_MIN {
+        if local || resent.len() < 2 * PAR_MIN {
             b.touched.extend(resent.iter().filter_map(changed));
         } else {
             b.touched.par_extend(resent.par_iter().with_min_len(PAR_MIN).filter_map(changed));
         }
         let touched = std::mem::take(&mut b.touched);
-        let mut members: Vec<IVec3> = if touched.len() < 2 * PAR_MIN {
+        let mut members: Vec<IVec3> = if local || touched.len() < 2 * PAR_MIN {
             touched.into_iter().flat_map(|(p, mask)| around(p, mask)).filter(|p| cubes.contains_key(p)).collect()
         } else {
             touched.into_par_iter().with_min_len(PAR_MIN).flat_map_iter(|(p, mask)| around(p, mask))
                 .filter(|p| cubes.contains_key(p)).collect()
         };
-        members.par_sort_unstable_by_key(|p| p.to_array());
-        members.dedup();
         let mut fresh = std::mem::take(&mut b.fresh);
-        fresh.par_sort_unstable_by_key(|p| p.to_array());
+        if local {
+            members.sort_unstable_by_key(|p| p.to_array());
+            fresh.sort_unstable_by_key(|p| p.to_array());
+        } else {
+            members.par_sort_unstable_by_key(|p| p.to_array());
+            fresh.par_sort_unstable_by_key(|p| p.to_array());
+        }
+        members.dedup();
         let tag = |p: IVec3| {
             let new_air = cubes[&p].cube.uniform_state() == Some(AIR)
                 && fresh.binary_search_by_key(&p.to_array(), |f| f.to_array()).is_ok();
             (p, new_air)
         };
-        let tagged: Vec<_> = if members.len() < 2 * PAR_MIN {
+        let tagged: Vec<_> = if local || members.len() < 2 * PAR_MIN {
             members.into_iter().map(tag).collect()
         } else {
             members.into_par_iter().with_min_len(PAR_MIN).map(tag).collect()
         };
         drop(p);
-        let carry = carry && !(b.update && b.whole);
         if carry {
             for (p, new_air) in tagged {
                 // A second update can replace fresh air with a solid cube
@@ -1814,6 +1821,9 @@ impl ClientWorld {
 
     /// `urgent`: around the player or edits, meshed apart from the loading queue (thousands long).
     fn start_jobs(&mut self, start: Vec<IVec3>, urgent: bool) {
+        if start.is_empty() {
+            return;
+        }
         // chiacraft (remesh probe, 12-10): each job by first mesh or again, and where it lies.
         let probe_points = super::lod::ahead::points();
         for pos in &start {
@@ -1829,22 +1839,24 @@ impl ClientWorld {
             self.ready.remove(pos);
             self.in_flight.insert(*pos);
         }
-        // What each job takes from the world, gathered on every core: thousands start a frame
-        // while loading.
+        // Gathering fewer than two chunks of PAR_MIN cannot split across
+        // workers. Keep that synchronous read off the shared Rayon queue,
+        // which can be saturated by terrain generation during fast flight.
         let (cubes, glow) = (&self.cubes, &self.glow);
-        let jobs: Vec<(IVec3, [Option<Arc<Cube>>; 27], u32, u32, Vec<(usize, [u8; 3])>)> = start
-            .par_iter()
-            .with_min_len(PAR_MIN)
-            .map(|&pos| {
-                let around = std::array::from_fn(|i| {
-                    cubes
-                        .get(&(pos + crate::world::cube::around(i as i32)))
-                        .map(|s| s.cube.clone())
-                });
-                let s = &cubes[&pos];
-                (pos, around, s.version, s.hidden, glow_around(glow, pos))
-            })
-            .collect();
+        let gather = |&pos: &IVec3| {
+            let around = std::array::from_fn(|i| {
+                cubes
+                    .get(&(pos + crate::world::cube::around(i as i32)))
+                    .map(|s| s.cube.clone())
+            });
+            let s = &cubes[&pos];
+            (pos, around, s.version, s.hidden, glow_around(glow, pos))
+        };
+        let jobs: Vec<(IVec3, [Option<Arc<Cube>>; 27], u32, u32, Vec<(usize, [u8; 3])>)> = if start.len() < 2 * PAR_MIN {
+            start.iter().map(gather).collect()
+        } else {
+            start.par_iter().with_min_len(PAR_MIN).map(gather).collect()
+        };
         // Structures (`bounded`) are meshed around their own origin: their own order, as before.
         let lead = mesh_lead_order() && !self.bounded;
         let points = if lead && !urgent { super::lod::ahead::points() } else { Default::default() };
