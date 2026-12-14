@@ -87,7 +87,7 @@ pub const COMMANDS: &[(&str, &str, Handler, u32)] = &[
     ("lightcheck", "[radius:int]", light_check, p::ADMIN),
     ("seed", "", seed, p::GAME_MASTER),
     ("locate", "biome <biome_name:word(#core:biomes)> [radius:int] | structure <name:word> [radius:int]", locate, p::GAME_MASTER),
-    ("weather", "vary | default | <weather:word(#core:weathers)> [ticks:int]", weather, p::GAME_MASTER),
+    ("weather", "vary | default | front | <weather:word(#core:weathers)> [ticks:int]", weather, p::GAME_MASTER),
     ("op", "<who:targets> [level:int]", op, p::ADMIN),
     ("deop", "<who:targets>", deop, p::ADMIN),
     ("rule", "[name:word(#core:rules)] [value:word]", rule, p::ADMIN),
@@ -544,6 +544,17 @@ fn weather(s: &mut Server, x: &Ctx) -> Vec<Msg> {
     }
     if x.a.get("vary").is_some() || x.a.get("default").is_some() {
         d.set_manual_weather(None, 0);
+        return say("weather.done", Vec::new());
+    }
+    if x.a.get("front").is_some() {
+        let Some(&id) = x.c.game.catalog.ids(ek::WEATHER).get("core:thunder") else {
+            return say("weather.unknown", vec![text("thunder")]);
+        };
+        let yaw = d.entity(x.me.1).map_or(0.0, |e| e.yaw);
+        d.preview_front = Some(crate::weather::Front::approaching(x.here, yaw, d.time));
+        let duration = 280 * u64::from(crate::world::TPS);
+        d.manual_until = d.time.saturating_add(duration);
+        d.set_weather(Some(id as u16), duration);
         return say("weather.done", Vec::new());
     }
     let named = x.a.text("weather").unwrap_or("clear");

@@ -1142,9 +1142,11 @@ gpu_struct! {
         /// Local diffuse probes. x is the atlas index + 1 (zero off), yzw the camera-relative
         /// corner of the volume in blocks. See client::radiance and the pack's world shader.
         pub radiance_cascades: [f32; 4],
-        /// Local weather texture + 1 (zero when clear), width in blocks (negative for dust only)
+        /// Local weather texture + 1 (zero when clear), width in blocks (negative for dust or mist only)
         /// and the map corner relative to the eye.
         pub storm_map: [f32; 4],
+        /// Integrated wind displacement in x,z, actual local rain, unused.
+        pub weather_flow: [f32; 4],
     }
 }
 

@@ -1,7 +1,7 @@
 //! Weather by place and season (`notes/ECOLOGY.md`, part 1): each biome rains on its share of
 //! the season's days (`vitals::climate::BIOMES`, from real places), in one spell of a few hours,
 //! the same on every machine. A few times a minute this works out where it rains now and tells
-//! the engine (`set_rain`), which draws rain only there; bodies, eggs and comfort read it through
+//! the engine (`set_rain`), which moves rain through eligible areas. Bodies, eggs and comfort read it through
 //! `base_api::air_at` (`raining_at`). `/weather` still rains everywhere for its time; `/rain`
 //! says when it rains today where you stand.
 //!
@@ -110,23 +110,25 @@ fn tick(w: &World) {
             thunder |= climate::thunders(c.celsius, c.seasons, season, key, day);
         }
     }
-    w.set_rain(&wet, if thunder { &weathers::THUNDER } else { &weathers::RAIN });
     // `/weather rain` rains everywhere for its time, whatever the biomes' spells: seen as a player
     // rained on where their biome has no spell today. Then every biome's air counts as raining, so
     // the cold ones snow (a taiga winter drew rain under it).
     // Only a region with players tells (the others would say no, every region ticking this).
     let players = w.players();
     if !players.is_empty() {
-        let manual = w.weather() != weathers::CLEAR.id()
-            && players.into_iter().any(|p| {
-                w.entity(p).is_some_and(|st| {
-                    let at = block_pos_of(st.pos);
-                    w.raining_at(at) && !wet.contains(&w.biome(at))
-                })
-            });
+        // A moving front can be wet here and clear at the world origin.
+        let manual = players.into_iter().any(|p| {
+            w.entity(p).is_some_and(|st| {
+                let at = block_pos_of(st.pos);
+                w.raining_at(at) && !wet.contains(&w.biome(at))
+            })
+        });
         MANUAL_RAIN.store(manual, std::sync::atomic::Ordering::Relaxed);
     }
+    // Publish the wind first so a new front takes the current bearing
+    // even on the very first weather tick after loading the dimension.
     send(w);
+    w.set_rain(&wet, if thunder { &weathers::THUNDER } else { &weathers::RAIN });
 }
 
 /// A `/weather rain` is on: it rains in every biome (`tick`).

@@ -60,6 +60,26 @@ impl Server {
                 }
                 let pos = (cell.as_dvec2() + DVec2::new(f64::from(rng.float()), f64::from(rng.float()))) * CELL;
                 let Some(origin) = cloud.discharge(pos, field.forced.is_some()) else { continue };
+                // A forced seasonal preset is only permission to storm.
+                // The cloud itself must be in the wet core, even when the
+                // nearest player is still standing in sunshine.
+                if let Some(front) = field.front {
+                    let core = front.sample(horizontal(origin)).core;
+                    if core <= 0.0 || rng.float() >= core {
+                        continue;
+                    }
+                    if let Some(only) = dim.rain_here() {
+                        let x = origin.x.floor() as i32;
+                        let z = origin.z.floor() as i32;
+                        let p = IVec3::new(x, origin.y.floor() as i32, z);
+                        let biome = dim.snapshot(world::cube_of(p))
+                            .map(|cube| u32::from(cube.biome((x & 15) as usize, (z & 15) as usize)))
+                            .or_else(|| c.dims[dim.id as usize].column(dim.seed(), x, z).map(|s| s.biome));
+                        if !biome.is_some_and(|id| only.binary_search(&id).is_ok()) {
+                            continue;
+                        }
+                    }
+                }
                 let nearby = |p: DVec2| p.distance_squared(horizontal(origin)) < LIGHTNING_RANGE * LIGHTNING_RANGE;
                 if !players.iter().any(|&(_, p)| nearby(p)) {
                     continue;

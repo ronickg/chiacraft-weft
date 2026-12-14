@@ -494,7 +494,10 @@ impl Client {
             ToClient::Tints { tints } => self.world.set_tints(tints),
             // The weather's id comes in `Clock` (`weather_override`); this says where it falls
             // (chiacraft: a mod's rain by biome).
-            ToClient::Weather { id: _, only } => self.world.rain_in = only,
+            ToClient::Weather { id: _, only, front } => {
+                self.world.rain_in = only;
+                self.front = front;
+            }
 
             ToClient::EntitySwing { id, off } => {
                 let arriving = self.arriving_tick();

@@ -38,6 +38,15 @@ fn rain_amount() -> f32 {
     return clamp(scene.fog_color.w, 0.0, 1.0);
 }
 
+// Cloud cover leads precipitation. Leaves, puddles and the local fog
+// respond only to drops at the camera, including the clearing tail.
+fn local_rain() -> f32 {
+    if DRY {
+        return 0.0;
+    }
+    return scene.weather_flow.z;
+}
+
 // How wet the ground is where the player is, 0..1: it wets as rain falls and dries over minutes
 // after (`scene.canopy.y`, the engine's, at the pace the base mod's air gives).
 fn ground_wet() -> f32 {
@@ -131,7 +140,7 @@ fn rain_on_ground(c_in: vec3<f32>, n: vec3<f32>, rel: vec3<f32>, pos: vec3<f32>,
         let pool = select(0.0, 1.0, pick < mix(0.12, 0.6, puddles)) * smoothstep(reach, reach - 0.12, length(q - middle) + wobble);
         if pool > 0.0 {
             let v = -normalize(rel);
-            let slope = rain_rings(pos.xz) * rain_amount();
+            let slope = rain_rings(pos.xz) * local_rain();
             let pn = normalize(vec3(-slope.x, 1.0, -slope.y));
             let cos_v = max(dot(pn, v), 0.0);
             let fresnel = 0.02 + 0.98 * pow(1.0 - cos_v, 5.0);
@@ -161,7 +170,7 @@ fn rain_smooth(sky: f32, pos: vec3<f32>) -> f32 {
     if remix_rain_on() {
         return 0.0;
     }
-    return rain_amount() * rain_fog_at(pos.y) * clamp((sky - 0.9) * 10.0, 0.0, 1.0);
+    return max(local_rain(), 0.5 * ground_wet()) * rain_fog_at(pos.y) * clamp((sky - 0.9) * 10.0, 0.0, 1.0);
 }
 
 // 0..1 for puddle cell `c` and key `k`: a sine hash (the pack's `hash3` picked far too few cells,
@@ -3289,7 +3298,8 @@ fn storm_cell(rel: vec2<f32>) -> vec4<f32> {
     }
     let cell = textureSampleLevel(textures[u32(m.x) - 1u], linear_clamp, (rel - m.zw) / abs(m.y), 0.0);
     let fade = 1.0 - smoothstep(680.0 * 680.0, 950.0 * 950.0, range);
-    return vec4(cell.rgb * fade, max(SEA_LEVEL, cell.a * 510.0));
+    let banks = (cell.r * 255.0 - 128.0) / 127.0;
+    return vec4(vec3(banks, cell.gb) * fade, max(SEA_LEVEL, cell.a * 510.0));
 }
 
 fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
@@ -3306,7 +3316,10 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
         if scene.storm_map.y > 0.0 {
             front = storm_cell(w.xz - atmosphere_eye().xz);
         }
-        let cov = bc_cover_read(0u, w.xz) + max(front.g - r, 0.0) * 0.45 + front.b * 0.12;
+        // The shelf precedes the rain curtain. Local cover already
+        // includes the darkening at the observer.
+        let shelf = max(front.g, front.b);
+        let cov = bc_cover_read(0u, w.xz) + max(shelf - r, 0.0) * 0.54 + front.b * 0.12;
         let l = min(min(cov + bc_cover(0u), clamp(hi - w.y, 0.0, 1.0)), 1.0 - clamp(lo - w.y, 0.0, 1.0));
         let top = max(w.y - (hi - 75.0), 0.0) / 200.0 + max(w.y - (hi - 10.0), 0.0) / 15.0;
         let base = max(lo + 12.5 - w.y, 0.0) / 50.0;
@@ -4974,7 +4987,7 @@ fn fog_banks_at(p: vec3<f32>, floor: f32) -> f32 {
 // fewer than before: three noises a step were most of the mist's cost, +3.4 ms on the PC at 3456
 // px, Research round 15). Its weight keeps the mix's spread, so the banks cover as much.
 fn fog_banks(p: vec3<f32>) -> f32 {
-    let drift = vec3(wind_now().x, 0.0, wind_now().y) * scene.params.w * mix(0.6, 2.0, storm());
+    let drift = vec3(scene.weather_flow.x, 0.0, scene.weather_flow.y) * 0.6;
     let q = p + atmosphere_origin() - drift;
     let broad = noise3(q * vec3(1.0 / 38.0, 1.0 / 12.0, 1.0 / 38.0));
     let fine = noise3(q * vec3(1.0 / 9.0, 1.0 / 5.5, 1.0 / 9.0) + vec3(0.0, scene.params.w * 0.03, 0.0));
@@ -5469,7 +5482,7 @@ fn fog_drift() -> vec3<f32> {
     if look_opt(OPT_FOG_STILL, 1.0) < 1.5 {
         return vec3(0.0);
     }
-    return vec3(wind_now().x, 0.0, wind_now().y) * scene.params.w * 0.6;
+    return vec3(scene.weather_flow.x, 0.0, scene.weather_flow.y) * 0.6;
 }
 fn jitter_px(clip: vec4<f32>) -> vec2<f32> {
     let uv = vec2(clip.x, -clip.y) / max(clip.w, 1e-4) * 0.5 + 0.5;
@@ -5688,7 +5701,8 @@ fn fog_k() -> FogK {
     }
     // Keep the low mist over water, with less extinction on clear days.
     // Restore the full density as rain sets in.
-    let rain = rain_amount();
+    // A shelf cloud shades dry ground before rain starts falling.
+    let rain = local_rain();
     return FogK(
         w.x,
         w.y,
@@ -5817,7 +5831,7 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     let fk = fog_k();
     // The local rain fog already attenuates the view inside a shower. Let
     // distant shafts hand off most of that extinction as the front arrives.
-    let shaft_scale = mix(1.0, 0.22, smoothstep(0.0, 1.0, fk.rain));
+    let shaft_scale = mix(1.0, 0.22, smoothstep(0.0, 1.0, scene.weather_flow.z));
     let ray = sun_ray(dir);
     let from_sky = land_from_sky();
     let air_sky = air_sky_on();
@@ -5866,15 +5880,19 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
             let blend = smoothstep(48.0, 180.0, reach_xz);
             let cell = storm_cell(dir.xz * t);
             let height = max(0.0, at.y - cell.a);
-            let dust = cell.r * 0.014 * exp(-height / 38.0);
+            let dust = max(cell.r, 0.0) * 0.014 * exp(-height / 38.0);
+            // A shallow, broken layer over water and valley floors.
+            // Do not flood the horizon when a ray passes below a ridge.
+            let mist = max(-cell.r, 0.0) * 0.003 * exp(-abs(at.y - cell.a - 3.0) / 9.0);
             let rain = cell.g * shaft_scale * (0.0025 + 0.002 * cell.b) * (1.0 - smoothstep(BC_L0 - 12.0, BC_L0 + 45.0, at.y));
-            if dust + rain > 0.00001 {
-                let drift = wind_now() * scene.params.w;
+            if dust + rain + mist > 0.00001 {
+                let drift = scene.weather_flow.xy;
                 let q = (at.xz + atmosphere_origin().xz - drift) * 0.018;
                 let shape = 0.62 + 0.65 * noise3(vec3(q, at.y * 0.003));
                 let factor = blend * open * shape * fog_strength();
-                front_density = (dust + rain) * factor;
-                front_light = (vec3(0.93, 0.62, 0.34) * dust + vec3(0.39, 0.49, 0.62) * rain * (1.0 - 0.4 * cell.b)) * factor;
+                front_density = (dust + rain + mist) * factor;
+                front_light = (vec3(0.93, 0.62, 0.34) * dust + vec3(0.88, 0.93, 1.0) * mist
+                    + vec3(0.39, 0.49, 0.62) * rain * (1.0 - 0.4 * cell.b)) * factor;
             }
             ds *= 1.0 - blend * smoothstep(0.0, 0.1, scene.ground.z);
         }
@@ -6700,7 +6718,7 @@ fn haze_air(c_in: vec3<f32>, rel: vec3<f32>, sky: f32) -> vec3<f32> {
 // are out under the sky only.
 fn fog_here(sky: f32) -> f32 {
     let mist = fog_density(scene.eye.xyz, fog_floor(vec3(0.0)));
-    let rain = rain_amount() * (0.0035 + 0.0055 * scene.weather.w);
+    let rain = local_rain() * (0.0035 + 0.0055 * scene.weather.w);
     return (mist + rain) * smoothstep(0.2, 0.7, sky) + 0.0015;
 }
 

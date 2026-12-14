@@ -379,7 +379,7 @@ fn wind_at(p_world: vec3<f32>, t: f32) -> vec3<f32> {
     let b = sin(q * 1.3 + p.z * 0.71 - p.x * 0.37) * 0.5 + sin(q * 3.4 + p.z * 1.4 + p.x * 0.6) * 0.2;
     // Rain beats on the leaves and grass: they flutter more while it falls (Photon's 0.25 + 0.66 rain,
     // here on top of the wind's own; Research round 15).
-    let beaten = 1.0 + 0.9 * rain_amount();
+    let beaten = 1.0 + 0.9 * local_rain();
     let flutter = vec3(a, 0.0, b) * (0.35 + 0.65 * s) * g * beaten;
     let lean = vec3(dir.x, 0.0, dir.y) * s * g * 1.3;
     return flutter + lean;
@@ -2538,7 +2538,7 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool, cs: f32) -> WaterLit {
         if !flowing {
             n = wave_normal(in.pos, in.dist, v.y);
         }
-        let rain = rain_amount() * smoothstep(0.85, 1.0, in.light.x);
+        let rain = local_rain() * smoothstep(0.85, 1.0, in.light.x);
         // (Bliss's water takes no rain rings: none where the land is lit from the physical sky.)
         if rain > 0.0 && !land_from_sky() {
             let s = rain_rings(in.pos.xz) * rain;

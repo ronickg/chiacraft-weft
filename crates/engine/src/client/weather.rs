@@ -200,7 +200,7 @@ impl Weather {
         // The Minecraft look: vanilla's rain doesn't stop at the clouds.
         let ceiling = field
             .clouds
-            .filter(|_| field.forced.is_none() && !crate::app::api::mc_look())
+            .filter(|_| (field.forced.is_none() || field.front.is_some()) && !crate::app::api::mc_look())
             .map_or(f64::INFINITY, |cloud| {
                 cloud.height + crate::config::by_name("core:cloud_height").map_or(0.0, crate::config::get) as f64
             });

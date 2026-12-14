@@ -1265,11 +1265,14 @@ pub struct Client {
     pub dead: bool,
     /// A server override and the weather at the camera.
     weather_override: Option<u16>,
+    front: Option<crate::weather::FrontTrack>,
     pub weather_id: u16,
     /// The fog (0..1) and the wind (m/s, x and z, where it blows to) where the player is, eased
     /// over a few seconds (`ToClient::Air`).
     fog: f32,
     wind: Vec2,
+    /// Accumulated displacement keeps weather noise continuous as gusts turn.
+    weather_drift: glam::DVec2,
     /// Snow lying where the player is (0..1), and how much of what falls there is snow and how
     /// much dust blows, all eased (`air_flags`).
     snow_cover: f32,
@@ -1749,6 +1752,7 @@ impl Client {
             local_host: false,
             fog: 0.0,
             wind: Vec2::ZERO,
+            weather_drift: glam::DVec2::ZERO,
             snow_cover: 0.0,
             snowing: 0.0,
             dust: 0.0,
@@ -1764,6 +1768,7 @@ impl Client {
             sky_event: (0, 0.0, 0.0),
             sky_landing: None,
             weather_override: None,
+            front: None,
             weather_id: 0,
             look: Default::default(),
             gloom: 0.0,
@@ -2022,6 +2027,9 @@ impl Client {
         self.col_wait.clear();
         self.landings.clear();
         self.weather_override = None;
+        self.front = None;
+        self.weather_drift = glam::DVec2::ZERO;
+        self.world.rain_in = None;
         self.lightning.clear();
         self.lightning_seen = (1.0e4, 0.0, 0.0);
         self.gloom = 0.0;
@@ -4632,12 +4640,19 @@ impl Client {
 
     /// Blend the weather at the camera and play its ambient sound.
     fn weather_effects(&mut self, dt: f32) {
-        self.weather_id = self.weather_at(self.camera().pos);
-        let weather = &content().game.weathers[self.weather_id as usize];
+        let camera = self.camera().pos;
+        let field = self.weather_field(self.ticks() as f64);
+        let at = camera.floor().as_ivec3();
+        let front = field.front.map(|f| f.sample(glam::DVec2::new(camera.x, camera.z)));
+        let here = self.world.rains_at(at);
+        let local = field.at_pos(camera);
+        self.weather_id = if here { local } else { 0 };
+        // The shelf cloud can arrive while the ground is still dry.
+        let preset = if front.is_some() { field.forced.unwrap_or(0) } else { local };
+        let weather = &content().game.weathers[preset as usize];
         // Where the player stands: the weather only in some biomes, when a mod says where
         // (chiacraft); clear elsewhere. Asked at nine places round the player a stretch apart,
         // so across a border into rain the sky and the rain come in over a few chunks.
-        let at = self.player.pos.floor().as_ivec3();
         let mut wet = 0;
         for dx in -1..=1 {
             for dz in -1..=1 {
@@ -4659,23 +4674,35 @@ impl Client {
         // chiacraft: under `--mc-121` (the vanilla comparison) and the Minecraft look too, as vanilla's
         // rain level (0.01 a tick).
         let quick = crate::app::api::launch_options().contains_key("test") || crate::app::api::mc_121_look();
-        let gather = if quick { 5.0 } else { GLOOM_SECS };
+        // A travelling front already has broad spatial ramps. A second
+        // 90-second fade would leave rain behind a moving camera.
+        let (gather, fall_time) = if quick {
+            (5.0, 5.0)
+        } else if front.is_some() {
+            (4.0, 2.0)
+        } else {
+            (GLOOM_SECS, FALLS_SECS)
+        };
         // rains_at is biome eligibility, including when the sky is clear.
         // A dry day must not pre-charge the next rain front.
         let raining = weather.falls() && weather.look.falls > 0.0;
         if raining {
             self.wet_sky = weather.look;
         }
-        let target = if raining { share } else { 0.0 };
+        let target = if raining { share * front.as_ref().map_or(1.0, |f| f.deck) } else { 0.0 };
         self.gloom += (target - self.gloom).clamp(-dt / gather, dt / gather);
         let none = if raining { weft_abi::WeatherLook::default() } else { weather.look };
         let to = self.wet_sky;
         let sky = |clear: f32, rain: f32| clear + (rain - clear) * smoothstep(0.0, 1.0, self.gloom);
-        let falls_to = to.falls * target * smoothstep(0.55, 0.9, self.gloom);
+        let falls_to = match front.as_ref() {
+            Some(f) if here && raining && local != 0 => to.falls * f.rain,
+            Some(_) => 0.0,
+            None => to.falls * target * smoothstep(0.55, 0.9, self.gloom),
+        };
         let step = dt / 5.0;
         let go = |v: &mut f32, t: f32, step: f32| *v += (t - *v).clamp(-step, step);
         let l = &mut self.look;
-        go(&mut l.falls, falls_to, dt / if quick { 5.0 } else { FALLS_SECS });
+        go(&mut l.falls, falls_to, dt / fall_time);
         go(&mut l.sky_gray, sky(none.sky_gray, to.sky_gray), step);
         go(&mut l.sky_cover, sky(none.sky_cover, to.sky_cover), step);
         go(&mut l.fog_gray, sky(none.fog_gray, to.fog_gray), step);
@@ -4685,7 +4712,7 @@ impl Client {
         self.lightning_seen.0 = (self.lightning_seen.0 + dt).min(1.0e4);
         // The air where the player is: fog rolls in over a few seconds (the weather itself changes
         // it slowly), the wind turns in seconds.
-        let (fog, speed, cover, flags) = self.world.air_at(self.player.pos.floor().as_ivec3());
+        let (fog, speed, cover, flags) = self.world.air_at(at);
         // A weak front used to vanish in a fraction of the full eight
         // seconds. Ease the last part too, with a finite tail for CALM.
         let air = |v: f32, target: f32, seconds: f32| {
@@ -4697,7 +4724,8 @@ impl Client {
         self.fog = air(self.fog, fog, 8.0);
         self.snow_cover += (cover - self.snow_cover).clamp(-dt / 20.0, dt / 20.0);
         let on = |f: u32| if flags & f != 0 { 1.0 } else { 0.0 };
-        self.snowing = air(self.snowing, on(weft_abi::air_flags::SNOWING), 5.0);
+        let snow = on(weft_abi::air_flags::SNOWING) * front.as_ref().map_or(1.0, |_| self.rain());
+        self.snowing = air(self.snowing, snow, 5.0);
         self.dust = air(self.dust, on(weft_abi::air_flags::DUST), 5.0);
         let aurora = ((flags >> weft_abi::air_flags::AURORA_SHIFT) & 255) as f32 / 255.0;
         self.aurora += (aurora - self.aurora).clamp(-dt / 20.0, dt / 20.0);
@@ -4738,8 +4766,10 @@ impl Client {
         let line = if line == 0 { SNOW_LINE_NONE } else { (line - 1) as f32 * 4.0 };
         self.snow_line += (line - self.snow_line).clamp(-dt * 40.0, dt * 40.0);
         let heading = self.world.air.1.to_radians();
-        let wind = Vec2::new(heading.sin(), -heading.cos()) * speed;
+        let gust = front.as_ref().map_or(Vec2::ZERO, |f| f.gust * share);
+        let wind = Vec2::new(heading.sin(), -heading.cos()) * speed + gust;
         self.wind += (wind - self.wind) * (1.0 - (-dt / 4.0).exp());
+        self.weather_drift += self.wind.as_dvec2() * f64::from(dt);
         if let Some(sound) = weather
             .sound
             .filter(|_| self.look.falls > 0.5 && !self.enclosed())
@@ -4764,8 +4794,8 @@ impl Client {
         (self.rain(), self.thunder(), self.wind.to_array(), self.snowing, self.lightnings)
     }
 
-    /// How much falls where the player is, 0..1, as drawn: the weather's look (chiacraft's
-    /// `scene.fog_color.w` for packs, mods' rain sound).
+    /// Precipitation at the camera, 0..1, used by rain audio, nearby drops
+    /// and the pack's `scene.weather_flow.z`. The sky can darken first.
     fn rain(&self) -> f32 {
         self.look.falls.clamp(0.0, 1.0)
     }
@@ -4783,10 +4813,13 @@ impl Client {
     }
 
     fn weather_field(&self, ticks: f64) -> crate::weather::WeatherField {
-        crate::weather::WeatherField::new(content(), self.world.dim, self.seed, ticks, self.weather_override)
+        crate::weather::WeatherField::new(content(), self.world.dim, self.seed, ticks, self.weather_override).with_front(self.front, ticks)
     }
 
     pub(crate) fn weather_at(&self, pos: DVec3) -> u16 {
+        if !self.world.rains_at(pos.floor().as_ivec3()) {
+            return 0;
+        }
         self.weather_field(self.ticks() as f64).at_pos(pos)
     }
 
@@ -4906,6 +4939,7 @@ impl Client {
             ground_map: self.ground_map.scene,
             radiance_cascades: self.radiance.scene,
             storm_map: self.storms.scene,
+            weather_flow: [self.weather_drift.x as f32, self.weather_drift.y as f32, self.rain(), 0.0],
             pack_data: self.data_textures.scene,
             shadow_mid_view_proj: self.shadow_mid.scene_light(),
             shadow_mid: self.shadow_mid.scene_info(),
@@ -5676,9 +5710,10 @@ impl Client {
         // The ground's height for the pack (chiacraft's mist banks), before the scene reads it.
         self.ground_map
             .frame(gpu, crate::settings::ground_map(), cam.pos, &self.world);
-        let field = self.weather_field(self.world.ticks as f64);
+        let field = self.weather_field(self.ticks() as f64);
         let storm_on = crate::packs::in_use() && !crate::app::api::plain() && self.has_world();
-        self.storms.frame(gpu, storm_on, cam.pos, &self.world, &self.lod, field, self.frame_dt);
+        let sun = self.sun();
+        self.storms.frame(gpu, storm_on, cam.pos, &self.world, &self.lod, field, sun, self.frame_dt);
         let probes = self.render.uses_radiance
             && self.has_world()
             && shadow_setting("core:radiance_cascades", 0.0) > 0.5
@@ -5779,7 +5814,7 @@ impl Client {
         // Not in the plain look (`api::plain`): vanilla has no mist; it is the shader pack's.
         self.sky.froxels_possible = self.fog >= 0.005 && self.eye_liquid().is_none() && !crate::app::api::plain();
         let ticks = self.smooth_time();
-        let weather_ticks = ticks - self.world.time as f64 + self.world.ticks as f64;
+        let weather_ticks = self.ticks() as f64 + self.accum.clamp(0.0, STEP) * self.tick_rate;
         // chiacraft: the sky draws the dimension's cloud picture (our soft clouds and the pack's
         // boxes read it) unless `--weather-clouds` asks for upstream's volumetric weather clouds
         // (the clouds A/B, notes/ENGINE_CHANGES.md 10b). Weather itself still uses the field.

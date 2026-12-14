@@ -65,9 +65,15 @@ pub fn fog_day(fog: [f32; 4], season: Option<usize>, key: u64, day: u64) -> Opti
     (unit(r) < fog_share(fog, season)).then(|| 0.55 + 0.45 * unit(r >> 24))
 }
 
+/// Soft endpoints avoid a visible change of pace at sunrise and burn-off.
+fn fog_ramp(hour: f32, from: f32, to: f32) -> f32 {
+    let t = ((hour - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// How the fog of that kind comes and goes over a day, 0 to 1 (06:00 is dawn on the calendar).
 pub fn fog_hours(kind: Fog, hour: f32) -> f32 {
-    let ramp = |from: f32, to: f32| ((hour - from) / (to - from)).clamp(0.0, 1.0);
+    let ramp = |from, to| fog_ramp(hour, from, to);
     match kind {
         // Still clear nights cool the ground: it forms before dawn and the sun burns it off by
         // mid morning.
@@ -133,7 +139,7 @@ pub fn dawn_mist(humidity: f32, sunrise: f32, hour: f32, wind: f32, raining: boo
     }
     let damp = ((humidity - DAWN_MIST_DAMP.0) / (DAWN_MIST_DAMP.1 - DAWN_MIST_DAMP.0)).clamp(0.0, 1.0);
     let wet = ((humidity - DAWN_MIST_DRY.0) / (DAWN_MIST_DRY.1 - DAWN_MIST_DRY.0)).clamp(0.0, 1.0);
-    let ramp = |from: f32, to: f32| ((hour - from) / (to - from)).clamp(0.0, 1.0);
+    let ramp = |from, to| fog_ramp(hour, from, to);
     // From two and a half hours before sunrise, burnt off within two after it (it lasted three and
     // a half, a white sea at the vista to 08:00 at the equinox: the Look session's checkpoint).
     let hours = ramp(sunrise - 2.5, sunrise - 0.5) * (1.0 - ramp(sunrise + 0.5, sunrise + 2.0));
