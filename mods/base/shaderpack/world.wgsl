@@ -1095,9 +1095,186 @@ fn cascade_slice_pair(tex: u32, q: vec3<f32>, face: f32, width: f32) -> vec4<f32
     return mix(a, b, fract(q.y));
 }
 
-fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32) -> vec3<f32> {
+fn lamp_shadows_on() -> bool {
+    if BAKED {
+        return BAKE_OPT_177 > 0.5;
+    }
+    return fantasy_opt(OPT_LAMP_SHADOWS) > 0.5;
+}
+
+fn lamp_mist_on() -> bool {
+    if BAKED {
+        return BAKE_OPT_191 > 0.5;
+    }
+    return fantasy_opt(OPT_LAMP_MIST) > 0.5;
+}
+
+// Segment traversal for local emitters. Both ends are camera relative.
+// Work within the eye's cube until the integer lookup to preserve the
+// fractional part even far beyond the shader's wrapped noise domain.
+fn lamp_path(emitter: vec3<f32>, receiver: vec3<f32>) -> f32 {
+    let p = emitter + g.cam_frac.xyz;
+    let delta = receiver - emitter;
+    let step_dir = sign(delta);
+    let stride = vec3(1.0) / max(abs(delta), vec3(1e-7));
+    var next = select(fract(p), vec3(1.0) - fract(p), delta > vec3(0.0)) * stride;
+    next = select(vec3(2.0), next, abs(delta) > vec3(1e-7));
+    var cell = vec3<i32>(floor(p)) + g.cam_cube.xyz * 16;
+    let len = length(delta);
+    var transmission = 1.0;
+    // Skip the emitter's own voxel. A ten-block segment crosses at
+    // most ceil(10 * sqrt(3)) + 2 planes. Ties cross together.
+    for (var i = 0; i < 22; i++) {
+        let t = min(next.x, min(next.y, next.z));
+        if t >= 1.0 {
+            break;
+        }
+        let crossed = next <= vec3(t + 1e-6);
+        cell += select(vec3(0), vec3<i32>(step_dir), crossed);
+        next += select(vec3(0.0), stride, crossed);
+        if solid_at(cell) {
+            let leave = min(1.0, min(next.x, min(next.y, next.z)));
+            // A grazing corner should not flicker at full contrast.
+            let vis = 1.0 - smoothstep(0.0, 0.075, (leave - t) * len);
+            if vis < 0.001 {
+                return 0.0;
+            }
+            transmission *= vis;
+        }
+    }
+    return transmission;
+}
+
+// Four nearest flames in camera order. Fade out the last candidate as
+// it trades places with the fifth so movement cannot swap highlights.
+fn lamp_weight(i: u32) -> f32 {
+    if scene.flame_info.x <= 4.0 {
+        return 1.0;
+    }
+    return smoothstep(0.0, 1.5, length(scene.flames[4].xyz) - length(scene.flames[i].xyz));
+}
+
+struct LampMask {
+    held: f32,
+    placed: f32,
+    sheen: vec4<f32>,
+}
+
+fn lamp_mask(in: VOut) -> LampMask {
+    var mask = LampMask(1.0, 1.0, vec4(1.0));
+    if !lamp_shadows_on() || scene.rt.x > 1.5 || in.dist >= 22.0
+        || in.kind.y != 0u || in.kind.z != 0u || LEAF_CUBE {
+        return mask;
+    }
+    let q = in.rel + in.normal * 0.025;
+    if any(scene.hand_light.rgb > vec3(0.0)) {
+        let hand_range = distance(q, scene.hand.xyz);
+        if hand_range < 10.0 {
+            mask.held = mix(lamp_path(scene.hand.xyz, q), 1.0, smoothstep(9.0, 10.0, hand_range));
+        }
+    }
+    let level = max(in.light.y, max(in.light.z, in.light.w)) * 15.0;
+    if level < 1.0 {
+        return mask;
+    }
+    // Block light is a maximum, not a sum. Estimate each nearby
+    // flame's share before attenuating it. Leave unmatched light alone.
+    var covered = 0.0;
+    var visible = 0.0;
+    let fade = 1.0 - smoothstep(16.0, 22.0, in.dist);
+    for (var i = 0u; i < min(4u, u32(scene.flame_info.x)); i++) {
+        let f = scene.flames[i];
+        let delta = f.xyz - q;
+        let reach = fade * (1.0 - smoothstep(7.0, 10.0, length(delta)));
+        if reach <= 0.0 {
+            continue;
+        }
+        let predicted = floor(f.w) - dot(abs(delta), vec3(1.0));
+        let share = lamp_weight(i) * (1.0 - smoothstep(1.0, 4.0, abs(predicted - level)));
+        if share <= 0.0 {
+            continue;
+        }
+        let vis = mix(1.0, lamp_path(f.xyz, q), reach);
+        mask.sheen[i] = vis;
+        covered = max(covered, share);
+        visible = max(visible, share * vis);
+    }
+    // Preserve indirect fill and apply this before mixing radiance probes.
+    mask.placed = 1.0 - 0.52 * (covered - visible);
+    return mask;
+}
+
+// Clip a finite pool of scattering to the camera and the visible
+// surface. Two deterministic samples integrate its falloff and test
+// visibility from the source, without temporal noise or a full ray march.
+fn lamp_scatter(at: vec3<f32>, dir: vec3<f32>, depth: f32, radius: f32) -> f32 {
+    let centre = dot(at, dir);
+    let r2 = radius * radius;
+    let d2 = max(0.0, dot(at, at) - centre * centre);
+    if d2 >= r2 {
+        return 0.0;
+    }
+    let span = sqrt(r2 - d2);
+    let lo = max(0.0, centre - span);
+    let hi = min(depth, centre + span);
+    if hi <= lo {
+        return 0.0;
+    }
+    var integral = 0.0;
+    for (var j = 0; j < 2; j++) {
+        let t = mix(lo, hi, select(0.211325, 0.788675, j == 1));
+        let distance2 = d2 + (t - centre) * (t - centre);
+        let k = max(0.0, 1.0 - distance2 / r2);
+        integral += lamp_path(at, dir * t) * k * k / (0.7 + distance2);
+    }
+    return 0.5 * (hi - lo) * integral;
+}
+
+// The physical sky path omits the legacy surface glow. Add the light
+// along the visible air segment, including in front of unlit terrain.
+fn lamp_mist(rel: vec3<f32>) -> vec3<f32> {
+    if !lamp_mist_on() || scene.rt.x > 1.5 || !land_from_sky() || in_liquid() || !open_sky() {
+        return vec3(0.0);
+    }
+    let count = min(4u, u32(scene.flame_info.x));
+    let hand = scene.hand_light.rgb;
+    if count == 0u && !any(hand > vec3(0.0)) {
+        return vec3(0.0);
+    }
+    if air_mist() <= 0.0 && scene.weather_flow.w <= 0.0 && local_rain() <= 0.0 {
+        return vec3(0.0);
+    }
+    let rain = max(local_rain(), scene.weather_flow.w * 0.35) * rain_fog_at(scene.eye.y);
+    let wet = (0.012 * rain + 0.04 * air_mist()) * fog_strength();
+    let medium = min(wet, 0.032) * (1.0 - cave_k()) * smoothstep(0.1, 0.75, scene.frame_look.y);
+    if medium <= 0.00001 {
+        return vec3(0.0);
+    }
+    let depth = max(length(rel), 0.001);
+    let dir = rel / depth;
+    var pooled = 0.0;
+    for (var i = 0u; i < count; i++) {
+        let f = scene.flames[i];
+        let fade = 1.0 - smoothstep(11.0, 16.0, length(f.xyz));
+        if fade > 0.0 {
+            let k = floor(f.w) / 15.0;
+            pooled += fade * lamp_weight(i) * k * k * lamp_scatter(f.xyz, dir, depth, 3.5);
+        }
+    }
+    var glow = vec3(0.0);
+    if pooled > 0.0 {
+        glow = bliss_block_light(vec3(0.9)) * min(pooled, 2.5);
+    }
+    if any(hand > vec3(0.0)) {
+        let carried = lamp_scatter(scene.hand.xyz, dir, depth, 2.0);
+        glow += bliss_block_light(hand * 0.85) * carried * 0.4;
+    }
+    return glow * medium * 0.65;
+}
+
+fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32, lamps_mask: LampMask) -> vec3<f32> {
     let shadow = sun_shadow(in, shadow_normal(n));
-    var levels = in.light;
+    var levels = vec4(in.light.x, in.light.yzw * lamps_mask.placed);
     var bounce = vec3(0.0);
     let rc = scene.radiance_cascades;
     if rc.x > 0.5 && in.kind.y == 0u && in.kind.z == 0u {
@@ -1128,7 +1305,7 @@ fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32) -> vec3<f32>
             levels = vec4(levels.x, mix(levels.yzw, lamps, 0.55 * weight));
         }
     }
-    let incident = light_on(n, levels, shadow, ao, in.pos, in.rel);
+    let incident = light_on_surface(n, levels, shadow, ao, in.pos, in.rel, lamps_mask.held);
     LIGHT_ALL += bounce;
     var light = paint * (incident + bounce);
     // Where the land is lit from the physical sky, leaves and plants as any block, as Ronald's Bliss
@@ -1232,13 +1409,20 @@ fn shade(in: VOut, albedo_in: vec4<f32>) -> vec4<f32> {
     return shade_soft(in, albedo_in, far_soft(in));
 }
 
+// The lamp is close to the camera even when the backdrop is far
+// away. Dimming its glow by the entire distance to that backdrop
+// changes its brightness when the view crosses a distant ridge.
+fn terrain_display(c: vec3<f32>, in: VOut) -> vec3<f32> {
+    return display(haze_lit(c, in.rel, in.light.x) + lamp_mist(in.rel));
+}
+
 // `shade` with the cubes' shading softened by `soft` (distant terrain's boxes too, `fs_lod`).
 fn shade_soft(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     if scene.rt.x > 2.5 {
         return plain_shade(in, albedo_in, in.ao);
     }
     let lit = shade_soft_lit(in, albedo_in, soft);
-    return vec4(display(haze_lit(lit.rgb, in.rel, in.light.x)), lit.a);
+    return vec4(terrain_display(lit.rgb, in), lit.a);
 }
 
 // `shade_soft` before the haze: the light on the surface and the placed lights' glow in the air
@@ -1283,7 +1467,8 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
         SHADOW_FOR = vec4(n, 1.0);
         SHADOW_N = n0;
     }
-    var light = surface_light(in, n, mix(in.color, vec3(1.0), snow), ao);
+    let lamps_mask = lamp_mask(in);
+    var light = surface_light(in, n, mix(in.color, vec3(1.0), snow), ao, lamps_mask);
     // (Not where the land is lit from the physical sky: Ronald's Bliss has no emissive boost, EMISSIVE
     // type 3 with no LabPBR pack, and a lamp's face takes only its own block light, Bliss's steep
     // curve x its autoBrightness; the gap list's lighting 16.)
@@ -1424,14 +1609,15 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     if !DRY && !leafy && n.y > 0.6 && dot(in.rel, in.rel) < 196.0 {
         let film = rain_smooth(in.light.x, in.pos);
         if film > 0.0 {
-            lit = vec4(lit.rgb + wet_lamp_sheen(in, n, film), lit.a);
+            lit = vec4(lit.rgb + wet_lamp_sheen(in, n, film, lamps_mask), lit.a);
         }
     }
     if fantasy_opt(OPT_RAIN_DARK) < 0.5 && !(land_from_sky() && slot_shader(in) == 0u && !mat.has) {
         lit = vec4(lit.rgb + rain_sun(in, n), lit.a);
     }
-    // The air before it glows with the placed lights' light (the held one is in `haze_lit`).
-    let glow = placed_in_fog(in.light.yzw, in.rel, in.pos, in.light.x);
+    // The older sky retains its surface glow. The physical sky
+    // scatters light from lamps and the hand in terrain_display.
+    let glow = placed_in_fog(in.light.yzw * lamps_mask.placed, in.rel, in.pos, in.light.x);
     return vec4(lit.rgb + glow, lit.a);
 }
 
@@ -2010,7 +2196,7 @@ fn wet_lobe(to: vec3<f32>, mirror: vec3<f32>, n: vec3<f32>, gloss: f32) -> f32 {
 
 // Use the existing near flame list and the block light at the receiver.
 // Limit the work to nearby wet surfaces with a local light source.
-fn wet_lamp_sheen(in: VOut, n: vec3<f32>, film: f32) -> vec3<f32> {
+fn wet_lamp_sheen(in: VOut, n: vec3<f32>, film: f32, lamps_mask: LampMask) -> vec3<f32> {
     let bulbs = min(4u, u32(scene.flame_info.x));
     let level = max(in.light.y, max(in.light.z, in.light.w));
     let hand = max(scene.hand_light.r, max(scene.hand_light.g, scene.hand_light.b));
@@ -2022,22 +2208,16 @@ fn wet_lamp_sheen(in: VOut, n: vec3<f32>, film: f32) -> vec3<f32> {
     let gloss = mix(18.0, 85.0, film * texture_k);
     var sheen = vec3(0.0);
     if hand > 0.0 {
-        sheen = bliss_block_light(bliss_held_light(in.rel)) * wet_lobe(scene.hand.xyz - in.rel, mirror, n, gloss);
+        sheen = lamps_mask.held * bliss_block_light(bliss_held_light(in.rel)) * wet_lobe(scene.hand.xyz - in.rel, mirror, n, gloss);
     }
     if level > 0.2 && bulbs > 0u {
         var peak = 0.0;
-        // Fade out before the fourth and fifth nearest flames exchange
-        // places. Both have zero weight at the crossing.
-        var limit = 28.0;
-        if scene.flame_info.x > 4.0 {
-            limit = length(scene.flames[4].xyz);
-        }
         for (var i = 0u; i < bulbs; i++) {
             let f = scene.flames[i];
             let to = f.xyz - in.rel;
             let predicted = floor(f.w) - dot(abs(to), vec3(1.0));
             let match_k = 1.0 - smoothstep(1.0, 4.0, abs(predicted - level * 15.0));
-            let weight = smoothstep(0.0, 1.5, limit - length(f.xyz));
+            let weight = lamp_weight(i) * lamps_mask.sheen[i];
             peak = max(peak, weight * match_k * wet_lobe(to, mirror, n, gloss));
         }
         if peak > 0.0 {
@@ -4354,7 +4534,7 @@ fn far_tile_color(in_far: VOut, water: bool) -> vec4<f32> {
     } else {
         pre = shade_soft_lit(in, albedo, far_soft(in) * smoothstep(450.0, 800.0, in.dist)).rgb;
     }
-    return vec4(display(haze_lit(pre, in.rel, in.light.x)), SOLID_ALPHA);
+    return vec4(terrain_display(pre, in), SOLID_ALPHA);
 }
 
 @fragment
@@ -4632,7 +4812,7 @@ fn fs_forest(in_forest: VOut) -> @location(0) vec4<f32> {
         return pass_tint(vec4(plain_shade(in, albedo, 1.0).rgb, SOLID_ALPHA), vec3(1.0, 1.0, 0.1), false);
     }
     let pre = shade_soft_lit(in, albedo, 0.0).rgb;
-    return pass_tint(vec4(display(haze_lit(pre, in.rel, in.light.x)), SOLID_ALPHA), vec3(1.0, 1.0, 0.1), false);
+    return pass_tint(vec4(terrain_display(pre, in), SOLID_ALPHA), vec3(1.0, 1.0, 0.1), false);
 }
 
 fn lod_material(face: VOut) -> VOut {
@@ -4764,5 +4944,5 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
         }
         pre = far_land_pre(in, albedo, avg, leaf_cell, cell_crown || cell_blend, share);
     }
-    return vec4(display(haze_lit(pre, in.rel, in.light.x)), SOLID_ALPHA);
+    return vec4(terrain_display(pre, in), SOLID_ALPHA);
 }

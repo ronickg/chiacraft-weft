@@ -4679,9 +4679,13 @@ fn leaf_through(rel: vec3<f32>, shadow: f32, sky: f32) -> f32 {
 }
 
 fn light_on(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao_in: f32, pos: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    return light_on_surface(n, light, shadow, ao_in, pos, rel, 1.0);
+}
+
+fn light_on_surface(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao_in: f32, pos: vec3<f32>, rel: vec3<f32>, hand_vis: f32) -> vec3<f32> {
     let ao = mix(ao_in, 1.0, clamp(fantasy_opt(OPT_AO_TEST), 0.0, 1.0));
     if land_from_sky() {
-        return light_on_bliss(n, light, shadow, ao, pos, rel);
+        return light_on_bliss(n, light, shadow, ao, pos, rel, hand_vis);
     }
     let p = palette();
     // The sky's light falls off steeply under cover (Bliss's lightmap, (L^15 x 2 + L^2.5) / 3: 1 in the
@@ -4747,7 +4751,7 @@ fn light_on(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao_in: f32, pos: vec3<f
     var held = vec3(0.0);
     if !CALM {
         c += lightning_glow_at(rel) * sky * hemi * ao;
-        held = held_light(rel, n) * hand_flicker();
+        held = held_light(rel, n) * hand_flicker() * hand_vis;
     }
     let blocks = block_light(max(fire_lit(light.yzw, rel), held), pos) * FIRE_GAIN * mix(0.5, 1.0, ao) * block_by_day(light.x);
     NIGHT_SKY_SHARE = night_sky_share(c, blocks);
@@ -4772,7 +4776,7 @@ fn light_on(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao_in: f32, pos: vec3<f
 // Replaced on this path: the sun cut by the sky light (0.65 x 0.04 of it on a cave wall at sky
 // level 9), the rain's hemisphere, the clouds' shadow on the sky's light, the canopy's sun fill and
 // tint, the golden glow fill, the day/night divisor and the AO on the sun.
-fn light_on_bliss(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao: f32, pos: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+fn light_on_bliss(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao: f32, pos: vec3<f32>, rel: vec3<f32>, hand_vis: f32) -> vec3<f32> {
     let p = palette();
     let l = min(max(light.x - 0.05, 0.0) * 1.06, 1.0);
     // `look_shade` steepens or flattens the fall-off under cover (0: none, the open's light everywhere).
@@ -4802,7 +4806,7 @@ fn light_on_bliss(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao: f32, pos: vec
     var held = vec3(0.0);
     if !CALM {
         indirect += lightning_glow_at(rel) * curve;
-        held = bliss_held_light(rel) * hand_flicker();
+        held = bliss_held_light(rel) * hand_flicker() * hand_vis;
     }
     let look = normalize(rel + vec3(0.0, 1e-6, 0.0));
     let floor_light = vec3(max(bliss_min_light(), dimension_floor())) * (1.0 + 0.7 * dot(n, look));
@@ -5416,6 +5420,10 @@ const OPT_DOF: u32 = 171u;
 // Depth of field's strength (`base:dof_strength`, 12-05): `dof.wgsl` scales its circle of confusion by it,
 // and the sharpening's back-off (`dof_sharpen_keep`) the same.
 const OPT_DOF_STRENGTH: u32 = 172u;
+const OPT_CINEMATIC_BOKEH: u32 = 159u;
+const OPT_FOCUS_DISTANCE: u32 = 173u;
+const OPT_LAMP_SHADOWS: u32 = 177u;
+const OPT_LAMP_MIST: u32 = 191u;
 // `base:look_atm_multi`: the sky's multiple scattering's background as a multiple of Bliss's (`atm_multi_k`).
 const OPT_ATM_MULTI: u32 = 105u;
 // `base:look_atm_bg`: the drawn sky's and the sky straight down's background alone, as a multiple

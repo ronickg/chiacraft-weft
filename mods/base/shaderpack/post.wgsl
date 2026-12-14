@@ -92,13 +92,22 @@ fn dof_sharpen_keep(p: PostPixel) -> f32 {
     }
     let f = 1.9 / 100.0;
     let aperture = 1.9 / 2.8;
-    var focus = 100000.0;
-    if post_depth(p, vec2(0.5)) > 0.0 {
-        focus = max(length(post_position(p, vec2(0.5))), 0.05);
+    let lock = fantasy_opt(OPT_FOCUS_DISTANCE);
+    let plane = lock > 0.0 || fantasy_opt(OPT_CINEMATIC_BOKEH) > 0.5;
+    var focus = lock;
+    if lock <= 0.0 {
+        focus = 100000.0;
+        if post_depth(p, vec2(0.5)) > 0.0 {
+            focus = max(length(post_position(p, vec2(0.5))), 0.05);
+        }
     }
     focus = max(focus, f * 2.0);
     var z = 100000.0;
-    if post_depth(p, p.uv) > 0.0 {
+    let depth = post_depth(p, p.uv);
+    if plane {
+        // Match the flat focal plane in post/dof.wgsl.
+        z = max(0.05, 1.0 / max(1e-5, scene.inv_view_proj[2].w * depth + scene.inv_view_proj[3].w));
+    } else if depth > 0.0 {
         z = max(length(post_position(p, p.uv)), 0.05);
     }
     let k = clamp(look_opt(OPT_DOF_STRENGTH, 1.0), 0.25, 2.0);
