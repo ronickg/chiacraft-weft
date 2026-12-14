@@ -1480,9 +1480,8 @@ fn shade_soft(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
 
 // `shade_soft` before the haze: the light on the surface and the placed lights' glow in the air
 // before it (distant terrain hazes it once for land and water alike, `lod_color`).
-// The uv `mat_normal` differentiates for the normal map's frame (`base:mat_seam_uv`): the face's own uv, as
-// every texture read here, or (0, as made) its `fract`, which wraps a whole tile in the helper lanes a 2x2
-// quad on the face's edge runs just past it, and gave those quads a wrong frame (dashes along block edges).
+// Differentiate the face's continuous UVs. Wrapping in a helper lane
+// flips the frame for a 2x2 quad, leaving dashes in wet highlights.
 fn mat_frame_uv(in: VOut) -> vec2<f32> {
     return select(fract(in.uv), in.uv, fantasy_opt(OPT_MAT_SEAM_UV) > 0.5);
 }
@@ -1665,29 +1664,48 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     var wet_n = n;
     var film = 0.0;
     var absorbed = 0.0;
-    if !DRY && !leafy && n.y > 0.6 && in.dist < 24.0 {
-        film = rain_smooth(in.light.x, in.pos);
-        if film > 0.0 && fantasy_opt(OPT_RAIN_DARK) < 0.5 && !in_liquid() {
-            // A porous surface retains moisture but loses its continuous
-            // mirror sooner. Grass has no specular map in the base pack.
-            let pores = select(select(0.25, 0.92, in.kind.x == TINT_GRASS), mat.porosity, mat.has);
-            // Water darkens the substrate even under a continuous film.
-            // Fade this local treatment before returning to the far material.
-            absorbed = film * (0.26 + 0.23 * pores) * (1.0 - smoothstep(12.0, 24.0, in.dist));
-            FILM_SHARE = wet_coverage(in, film, pores, mat);
-            let strength = local_rain() * smoothstep(0.35, 0.85, FILM_SHARE)
-                * smoothstep(0.8, 0.98, n.y) * (1.0 - smoothstep(5.0, 10.0, in.dist));
-            if strength > 0.001 {
-                FILM_SLOPE = film_rings(in.pos.xz, scene.params.w) * strength;
-                wet_n = normalize(n + vec3(FILM_SLOPE.x, 0.0, FILM_SLOPE.y));
+    // Use the geometric face for exposure. A bevel at the edge of a
+    // brick should not switch between wall runoff and a standing pool.
+    let top = n0.y > 0.6;
+    let porous_wall = mat.has && mat.porosity > 0.0 && mat.metal < 0.5
+        && abs(n0.y) < 0.2 && in.glow == 0xffffffffu;
+    if !DRY && !leafy && (top || porous_wall) && in.dist < 24.0
+        && fantasy_opt(OPT_RAIN_DARK) < 0.5 && !in_liquid() {
+        let near = 1.0 - smoothstep(12.0, 24.0, in.dist);
+        if top {
+            film = rain_smooth(in.light.x, in.pos);
+            if film > 0.0 {
+                let pores = select(select(0.25, 0.92, in.kind.x == TINT_GRASS), mat.porosity, mat.has);
+                absorbed = film * (0.26 + 0.23 * pores) * near;
+                FILM_SHARE = wet_coverage(in, film, pores, mat);
+                // A continuous film levels fine relief before drop rings
+                // disturb it. Thin wet spots still follow individual stones.
+                let level = film * near * smoothstep(0.43, 0.94, FILM_SHARE);
+                wet_n = normalize(mix(n, n0, level * 0.72));
+                let strength = local_rain() * smoothstep(0.35, 0.85, FILM_SHARE)
+                    * smoothstep(0.8, 0.98, n0.y) * (1.0 - smoothstep(5.0, 10.0, in.dist));
+                if strength > 0.001 {
+                    FILM_SLOPE = film_rings(in.pos.xz, scene.params.w) * strength;
+                    wet_n = normalize(wet_n + vec3(FILM_SLOPE.x, 0.0, FILM_SLOPE.y));
+                }
             }
+        } else if !remix_rain_on() && in.light.x > 0.82 {
+            // Windward faces catch oblique rain. Retained moisture
+            // decays independently of gust direction once the rain stops.
+            let facing = clamp(-dot(wind_now(), n0.xz) * 0.14, 0.0, 1.0);
+            let rain = local_rain() * (0.24 + 0.76 * facing);
+            let damp = max(rain, 0.28 * ground_wet()) * rain_fog_at(in.pos.y)
+                * smoothstep(0.82, 1.0, in.light.x) * near;
+            absorbed = damp * (0.21 + 0.44 * mat.porosity);
+            FILM_SHARE = 1.0 - damp * mat.porosity * 0.76;
+            film = damp * (1.0 - mat.porosity) * 0.35;
         }
     }
     let diffuse = lit.rgb * (1.0 - absorbed);
     let wet = rain_on_ground(diffuse, wet_n, in.rel, in.pos, in.light.x, leafy);
     lit = vec4(mix(diffuse, wet, FILM_SHARE), lit.a);
     if film > 0.0 && in.dist < 14.0 {
-        lit = vec4(lit.rgb + wet_lamp_sheen(in, wet_n, film, lamps_mask), lit.a);
+        lit = vec4(lit.rgb + wet_lamp_sheen(in, wet_n, film, mat, lamps_mask), lit.a);
     }
     if fantasy_opt(OPT_RAIN_DARK) < 0.5 && !(land_from_sky() && slot_shader(in) == 0u && !mat.has) {
         lit = vec4(lit.rgb + rain_sun(in, wet_n) * FILM_SHARE, lit.a);
@@ -2301,7 +2319,8 @@ fn wet_coverage(in: VOut, film: f32, pores: f32, mat: Mat) -> f32 {
     let basins = fire_noise2(p * 0.84, 137u);
     let grain = fire_noise2(p * 5.8, 139u) * (1.0 - smoothstep(5.0, 13.0, in.dist));
     let water = clamp(scene.canopy.z, 0.0, 1.0);
-    let hollow = select(0.0, 1.0 - mat.height, mat.has);
+    // Retain water in shallow joints without needing exaggerated POM.
+    let hollow = select(0.0, max(1.0 - mat.height, 1.0 - mat.ao), mat.has);
     let pool = basins + 0.32 * grain + 0.45 * hollow + 0.5 * water - 0.38 * (1.0 - film);
     let filled = smoothstep(-0.17, 0.42, pool - pores * 0.18);
     let coat = mix(0.13, 0.96, filled) * (0.93 + 0.07 * grain) * (1.0 - pores * 0.26);
@@ -2325,7 +2344,7 @@ fn wet_lobe(to: vec3<f32>, mirror: vec3<f32>, n: vec3<f32>, gloss: f32) -> f32 {
 
 // Use the existing near flame list and the block light at the receiver.
 // Limit the work to nearby wet surfaces with a local light source.
-fn wet_lamp_sheen(in: VOut, n: vec3<f32>, film: f32, lamps_mask: LampMask) -> vec3<f32> {
+fn wet_lamp_sheen(in: VOut, n: vec3<f32>, film: f32, mat: Mat, lamps_mask: LampMask) -> vec3<f32> {
     let bulbs = min(4u, u32(local_lamp_count()));
     let level = max(in.light.y, max(in.light.z, in.light.w));
     let hand = max(scene.hand_light.r, max(scene.hand_light.g, scene.hand_light.b));
@@ -2334,7 +2353,8 @@ fn wet_lamp_sheen(in: VOut, n: vec3<f32>, film: f32, lamps_mask: LampMask) -> ve
     }
     let mirror = reflect(normalize(in.rel), n);
     let texture_k = noise3(in.pos * 3.5);
-    let gloss = mix(44.0, 135.0, film * FILM_SHARE);
+    let polish = select(1.0, mix(0.55, 1.15, 1.0 - mat.rough), mat.has);
+    let gloss = mix(44.0 * polish, 135.0, film * FILM_SHARE);
     // Flat diffuse packs lack roughness maps. Vary the reflection in
     // world space and fade fine features before they become subpixel.
     let relief = fire_noise2(in.pos.xz * 13.0, 141u);

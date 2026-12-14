@@ -1,0 +1,102 @@
+//! Shallow relief for the base building tiles when a pack only supplies colour.
+//! Work in texture space once, before the normal/roughness mip chains are built.
+use super::MatMaps;
+
+#[derive(Clone, Copy)]
+enum Surface {
+    Boards,
+    Bark,
+    Masonry,
+    CutStone,
+    Rock,
+}
+
+pub(super) fn from_color(name: &str, rgba: &[u8], size: u32) -> Option<MatMaps> {
+    let tile = name.strip_prefix("base:block/")?.split('/').next()?;
+    // CTM variants live under the tile's directory. Keep this to opaque,
+    // low resolution building materials, where joints are drawn into the art.
+    let surface = match tile {
+        t if t.starts_with("planks_") => Surface::Boards,
+        t if t.starts_with("log_") && !t.ends_with("_top") => Surface::Bark,
+        "stonebrick"
+        | "stone_bricks"
+        | "cracked_stone_bricks"
+        | "mossy_stone_bricks"
+        | "cobblestone"
+        | "mossy_cobblestone"
+        | "bricks"
+        | "deepslate_bricks"
+        | "polished_blackstone_bricks" => Surface::Masonry,
+        t if t.starts_with("stonebrick_") || t.starts_with("bricks_side_") => Surface::Masonry,
+        "polished_blackstone"
+        | "polished_limestone"
+        | "polished_granite"
+        | "polished_andesite"
+        | "polished_diorite"
+        | "polished_deepslate" => Surface::CutStone,
+        "stone" | "blackstone" | "granite" | "andesite" | "diorite" => Surface::Rock,
+        _ => return None,
+    };
+    if !(8..=64).contains(&size) || rgba.chunks_exact(4).any(|p| p[3] != 255) {
+        return None;
+    }
+
+    // Relative contrast keeps a dark tile from becoming one large depression.
+    // Use robust endpoints so a single stray pixel cannot flatten all the grain.
+    let luma: Vec<u8> = rgba
+        .chunks_exact(4)
+        .map(|p| ((54 * p[0] as u32 + 183 * p[1] as u32 + 19 * p[2] as u32) >> 8) as u8)
+        .collect();
+    let mut sorted = luma.clone();
+    sorted.sort_unstable();
+    let trim = sorted.len() / 32;
+    let low = sorted[trim] as f32;
+    let span = sorted[sorted.len() - 1 - trim] as f32 - low;
+    if span < 6.0 {
+        return None;
+    }
+    // Depth in LabPBR height steps (one step is ~1 mm), dry smoothness
+    // and pore volume. Solid rock needs grain alone, no parallax march.
+    let (depth, smooth, pores) = match surface {
+        Surface::Boards => (13.0, 40.0, 46.0),
+        Surface::Bark => (9.0, 22.0, 51.0),
+        Surface::Masonry => (22.0, 38.0, 29.0),
+        Surface::CutStone => (12.0, 67.0, 12.0),
+        Surface::Rock => (4.0, 27.0, 34.0),
+    };
+    let w = size as usize;
+    let recess: Vec<f32> = luma
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| {
+            let x = i % w;
+            let y = i / w;
+            // Follow the grain along boards and up trunks. Wrap at tile edges.
+            let grain = match surface {
+                Surface::Boards => (luma[y * w + (x + w - 1) % w] as f32 + luma[y * w + (x + 1) % w] as f32) * 0.5,
+                Surface::Bark => (luma[((y + w - 1) % w) * w + x] as f32 + luma[((y + 1) % w) * w + x] as f32) * 0.5,
+                _ => v as f32,
+            };
+            let dark = 1.0 - ((0.6 * v as f32 + 0.4 * grain - low) / span).clamp(0.0, 1.0);
+            dark * (0.22 + 0.78 * dark)
+        })
+        .collect();
+
+    let mut normal = Vec::with_capacity(rgba.len());
+    let mut spec = Vec::with_capacity(rgba.len());
+    // Central differences of the same surface used for parallax. Limit
+    // slopes at higher resolutions to keep highlights stable at a distance.
+    let slope = depth * size.min(24) as f32 / (2.0 * 4.0 * 255.0);
+    let encode = |s: f32| ((1.0 + s * slope) * 127.5).round() as u8;
+    for (i, &dip) in recess.iter().enumerate() {
+        let x = i % w;
+        let y = i / w;
+        let dx = recess[y * w + (x + 1) % w] - recess[y * w + (x + w - 1) % w];
+        let dy = recess[((y + 1) % w) * w + x] - recess[((y + w - 1) % w) * w + x];
+        let ao = 255.0 - 3.6 * depth * dip;
+        normal.extend_from_slice(&[encode(dx), encode(dy), ao.round() as u8, (255.0 - depth * dip).round() as u8]);
+        // Dielectric F0. Stay below LabPBR's SSS range (blue > 64).
+        spec.extend_from_slice(&[(smooth * (1.0 - 0.65 * dip)) as u8, 10, (pores + 12.0 * dip) as u8, 255]);
+    }
+    Some(MatMaps { spec, normal, lab: true, sss: None })
+}

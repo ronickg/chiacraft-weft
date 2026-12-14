@@ -441,6 +441,8 @@ pub struct MatMaps {
     pub sss: Option<Vec<u8>>,
 }
 
+mod relief;
+
 /// A frame's material maps with their mip chains (chiacraft, `mat_mips`), full size first.
 pub struct MatMips {
     pub spec: Vec<Vec<u8>>,
@@ -916,7 +918,11 @@ pub fn load_texture(assets: &Assets, name: &str) -> LoadedTexture {
         log::warn!("texture {name}: frames of block and item textures are square, frame_height is for GUI pictures");
         parse_anim("", [img_width, img_height], 0)
     });
-    let mat = material_maps(assets, name, count, size);
+    let mut mat = material_maps(assets, name, count, size);
+    // Preserve even partial authored sets, including SSS-only packs.
+    if mat[0].is_none() && anim.is_none() && mask.is_none() {
+        mat[0] = relief::from_color(name, &frames[0][0], size);
+    }
     LoadedTexture { size, frames, glow, mat, anim }
 }
 

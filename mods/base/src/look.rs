@@ -1005,7 +1005,7 @@ pub fn register(r: &mut Registry) {
     crate::developer::page(r.config(&LOOK_BANK_SKIP).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_FINISH_HOIST).float(0.0, 0.0, 1.0));
     crate::developer::page(r.config(&MAT_SHADOW_FLAT).float(0.0, 0.0, 1.0));
-    crate::developer::page(r.config(&MAT_SEAM_UV).float(0.0, 0.0, 1.0));
+    crate::developer::page(r.config(&MAT_SEAM_UV).float(1.0, 0.0, 1.0));
     crate::developer::page(r.config(&LOOK_GRASS_REACH).float(1024.0, 0.0, 1024.0));
     crate::developer::page(r.config(&LOOK_MIST_CLOCK).float(0.0, 0.0, 3.0));
     crate::developer::page(r.config(&LOOK_BLISS).bool(true));
