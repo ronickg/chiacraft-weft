@@ -36,6 +36,78 @@ pub struct Nearby {
     pub rows: [[f32; 4]; FLAMES],
 }
 
+impl Nearby {
+    /// One visibility estimate per light for the rain halo. The screen
+    /// depth alone cannot tell whether a source outside the view is hidden.
+    /// Four six-bit fields fit exactly in the spare f32 of flame_info.
+    pub(super) fn mist_occlusion(&self, world: &super::world::ClientWorld, eye: DVec3) -> u32 {
+        let mut bits = 0;
+        let mut steady = 0;
+        let content = crate::content::content();
+        let opaque = |p| {
+            world.cube(crate::world::cube_of(p)).is_some_and(|cube| {
+                cube.light_material(content, crate::world::local_index(p)).dark()
+            })
+        };
+        for i in 0..(self.flickering + self.steady).min(4) {
+            // Match local_lamp's merge without moving the flicker rows.
+            let slot = if self.steady_mask & (1 << i) != 0 {
+                steady += 1;
+                FLAMES - self.steady + steady - 1
+            } else {
+                i - steady
+            };
+            let [x, y, z, _] = self.rows[slot];
+            let rel = DVec3::new(x as f64, y as f64, z as f64);
+            if rel.length_squared() >= 16.0 * 16.0 {
+                continue;
+            }
+            // Trace from inside the emitter towards the eye. The eight
+            // corners soften the silhouette as the eye passes a wall.
+            let lamp = (eye + rel).floor().as_ivec3();
+            let mut blocked = 0.0;
+            for corner in 0..8 {
+                let p = DVec3::new((corner & 1) as f64, ((corner >> 1) & 1) as f64, (corner >> 2) as f64);
+                let start = lamp.as_dvec3() + DVec3::splat(0.18) + p * 0.64;
+                blocked += obstruction(lamp, start, eye, &opaque);
+            }
+            bits |= ((blocked * (63.0 / 8.0)).round() as u32) << (6 * i);
+        }
+        bits
+    }
+}
+
+// Walk grid crossings rather than stepping at fixed intervals. Ignore
+// the emitter itself and taper glancing hits over a tenth of a block.
+fn obstruction(mut cell: IVec3, start: DVec3, eye: DVec3, opaque: &impl Fn(IVec3) -> bool) -> f64 {
+    let ray = eye - start;
+    let step = ray.signum().as_ivec3();
+    let stride = DVec3::ONE / ray.abs().max(DVec3::splat(1e-12));
+    let boundary = cell + step.max(IVec3::ZERO);
+    let mut next = (boundary.as_dvec3() - start).abs() * stride;
+    let mut distance = 0.0;
+    loop {
+        let t = next.min_element();
+        if t >= 1.0 {
+            break;
+        }
+        for axis in 0..3 {
+            if next[axis] <= t + 1e-10 {
+                next[axis] += stride[axis];
+                cell[axis] += step[axis];
+            }
+        }
+        if opaque(cell) {
+            distance += (next.min_element().min(1.0) - t) * ray.length();
+            if distance >= 0.1 {
+                return 1.0;
+            }
+        }
+    }
+    let x = 10.0 * distance;
+    x * x * (3.0 - 2.0 * x)
+}
+
 pub fn near(lights: [&FxHashMap<IVec3, Vec<u64>>; 2], cam: DVec3) -> Nearby {
     let home = cam.floor().as_ivec3() >> 4;
     let mut found: Vec<(f64, IVec3, u32, bool)> = Vec::new();

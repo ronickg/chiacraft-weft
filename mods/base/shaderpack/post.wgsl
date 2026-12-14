@@ -120,6 +120,7 @@ struct VOut {
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) pass_index: u32,
     @location(2) @interpolate(flat) fog_weights: vec2<f32>,
+    @location(3) @interpolate(flat) mist_power: vec4<f32>,
 }
 
 @vertex
@@ -130,6 +131,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     out.uv = vec2(p.x, 1.0 - p.y);
     out.pass_index = ii;
     out.fog_weights = fog_weights();
+    out.mist_power = mist_power();
     return out;
 }
 
@@ -282,25 +284,45 @@ fn fs_low(in: VOut) -> @location(0) vec4<f32> {
     return post_low(pass_.slot, px);
 }
 
+// Per-source factors are constant across the fullscreen triangle.
+// Six bits per light from client::flames hold the blocked fraction,
+// even when the emitter is behind the camera. Older engines send zero.
+fn mist_power() -> vec4<f32> {
+    var power = vec4(0.0);
+    if !DRY && lamp_mist_on() && scene.rt.x <= 1.5 && local_rain() > 0.0 {
+        let count = min(4u, u32(local_lamp_count()));
+        for (var i = 0u; i < count; i++) {
+            let lamp = local_lamp(i);
+            let blocked = (u32(scene.flame_info.w) >> (6u * i)) & 63u;
+            let level = floor(lamp.w) / 15.0;
+            let fade = 1.0 - smoothstep(11.0, 16.0, length(lamp.xyz));
+            power[i] = level * level * lamp_weight(i) * fade * (f32(63u - blocked) / 63.0);
+        }
+    }
+    return power;
+}
+
 // A broad rain halo belongs to the air, including rays through
 // leaves that terminate on the sky. Integrate it once at the chosen
 // fog resolution. The world pass retains the local voxel shadows.
-fn shower_light(rel: vec3<f32>, pass_: Pass) -> vec3<f32> {
+fn shower_light(rel: vec3<f32>, pass_: Pass, power: vec4<f32>) -> vec3<f32> {
     if DRY || !lamp_mist_on() || scene.rt.x > 1.5 || !land_from_sky() || local_rain() <= 0.0 {
         return vec3(0.0);
     }
     let count = min(4u, u32(local_lamp_count()));
     let rain = local_rain() * rain_fog_at(scene.eye.y) * (1.0 - cave_k())
         * smoothstep(0.1, 0.75, scene.frame_look.y) * fog_strength();
-    if count == 0u || rain <= 0.0 {
+    if !any(power > vec4(0.0)) || rain <= 0.0 {
         return vec3(0.0);
     }
     let depth = max(length(rel), 0.001);
     let dir = rel / depth;
     var light = 0.0;
     for (var i = 0u; i < count; i++) {
-        let lamp = local_lamp(i);
-        let at = lamp.xyz;
+        if power[i] <= 0.0 {
+            continue;
+        }
+        let at = local_lamp(i).xyz;
         let centre = dot(at, dir);
         let radius2 = 16.0;
         let d2 = max(0.0, dot(at, at) - centre * centre);
@@ -310,12 +332,8 @@ fn shower_light(rel: vec3<f32>, pass_: Pass) -> vec3<f32> {
         // The volume can overlap the ray even with the bulb outside
         // the frustum. Let only the depth estimate depend on screen UV.
         let range = length(at);
-        let weight = lamp_weight(i) * (1.0 - smoothstep(11.0, 16.0, range));
-        if weight <= 0.0 {
-            continue;
-        }
-        // Without a depth sample, retain a subdued contribution. Taper
-        // it where the receiver is much nearer than the light.
+        // Depth also catches moving and partial geometry in view.
+        // Off screen the light still has to pass the world-space mask.
         var visible = 0.46 * smoothstep(-3.0, 0.0, depth - range);
         let clip = scene.view_proj * vec4(at, 1.0);
         if clip.w > 0.001 {
@@ -327,18 +345,22 @@ fn shower_light(rel: vec3<f32>, pass_: Pass) -> vec3<f32> {
                 visible = mix(visible, 1.0 - smoothstep(0.88, 1.8, gap), edge);
             }
         }
+        if visible <= 0.0 {
+            continue;
+        }
         // Integrate a softened inverse-square falloff analytically,
         // clipping the segment at both the eye and the opaque depth.
         let span = sqrt(radius2 - d2);
         let a = max(-centre, -span);
         let b = min(depth - centre, span);
         let inv = inverseSqrt(0.8 + d2);
-        let integral = max(0.0, atan(b * inv) - atan(a * inv)) * inv;
+        // Angle between (1, a*inv) and (1, b*inv). atan2 keeps the
+        // correct quadrant for a segment straddling the closest point.
+        let integral = atan2(max(0.0, b - a) * inv, 1.0 + a * b * inv * inv) * inv;
         let p = dir.xz * clamp(centre, 0.0, depth) - at.xz;
         let density = 1.0 + 0.23 * fire_noise2(p * 0.5 - scene.weather_flow.xy * 0.15, 157u);
         let radial = 1.0 - d2 / radius2;
-        let power = floor(lamp.w) / 15.0;
-        light += power * power * weight * visible * density * radial * radial * integral;
+        light += power[i] * visible * density * radial * radial * integral;
     }
     return bliss_block_light(vec3(0.9)) * min(0.034 * rain, 0.06) * (light / (1.0 + 0.18 * light));
 }
@@ -372,7 +394,7 @@ fn fs_pre_taa(in: VOut) -> @location(0) vec4<f32> {
     if dbg == 3u || dbg == 4u || dbg == 5u {
         return vec4(fogged, color.a);
     }
-    return vec4(fogged + shower_light(rel, pass_), color.a);
+    return vec4(fogged + shower_light(rel, pass_, in.mist_power), color.a);
 }
 
 fn fog_pass_enabled() -> bool {
@@ -396,7 +418,7 @@ fn fs_pre_taa_half(in: VOut) -> @location(0) vec4<f32> {
     let uv = (vec2<f32>(at) + 0.5) / vec2<f32>(full);
     let rel = cloud_fog_span(uv, view_rel(uv, pass_));
     let fog = one_fog_parts(rel);
-    return vec4(fog.rgb + shower_light(rel, pass_), fog.a);
+    return vec4(fog.rgb + shower_light(rel, pass_, in.mist_power), fog.a);
 }
 
 // The half-size fog at full pixel `px` (Bliss's BilateralUpscale, method only): its own half pixel and the

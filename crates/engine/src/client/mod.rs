@@ -4928,6 +4928,8 @@ impl Client {
         let ticks = (self.smooth_time() % (1 << 20) as f64) as f32;
         let hand = self.hand_light(cam);
         let flames = self.render.flames_near(cam.pos);
+        let rain = self.rain();
+        let blocked = if rain > 0.0 { flames.mist_occlusion(&self.world, cam.pos) } else { 0 };
         let cloud_detail = content()
             .game
             .catalog
@@ -4969,11 +4971,11 @@ impl Client {
             radiance_cascades: self.radiance.scene,
             storm_map: self.storms.scene,
             storm_bounds: self.storms.charged,
-            weather_flow: [self.weather_drift.x as f32, self.weather_drift.y as f32, self.rain(), self.spray],
+            weather_flow: [self.weather_drift.x as f32, self.weather_drift.y as f32, rain, self.spray],
             pack_data: self.data_textures.scene,
             shadow_mid_view_proj: self.shadow_mid.scene_light(),
             shadow_mid: self.shadow_mid.scene_info(),
-            flame_info: [flames.flickering as f32, flames.steady as f32, flames.steady_mask as f32, 0.0],
+            flame_info: [flames.flickering as f32, flames.steady as f32, flames.steady_mask as f32, blocked as f32],
             flames: flames.rows,
             lightning_start,
             lightning_end,

@@ -1133,7 +1133,8 @@ gpu_struct! {
         pub shadow_mid: [f32; 4],
         /// x flickering count at the start, y steady count at the end.
         /// Bit i of z marks a steady source in the nearest five by distance.
-        /// w unused. See `client::flames` and the pack's `local_lamp`.
+        /// w holds four six-bit rain mist occlusion values in distance order.
+        /// Zero preserves the original clear path for older packs and engines.
         pub flame_info: [f32; 4],
         /// The flames nearest the camera (blocks whose light is a flame's, `abi::comp::FLAME`, and
         /// warm lights in hand or on bodies), nearest first: xyz the middle of its cell, camera

@@ -1256,7 +1256,12 @@ fn lamp_mask(in: VOut) -> LampMask {
         if share <= 0.0 {
             continue;
         }
-        let vis = mix(1.0, lamp_path(f.xyz, q) * lamp_relief(in, f.xyz - in.rel), reach);
+        // Do the material height lookups only for an unblocked path.
+        var transmission = lamp_path(f.xyz, q);
+        if transmission > 0.0 {
+            transmission *= lamp_relief(in, f.xyz - in.rel);
+        }
+        let vis = mix(1.0, transmission, reach);
         mask.sheen[i] = vis;
         covered = max(covered, share);
         visible = max(visible, share * vis);
@@ -2468,10 +2473,9 @@ var<private> FILM_NORMAL: vec3<f32> = vec3(0.0, 1.0, 0.0);
 
 // A compact damped wave. Both the leading crest and the return
 // trough fade before the next strike, with zero slope at the centre.
-fn strike_wave(delta: vec2<f32>, front: f32, width: f32) -> vec2<f32> {
-    let d = length(delta);
+fn strike_wave(d: f32, front: f32, width: f32) -> f32 {
     let x = (d - front) / width;
-    return delta / max(d, width) * x * exp2(-1.6 * x * x);
+    return x * exp2(-1.6 * x * x);
 }
 
 fn film_rings(local: vec2<f32>, dist: f32) -> vec2<f32> {
@@ -2485,11 +2489,14 @@ fn film_rings(local: vec2<f32>, dist: f32) -> vec2<f32> {
         let front = 0.76 * age;
         let envelope = smoothstep(0.0, 0.028, age) * (1.0 - smoothstep(0.08, 0.35, age));
         let width = 0.019 + 0.032 * age + 0.003 * dist;
-        let lead = strike_wave(delta, front, width);
-        let echo = strike_wave(delta, front - 0.066, width) * smoothstep(0.08, 0.14, age);
         // The nearest possible block edge is 0.32 from the impact.
-        major = (lead + 0.48 * echo) * (0.28 * strike.energy * envelope)
-            * (1.0 - smoothstep(0.26, 0.315, length(delta)));
+        let d = length(delta);
+        if d < 0.315 {
+            let lead = strike_wave(d, front, width);
+            let echo = strike_wave(d, front - 0.066, width) * smoothstep(0.08, 0.14, age);
+            major = delta / max(d, width) * (lead + 0.48 * echo) * (0.28 * strike.energy * envelope)
+                * (1.0 - smoothstep(0.26, 0.315, d));
+        }
     }
     // Smaller untracked strikes. Two cells per block keep the pattern
     // continuous as the camera origin shifts between cubes.
@@ -2632,6 +2639,9 @@ fn lamp_sheen(in: VOut, n: vec3<f32>, film: f32, mat: Mat, lamps_mask: LampMask,
             let predicted = floor(f.w) - dot(abs(to), vec3(1.0));
             let match_k = 1.0 - smoothstep(1.0, 4.0, abs(predicted - level * 15.0));
             let weight = lamp_weight(i) * lamps_mask.sheen[i];
+            if weight * match_k <= 0.0 || dot(to, n) <= 0.0 {
+                continue;
+            }
             let reflected = weight * match_k * lamp_lobe(to, mirror, n, coat);
             peak = max(peak, reflected);
             total += reflected;
