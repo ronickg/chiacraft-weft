@@ -12,11 +12,15 @@ fn shade(p: BlockPixel) -> vec4<f32> {
     // Dark adaptation amplifies a small lamp in an otherwise dark
     // frame. Let more of the original radiance through in daylight.
     let day = smoothstep(-0.10, 0.35, scene.sun.y);
-    let knee = mix(0.045, 0.22, day);
+    let knee = mix(0.014, 0.18, day);
     if peak <= knee {
         return lit;
     }
     let excess = peak - knee;
-    let compressed = knee + excess / (1.0 + mix(9.0, 2.2, day) * excess);
+    // A larger shoulder alone flattens all four panes to one value.
+    // Retain the original variation of the frosted glass at high gain.
+    let detail = smoothstep(0.02, 0.85, max(p.albedo.g, p.albedo.b));
+    let shoulder = mix(mix(29.0, 17.0, detail), 2.8, day);
+    let compressed = knee + excess / (1.0 + shoulder * excess);
     return vec4(lit.rgb * (compressed / peak), lit.a);
 }

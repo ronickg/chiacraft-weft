@@ -20,7 +20,22 @@ const EVERY: u64 = 50;
 
 /// `/air <fog> <wind> [heading] [kind]`: fog 0..1, wind m/s and `air_flags` (snow also lies)
 /// everywhere until the tick it ends.
-static SET: Mutex<Option<(f32, f32, f32, u32, u64)>> = Mutex::new(None);
+#[derive(Clone, Copy)]
+struct AirOverride {
+    fog: f32,
+    wind: f32,
+    heading: f32,
+    flags: u32,
+    mist: bool,
+    until: u64,
+}
+
+static SET: Mutex<Option<AirOverride>> = Mutex::new(None);
+
+fn active_air(w: &World) -> Option<AirOverride> {
+    let current = *SET.lock().unwrap();
+    current.filter(|a| w.game_time() < a.until)
+}
 
 /// How long `/air` holds: ten minutes.
 const SET_TICKS: u64 = 12_000;
@@ -39,7 +54,14 @@ pub fn register(r: &mut Registry) {
                 Some("dust") => air_flags::DUST,
                 _ => 0,
             };
-            *SET.lock().unwrap() = Some((fog.clamp(0.0, 1.0) as f32, wind.max(0.0), heading, flags, w.game_time() + SET_TICKS));
+            *SET.lock().unwrap() = Some(AirOverride {
+                fog: fog.clamp(0.0, 1.0) as f32,
+                wind: wind.max(0.0),
+                heading,
+                flags,
+                mist: cmd.text("kind") == Some("mist"),
+                until: w.game_time() + SET_TICKS,
+            });
             send(&w);
             cmd.reply("command.base.air.set", &[Arg::Int((fog.clamp(0.0, 1.0) * 100.0).round() as i64), Arg::Int(wind.round() as i64)]);
             return;
@@ -143,10 +165,7 @@ fn now_heading(w: &World) -> f32 {
 /// The wind at `pos` now, m/s, and where it blows to in degrees clockwise from north: its
 /// biome's air as the engine is told it (`/air` included). The glider drifts with it.
 pub(crate) fn wind_at(w: &World, pos: BlockPos) -> (f32, f32) {
-    let heading = match *SET.lock().unwrap() {
-        Some((_, _, h, _, until)) if w.game_time() < until => h,
-        _ => now_heading(w),
-    };
+    let heading = active_air(w).map_or_else(|| now_heading(w), |a| a.heading);
     let id = w.biome(pos);
     let speed = biomes()
         .iter()
@@ -163,11 +182,12 @@ fn air_of(w: &World, id: u32, c: &Climate) -> BiomeAir {
     let key = base_api::rain_key(w, id);
     let place = air::Place { celsius: c.celsius, humidity: c.humidity, seasons: c.seasons, rain: c.rain, calendar: season.is_some() };
     let snow = place.snow_lying(key, day, hour);
-    if let Some((fog, wind, _, flags, until)) = *SET.lock().unwrap() {
-        if w.game_time() < until {
-            let snow = if flags & air_flags::SNOWING != 0 { snow.max(0.8) } else { snow };
-            return BiomeAir { biome: id, fog, wind, snow, flags: flags | aurora };
-        }
+    if let Some(a) = active_air(w) {
+        // Explicit mist sets a rain scene across biome boundaries. Do
+        // not flatten each biome's historical snow onto the road. A
+        // wind/fog-only command still leaves seasonal cover in place.
+        let snow = if a.mist { 0.0 } else if a.flags & air_flags::SNOWING != 0 { snow.max(0.8) } else { snow };
+        return BiomeAir { biome: id, fog: a.fog, wind: a.wind, snow, flags: a.flags | aurora };
     }
     let raining = climate::rains(c.rain, season, key, day, hour) || MANUAL_RAIN.load(std::sync::atomic::Ordering::Relaxed);
     // A thunderstorm's wind, and in dry country the hour before it: its gust front.
@@ -242,10 +262,7 @@ pub(crate) fn refresh(w: &World) {
 
 /// Tells the engine the air in every biome.
 fn send(w: &World) {
-    let heading = match *SET.lock().unwrap() {
-        Some((_, _, h, _, until)) if w.game_time() < until => h,
-        _ => now_heading(w),
-    };
+    let heading = active_air(w).map_or_else(|| now_heading(w), |a| a.heading);
     let mut list: Vec<BiomeAir> = biomes().iter().map(|&(id, c)| air_of(w, id, &c)).collect();
     // `base:snow_cover` off (Ronald 12-08, "for testing"): no snow lies anywhere, near (`snow.rs`'s
     // layers) or far (the pack's dusting by `base:snow_line` and the cover where the player is).
@@ -255,7 +272,7 @@ fn send(w: &World) {
             a.snow = 0.0;
         }
     }
-    let set = matches!(*SET.lock().unwrap(), Some((.., until)) if w.game_time() < until);
+    let set = active_air(w).is_some();
     let (day, hour, season) = now(w);
     *SNOW.lock().unwrap() = list
         .iter()

@@ -32,6 +32,33 @@ fn rain_slope(column: vec2<f32>, wind: vec2<f32>, seed: u32) -> vec2<f32> {
 fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
     let w = columns[ii];
     let c = CORNER[vi % 6u];
+    // Extra columns from exposed lips and leaf undersides. Restrict
+    // their quads to the narrow stream, with a fixed point of release.
+    if w.air.w >= 3u {
+        let leaf = w.air.w == 7u;
+        let seed = w.data.z;
+        let jitter = vec2(fall_hash(seed, vec2(11, 0)), fall_hash(seed, vec2(13, 0))) - 0.5;
+        let lip = select(vec2(0.0, 1.0), vec2(1.0, 0.0), w.air.w <= 4u)
+            * select(1.0, -1.0, (w.air.w & 1u) == 0u);
+        let source = w.place.xz + select(0.425 * lip + jitter * (1.0 - abs(lip)) * 0.74, jitter * 0.76, leaf);
+        let across = normalize(vec2(source.y, -source.x) + vec2(1e-5, 0.0));
+        let height = w.place.w - w.place.y;
+        let down = c.y * height;
+        let flow = weather_gust(scene.eye.xz + source, scene.weather_flow.xy, wind_now());
+        let lean = flow * inverseSqrt(400.0 + dot(flow, flow)) * select(0.24, 0.18, leaf);
+        let at = source + (c.x - 0.5) * 0.12 * across + lean * down;
+        var drip: VOut;
+        drip.rel = vec3(at.x, w.place.w - down, at.y);
+        drip.clip = scene.view_proj * vec4(drip.rel, 1.0);
+        drip.uv = vec2((c.x - 0.5) * 0.12, down);
+        drip.above_base = height - down;
+        drip.air = w.air;
+        drip.data = w.data;
+        // Reject a cold source even if its landing point is below the snow line.
+        let warm = rain_fog_at(scene.eye.y + w.place.w);
+        drip.alpha = w.uv.w * warm * (1.0 - smoothstep(6.0, 8.5, length(source)));
+        return drip;
+    }
     let across = normalize(vec2(w.place.z, -w.place.x) + vec2(1e-4, 0.0));
     var world = vec3(w.place.x + across.x * (c.x - 0.5), mix(w.place.w, w.place.y, c.y), w.place.z + across.y * (c.x - 0.5));
     // Rain ends at the column that stopped it. The top moves with
@@ -92,6 +119,31 @@ struct WeatherOut {
     @location(1) motion: vec4<f32>,
 }
 
+// At distance y below the source, solve y = v0*t + g*t*t/2
+// for the release time. Multiple beads can occupy a long fall without
+// separate particles. A slow bead stretches as it picks up speed.
+fn runoff_drop(in: VOut, px: f32) -> f32 {
+    let seed = in.data.z;
+    let leaf = in.air.w == 7u;
+    let y = max(in.uv.y, 0.0);
+    let rate = mix(0.68, 1.18, fall_hash(seed, vec2(8, 1))) * select(5.5, 1.6, leaf);
+    let launch = select(0.9, 0.25, leaf);
+    let speed = sqrt(launch * launch + 19.62 * y);
+    let age = (speed - launch) / 9.81;
+    let clock = (scene.params.w - age) * rate + fall_hash(seed, vec2(2, 4));
+    let drop = vec2(i32(floor(clock + 0.5)), 3);
+    let size = fall_hash(seed, drop);
+    let radius = mix(0.005, 0.011, size) * select(1.0, 0.8, leaf);
+    let width = max(radius, px * 0.7);
+    let x = in.uv.x - (fall_hash(seed + 31u, drop) - 0.5) * 0.018 * smoothstep(0.0, 0.45, y);
+    let dy = (fract(clock + 0.5) - 0.5) * speed / rate;
+    let half_len = radius + speed * select(0.012, 0.007, leaf);
+    let uv = vec2(x / width, dy / half_len);
+    let bead = exp(-1.65 * dot(uv, uv)) * radius / width;
+    let run = select(0.26 * exp(-x * x / 0.00005 - 4.0 * y) * local_rain(), 0.0, leaf);
+    return min(1.0, bead + run);
+}
+
 @fragment
 fn fs(in: VOut) -> WeatherOut {
     look_init();
@@ -100,6 +152,7 @@ fn fs(in: VOut) -> WeatherOut {
     let y = in.uv.y * 4.0;
     // Blocks a pixel covers across the strip (before any branch: derivatives need every pixel).
     let px = max(fwidth(in.uv.x * 4.0), 1e-4);
+    let drip = in.air.w >= 3u;
     let seed = in.data.z;
     // Up a mountain rain turns to snow above the snow line (`scene.canopy.w`, blocks above the sea:
     // the air's lapse, `vitals::air::LAPSE`), over a band about twelve blocks deep where both fall
@@ -112,7 +165,13 @@ fn fs(in: VOut) -> WeatherOut {
     let snow = in.data.w >= 64u || above;
     var cover = 0.0;
     var impact = 0.0;
-    if snow {
+    if drip {
+        if snow || in.alpha <= 0.0 {
+            discard;
+        }
+        cover = runoff_drop(in, px * 0.25);
+        impact = cover * (1.0 - smoothstep(0.0, 0.12, in.above_base));
+    } else if snow {
         // Cells a quarter block each way; a flake in some of them, somewhere in the cell.
         // Above the line on a rain strip: the flakes' places along it in the strip's own blocks, and
         // only their fall slowed (scaling the whole of it stretched each flake five times tall).
@@ -207,7 +266,8 @@ fn fs(in: VOut) -> WeatherOut {
     let near = smoothstep(select(0.85, 3.0, snow), select(3.4, 8.0, snow), length(in.rel));
     let lamp = smoothstep(0.18, 0.88, max(sample_light.y, max(sample_light.z, sample_light.w)));
     let glint = select(lamp * (1.0 - smoothstep(0.0, 0.42, scene.sun.y)), 0.0, snow);
-    let visible = max(cover * near, impact * smoothstep(0.45, 1.2, length(in.rel)));
+    let visible = select(max(cover * near, impact * smoothstep(0.45, 1.2, length(in.rel))),
+        cover * smoothstep(0.22, 0.75, length(in.rel)) * 1.35, drip);
     // (Rain at 0.6 drew bright white lines over a storm's dark deck.)
     var strength = select(0.42, 0.95, snow);
     if land_from_sky() {
