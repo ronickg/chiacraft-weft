@@ -1907,6 +1907,18 @@ fn mat_metal_f0(id: u32, albedo: vec3<f32>) -> vec3<f32> {
     }
 }
 
+// The high nibble holds relief, stepped height and the grain axis.
+const MAT_NORMAL_INDEX: u32 = 0x0fffffffu;
+
+// 0 for isotropic materials, 1 along u (boards), 2 along v (bark).
+fn mat_grain(layer: u32) -> u32 {
+    if layer * 3u + 2u >= arrayLength(&mat_map) {
+        return 0u;
+    }
+    let word = mat_map[layer * 3u + 1u];
+    return select((word >> 28u) & 3u, 0u, word == 0xffffffffu);
+}
+
 fn mat_at(layer: u32, uv: vec2<f32>, albedo: vec3<f32>) -> Mat {
     return mat_at_lod(layer, uv, 0.0, albedo);
 }
@@ -1921,7 +1933,7 @@ fn mat_at_lod(layer: u32, uv: vec2<f32>, lod: f32, albedo: vec3<f32>) -> Mat {
         return m;
     }
     let si = mat_map[layer * 3u];
-    let ni = mat_map[layer * 3u + 1u] & 0x3fffffffu;
+    let ni = mat_map[layer * 3u + 1u] & MAT_NORMAL_INDEX;
     if si == 0xffffffffu {
         return m;
     }
@@ -1939,7 +1951,7 @@ fn mat_at_lod(layer: u32, uv: vec2<f32>, lod: f32, albedo: vec3<f32>) -> Mat {
     let b = sp.b * 255.0;
     m.porosity = select(0.0, b / 64.0, b <= 64.5);
     m.sss = select(0.0, (b - 65.0) / 190.0, b > 64.5);
-    if ni != 0x3fffffffu {
+    if ni != MAT_NORMAL_INDEX {
         let nt = textureSampleLevel(textures[ni], linear_mipped, uv, lod);
         let xy = nt.rg * 2.0 - 1.0;
         m.n = vec3(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
@@ -1961,7 +1973,7 @@ fn mat_relief(layer: u32) -> u32 {
         return 0xffffffffu;
     }
     let ni = mat_map[layer * 3u + 1u];
-    return select(0xffffffffu, ni & 0x3fffffffu, ni != 0xffffffffu && (ni & 0x80000000u) != 0u);
+    return select(0xffffffffu, ni & MAT_NORMAL_INDEX, ni != 0xffffffffu && (ni & 0x80000000u) != 0u);
 }
 
 // Whether `layer`'s height is drawn in steps (pixel-art pits and cracks, not smooth bevels): bit 30

@@ -1,6 +1,6 @@
 //! Shallow relief for the base building tiles when a pack only supplies colour.
 //! Work in texture space once, before the normal/roughness mip chains are built.
-use super::MatMaps;
+use super::{Grain, MatMaps};
 
 #[derive(Clone, Copy)]
 enum Surface {
@@ -98,5 +98,10 @@ pub(super) fn from_color(name: &str, rgba: &[u8], size: u32) -> Option<MatMaps> 
         // Dielectric F0. Stay below LabPBR's SSS range (blue > 64).
         spec.extend_from_slice(&[(smooth * (1.0 - 0.65 * dip)) as u8, 10, (pores + 12.0 * dip) as u8, 255]);
     }
-    Some(MatMaps { spec, normal, lab: true, sss: None })
+    let grain = match surface {
+        Surface::Boards => Some(Grain::U),
+        Surface::Bark => Some(Grain::V),
+        _ => None,
+    };
+    Some(MatMaps { grain, spec, normal, lab: true, sss: None })
 }

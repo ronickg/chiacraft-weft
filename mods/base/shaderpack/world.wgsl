@@ -1193,11 +1193,22 @@ fn face_contact(in: VOut) -> f32 {
     let dir = select(vec3(-1), vec3(1), f > vec3(0.0));
     let du = dir * u;
     let dv = dir * v;
-    let edges = select(0.0, a * (1.0 - b), solid_at(cell + du))
-        + select(0.0, b * (1.0 - a), solid_at(cell + dv));
-    let closed = edges + select(0.0, a * b, solid_at(cell + du + dv));
+    let side_u = solid_at(cell + du);
+    let side_v = solid_at(cell + dv);
+    let diagonal = solid_at(cell + du + dv);
+    let edges = select(0.0, a * (1.0 - b), side_u)
+        + select(0.0, b * (1.0 - a), side_v);
+    let closed = edges + select(0.0, a * b, diagonal);
+
+    // Add a tight core using the same blockers. Taper along the edge
+    // where a post ends, but keep coverage constant on a continuous wall.
+    let gap = vec2(0.5) - abs(vec2(dot(f, vec3<f32>(u)), dot(f, vec3<f32>(v))));
+    let tight = vec2(1.0) - smoothstep(vec2(0.0), vec2(0.18), gap);
+    let seam = max(select(0.0, tight.x * select(1.0 - b, 1.0, diagonal), side_u),
+                   select(0.0, tight.y * select(1.0 - a, 1.0, diagonal), side_v));
+    let contact = max(seam, select(0.0, tight.x * tight.y * 0.5, diagonal));
     let fade = 1.0 - smoothstep(14.0, 23.0, in.dist);
-    return 1.0 - closed * fade * 1.08;
+    return 1.0 - min(0.91, closed * 1.08 + contact * 0.29) * fade;
 }
 
 struct LampMask {
@@ -1255,6 +1266,72 @@ fn lamp_mask(in: VOut) -> LampMask {
     let direct = 0.52 * (visible - covered) + (projected - visible);
     mask.placed = 1.0 + smoothstep(0.5, 1.5, level) * direct;
     return mask;
+}
+
+// Use the unwrapped texture frame so a rotated log carries its fibres
+// with it. Take derivatives before the material-dependent branches.
+fn wood_axis(in: VOut, n: vec3<f32>, m: Mat) -> vec3<f32> {
+    let px = dpdx(in.rel);
+    let py = dpdy(in.rel);
+    let tx = dpdx(in.uv);
+    let ty = dpdy(in.uv);
+    if !m.has || in.dist >= 24.0 || scene.rt.x > 1.5 {
+        return vec3(0.0);
+    }
+    let axis = mat_grain(in.layer);
+    if axis == 0u {
+        return vec3(0.0);
+    }
+    let t = select(px * ty.y - py * tx.y, py * tx.x - px * ty.x, axis == 2u);
+    let along = t - n * dot(t, n);
+    return along * inverseSqrt(max(1e-24, dot(along, along)));
+}
+
+// Approximate fibre reflection after Marschner et al., Measuring and
+// Modeling the Appearance of Finished Wood (2005). The peak occurs when
+// light and view have opposite projections along a fibre. Squaring the
+// mismatch keeps the response invariant to mirroring a tile.
+fn fibre_peak(axis: vec3<f32>, v: vec3<f32>, l: vec3<f32>, sharpness: f32) -> f32 {
+    let mismatch = dot(axis, v + l);
+    return exp2(-sharpness * mismatch * mismatch);
+}
+
+// Shape only the light reaching the receiver. Keep the coloured lobe
+// beneath the dielectric surface and soften it as the normals diverge.
+fn wood_sheen(in: VOut, m: Mat, n: vec3<f32>, axis: vec3<f32>, light: vec3<f32>,
+              mask: LampMask, wet: f32) -> vec3<f32> {
+    let v = -normalize(in.rel);
+    let sharpness = mix(6.0, 16.0, m.smoothness + 0.5 * wet) / (1.0 + 18.0 * MAT_NVAR);
+    let sun = min(light, LIGHT_SUN);
+    let fill = max(light - sun, vec3(0.0));
+    let direct = sun * fibre_peak(axis, v, light_dir(), sharpness);
+    let sky = smoothstep(0.55, 1.0, in.light.x) * (0.5 + 0.5 * n.y);
+    let sky_peak = fibre_peak(axis, v, vec3(0.0, 1.0, 0.0), sharpness * 0.32);
+    var lamps = 0.0;
+    let level = max(in.light.y, max(in.light.z, in.light.w));
+    if level > 0.2 {
+        for (var i = 0u; i < min(4u, u32(local_lamp_count())); i++) {
+            let bulb = local_lamp(i);
+            let to = bulb.xyz - in.rel;
+            let l = to * inverseSqrt(max(dot(to, to), 0.01));
+            let predicted = floor(bulb.w) - dot(abs(to), vec3(1.0));
+            let match_k = 1.0 - smoothstep(1.0, 4.0, abs(predicted - level * 15.0));
+            let facing = smoothstep(0.0, 0.35, dot(l, n));
+            let k = lamp_weight(i) * mask.sheen[i] * match_k * facing;
+            lamps = max(lamps, k * fibre_peak(axis, v, l, sharpness));
+        }
+    }
+    lamps *= smoothstep(0.2, 0.6, level);
+    if any(scene.hand_light.rgb > vec3(0.0)) {
+        let to = scene.hand.xyz - in.rel;
+        let l = to * inverseSqrt(max(dot(to, to), 0.01));
+        let held = bliss_held_light(in.rel);
+        let k = max(held.r, max(held.g, held.b)) * mask.held * max(dot(n, l), 0.0);
+        lamps = max(lamps, k * fibre_peak(axis, v, l, sharpness));
+    }
+    let amount = (0.12 + 1.8 * m.smoothness) * (1.0 + 0.65 * wet);
+    let fade = 1.0 - smoothstep(10.0, 24.0, in.dist);
+    return (direct + fill * max(0.78 * sky * sky_peak, lamps)) * amount * fade;
 }
 
 // Clip a finite pool of scattering to the camera and the visible
@@ -1503,7 +1580,9 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     }
     // Use the stronger geometric blocker instead of multiplying two
     // estimates of the same corner. Keep full sun and material AO intact.
-    let ao = mix(min(corner, face_contact(in)), 1.0, soft) * mat.ao;
+    let contact = face_contact(in);
+    let ao = mix(min(corner, contact), 1.0, soft) * mat.ao;
+    let grain = wood_axis(in, n, mat);
     var albedo = albedo_in;
     // Snow lying on the tops of blocks and leaves (not on plants, which it buries). The biome's
     // tint goes onto the light (`in.color`), so the snow takes it off there too: tinted with the
@@ -1700,6 +1779,14 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
             FILM_SHARE = 1.0 - damp * mat.porosity * 0.76;
             film = damp * (1.0 - mat.porosity) * 0.35;
         }
+    }
+    // A coating near a blocker sees less of the sky.
+    if film > 0.0 {
+        FILM_SHARE *= mix(0.36, 1.0, contact);
+    }
+    if dot(grain, grain) > 0.5 && snow < 1.0 {
+        let sheen = wood_sheen(in, mat, n, grain, light, lamps_mask, max(film, absorbed));
+        lit = vec4(lit.rgb + sheen * sqrt(max(albedo.rgb, vec3(0.0))) * (1.0 - snow), lit.a);
     }
     let diffuse = lit.rgb * (1.0 - absorbed);
     let wet = rain_on_ground(diffuse, wet_n, in.rel, in.pos, in.light.x, leafy);

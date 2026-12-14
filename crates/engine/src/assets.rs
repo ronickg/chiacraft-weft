@@ -426,6 +426,13 @@ pub struct LoadedTexture {
     pub anim: Option<Anim>,
 }
 
+/// Fibre direction in texture coordinates. Authored LabPBR maps have no grain channel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Grain {
+    U,
+    V,
+}
+
 /// A frame's material (chiacraft), as LabPBR 1.3 has it: `<name>_s.png` (r smoothness, g F0 or a
 /// metal, b porosity or subsurface, a emission) and `<name>_n.png` (rg the normal, DirectX's y,
 /// b ambient occlusion, a height). Both RGBA at the texture's size, linear; the one a texture
@@ -433,6 +440,7 @@ pub struct LoadedTexture {
 /// when there is one (rgb a subsurface colour, linear; alpha unused): `MatMips::sss`.
 #[derive(Clone)]
 pub struct MatMaps {
+    pub grain: Option<Grain>,
     pub spec: Vec<u8>,
     pub normal: Vec<u8>,
     /// Whether `_s` or `_n` was there: false for a texture with only `_sss`, whose specular and
@@ -610,6 +618,7 @@ fn material_maps(assets: &Assets, name: &str, count: u32, size: u32) -> Vec<Opti
     (0..count)
         .map(|f| {
             Some(MatMaps {
+                grain: None,
                 spec: frame(&spec, f, SPEC_NONE),
                 normal: frame(&normal, f, NORMAL_NONE),
                 lab,
@@ -636,6 +645,7 @@ pub fn skin_maps(assets: &Assets, name: &str, width: u32, height: u32) -> Option
     }
     let n = (width * height) as usize;
     Some(MatMaps {
+        grain: None,
         lab: spec.is_some() || normal.is_some(),
         spec: spec.map_or_else(|| SPEC_NONE.repeat(n), |m| m.rgba),
         normal: normal.map_or_else(|| NORMAL_NONE.repeat(n), |m| m.rgba),
@@ -964,10 +974,13 @@ pub fn composite_texture(parts: [&LoadedTexture; 4]) -> LoadedTexture {
         out
     };
     let out = quarters(&|p| Some((p.frames[0][0].clone(), p.size)), [0; 4]);
+    // A single material word describes the whole composite.
+    let grains = parts.map(|p| p.mat.first().and_then(Option::as_ref).and_then(|m| m.grain));
     let mat = parts
         .iter()
         .any(|p| p.mat.first().is_some_and(Option::is_some))
         .then(|| MatMaps {
+            grain: if grains.iter().all(|&g| g == grains[0]) { grains[0] } else { None },
             spec: quarters(&|p| p.mat.first().cloned().flatten().map(|m| (m.spec, p.size)), SPEC_NONE),
             normal: quarters(&|p| p.mat.first().cloned().flatten().map(|m| (m.normal, p.size)), NORMAL_NONE),
             // A part with only `_sss` gets neutral maps here; the subsurface colour isn't composed.

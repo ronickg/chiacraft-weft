@@ -735,6 +735,9 @@ pub fn layered(assets: &Assets, parts: &[(String, u32)]) -> assets::LoadedTextur
 const MAT_RELIEF: u32 = 1 << 31;
 /// Set with it where the height is drawn in steps (`MatMips::stepped`), read by `mat_stepped`.
 const MAT_STEPPED: u32 = 1 << 30;
+/// Bits 28–29 of the normal word, decoded by `mat_grain` in the shader prelude.
+const MAT_GRAIN_U: u32 = 1 << 28;
+const MAT_GRAIN_V: u32 = 2 << 28;
 
 fn set_mat(map: &mut Vec<u32>, color: u32, mat: [u32; 3]) {
     let at = color as usize * 3;
@@ -871,7 +874,13 @@ fn upload(gpu: &mut dyn Backend, i: &mut Inner, l: Loaded) {
                     return [u32::MAX, u32::MAX, sss];
                 }
                 let (s, n) = (upload(&mips.spec), upload(&mips.normal));
-                [s, if mips.relief { n | MAT_RELIEF | if mips.stepped { MAT_STEPPED } else { 0 } } else { n }, sss]
+                let grain = match m.grain {
+                    Some(assets::Grain::U) => MAT_GRAIN_U,
+                    Some(assets::Grain::V) => MAT_GRAIN_V,
+                    None => 0,
+                };
+                let relief = if mips.relief { MAT_RELIEF | if mips.stepped { MAT_STEPPED } else { 0 } } else { 0 };
+                [s, n | relief | grain, sss]
             });
         set_mat(&mut i.mat_map, index, m);
         frames.push(index);
