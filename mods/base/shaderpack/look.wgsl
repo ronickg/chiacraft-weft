@@ -3287,7 +3287,7 @@ fn storm_cell(rel: vec2<f32>) -> vec4<f32> {
     if range >= 950.0 * 950.0 {
         return vec4(0.0);
     }
-    let cell = textureSampleLevel(textures[u32(m.x) - 1u], linear_clamp, (rel - m.zw) / m.y, 0.0);
+    let cell = textureSampleLevel(textures[u32(m.x) - 1u], linear_clamp, (rel - m.zw) / abs(m.y), 0.0);
     let fade = 1.0 - smoothstep(680.0 * 680.0, 950.0 * 950.0, range);
     return vec4(cell.rgb * fade, max(SEA_LEVEL, cell.a * 510.0));
 }
@@ -3302,7 +3302,10 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
         }
         let lo = BC_L0;
         let hi = BC_L0 + BC_WIDTH;
-        let front = storm_cell(w.xz - atmosphere_eye().xz);
+        var front = vec4(0.0);
+        if scene.storm_map.y > 0.0 {
+            front = storm_cell(w.xz - atmosphere_eye().xz);
+        }
         let cov = bc_cover_read(0u, w.xz) + max(front.g - r, 0.0) * 0.45 + front.b * 0.12;
         let l = min(min(cov + bc_cover(0u), clamp(hi - w.y, 0.0, 1.0)), 1.0 - clamp(lo - w.y, 0.0, 1.0));
         let top = max(w.y - (hi - 75.0), 0.0) / 200.0 + max(w.y - (hi - 10.0), 0.0) / 15.0;
@@ -5812,6 +5815,9 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     // What holds for the whole march, once (cloud-cost 12-05): the fog's frame terms, the shadow maps'
     // points along the ray, the air's top and haze.
     let fk = fog_k();
+    // The local rain fog already attenuates the view inside a shower. Let
+    // distant shafts hand off most of that extinction as the front arrives.
+    let shaft_scale = mix(1.0, 0.22, smoothstep(0.0, 1.0, fk.rain));
     let ray = sun_ray(dir);
     let from_sky = land_from_sky();
     let air_sky = air_sky_on();
@@ -5861,7 +5867,7 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
             let cell = storm_cell(dir.xz * t);
             let height = max(0.0, at.y - cell.a);
             let dust = cell.r * 0.014 * exp(-height / 38.0);
-            let rain = cell.g * (0.003 + 0.003 * cell.b) * (1.0 - smoothstep(BC_L0 - 12.0, BC_L0 + 45.0, at.y));
+            let rain = cell.g * shaft_scale * (0.0025 + 0.002 * cell.b) * (1.0 - smoothstep(BC_L0 - 12.0, BC_L0 + 45.0, at.y));
             if dust + rain > 0.00001 {
                 let drift = wind_now() * scene.params.w;
                 let q = (at.xz + atmosphere_origin().xz - drift) * 0.018;

@@ -190,6 +190,7 @@ pub(super) struct StormMap {
     origin: Option<(u32, glam::IVec2)>,
     elapsed: f32,
     active: bool,
+    wet: bool,
     pub scene: [f32; 4],
 }
 
@@ -226,7 +227,12 @@ impl StormMap {
         self.elapsed += dt;
         if self.elapsed >= 0.1 || self.origin != Some((world.dim, origin)) {
             let mut bytes = [0u8; CELL_COUNT * 4];
-            let k = 1.0 - (-self.elapsed / 4.0).exp();
+            // A global change of preset still needs a front to gather and disperse.
+            // Dust stays responsive to the smaller, wind-driven biome patches.
+            let dust_k = 1.0 - (-self.elapsed / 4.0).exp();
+            let rain_k = 1.0 - (-self.elapsed / 12.0).exp();
+            let blend = Vec3::new(dust_k, rain_k, rain_k);
+            self.wet = false;
             self.history.resize(CELL_COUNT, (IVec2::MAX, Vec3::ZERO));
             self.active = false;
             let defs = &content().game.weathers;
@@ -246,10 +252,11 @@ impl StormMap {
                 let target = Vec3::new(dust * (1.0 - rain), rain, if w.lightning() { rain } else { 0.0 });
                 let slot = (cell.y.rem_euclid(N) * N + cell.x.rem_euclid(N)) as usize;
                 let (key, previous) = self.history[slot];
-                let value = if fresh || key != cell { target } else { previous.lerp(target, k) };
+                let value = if fresh || key != cell { target } else { previous + (target - previous) * blend };
                 self.history[slot] = (cell, value);
                 let rgb = (value.clamp(Vec3::ZERO, Vec3::ONE) * 255.0).round().as_uvec3();
                 self.active |= rgb.max_element() != 0;
+                self.wet |= rgb.y != 0 || rgb.z != 0;
                 let h = sample.map_or(63, |s| s.1.clamp(0, 510));
                 bytes[i * 4..i * 4 + 4].copy_from_slice(&[rgb.x as u8, rgb.y as u8, rgb.z as u8, (h / 2) as u8]);
             }
@@ -269,7 +276,8 @@ impl StormMap {
         self.scene = match self.texture {
             Some((_, index)) if self.active => [
                 index as f32 + 1.0,
-                WIDTH as f32,
+                // A dust-only field never changes the cloud or its shadow.
+                if self.wet { WIDTH as f32 } else { -(WIDTH as f32) },
                 (origin.x as f64 * STEP as f64 - cam.x) as f32,
                 (origin.y as f64 * STEP as f64 - cam.z) as f32,
             ],
