@@ -4206,7 +4206,7 @@ impl WorldRenderer {
     /// sources: torches, which are block entities, and lights in hand).
     /// chiacraft (living fire): the flames nearest the camera at `cam` for the pack
     /// (`Scene::flames`, `client::flames::near`).
-    pub fn flames_near(&self, cam: glam::DVec3) -> (usize, [[f32; 4]; super::flames::FLAMES]) {
+    pub fn flames_near(&self, cam: glam::DVec3) -> super::flames::Nearby {
         super::flames::near([&self.cube_lights, &self.body_lights], cam)
     }
 

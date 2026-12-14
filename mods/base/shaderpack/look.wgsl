@@ -4802,6 +4802,17 @@ fn light_on_bliss(n: vec3<f32>, light: vec4<f32>, shadow: f32, ao: f32, pos: vec
     let dome = sky_dome_k();
     if dome > 0.0 {
         indirect = sky_dome_light(n) * (curve / 1.5) * dome;
+    } else if scene.rt.x < 1.5 && open_sky() {
+        // Low sun colours the sky on its side of the horizon even
+        // before the direct shadow pass switches from moon to sun.
+        // Use the sky gradient only on diffuse fill, never lamps or GI.
+        let dusk = smoothstep(-0.32, -0.08, scene.sun.y)
+            * (1.0 - smoothstep(0.03, 0.45, scene.sun.y));
+        let clear_sky = 1.0 - 0.8 * rain_amount();
+        let sky_side = dot(n.xz, scene.sun.xz);
+        let horizon = vec3(0.80, 0.86, 0.98)
+            + vec3(0.52, 0.29, 0.09) * sky_side;
+        indirect *= mix(vec3(1.0), horizon, dusk * clear_sky * l);
     }
     var held = vec3(0.0);
     if !CALM {

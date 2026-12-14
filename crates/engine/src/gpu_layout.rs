@@ -1131,8 +1131,9 @@ gpu_struct! {
         /// each side, kept between frames; `shadow_mid` all zeros while off.
         pub shadow_mid_view_proj: [[f32; 4]; 4],
         pub shadow_mid: [f32; 4],
-        /// chiacraft (living fire, `client::flames`): x how many of `flames` hold one (0 to
-        /// `FLAMES`), yzw unused.
+        /// x flickering count at the start, y steady count at the end.
+        /// Bit i of z marks a steady source in the nearest five by distance.
+        /// w unused. See `client::flames` and the pack's `local_lamp`.
         pub flame_info: [f32; 4],
         /// The flames nearest the camera (blocks whose light is a flame's, `abi::comp::FLAME`, and
         /// warm lights in hand or on bodies), nearest first: xyz the middle of its cell, camera

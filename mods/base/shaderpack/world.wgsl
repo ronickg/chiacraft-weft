@@ -1148,13 +1148,56 @@ fn lamp_path(emitter: vec3<f32>, receiver: vec3<f32>) -> f32 {
     return transmission;
 }
 
-// Four nearest flames in camera order. Fade out the last candidate as
-// it trades places with the fifth so movement cannot swap highlights.
+// The head of the table contains flames only, so fire_lit never
+// animates a steady bronze lantern. Merge the two sorted groups using
+// the engine's five-bit mask, with no extra GPU buffer or per-pixel sort.
+// Older engines leave y and z zero and retain the original flame list.
+fn local_lamp_count() -> f32 {
+    return scene.flame_info.x + scene.flame_info.y;
+}
+
+fn local_lamp(i: u32) -> vec4<f32> {
+    let bits = u32(scene.flame_info.z);
+    let flag = 1u << i;
+    let before = countOneBits(bits & (flag - 1u));
+    let first_steady = FLAMES - u32(scene.flame_info.y);
+    return scene.flames[select(i - before, first_steady + before, (bits & flag) != 0u)];
+}
+
+// Fade the last candidate as it trades places with the fifth.
 fn lamp_weight(i: u32) -> f32 {
-    if scene.flame_info.x <= 4.0 {
+    if local_lamp_count() <= 4.0 {
         return 1.0;
     }
-    return smoothstep(0.0, 1.5, length(scene.flames[4].xyz) - length(scene.flames[i].xyz));
+    return smoothstep(0.0, 1.5, length(local_lamp(4u).xyz) - length(local_lamp(i).xyz));
+}
+
+// Integrate a small footprint on the air side of a block face. The
+// centre cell is open, so only its three nearest neighbours can cover
+// the footprint. The weights vanish at each neighbour change, including
+// the diagonal at the end of a hedge. No depth history or camera jitter.
+fn face_contact(in: VOut) -> f32 {
+    if in.dist >= 23.0 || in.kind.y != 0u || in.kind.z != 0u || LEAF_CUBE ||
+        !land_from_sky() || fantasy_opt(OPT_SSAO) <= 0.5 || scene.rt.x > 1.5 {
+        return 1.0;
+    }
+    let axis = vec3<i32>(round(abs(in.normal)));
+    let p = in.rel + g.cam_frac.xyz + in.normal * 0.025;
+    let cell = vec3<i32>(floor(p)) + g.cam_cube.xyz * 16;
+    let f = fract(p) - 0.5;
+    let w = smoothstep(vec3(0.0), vec3(0.5), abs(f)) * 0.5;
+    let u = axis.yzx;
+    let v = axis.zxy;
+    let a = dot(w, vec3<f32>(u));
+    let b = dot(w, vec3<f32>(v));
+    let dir = select(vec3(-1), vec3(1), f > vec3(0.0));
+    let du = dir * u;
+    let dv = dir * v;
+    let edges = select(0.0, a * (1.0 - b), solid_at(cell + du))
+        + select(0.0, b * (1.0 - a), solid_at(cell + dv));
+    let closed = edges + select(0.0, a * b, solid_at(cell + du + dv));
+    let fade = 1.0 - smoothstep(14.0, 23.0, in.dist);
+    return 1.0 - closed * fade * 1.08;
 }
 
 struct LampMask {
@@ -1184,9 +1227,10 @@ fn lamp_mask(in: VOut) -> LampMask {
     // flame's share before attenuating it. Leave unmatched light alone.
     var covered = 0.0;
     var visible = 0.0;
+    var projected = 0.0;
     let fade = 1.0 - smoothstep(16.0, 22.0, in.dist);
-    for (var i = 0u; i < min(4u, u32(scene.flame_info.x)); i++) {
-        let f = scene.flames[i];
+    for (var i = 0u; i < min(4u, u32(local_lamp_count())); i++) {
+        let f = local_lamp(i);
         let delta = f.xyz - q;
         let reach = fade * (1.0 - smoothstep(7.0, 10.0, length(delta)));
         if reach <= 0.0 {
@@ -1201,9 +1245,15 @@ fn lamp_mask(in: VOut) -> LampMask {
         mask.sheen[i] = vis;
         covered = max(covered, share);
         visible = max(visible, share * vis);
+        // Only shape the matched direct component. The lightmap already
+        // falls off with distance, and the probes supply diffuse bounce.
+        let facing = clamp(dot(delta, in.normal) * inverseSqrt(max(dot(delta, delta), 0.01)), 0.0, 1.0);
+        let response = mix(1.0, 0.64 + 0.43 * facing, reach);
+        projected = max(projected, share * vis * response);
     }
     // Preserve indirect fill and apply this before mixing radiance probes.
-    mask.placed = 1.0 - 0.52 * smoothstep(0.5, 1.5, level) * (covered - visible);
+    let direct = 0.52 * (visible - covered) + (projected - visible);
+    mask.placed = 1.0 + smoothstep(0.5, 1.5, level) * direct;
     return mask;
 }
 
@@ -1239,7 +1289,7 @@ fn lamp_mist(rel: vec3<f32>) -> vec3<f32> {
     if !lamp_mist_on() || scene.rt.x > 1.5 || !land_from_sky() || in_liquid() || !open_sky() {
         return vec3(0.0);
     }
-    let count = min(4u, u32(scene.flame_info.x));
+    let count = min(4u, u32(local_lamp_count()));
     let hand = scene.hand_light.rgb;
     if count == 0u && !any(hand > vec3(0.0)) {
         return vec3(0.0);
@@ -1257,7 +1307,7 @@ fn lamp_mist(rel: vec3<f32>) -> vec3<f32> {
     let dir = rel / depth;
     var pooled = 0.0;
     for (var i = 0u; i < count; i++) {
-        let f = scene.flames[i];
+        let f = local_lamp(i);
         let fade = 1.0 - smoothstep(11.0, 16.0, length(f.xyz));
         if fade > 0.0 {
             let k = floor(f.w) / 15.0;
@@ -1452,7 +1502,9 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     if land_from_sky() {
         corner = bliss_corner_ao(in.ao);
     }
-    let ao = mix(corner, 1.0, soft) * mat.ao;
+    // Use the stronger geometric blocker instead of multiplying two
+    // estimates of the same corner. Keep full sun and material AO intact.
+    let ao = mix(min(corner, face_contact(in)), 1.0, soft) * mat.ao;
     var albedo = albedo_in;
     // Snow lying on the tops of blocks and leaves (not on plants, which it buries). The biome's
     // tint goes onto the light (`in.color`), so the snow takes it off there too: tinted with the
@@ -1619,7 +1671,9 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
             // A porous surface retains moisture but loses its continuous
             // mirror sooner. Grass has no specular map in the base pack.
             let pores = select(select(0.25, 0.92, in.kind.x == TINT_GRASS), mat.porosity, mat.has);
-            absorbed = film * (0.18 + 0.16 * pores);
+            // Water darkens the substrate even under a continuous film.
+            // Fade this local treatment before returning to the far material.
+            absorbed = film * (0.26 + 0.23 * pores) * (1.0 - smoothstep(12.0, 24.0, in.dist));
             FILM_SHARE = wet_coverage(in, film, pores, mat);
             let strength = local_rain() * smoothstep(0.35, 0.85, FILM_SHARE)
                 * smoothstep(0.8, 0.98, n.y) * (1.0 - smoothstep(5.0, 10.0, in.dist));
@@ -1629,8 +1683,8 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
             }
         }
     }
-    let wet = rain_on_ground(lit.rgb, wet_n, in.rel, in.pos, in.light.x, leafy);
     let diffuse = lit.rgb * (1.0 - absorbed);
+    let wet = rain_on_ground(diffuse, wet_n, in.rel, in.pos, in.light.x, leafy);
     lit = vec4(mix(diffuse, wet, FILM_SHARE), lit.a);
     if film > 0.0 && in.dist < 14.0 {
         lit = vec4(lit.rgb + wet_lamp_sheen(in, wet_n, film, lamps_mask), lit.a);
@@ -2262,13 +2316,17 @@ fn wet_lobe(to: vec3<f32>, mirror: vec3<f32>, n: vec3<f32>, gloss: f32) -> f32 {
     // narrower core across it, with no singularity looking straight down.
     let lateral = dot(l, cross(n, mirror));
     let spread = (1.0 - cosine) * 0.60 + lateral * lateral * 0.95;
-    return exp2(-spread * gloss) * max(0.0, dot(l, n)) / (1.0 + d2 * 0.23);
+    // A narrow reflection over a rougher skirt. The virtual image
+    // of a lamp loses much less radiance than its diffuse footprint.
+    let core = exp2(-spread * gloss * 3.6);
+    let skirt = exp2(-spread * gloss * 0.48);
+    return (2.2 * core + 0.26 * skirt) * max(0.0, dot(l, n)) / (1.0 + d2 * 0.09);
 }
 
 // Use the existing near flame list and the block light at the receiver.
 // Limit the work to nearby wet surfaces with a local light source.
 fn wet_lamp_sheen(in: VOut, n: vec3<f32>, film: f32, lamps_mask: LampMask) -> vec3<f32> {
-    let bulbs = min(4u, u32(scene.flame_info.x));
+    let bulbs = min(4u, u32(local_lamp_count()));
     let level = max(in.light.y, max(in.light.z, in.light.w));
     let hand = max(scene.hand_light.r, max(scene.hand_light.g, scene.hand_light.b));
     if (bulbs == 0u || level < 0.2) && hand <= 0.0 {
@@ -2276,7 +2334,12 @@ fn wet_lamp_sheen(in: VOut, n: vec3<f32>, film: f32, lamps_mask: LampMask) -> ve
     }
     let mirror = reflect(normalize(in.rel), n);
     let texture_k = noise3(in.pos * 3.5);
-    let gloss = mix(30.0, 116.0, film * FILM_SHARE);
+    let gloss = mix(44.0, 135.0, film * FILM_SHARE);
+    // Flat diffuse packs lack roughness maps. Vary the reflection in
+    // world space and fade fine features before they become subpixel.
+    let relief = fire_noise2(in.pos.xz * 13.0, 141u);
+    let breakup = mix(1.0, smoothstep(-0.62, 0.37, relief),
+        0.84 * (1.0 - smoothstep(3.0, 8.0, in.dist)));
     var sheen = vec3(0.0);
     if hand > 0.0 {
         sheen = lamps_mask.held * bliss_block_light(bliss_held_light(in.rel)) * wet_lobe(scene.hand.xyz - in.rel, mirror, n, gloss);
@@ -2284,7 +2347,7 @@ fn wet_lamp_sheen(in: VOut, n: vec3<f32>, film: f32, lamps_mask: LampMask) -> ve
     if level > 0.2 && bulbs > 0u {
         var peak = 0.0;
         for (var i = 0u; i < bulbs; i++) {
-            let f = scene.flames[i];
+            let f = local_lamp(i);
             let to = f.xyz - in.rel;
             let predicted = floor(f.w) - dot(abs(to), vec3(1.0));
             let match_k = 1.0 - smoothstep(1.0, 4.0, abs(predicted - level * 15.0));
@@ -2292,12 +2355,18 @@ fn wet_lamp_sheen(in: VOut, n: vec3<f32>, film: f32, lamps_mask: LampMask) -> ve
             peak = max(peak, weight * match_k * wet_lobe(to, mirror, n, gloss));
         }
         if peak > 0.0 {
-            sheen += bliss_block_light(in.light.yzw) * peak * smoothstep(0.2, 0.28, level);
+            // Use the local light's hue but avoid attenuating its reflection
+            // a second time by the diffuse lightmap's distance falloff.
+            // The baked colour at the receiver has lost more blue and
+            // green than the reflection of the lamp glass itself.
+            let hue = in.light.yzw / level;
+            let source = mix(hue, sqrt(hue), 0.83) * max(level, 0.94);
+            sheen += bliss_block_light(source) * peak * smoothstep(0.2, 0.36, level);
         }
     }
     let grazing = 1.0 - clamp(dot(n, mirror), 0.0, 1.0);
-    let gain = (0.48 + 2.9 * FILM_SHARE) * (1.0 + grazing * grazing);
-    return sheen * film * gain * (0.22 + texture_k * 0.78) * (1.0 - smoothstep(9.0, 14.0, length(in.rel)));
+    let gain = (0.48 + 4.4 * FILM_SHARE) * (1.0 + grazing * grazing);
+    return sheen * film * gain * breakup * (0.22 + texture_k * 0.78) * (1.0 - smoothstep(9.0, 14.0, length(in.rel)));
 }
 
 // Bliss's rain's sun on the wet ground (`rain_on_ground`'s smoothness, look.wgsl): GGX with

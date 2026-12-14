@@ -27,20 +27,30 @@ pub fn seed(p: IVec3) -> f32 {
     (h >> 8) as f32 / (1u32 << 24) as f32 * 0.96
 }
 
-/// The flames among `lights` (cube → `Mesh::lights` words) near `cam`, nearest first: the count
-/// and the pack's rows (`Scene::flames`).
-pub fn near(lights: [&FxHashMap<IVec3, Vec<u64>>; 2], cam: DVec3) -> (usize, [[f32; 4]; FLAMES]) {
+/// First the flickering lights as before, then just the steady lamps among
+/// the nearest five sources (four local lights plus the fade boundary).
+pub struct Nearby {
+    pub flickering: usize,
+    pub steady: usize,
+    pub steady_mask: u32,
+    pub rows: [[f32; 4]; FLAMES],
+}
+
+pub fn near(lights: [&FxHashMap<IVec3, Vec<u64>>; 2], cam: DVec3) -> Nearby {
     let home = cam.floor().as_ivec3() >> 4;
-    let mut found: Vec<(f64, IVec3, u32)> = Vec::new();
+    let mut found: Vec<(f64, IVec3, u32, bool)> = Vec::new();
     for dz in -REACH..=REACH {
         for dy in -REACH..=REACH {
             for dx in -REACH..=REACH {
                 let c = home + IVec3::new(dx, dy, dz);
-                for table in lights {
+                for (kind, table) in lights.iter().enumerate() {
                     let Some(list) = table.get(&c) else { continue };
                     for &w in list {
                         let w = w as u32;
-                        if w >> 29 & 1 == 0 {
+                        let steady = w & (1 << 29) == 0;
+                        // Only small block lights (bit 24). Body lights have
+                        // their own handling, and lava must not fill the list.
+                        if steady && (kind != 0 || w & (1 << 24) == 0) {
                             continue;
                         }
                         let p = c * 16 + IVec3::new((w & 15) as i32, (w >> 4 & 15) as i32, (w >> 8 & 15) as i32);
@@ -49,21 +59,37 @@ pub fn near(lights: [&FxHashMap<IVec3, Vec<u64>>; 2], cam: DVec3) -> (usize, [[f
                             continue;
                         }
                         let d = (p.as_dvec3() + 0.5 - cam).length_squared();
-                        found.push((d, p, level));
+                        found.push((d, p, level, steady));
                     }
                 }
             }
         }
     }
-    found.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    // Keep equal-distance cells in a stable order. Prefer the flame
+    // when both a body and a block occupy a cell.
+    found.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.to_array().cmp(&b.1.to_array())).then(a.3.cmp(&b.3)));
     found.dedup_by_key(|f| f.1);
-    let mut out = [[0.0f32; 4]; FLAMES];
-    let n = found.len().min(FLAMES);
-    for (row, &(_, p, level)) in out.iter_mut().zip(&found[..n]) {
+    let steady_mask = found.iter().take(5).enumerate().fold(0u32, |mask, (i, light)| mask | (u32::from(light.3) << i));
+    let steady = steady_mask.count_ones() as usize;
+    let mut rows = [[0.0f32; 4]; FLAMES];
+    let mut flickering = 0;
+    // Reserve only the tail slots we actually need. No steady light
+    // enters the prefix that older shader packs animate.
+    let mut tail = FLAMES - steady;
+    for (_, p, level, fixed) in found {
+        let slot = if fixed {
+            if tail == FLAMES { continue; }
+            tail += 1;
+            tail - 1
+        } else {
+            if flickering == FLAMES - steady { break; }
+            flickering += 1;
+            flickering - 1
+        };
         let rel = p.as_dvec3() + 0.5 - cam;
-        *row = [rel.x as f32, rel.y as f32, rel.z as f32, level as f32 + seed(p)];
+        rows[slot] = [rel.x as f32, rel.y as f32, rel.z as f32, level as f32 + seed(p)];
     }
-    (n, out)
+    Nearby { flickering, steady, steady_mask, rows }
 }
 
 #[cfg(test)]
@@ -86,7 +112,7 @@ mod tests {
         let glow = 5 | 5 << 4 | 5 << 8 | 15 << 12 | 15 << 16 | 15 << 20;
         cubes.insert(IVec3::ZERO, vec![torch as u64, glow as u64]);
         let none = FxHashMap::default();
-        let (n, rows) = near([&cubes, &none], DVec3::new(0.0, 0.0, 0.0));
+        let Nearby { flickering: n, rows, .. } = near([&cubes, &none], DVec3::new(0.0, 0.0, 0.0));
         assert_eq!(n, 1);
         assert_eq!(rows[0][0], 2.5);
         assert_eq!(rows[0][3].floor(), 14.0);
