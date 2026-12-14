@@ -2633,8 +2633,22 @@ fn shadow_pcss(index: u32, size: i32, texel: f32, depth: f32, rel: vec3<f32>, p:
         sum += d * b;
     }
     var radius = 5.0;
+    var coverage = 1.0;
     if count >= 0.9 {
         let gap = (sum / count - z) * depth;
+        // A short view can stream in a tall blocker long after its receiver.
+        // Reuse the PCSS search depth to locate the blocker along the light.
+        // Ease only long, outward shadows at the cube boundary. Contact shade
+        // and the independent distant terrain map keep their full strength.
+        let view = fantasy_opt(OPT_VIEW) * 16.0;
+        if index == u32(scene.shadow.x) && view > 0.0 && gap > 8.0 {
+            let caster = rel.xz + light_dir().xz * gap;
+            let r = length(caster);
+            let outward = smoothstep(4.0, 16.0, r - length(rel.xz));
+            let band = min(32.0, view * 0.25);
+            let edge = view - min(16.0, band);
+            coverage -= smoothstep(edge - band, edge, r) * outward * smoothstep(8.0, 24.0, gap);
+        }
         radius = clamp(gap, 0.0, 35.0) / 35.0 * 25.0 + 5.0;
     }
     radius = shadow_sliver_soft(radius, texel);
@@ -2647,7 +2661,7 @@ fn shadow_pcss(index: u32, size: i32, texel: f32, depth: f32, rel: vec3<f32>, p:
         let nearest = max(max(g.x, g.y), max(g.z, g.w));
         lit += select(0.0, 1.0, nearest <= z + bias);
     }
-    return lit / 13.0;
+    return mix(1.0, lit / 13.0, coverage);
 }
 
 // Bliss's screen-space contact shadows toward the sun (SSRT_Shadows, composite1.fsh; method only),
@@ -5822,10 +5836,21 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     var air_rgb = vec3(1.0);
     let spectral = 0.32 * smoothstep(0.08, 0.4, scene.sun.y) * (1.0 - rain_amount());
     // A storm in the air (`storm`): its floor and colour once for the march.
-    let gale = storm();
+    // A long sky ray amplifies the final trace of biome fog while dust
+    // is still easing out. Give the optical depth a flat slope at zero.
+    let gale = storm() * smoothstep(0.0, 0.12, air_mist());
     var gale_floor = 0.0;
     if gale > 0.0 {
         gale_floor = fog_floor(dir * span);
+        // Keep airborne dust near its source on climbs. The old floor
+        // followed the eye all the way up to cloud height. Sample once per
+        // ray, outside the march, and keep the old profile for blowing snow.
+        if scene.ground.z > 0.0 {
+            let ground = ground_smooth(vec3(0.0));
+            let base = max(SEA_LEVEL, select(SEA_LEVEL, ground.x, ground.y > 0.0));
+            let dust = smoothstep(0.0, 0.1, scene.ground.z);
+            gale_floor = mix(gale_floor, min(gale_floor, base), dust);
+        }
     }
     let gale_tint = mix(vec3(1.0, 1.0, 1.03), vec3(0.95, 0.68, 0.42), clamp(scene.ground.z, 0.0, 1.0));
     // In a cave the fog is gone and the air's light with it (Bliss's inACave on its fog's density and

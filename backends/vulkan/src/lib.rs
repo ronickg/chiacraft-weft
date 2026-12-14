@@ -4331,6 +4331,11 @@ impl Backend for VulkanBackend {
             d.begin_command_buffer(frame_cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
                 .ok();
         }
+        // Only split CPU recording time when frame tracing is enabled.
+        let trace = log::log_enabled!(target: "frame", log::Level::Debug);
+        let tick = || if trace { std::time::Instant::now() } else { began };
+        let setup = tick();
+        let (uploaded, replayed, ended);
         let cmd = frame_cmd;
         let presented = unsafe {
             let first_query = self.slot as u32 * MAX_MARKS;
@@ -4340,6 +4345,7 @@ impl Backend for VulkanBackend {
                 .cmd_write_timestamp(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, self.queries, first_query);
             self.record_uploads(cmd);
             self.rt_record_start(cmd);
+            uploaded = tick();
             self.device
                 .cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, self.queries, first_query + 1);
             let mut markers = std::mem::take(&mut self.frames[self.slot].markers);
@@ -4710,6 +4716,7 @@ impl Backend for VulkanBackend {
             if !blas_batch.is_empty() {
                 self.rt_build_blases(cmd, &blas_batch);
             }
+            replayed = tick();
             let old = self.swapchain.as_ref().unwrap().layouts[image_index as usize];
             // chiacraft: a streamed capture's frame too (`stream.rs`).
             if self.stream_wanted() && !self.capture_requested {
@@ -4753,6 +4760,7 @@ impl Backend for VulkanBackend {
             self.frames[self.slot].markers = markers;
             self.frames[self.slot].marks = marks + 1;
             self.device.end_command_buffer(cmd).ok();
+            ended = tick();
 
             let frame = &mut self.frames[self.slot];
             let rendered = self.swapchain.as_ref().unwrap().rendered[image_index as usize];
@@ -4808,6 +4816,13 @@ impl Backend for VulkanBackend {
         self.slot = (self.slot + 1) % FRAMES;
         self.save_pipeline_cache();
         self.log_submit(began, queued, submitted);
+        if trace && queued - began >= std::time::Duration::from_millis(4) {
+            let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+            log::debug!(target: "frame",
+                "slow vk record frame {} ({} commands): setup {:.3} uploads/RT {:.3} replay {:.3} capture/end {:.3} fence {:.3} queue {:.3} ms",
+                list.frame_id, list.cmds.len(), ms(setup - began), ms(uploaded - setup), ms(replayed - uploaded),
+                ms(ended - replayed), ms(queued - ended), ms(submitted - queued));
+        }
         presented
     }
 

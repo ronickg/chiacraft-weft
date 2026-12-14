@@ -10300,16 +10300,14 @@ impl Lod {
 
     fn trim(&mut self, needed: &FxHashSet<TileKey>, render: &mut super::world_render::WorldRenderer) {
         self.generation += 1;
+        let recent_window = trim_recent();
         let mut spare = Vec::new();
         let mut quads = 0;
         for (&key, tile) in self.ready.iter_mut_meta() {
             // chiacraft (lod-ab, 12-01): nor one shown within `core:lod_trim_recent_ms`: dropped
             // as a spare the moment its level was left, it had to be made again when the selection
             // came back to it a moment later, the coarser level standing in meanwhile.
-            let recent = self
-                .left_at
-                .get(&key)
-                .is_some_and(|t| t.elapsed() < trim_recent());
+            let recent = self.left_at.get(&key).is_some_and(|t| t.elapsed() < recent_window);
             if needed.contains(&key) || recent || self.cover_held.contains_key(&key) || self.memory_min_level == 0 && self.remembered.contains_key(&key) {
                 tile.last_used = self.generation;
             } else {
@@ -10333,7 +10331,12 @@ impl Lod {
         // over is still there on the way back (the count kept to 16 times the wanted set, for the map).
         let keep_spares = keep_spares() && self.memory_retry.is_none() && self.memory_min_level == 0;
         let most = 16 * self.wanted.len().max(64);
-        let over = |render: &super::world_render::WorldRenderer, count: usize| render.lod_budget_used() > EVICT_SHARE || count > most;
+        // Small pools used to rebuild the same tiles on the return leg while
+        // 10% sat idle below ROOM_SHARE. Borrow at most half of that gap for
+        // reusable tiles. Emergency trims and make_room still take precedence.
+        let budget = super::world_render::lod_budget_quads();
+        let target = if budget <= (512 << 20) / 16 { (EVICT_SHARE + ROOM_SHARE) * 0.5 } else { EVICT_SHARE };
+        let over = |render: &super::world_render::WorldRenderer, count: usize| render.lod_budget_used() > target || count > most;
         if if keep_spares { !over(&*render, count) } else { count <= limit && quads <= spare_quads } {
             return;
         }
