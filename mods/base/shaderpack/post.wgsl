@@ -507,13 +507,31 @@ fn cloud_fog_span(uv: vec2<f32>, pass_: Pass) -> vec3<f32> {
             return rel;
         }
     }
-    // From above the low deck, marching to the ground projects shafts
-    // through opaque clouds. Approach the cloud depth continuously as
-    // coverage grows, retaining the full span through holes and wisps.
-    if scene.eye.y > BC_L0 + 0.5 * BC_WIDTH && rel.y < 0.0 && land_from_sky() {
-        let above = smoothstep(BC_L0 + 0.5 * BC_WIDTH, BC_L0 + BC_WIDTH, scene.eye.y);
-        let down = smoothstep(0.0, 0.09, -normalize(rel).y);
-        return mix(behind, rel, above * down * smoothstep(0.35, 0.98, cover));
+    // Within and above the deck the first cloudy surface bounds the
+    // fog march. The sky uses a sentinel distance which one_fog_parts
+    // expands to the far plane. Expand it BEFORE interpolating, or the
+    // first downward pixel suddenly loses kilometres of atmosphere.
+    if scene.eye.y > BC_L0 && land_from_sky() {
+        let dir = normalize(rel);
+        let above = smoothstep(BC_L0, BC_L0 + 0.5 * BC_WIDTH, scene.eye.y);
+        let down = smoothstep(0.0, 0.09, -dir.y);
+        let opaque = smoothstep(0.35, 0.98, cover);
+        let ground = select(length(behind), sky_march_span(), d <= 1e-7);
+        let surface = min(ground, length(rel));
+        var span = mix(ground, surface, above * down * opaque);
+        // At grazing angles the depth proxy for the cloud's middle
+        // diverges. Moisture along the ray limits visibility first.
+        let layer = smoothstep(BC_L0, BC_L0 + 54.0, scene.eye.y)
+            * (1.0 - smoothstep(BC_L1 - 65.0, BC_L1, scene.eye.y));
+        let horizon = layer * smoothstep(0.1, 0.95, rain_amount())
+            * (1.0 - smoothstep(0.025, 0.19, abs(dir.y)));
+        span = mix(span, min(ground, 320.0), horizon * opaque);
+        // Inside the deck there is no unique front plane. Stop the air
+        // pass within the local cloud column when it is opaque. Otherwise
+        // fog below projects distant terrain silhouettes through its roof.
+        let inside = above * (1.0 - smoothstep(BC_TOWER_BASE - 36.0, BC_TOWER_BASE, scene.eye.y));
+        span = mix(span, min(span, 0.5 * BC_WIDTH), inside * opaque);
+        return dir * span;
     }
     return behind;
 }

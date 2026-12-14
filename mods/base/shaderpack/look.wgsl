@@ -3390,6 +3390,33 @@ fn storm_cell(rel: vec2<f32>) -> vec4<f32> {
     return vec4(vec3(banks, cell.gb) * fade, max(SEA_LEVEL, cell.a * 510.0));
 }
 
+// Sample the same advected volume for cloud erosion, shadow rays,
+// precipitation strips and shafts. The map supplies the slow-moving
+// fronts. Coordinates here are absolute, including the floating origin.
+// The wind tilts the falling column below the deck. Limit the tilt so
+// sudden gusts cannot pull the shaft away from its source.
+fn weather_body(w: vec3<f32>) -> f32 {
+    let wind = wind_now();
+    let tilt = wind * inverseSqrt(144.0 + 4.0 * dot(wind, wind));
+    let fall = max(BC_L0 - w.y, 0.0);
+    let uv = w.xz - 0.32 * scene.weather_flow.xy - tilt * fall;
+    let q = vec3(0.8 * uv.x + 0.6 * uv.y, w.y, 0.8 * uv.y - 0.6 * uv.x);
+    return smoothstep(0.19, 0.68, noise3(q / vec3(63.0, 38.0, 63.0)));
+}
+
+// Rain and snow form in the lower cloud. Higher storm towers hold
+// condensate, not free-falling streaks. The source fades inside the
+// deck, even when weather is forced or the cloud pass is disabled.
+fn precipitation_volume(w: vec3<f32>, cell: vec4<f32>) -> f32 {
+    if w.y >= BC_L0 + 60.0 {
+        return 0.0;
+    }
+    let body = weather_body(w);
+    let source = BC_L0 + 8.0 + 22.0 * body + 12.0 * cell.b;
+    let ceiling = 1.0 - smoothstep(source - 20.0, source + 18.0, w.y);
+    return ceiling * mix(0.48, 1.10, body);
+}
+
 fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
     let r = bc_rain();
     if layer == 0u {
@@ -3482,13 +3509,14 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
     // Rotate the lattice off the cover axes. Keep this octave in the
     // light and ground shadow taps so hollows admit light from above.
     if layer == 0u {
-        let q = vec3(0.8 * p.x + 0.6 * p.z, p.y, 0.8 * p.z - 0.6 * p.x);
-        let billow = noise3(q / vec3(63.0, 38.0, 63.0));
-        let valley = 1.0 - smoothstep(0.19, 0.68, billow);
+        let valley = 1.0 - weather_body(w);
         let skirt = 1.0 - smoothstep(lo + 12.0, lo + 60.0, w.y);
         // Let the densest storm columns stay connected. Only erode
         // existing cover so the empty-space rejection still holds.
-        cov *= 1.0 - valley * (0.23 + 0.48 * skirt);
+        // Carve the top as well as the base. Taper the effect before
+        // charged towers so there is no gap at the slab boundary.
+        let crown = smoothstep(hi - 48.0, hi - 8.0, w.y) * (1.0 - smoothstep(hi - 8.0, hi + 6.0, w.y));
+        cov *= 1.0 - valley * (0.23 + 0.48 * skirt + 0.44 * crown);
     }
     // Its grain: about 0.7 blocks a texel in the low layer (1.4 in the high), slices 17 blocks apart.
     let c1 = select(vec2(43.2, 34.6), vec2(21.6, 17.3), layer == 0u);
@@ -3727,7 +3755,7 @@ fn bc_map_in(uv: vec2<f32>, m: f32) -> vec2<f32> {
     }
     return uv;
 }
-fn bc_shadow_ray(r: BcRay, t: f32) -> f32 {
+fn bc_shadow_ray(r: BcRay, t: f32, upper_live: bool) -> f32 {
     // As in bc_shadow_of, the horizon blend can completely mask the lookup.
     if !r.live || r.shadow_fade == 0.0 {
         return 1.0;
@@ -3764,12 +3792,14 @@ fn bc_shadow_ray(r: BcRay, t: f32) -> f32 {
     } else if !(on && w.y >= BC_L0 + BC_WIDTH) && pin != 7u {
         s += bc_cumulus(0u, w + along * max(BC_L0 + 30.0 - w.y, 0.0), 0u) * bc_density(0u);
     }
-    if u1.x >= 0.0 {
-        if pin != 8u {
-            s += textureSampleLevel(textures[r.tex], linear_clamp, u1, 0.0).b;
+    if upper_live && (s < 1.0 || pin == 10u) {
+        if u1.x >= 0.0 {
+            if pin != 8u {
+                s += textureSampleLevel(textures[r.tex], linear_clamp, u1, 0.0).b;
+            }
+        } else if !(on && w.y >= BC_L1 + BC_WIDTH) && pin != 7u {
+            s += bc_cumulus(1u, w + along * max(h1 - w.y, 0.0), 0u) * bc_density(1u);
         }
-    } else if !(on && w.y >= BC_L1 + BC_WIDTH) && pin != 7u {
-        s += bc_cumulus(1u, w + along * max(h1 - w.y, 0.0), 0u) * bc_density(1u);
     }
     // Every layer adds 0 or more and the sum is clamped to 1, so once the low layers fill it the altostratus can't
     // change it: not looked up (fog-cloud-shadow 12-05; pin 10 looks it up as before). The same picture.
@@ -3961,7 +3991,7 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
     let bounds = scene.storm_bounds;
     let towers = scene.storm_map.y > 0.0 && bounds.x < bounds.z && fantasy_opt(OPT_CLOUD_L0) >= 0.5;
     let in_slab = (cam_y > BC_L0 && cam_y < select(BC_TOWER_BASE, BC_TOWER_TOP, towers)) || (cam_y > BC_L1 && cam_y < BC_L1 + BC_WIDTH);
-    if in_slab && abs(d.y) < 1e-4 {
+    if (in_slab || (cam_y > BC_L0 && cam_y < BC_L1 && r > 0.0)) && abs(d.y) < 1e-4 {
         d.y = select(-1e-4, 1e-4, d.y >= 0.0);
     }
     if abs(d.y) < 1e-4 || steps < 1 {
@@ -4040,7 +4070,22 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
     if look_debug() == 12u {
         return vec4(vec3(1.0 - l0.a, 1.0 - l1.a, 1.0 - l2.a) * 0.2, 0.0);
     }
-    return vec4(color, l0.a * l1.a * l2.a);
+    var transmission = l0.a * l1.a * l2.a;
+    // As the view becomes horizontal a storm ray crosses kilometres
+    // of humid air between cloud layers. Both sides of the horizon
+    // approach the same diffuse source. Fading to transparent here
+    // instead exposes the much darker clear sky behind the storm.
+    if cam_y > BC_L0 && cam_y < BC_L1 && r > 0.0 && dbg_light == 0u {
+        let high = smoothstep(BC_L0, BC_TOWER_BASE, cam_y);
+        let band = smoothstep(BC_L0, BC_L0 + 54.0, cam_y)
+            * (1.0 - smoothstep(BC_L1 - 65.0, BC_L1, cam_y));
+        let path = smoothstep(120.0, 850.0, far) * (1.0 - smoothstep(0.0, 0.135, abs(d.y)));
+        let haze = band * path * smoothstep(0.10, 0.95, r);
+        let source = sky_in * mix(0.46, 1.35, high) + sun_multi * (0.16 * high);
+        color = mix(color, source, haze);
+        transmission *= 1.0 - haze;
+    }
+    return vec4(color, transmission);
 }
 // The sky light Bliss gives its clouds and fog, on the screen and in its sky-with-clouds map: the sky
 // straight down, skyGroundCol / 30 (deferred.fsh's skyFromTex(0, -1, 0), stored at texel (1,37), which
@@ -6103,15 +6148,23 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     // in rain and keep clear views from high elevations.
     let aerosol = air_amt * (0.000010 + 0.000006 * clear_day) * (1.0 - fk.rain) * open;
     let growth = pow(e, 1.0 / f32(steps));
+    var interval = span * (growth - 1.0) / (e - 1.0);
+    var start_t = 0.0;
+    let night_sky = sky_fog * (1.0 - 0.36 * night_air);
+    let shaft_origin = atmosphere_origin();
+    let upper_shadow = bc_density(1u) > 0.0 && fantasy_opt(OPT_CLOUD_L1) >= 0.5;
     let skip = look_opt(OPT_FOG_SKIP, 1.0) > 0.75;
     let cloud_ray = look_opt(OPT_FOG_CLOUD_RAY, 1.0) > 0.75 && from_sky;
     let cray = bc_ray(dir);
     for (var i = 0u; i < rolled_u(steps); i++) {
         // Jitter the sample within fixed logarithmic intervals. Their
         // lengths sum to span for every pixel and every jitter sequence.
-        let eu = pow(e, f32(i) / f32(steps));
-        let step = span * eu * (growth - 1.0) / (e - 1.0);
-        let t = span * (eu - 1.0) / (e - 1.0) + jitter * step;
+        // March a geometric series with one multiply per interval.
+        // Advance before any early continue and close the last interval.
+        let step = select(interval, max(span - start_t, 0.0), i + 1u == steps);
+        let t = start_t + jitter * step;
+        start_t += step;
+        interval *= growth;
         let at = eye + dir * t;
         var d = 0.0;
         if no_banks {
@@ -6134,7 +6187,7 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         // under the deck. The existing march supplies depth and sunlight.
         var front_light = vec3(0.0);
         var front_density = 0.0;
-        if storm_map && t > 48.0 && t < 1200.0 && at.y < BC_L0 + 45.0 {
+        if storm_map && t > 48.0 && horizontal * t < 950.0 && at.y < BC_L0 + 60.0 {
             let reach_xz = horizontal * t;
             let blend = smoothstep(48.0, 180.0, reach_xz);
             let cell = storm_cell(dir.xz * t);
@@ -6143,11 +6196,16 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
             // A shallow, broken layer over water and valley floors.
             // Do not flood the horizon when a ray passes below a ridge.
             let mist = max(-cell.r, 0.0) * 0.003 * exp(-abs(at.y - cell.a - 3.0) / 9.0);
-            let rain = cell.g * shaft_scale * (0.0025 + 0.002 * cell.b) * (1.0 - smoothstep(BC_L0 - 12.0, BC_L0 + 45.0, at.y));
+            var rain = 0.0;
+            if cell.g > 0.0 {
+                rain = cell.g * shaft_scale * (0.0025 + 0.002 * cell.b) * precipitation_volume(at + shaft_origin, cell);
+            }
             if dust + rain + mist > 0.00001 {
-                let drift = scene.weather_flow.xy;
-                let q = (at.xz + atmosphere_origin().xz - drift) * 0.018;
-                let shape = 0.62 + 0.65 * noise3(vec3(q, at.y * 0.003));
+                var shape = 1.0;
+                if dust + mist > 0.00001 {
+                    let q = (at.xz + shaft_origin.xz - scene.weather_flow.xy) * 0.018;
+                    shape = 0.62 + 0.65 * noise3(vec3(q, at.y * 0.003));
+                }
                 let factor = blend * open * shape * strength;
                 front_density = (dust + rain + mist) * factor;
                 front_light = (vec3(0.93, 0.62, 0.34) * dust + vec3(0.88, 0.93, 1.0) * mist
@@ -6180,18 +6238,18 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         if !direct_live || cost == 2u || (land <= 0.0 && cost != 10u) {
         } else if from_sky {
             if cloud_ray {
-                lit *= bc_shadow_ray(cray, t);
+                lit *= bc_shadow_ray(cray, t, upper_shadow);
             } else {
                 lit *= bc_shadow_of(dir * t, true);
             }
         } else {
             lit *= cloud_shadow_map(dir * t);
         }
-        d *= 1.0 - 0.68 * night_air * (1.0 - smoothstep(40.0, 285.0, t));
+        d *= 1.0 - 0.78 * night_air * (1.0 - smoothstep(80.0, 430.0, t));
         let density = d + ds + front_density;
         if density > 0.0 {
             let kept = exp(-density * step);
-            let lit_by = direct_fog * lit + sky_fog * (1.0 - 0.24 * night_air);
+            let lit_by = direct_fog * lit + night_sky;
             gained += through * (1.0 - kept) * lit_by * (d + ds * gale_tint + front_light) / density;
             through *= kept;
             seen *= mix(1.0, kept, eye_lz);
@@ -7275,11 +7333,13 @@ fn finish_bliss(c_in: vec3<f32>, k: FinishK) -> vec3<f32> {
             // Recover detail without raising black. The extra light rolls
             // off relative to highlights and softens the blue rod response.
             let y = luma(x);
-            let fill = mix(x, vec3(y), 0.72);
+            let fill = mix(x, vec3(y), 0.66);
             // Keep the toe steeper for moonlit surfaces. The rational
             // shoulder limits added energy on lanterns and bright rain.
             let shoulder = 28.0 * y;
-            x += fill * (k.night_fill / (1.0 + shoulder * (1.0 + 0.24 * shoulder)));
+            // Lift moonlit midtones relative to the shadow floor.
+            let contrast = mix(0.78, 1.12, smoothstep(0.0002, 0.003, y));
+            x += fill * (contrast * k.night_fill / (1.0 + shoulder * (1.0 + 0.24 * shoulder)));
         }
     }
     // `hejl_bliss` with its white and hue keep given.

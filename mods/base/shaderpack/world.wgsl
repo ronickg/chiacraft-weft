@@ -4622,7 +4622,12 @@ fn surface_glint(n: vec3<f32>, v: vec3<f32>, shadow: f32, footprint: f32, water:
             let solar = exp(-0.5 * radius2) * inverseSqrt(width2 * height2) / 6.2831853;
             let weight = (0.55 + 0.22 * grazing) * (1.0 - smoothstep(0.04, 0.12, ray_error))
                 * smoothstep(0.0, 0.04, scene.sun.y) * smoothstep(0.0, 0.05, nl);
-            filtered = mix(spec, solar * f_ggx, weight);
+            // Redistribute part of the broad sun response into a
+            // smaller normalized core. An unresolved pixel or rough
+            // rain surface keeps the wider lobe. Both see the same shadow.
+            let resolve = grazing * (1.0 - variance) * (1.0 - local_rain());
+            let core = exp(-1.6 * radius2) * inverseSqrt(width2 * height2) * (3.2 / 6.2831853);
+            filtered = mix(spec, mix(solar, core, 0.55 * resolve) * f_ggx, weight);
         }
         return palette().sun * light_strength() * (shadow * filtered);
     }

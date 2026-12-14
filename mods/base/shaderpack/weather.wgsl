@@ -105,6 +105,11 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     // Hide changes to the set of columns as the camera crosses a block.
     let edge = smoothstep(0.72, 1.3, r) * (1.0 - smoothstep(8.2, 9.5, r));
     out.alpha = w.uv.w * select(1.0, edge, w.wind.w > 0.0);
+    // Sample at both ends of each falling strip. Source runoff above
+    // was emitted by a real roof or leaf and retains its own lifetime.
+    let wpos = atmosphere_eye() + world;
+    let cell = storm_cell(world.xz);
+    out.alpha *= precipitation_volume(wpos, cell);
     out.above_base = dy;
     out.strike = strike;
     out.drift = dot(slope, across);
@@ -180,6 +185,9 @@ fn fs(in: VOut) -> WeatherOut {
     // Blocks a pixel covers across the strip (before any branch: derivatives need every pixel).
     let px = max(fwidth(in.uv.x * 4.0), 1e-4);
     let drip = in.air.w >= 3u;
+    if in.alpha <= 0.0 {
+        discard;
+    }
     let seed = in.data.z;
     // Up a mountain rain turns to snow above the snow line (`scene.canopy.w`, blocks above the sea:
     // the air's lapse, `vitals::air::LAPSE`), over a band about twelve blocks deep where both fall
