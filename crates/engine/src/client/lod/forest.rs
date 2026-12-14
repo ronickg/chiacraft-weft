@@ -866,10 +866,20 @@ impl Forest {
                         continue;
                     }
                 }
+                // Beyond a Minecraft import we fill unsaved land with our own
+                // forest. Isolated 95-block redwoods tower over the imported
+                // canopy. Roll off the excess above 20 blocks toward 36, at
+                // every detail level. Keep native trees and saved blocks intact.
+                let height = if import.is_some() && model.height > 20 {
+                    let excess = model.height - 20;
+                    20 + (16 * excess + (16 + excess) / 2) / (16 + excess)
+                } else {
+                    model.height
+                };
                 if canopy > 0.0
                     && let Some((_, heights)) = tile
                 {
-                    result.shade(local.as_vec2() + offset, step, canopy, base + model.height, heights);
+                    result.shade(local.as_vec2() + offset, step, canopy, base + height, heights);
                 }
                 // A far tile's grove stands on the lowest ground a radius out along x and z, so on a
                 // slope its downhill side doesn't float (`terrain.wgsl` `far_trees`, ftc9).
@@ -898,12 +908,12 @@ impl Forest {
                 let p = local / key.scale();
                 result.instances.push([
                     p.x as u32 | (p.y as u32) << 16,
-                    base as u16 as u32 | (model.height as u32) << 16,
+                    base as u16 as u32 | (height as u32) << 16,
                     radius.to_bits(),
                     instance_atlas(model.atlas, tree_biome),
                 ]);
                 result.y.0 = result.y.0.min(base);
-                result.y.1 = result.y.1.max(base + model.height);
+                result.y.1 = result.y.1.max(base + height);
             }
         }
         if import.is_some() {
