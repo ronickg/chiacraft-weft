@@ -818,6 +818,14 @@ impl FarTerrain {
         Some(self.grid.sample(x, z)?.depth as u32)
     }
 
+    /// Conservative half-open bounds including terrain blended at the edge.
+    pub(crate) fn overlaps(&self, lo: IVec2, hi: IVec2) -> bool {
+        let pad = (ImportEdge::RINGS as i64 + 2) * 16;
+        let origin = IVec2::new(self.grid.x0, self.grid.z0).as_i64vec2();
+        let end = origin + glam::I64Vec2::new(self.grid.w4 as i64, self.grid.h4 as i64) * 4;
+        hi.as_i64vec2().cmpgt(origin - pad).all() && lo.as_i64vec2().cmplt(end + pad).all()
+    }
+
     /// Only called where the export and saved columns have no sample.
     pub(crate) fn edge_height(&self, at: IVec2) -> Option<(i16, u16)> {
         self.edge.sample(at)

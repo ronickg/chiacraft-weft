@@ -410,23 +410,26 @@ impl FarInputs {
         if count == 0 || crate::client::terrain_gpu::checking() {
             return make();
         }
-        self.cached(key, false, count..=count, make)
+        self.cached(key, None, count..=count, make)
     }
 
-    pub(super) fn groves(&self, key: TileKey, make: impl FnOnce() -> Vec<[u32; 4]>) -> Vec<[u32; 4]> {
-        self.cached(key, true, 0..=crate::gpu_layout::terrain::far_lod::TREES as usize, make)
+    pub(super) fn groves(&self, key: TileKey, imported: bool, make: impl FnOnce() -> Vec<[u32; 4]>) -> Vec<[u32; 4]> {
+        self.cached(key, Some(imported), 0..=crate::gpu_layout::terrain::far_lod::TREES as usize, make)
     }
 
     fn cached<T: bytemuck::Pod>(
         &self,
         key: TileKey,
-        groves: bool,
+        grove_import: Option<bool>,
         count: std::ops::RangeInclusive<usize>,
         make: impl FnOnce() -> Vec<T>,
     ) -> Vec<T> {
         let Some(pack) = super::cache_pack::get(&self.dir) else { return make() };
         let mut h = DefaultHasher::new();
-        ("far-input-v1", self.dim, self.seed, key, groves).hash(&mut h);
+        // Imports roll off tall trees even outside the imported grid.
+        let groves = grove_import.is_some();
+        let kind = if grove_import == Some(true) { "import-groves-v1" } else { "far-input-v1" };
+        (kind, self.dim, self.seed, key, groves).hash(&mut h);
         let address = h.finish();
         self.signature.hash(&mut h);
         let signature = h.finish().to_le_bytes();
@@ -450,7 +453,11 @@ impl FarInputs {
             return values;
         }
         let values = make();
-        if !no_write() && count.contains(&values.len()) && std::mem::size_of_val(values.as_slice()) <= MAX_FILE {
+        if !no_write()
+            && grove_import.is_none_or(|import| import == super::imported(self.dim) && (!import || super::far_trees_past_import()))
+            && count.contains(&values.len())
+            && std::mem::size_of_val(values.as_slice()) <= MAX_FILE
+        {
             let data = lz4_flex::compress_prepend_size(bytemuck::cast_slice(&values));
             let mut bytes = Vec::with_capacity(16 + data.len());
             bytes.extend_from_slice(&signature);
@@ -467,10 +474,14 @@ impl FarInputs {
 /// Geometry still goes through Entry::load with the current terrain and saved-column signatures.
 pub(super) type Heights = FxHashMap<TileKey, (i32, i32)>;
 
+// A pack can hold a full panorama and a zoom pass. The old two-choice slot
+// count is unrelated to its capacity. Keep each view index under 321 KiB.
+pub(super) const VIEW_ROWS: usize = 16_384;
+
 fn view_file(dir: &Path, dim: u32, seed: u64, terrain: u64) -> (PathBuf, [u8; 8]) {
     let mut hash = DefaultHasher::new();
     (dim, seed).hash(&mut hash);
-    // At most 64 world/dimension indices, about 5 MiB across all worlds.
+    // At most 64 world/dimension indices, about 20 MiB across all worlds.
     let path = dir.join(format!("view-{:02x}", hash.finish() % 64));
     (VERSION, code(), terrain).hash(&mut hash);
     (path, hash.finish().to_le_bytes())
@@ -482,11 +493,11 @@ pub(super) fn read_heights(dir: &Path, dim: u32, seed: u64, terrain: u64) -> Hei
         let (path, signature) = view_file(dir, dim, seed, terrain);
         File::open(path)
             .ok()?
-            .take(17 + SLOTS * 20)
+            .take(17 + VIEW_ROWS as u64 * 20)
             .read_to_end(&mut data)
             .ok()?;
         let rows = data.get(16..)?;
-        if rows.len() % 20 != 0 || rows.len() / 20 > SLOTS as usize || data[..8] != signature || data[8..16] != checksum(rows).to_le_bytes()
+        if rows.len() % 20 != 0 || rows.len() / 20 > VIEW_ROWS || data[..8] != signature || data[8..16] != checksum(rows).to_le_bytes()
         {
             return None;
         }
@@ -504,7 +515,7 @@ pub(super) fn read_heights(dir: &Path, dim: u32, seed: u64, terrain: u64) -> Hei
 
 pub(super) fn write_heights(dir: &Path, dim: u32, seed: u64, terrain: u64, tiles: impl Iterator<Item = (TileKey, (i32, i32))>) {
     let mut rows = Vec::new();
-    for (key, (lo, hi)) in tiles.take(SLOTS as usize) {
+    for (key, (lo, hi)) in tiles.filter(|(_, (lo, hi))| lo <= hi).take(VIEW_ROWS) {
         for value in [key.level as i32, key.x, key.z, lo, hi] {
             rows.extend_from_slice(&value.to_le_bytes());
         }

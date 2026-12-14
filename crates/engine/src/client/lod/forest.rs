@@ -1021,6 +1021,13 @@ fn variant(random: u64, template: bool, count: usize) -> usize {
     (choice % count as u64) as usize
 }
 
+impl Forest {
+    /// Maximum reach of the crown probes in instances(), including groves.
+    pub(super) fn crown_reach(&self) -> i32 {
+        self.input.models.iter().map(|(m, _, _)| (m.radius as f32 * MAX_MAGNIFICATION).ceil() as i32).max().unwrap_or(0)
+    }
+}
+
 impl TileForest {
     pub(super) fn shade(&mut self, local: Vec2, step: i32, radius: f32, top: i32, heights: &[[i32; super::GRID]; super::GRID]) {
         let p = local / step as f32;

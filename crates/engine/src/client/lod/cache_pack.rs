@@ -312,12 +312,17 @@ impl Pack {
         if s.broken || s.shared {
             return;
         }
+        let before = s.pending_bytes;
         s.pending_bytes += bytes.len();
         if let Some(old) = s.pending.insert(address, Arc::new(bytes)) {
             s.pending_bytes -= old.len();
         }
-        drop(s);
-        self.wake.notify_one();
+        // The writer already wakes periodically. Avoid one wake and one
+        // write per tile during steady refinement. A flush always wakes it.
+        let crossed = |limit| before < limit && s.pending_bytes >= limit;
+        if crossed(1 << 20) || crossed(HELD_MAX) {
+            self.wake.notify_one();
+        }
     }
 
     fn flush(&self, limit: Duration) {

@@ -4956,7 +4956,12 @@ fn far_groves() -> &'static Groves {
                     }
                     let make = || terrain.forest.far_records(content(), key, sites.as_deref());
                     let trees = match &terrain.far_inputs {
-                        Some(cache) if !imported(terrain.dim) && sites.is_none() => cache.groves(key, make),
+                        Some(cache) if !imported(terrain.dim) && sites.is_none() => cache.groves(key, false, make),
+                        Some(cache) if imported(terrain.dim) && far_trees_past_import()
+                            && sites.as_ref().is_some_and(|s| s.procedural(key, terrain.forest.crown_reach())) =>
+                        {
+                            cache.groves(key, true, make)
+                        }
                         _ => make(),
                     };
                     let took = t.elapsed();
@@ -5604,6 +5609,17 @@ pub(crate) enum Site {
 }
 
 impl ImportSites {
+    // Only cache procedural groves entirely beyond the imported footprint.
+    // A saved or pending column anywhere under a crown can suppress a tree.
+    fn procedural(&self, key: TileKey, pad: i32) -> bool {
+        let lo = key.origin() - pad;
+        let side = key.size() + 2 * pad;
+        let hi = lo + side;
+        self.pending.is_empty()
+            && !self.grid.as_deref().and_then(|g| g.as_ref()).is_some_and(|g| g.overlaps(lo, hi))
+            && !self.columns.any_in(lo.x, lo.y, side, side)
+    }
+
     /// Offset the roots of generated templates by the same amount as their ground.
     fn root_shift(&self, p: IVec2, height: i32) -> i32 {
         let Some((anchor, weight)) = self.grid.as_deref().and_then(|g| g.as_ref()).and_then(|g| g.edge_height(p)) else {
@@ -7547,12 +7563,17 @@ impl Lod {
         }
         let pos = glam::DVec2::new(view.pos.x, view.pos.z);
         ordinary.sort_unstable_by_key(|(key, _)| (key.distance(pos).0.to_bits(), std::cmp::Reverse(key.level), *key));
+        // Saving while the lens is still held must keep its hints too.
+        let lens = self.zoom_only.iter().filter_map(|&key| {
+            let t = self.ready.get(&key)?;
+            (!t.far && !self.remembered.contains_key(&key)).then_some((key, t.y))
+        });
         let previous = self
             .cached_heights
             .iter()
-            .filter(|(key, _)| !self.remembered.contains_key(key) || !self.ready.contains_key(key))
+            .filter(|(key, _)| !(self.remembered.contains_key(key) || self.zoom_only.contains(key)) || !self.ready.contains_key(key))
             .map(|(&key, &y)| (key, y));
-        cache::write_heights(&self.cache_dir, self.dim, self.seed, terrain.signature, ordinary.into_iter().chain(previous));
+        cache::write_heights(&self.cache_dir, self.dim, self.seed, terrain.signature, ordinary.into_iter().chain(lens).chain(previous));
     }
 
     pub(super) fn weather_sample(&self, dim: u32, cell: IVec2) -> Option<(u16, i16)> {
@@ -7808,8 +7829,9 @@ impl Lod {
                     .shader
                     .and_then(|s| TileTerrain::new(c, dim, seed, s, textures, tints, shapes))
                     .map(|(mut terrain, rx)| {
-                        // Imports can still be receiving columns and crown exclusion regions.
-                        if !imported(dim) && cache_pack::on() {
+                        // Custom GPU heights use only procedural inputs. Groves
+                        // additionally check the import footprint on the worker.
+                        if cache_pack::on() {
                             terrain.far_inputs = Some(cache::FarInputs::new(
                                 &self.cache_dir, dim, seed, terrain.signature, &terrain.custom,
                             ));
@@ -10460,7 +10482,15 @@ impl Lod {
 
     fn release_zoom(&mut self, mut remove: impl FnMut(TileKey)) {
         self.zoom_only.retain(|key| {
-            if self.ready.remove(key).is_some() {
+            if let Some(tile) = self.ready.remove(key) {
+                // Release GPU memory immediately but keep the measured heights
+                // for the next zoom and save_view. Mesh signatures still apply.
+                if !tile.far && tile.y.0 <= tile.y.1
+                    && (self.cached_heights.len() < cache::VIEW_ROWS || self.cached_heights.contains_key(key))
+                {
+                    self.cached_heights.insert(*key, tile.y);
+                    self.heights_dirty = true;
+                }
                 remove(*key);
             }
             // Ignore a late completion unless a subsequent ordinary view needs it.
@@ -11821,7 +11851,25 @@ impl Lod {
             1.0
         };
         let budget = (view.tiles_per_screen * 8.0 * around).ceil().max(16.0) as usize;
-        let area = |min: glam::Vec3, max: glam::Vec3| if all { view.area_faced(min, max) } else { view.area(min, max, &planes) };
+        // Pre-refine the central crowns while scrolling through a long lens.
+        // Score the central patch as it would appear at the next magnification,
+        // within the same split and quad budgets. Keep the normal view intact.
+        let fy = view.projection.row(1).truncate().length();
+        let focus = (self.zooming && !all && fy > 20.0 && fy < 74.0).then(|| {
+            let scale = (74.0 / fy).min(2.6);
+            let projection = Mat4::from_scale(glam::Vec3::new(scale, scale, 1.0)) * view.projection;
+            (LodView { projection, ..view }, super::world_render::projection_planes(projection))
+        });
+        let area = |min: glam::Vec3, max: glam::Vec3| {
+            if all {
+                return view.area_faced(min, max);
+            }
+            let base = view.area(min, max, &planes);
+            if base > 0.0 && let Some((lens, inner)) = &focus {
+                return base.max(lens.area(min, max, inner));
+            }
+            base
+        };
         let mut tree = FxHashSet::default();
         let mut queue = BinaryHeap::new();
         let near_first = near_first();
@@ -13899,7 +13947,7 @@ impl Lod {
                 };
                 if far && key.level >= FAR_LEVEL && columns.is_empty() && edge.is_empty() && edits.is_empty() {
                     let custom = match &terrain.far_inputs {
-                        Some(cache) if !imported(dim) => cache.heights(key, terrain.custom.len(), || tile_custom(true)),
+                        Some(cache) => cache.heights(key, terrain.custom.len(), || tile_custom(true)),
                         _ => tile_custom(true),
                     };
                     let trees = far_tree_layer_on();
