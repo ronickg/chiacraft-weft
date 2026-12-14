@@ -10499,9 +10499,14 @@ impl Lod {
         }
         let w = 2 * half + 1;
         let i = (col.y.rem_euclid(w) * w + col.x.rem_euclid(w)) as usize;
-        self.mask
-            .get(i / 32)
-            .is_some_and(|m| m >> (i % 32) & 1 != 0)
+        self.column_settled(i)
+    }
+
+    // The ground bit starts the handoff. Until the fade ends the cube shader
+    // still discards pixels, so both the hide disc and stand-in retirement
+    // must keep the tile that supplies the complementary pixels.
+    fn column_settled(&self, i: usize) -> bool {
+        self.mask.get(i / 32).is_some_and(|m| m >> (i % 32) & 1 != 0) && !self.fading.contains_key(&i)
     }
 
     /// chiacraft (lodall, 12-07, Manager's 20x metric): once a second, `lod ahead:` how far along the
@@ -11645,7 +11650,7 @@ impl Lod {
                 if x * x + z * z <= r * r {
                     let i = slot(center + IVec2::new(x, z));
                     inside_disc += 1;
-                    let bit = self.mask[i / 32] >> (i % 32) & 1;
+                    let bit = u32::from(self.column_settled(i));
                     shown += bit;
                     if bit == 0 {
                         nearest_missing = nearest_missing.min(x * x + z * z);
@@ -11671,7 +11676,7 @@ impl Lod {
                 for z in -r..=r {
                     for x in -r..=r {
                         let i = slot(center + IVec2::new(x, z));
-                        if x * x + z * z <= r * r && self.mask[i / 32] >> (i % 32) & 1 == 0 {
+                        if x * x + z * z <= r * r && !self.column_settled(i) {
                             missing.push((x * x + z * z, center + IVec2::new(x, z)));
                         }
                     }
@@ -11709,7 +11714,7 @@ impl Lod {
                         .filter(|&i| self.mask[part * words + i / 32] >> (i % 32) & 1 != 0)
                         .count()
                 };
-                let layer_bits: u32 = self.mask[header + info.len()..]
+                let layer_bits: u32 = self.mask[header + info.len()..fades_at]
                     .iter()
                     .map(|v| v.count_ones())
                     .sum();

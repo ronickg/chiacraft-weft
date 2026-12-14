@@ -568,14 +568,12 @@ fn saved_keep_near() -> i32 {
 }
 
 /// Counts `wrong` guesses (`SAVED_GUESSES`) and logs the totals at most every 5 s while they grow.
-fn note_saved_guesses(wrong: u64, dropped: bool) {
+fn note_saved_guesses(wrong: u64, dropped: u64) {
     if wrong == 0 {
         return;
     }
     SAVED_GUESSES[0].fetch_add(wrong, Ordering::Relaxed);
-    if dropped {
-        SAVED_GUESSES[1].fetch_add(wrong, Ordering::Relaxed);
-    }
+    SAVED_GUESSES[1].fetch_add(dropped, Ordering::Relaxed);
     static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
     let mut last = LAST.lock().unwrap();
     if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
@@ -1059,7 +1057,15 @@ impl Terrain {
             In::SpaceLanded(frame) => self.landings.push(frame),
             In::Saved(list) => {
                 let drop = drop_saved_guesses();
-                let keep = saved_keep_near();
+                // The LOD selector may leave the inner half of the view to
+                // cubes alone. A saved notice is not the replacement cube.
+                // Retain native guesses across that disc (plus the straddling
+                // column) until In::Cube replaces them. Imported guesses can
+                // disagree with the entire landscape, so keep their own limit.
+                let mut keep = saved_keep_near();
+                if self.view.radius > 0 && !super::lod::imported(self.dim) {
+                    keep = keep.max(self.view.radius / 2 + 1);
+                }
                 let centre = IVec2::new(self.view.center.x, self.view.center.z);
                 let mut wrong = 0;
                 let mut dropped = Vec::new();
@@ -1089,6 +1095,7 @@ impl Terrain {
                         dropped.push(IVec2::new(p.x, p.z));
                     }
                 }
+                note_saved_guesses(wrong, dropped.len() as u64);
                 if !dropped.is_empty() {
                     // Capped: with the far land off nothing takes them.
                     let mut q = super::lod::DROPPED_GUESSES.lock().unwrap();
@@ -1096,7 +1103,6 @@ impl Terrain {
                         q.extend(dropped);
                     }
                 }
-                note_saved_guesses(wrong, drop);
             }
             In::Edits { edits, all } => {
                 self.whole |= !all;
