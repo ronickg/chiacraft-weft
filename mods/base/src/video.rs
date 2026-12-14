@@ -543,7 +543,8 @@ const ROWS: [Row; 7] = [
     },
     Row {
         key: "lod",
-        values: &[0.0, 64.0, 128.0, 192.0, 256.0, 512.0],
+        // Opt-in panoramas. Presets keep their existing distances and full cubes use VIEW.
+        values: &[0.0, 64.0, 128.0, 192.0, 256.0, 512.0, 1024.0, 2048.0],
         get: || LOD.get() as f64,
         set: |v| LOD.set(v as i32),
         shown: |v| if v == 0.0 { word("off") } else { number(v) },
@@ -957,9 +958,13 @@ fn step_feature(i: usize, dir: i32) {
 }
 
 /// A row one value along, stopping at its ends (a wrap took the A22's view distance from 4 to 32,
-/// which Android's low-memory killer ended, 12-04); the view row only to `view_cap`.
+/// which Android's low-memory killer ended, 12-04); keep the phone's original distance choices.
 fn step_row(row: &Row, dir: i32) {
-    let cap = if row.key == "view" { view_cap() } else { f64::INFINITY };
+    let cap = match row.key {
+        "view" => view_cap(),
+        "lod" if on_phone() => 512.0,
+        _ => f64::INFINITY,
+    };
     let values: Vec<f64> = row.values.iter().copied().filter(|&v| v <= cap).collect();
     let Some(&last) = values.last() else {
         return;

@@ -114,6 +114,20 @@ const WORDS: usize = lod_gpu::WORDS as usize;
 pub const LOD_WORDS_PER_TILE: usize = SAMPLES * WORDS;
 const MAX_LEVEL: u32 = i32::BITS - 2 - CELLS.ilog2();
 
+// tile-key: skip (root layout only, no change to tile contents)
+const PANORAMA_ROOT: i32 = 8192;
+
+/// Keep the same independent 8192-block roots from 512 through 2048 cubes.
+/// A missing child otherwise holds a whole 32 km quadrant at 1024-block cells.
+/// Beyond the menu range, grow roots again so even a manual reach spans
+/// at most four root widths per radius. Both pick threads must agree.
+fn root_level(reach: i32) -> u32 {
+    let width = (reach.max(1) as u32).next_power_of_two();
+    let root = width.min(PANORAMA_ROOT as u32).max(width / 4);
+    root.ilog2().saturating_sub(CELLS.ilog2()).clamp(1, MAX_LEVEL)
+}
+// tile-key: end skip
+
 /// chiacraft (saved-guess, 12-07): the cube columns of guesses the terrain thread dropped
 /// (`terrain` `In::Saved`), for `Lod::check_dropped_cover`.
 pub static DROPPED_GUESSES: std::sync::Mutex<Vec<IVec2>> = std::sync::Mutex::new(Vec::new());
@@ -8693,11 +8707,7 @@ impl Lod {
             let lean = pick_lean();
             if merge_hold() || lean && drop_covered() {
                 if !cover_only {
-                    self.max_level = (selection.reach as u32)
-                        .next_power_of_two()
-                        .ilog2()
-                        .saturating_sub(CELLS.ilog2())
-                        .clamp(1, MAX_LEVEL);
+                    self.max_level = root_level(selection.reach);
                 }
                 for &k in &self.frontier {
                     let mut up = k;
@@ -12119,11 +12129,7 @@ impl Lod {
         given: Option<(FxHashSet<TileKey>, Vec<TileKey>)>,
     ) -> FxHashSet<TileKey> {
         self.heights_at = heights;
-        self.max_level = (view.reach as u32)
-            .next_power_of_two()
-            .ilog2()
-            .saturating_sub(CELLS.ilog2())
-            .clamp(1, MAX_LEVEL);
+        self.max_level = root_level(view.reach);
         if self.import_wait.is_some_and(|(d, _)| d == self.dim) {
             self.wanted.clear();
             self.wanted_set.clear();
@@ -13095,7 +13101,7 @@ impl Lod {
     /// chiacraft (pick thread): asks the thread for the tree of `view` (the frame thread's own `max_level` and
     /// rule, the cap now, the band's splits, the frontier's ancestors, the splits let go).
     fn ask_pick(&mut self, view: LodView, heights: (f64, f64)) {
-        let max_level = (view.reach as u32).next_power_of_two().ilog2().saturating_sub(CELLS.ilog2()).clamp(1, MAX_LEVEL);
+        let max_level = root_level(view.reach);
         let rule = dist_rule(view.reach as f64, lod_detail());
         let saved = std::mem::replace(&mut self.max_level, max_level);
         let split_now = self.split_now(rule);
@@ -13145,7 +13151,7 @@ impl Lod {
     /// chiacraft (pick thread): a result still fits the view now: same epoch, level count, rule, reach, ring and
     /// lens, the camera within a quarter of the block ring (16 b at least) of where it was asked, and a tree.
     fn pick_fits(&self, done: &pick_thread::Done, view: LodView) -> bool {
-        let max_level = (view.reach as u32).next_power_of_two().ilog2().saturating_sub(CELLS.ilog2()).clamp(1, MAX_LEVEL);
+        let max_level = root_level(view.reach);
         let room = (view.ring as f64 / 4.0).max(16.0);
         done.epoch == self.pick_epoch
             && !done.needed.is_empty()
@@ -13310,8 +13316,7 @@ impl Lod {
         key.children().into_iter().all(|child| self.last_drawn(child, shown))
     }
 
-    // tile-key: end skip
-    /// Asks for the nearest wanted tiles not made yet, or made before columns changed.
+
     /// chiacraft (lod-error-order, 12-11, Manager: Cesium's and Distant Horizons' order, one for a stop and a
     /// flight): the wanted tiles to ask, as (rank in `wanted`, key, hole): holes on screen first (nothing drawn
     /// over them: no ancestor drawn, its children not all drawn, drawn meaning in `frontier`, the shown set,
@@ -13336,7 +13341,8 @@ impl Lod {
             let flat = k.distance(p).0;
             (in_planes(min, max, &planes), size / (flat * flat + dy * dy).sqrt().max(16.0))
         };
-        let mut ranked: Vec<(u8, f64, usize, TileKey, bool)> = Vec::new();
+        type Ranked = (u8, f64, bool, usize, TileKey, bool);
+        let mut ranked: Vec<Ranked> = Vec::new();
         for (rank, &key) in self.wanted.iter().enumerate() {
             if self.pending.contains(&key) {
                 continue;
@@ -13389,10 +13395,15 @@ impl Lod {
             // as flat slabs till +7 s. A root is the floor every turn falls back on, and there are only a few.
             let floor = hole && key.level >= self.max_level;
             let class = if hole && (seen || floor) { 0 } else if seen { 1 } else { 2 };
-            ranked.push((class, error, rank, key, hole));
+            // In panoramas thousands of descendants can tie on one drawn
+            // ancestor's error. Finish its immediate quartet before spending
+            // those slots on grandchildren that cannot yet be displayed.
+            let unlock = view.reach > PANORAMA_ROOT
+                && (floor || over.is_some_and(|parent| parent.level == key.level + 1));
+            ranked.push((class, error, !unlock, rank, key, hole));
         }
-        let by = |a: &(u8, f64, usize, TileKey, bool), b: &(u8, f64, usize, TileKey, bool)| {
-            a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)).then(a.2.cmp(&b.2))
+        let by = |a: &Ranked, b: &Ranked| {
+            a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3))
         };
         if take < ranked.len() {
             ranked.select_nth_unstable_by(take, by);
@@ -13401,10 +13412,12 @@ impl Lod {
         ranked.sort_unstable_by(by);
         ranked
             .into_iter()
-            .map(|(class, error, rank, key, hole)| (rank, key, hole, Some((class, error as f32))))
+            .map(|(class, error, _, rank, key, hole)| (rank, key, hole, Some((class, error as f32))))
             .collect()
     }
 
+    // tile-key: end skip
+    /// Asks for the nearest wanted tiles not made yet, or made before columns changed.
     fn request(&mut self, far: bool) {
         if self.memory_retry.is_some() {
             return;
@@ -14860,7 +14873,7 @@ mod tests {
         let view = selection(70.0, 1080, 8192);
         let empty = FxHashSet::default();
         let ctx = SelectCtx {
-            max_level: (view.reach as u32).next_power_of_two().ilog2().saturating_sub(CELLS.ilog2()).clamp(1, MAX_LEVEL),
+            max_level: root_level(view.reach),
             memory_min_level: 0,
             split_now: &empty,
             shown_above: &empty,
