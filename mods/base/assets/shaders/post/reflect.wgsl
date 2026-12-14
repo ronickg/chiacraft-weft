@@ -56,7 +56,7 @@ fn reflect_layer(p: vec2<f32>, t: f32, k: f32, cell: vec2<f32>, amp: f32) -> f32
 }
 
 fn reflect_height(p: vec2<f32>, t: f32, dir: vec2<f32>) -> f32 {
-    let q = mat2x2<f32>(dir.x, -dir.y, dir.y, dir.x) * p;
+    let q = mat2x2<f32>(dir.x, -dir.y, dir.y, dir.x) * (p - scene.weather_flow.xy * 0.08);
     return reflect_layer(q, t, 0.0, vec2(6.0, 1.6), 0.10) + reflect_layer(q, t, 1.0, vec2(1.6, 6.0), 0.08)
         + reflect_layer(q, t, 2.0, vec2(3.2, 3.2), 0.07);
 }
@@ -64,7 +64,7 @@ fn reflect_height(p: vec2<f32>, t: f32, dir: vec2<f32>) -> f32 {
 fn reflect_swell(p: vec2<f32>, t: f32, dist: f32, glance: f32) -> vec3<f32> {
     let w = scene.weather.xy;
     let speed = length(w);
-    let dir = select(vec2(0.8, 0.6), w / max(speed, 1e-4), speed > 0.3);
+    let dir = vec2(0.8, 0.6);
     let calm = 0.7 + 0.3 * smoothstep(1.0, 8.0, speed);
     let e = 0.12 + min(dist / 200.0, 3.0);
     let h = reflect_height(p, t, dir);
@@ -219,7 +219,10 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
     // Reject zero coverage before rebuilding normals and sampling waves.
     // The mask depends only on the original position and material.
     let cheap = p.strength < 0.75;
-    let mask = select(smoothstep(0.02, 0.3, water), mirror, solid) * select(min(p.strength, 1.0), 1.0, cheap) * reflect_reach(pos);
+    // Fade in across the trace cutoff. A binary switch made a faint
+    // reflection of a bright lamp flash as the camera tilted.
+    let weight = mirror * smoothstep(0.02, 0.045, mirror);
+    let mask = select(smoothstep(0.02, 0.3, water), weight, solid) * select(min(p.strength, 1.0), 1.0, cheap) * reflect_reach(pos);
     if mask <= 0.0 {
         return vec4(0.0);
     }
@@ -256,6 +259,7 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
         } else {
             n = reflect_swell(pos.xz + scene.eye.xz, scene.params.w, length(pos), -v.y);
         }
+        n = weather_chop(n, pos.xz + scene.eye.xz, length(pos), scene.weather.xy, scene.weather_flow.xy);
     }
     var r = reflect(v, n);
     // A swell tilted so far that the ray would go down: mirror as if it were flat.
@@ -351,7 +355,7 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
     // Less toward the screen's edges and far along the ray; as much as the water mirrors at that
     // angle (Fresnel: little looking down, nearly all at a glancing look), the sky's share of
     // which the water already shows.
-    let edge = smoothstep(0.0, 0.12, min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y)));
+    let edge = smoothstep(0.0, select(0.12, 0.17, solid), min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y)));
     // Hills across a lake are hundreds of blocks off: only the very far fades.
     let near = 1.0 - smoothstep(300.0, 700.0, travelled);
     if near <= 0.0 || edge <= 0.0 {

@@ -4974,22 +4974,6 @@ fn wind_now() -> vec2<f32> {
     return scene.weather.xy;
 }
 
-// How hard the wind pushes at `p` now, about 1 for its mean: gusts are bands of stronger wind that
-// sweep across the land the way it blows, so a field bends in waves.
-fn gust(p: vec3<f32>) -> f32 {
-    return gust_at(p, scene.params.w);
-}
-
-// `gust` at the shaders' clock `t` (last frame's for the motion image, `scene.taa.w`).
-fn gust_at(p: vec3<f32>, t: f32) -> f32 {
-    let w = wind_now();
-    let speed = length(w);
-    let dir = select(vec2(1.0, 0.0), w / max(speed, 1e-4), speed > 0.01);
-    let along = dot(p.xz, dir) - t * max(speed, 1.0) * 0.9;
-    let band = noise3(vec3(along / 14.0, t * 0.05, dot(p.xz, vec2(-dir.y, dir.x)) / 30.0));
-    return 0.55 + 1.1 * smoothstep(0.35, 0.85, band);
-}
-
 // Where the fog lies along a look `rel` away (camera relative): on the ground about the player (a few
 // blocks under the eye), or lower where the look ends lower (the ground there), or on the sea if
 // that is higher. Valleys under it fill, hills stand out of it. Pinned to the eye alone, a layer hung
@@ -5062,9 +5046,12 @@ fn fog_banks_at(p: vec3<f32>, floor: f32) -> f32 {
 // px, Research round 15). Its weight keeps the mix's spread, so the banks cover as much.
 fn fog_banks(p: vec3<f32>) -> f32 {
     let drift = vec3(scene.weather_flow.x, 0.0, scene.weather_flow.y) * 0.6;
-    let q = p + atmosphere_origin() - drift;
+    let at = p + atmosphere_origin();
+    // Keep the broad bank slow, shear the fine mist with passing gusts.
+    let q = at - drift;
     let broad = noise3(q * vec3(1.0 / 38.0, 1.0 / 12.0, 1.0 / 38.0));
-    let fine = noise3(q * vec3(1.0 / 9.0, 1.0 / 5.5, 1.0 / 9.0) + vec3(0.0, scene.params.w * 0.03, 0.0));
+    let streak = at - vec3(scene.weather_flow.x, 0.0, scene.weather_flow.y);
+    let fine = noise3(streak * vec3(1.0 / 9.0, 1.0 / 5.5, 1.0 / 9.0) + vec3(0.0, scene.params.w * 0.03, 0.0));
     return smoothstep(0.45, 0.66, broad * 0.7 + fine * 0.39 - 0.05);
 }
 

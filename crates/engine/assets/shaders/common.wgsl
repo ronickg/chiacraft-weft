@@ -74,6 +74,29 @@ fn cloud_noise(seed: u32, origin: vec2<i32>, at: vec2<f32>, frequency: vec2<i32>
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
+// World-space gusts sampled by precipitation, vegetation and both water
+// passes. Integrated displacement keeps the phase continuous through turns.
+fn weather_band(at: vec2<f32>, drift: vec2<f32>) -> f32 {
+    return 2.0 * cloud_noise(51u, vec2(0), (at - drift) * 0.12, vec2(1)) - 1.0;
+}
+
+fn weather_gust(at: vec2<f32>, drift: vec2<f32>, wind: vec2<f32>) -> vec2<f32> {
+    let band = weather_band(at, drift);
+    let eddy = 2.0 * cloud_noise(77u, vec2(0), (at - 0.68 * drift) * 0.31, vec2(1)) - 1.0;
+    return wind * (1.0 + 0.56 * band + 0.15 * eddy) + vec2(-wind.y, wind.x) * (0.21 * eddy);
+}
+
+// Only modulate the short waves. A change in wind must never rotate the
+// whole ocean around the world origin. Keep the reflection ray in step.
+fn weather_chop(n: vec3<f32>, at: vec2<f32>, dist: f32, wind: vec2<f32>, drift: vec2<f32>) -> vec3<f32> {
+    let amount = smoothstep(1.0, 9.0, length(wind)) * (1.0 - smoothstep(20.0, 52.0, dist));
+    if amount <= 0.0 {
+        return n;
+    }
+    let gain = 1.0 + amount * (0.15 + 0.32 * weather_band(at, drift));
+    return normalize(vec3(n.x * gain, n.y, n.z * gain));
+}
+
 // Match weather.rs. Each square column has one footprint and weather type.
 const CLOUD_COLUMNS: f32 = 24.0;
 

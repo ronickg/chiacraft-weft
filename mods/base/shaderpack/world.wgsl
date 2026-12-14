@@ -368,20 +368,23 @@ fn wind_at(p_world: vec3<f32>, t: f32) -> vec3<f32> {
     // Far from spawn the sines would get huge arguments and lose their place (foliage jumps on
     // fast-math backends): positions are taken within 4096 blocks, a seam once every 4096.
     let p = vec3(p_world.x - floor(p_world.x / 4096.0) * 4096.0, p_world.y, p_world.z - floor(p_world.z / 4096.0) * 4096.0);
-    let w = wind_now();
-    let speed = length(w);
-    let dir = select(vec2(1.0, 0.0), w / max(speed, 1e-4), speed > 0.01);
-    // A fresh breeze (9 m/s) bends things as far as they go, a gale a little further.
-    let s = clamp(speed / 9.0, 0.0, 1.6);
-    let g = gust_at(p, t);
-    let q = t * (1.0 + 0.8 * s);
+    let wind = wind_now();
+    // Approximate the previous frame's flow for TAA. A small lag lets
+    // the canopy follow the rain front rather than lead it.
+    let dt = clamp(scene.params.w - t, 0.0, 0.1);
+    let flow = scene.weather_flow.xy - (dt + 0.18) * wind;
+    let air = weather_gust(p_world.xz, flow, wind);
+    let s = min(length(air) / 9.0, 1.6);
+    // Never scale elapsed time by instantaneous speed. A speed change
+    // after a long session used to skip entire cycles of leaf motion.
+    let q = t + dot(flow, vec2(0.062, 0.048));
     let a = sin(q * 1.7 + p.x * 0.63 + p.z * 0.41 + p.y * 0.2) * 0.6 + sin(q * 2.9 + p.x * 1.21 - p.z * 0.83) * 0.25;
     let b = sin(q * 1.3 + p.z * 0.71 - p.x * 0.37) * 0.5 + sin(q * 3.4 + p.z * 1.4 + p.x * 0.6) * 0.2;
     // Rain beats on the leaves and grass: they flutter more while it falls (Photon's 0.25 + 0.66 rain,
     // here on top of the wind's own; Research round 15).
     let beaten = 1.0 + 0.9 * local_rain();
-    let flutter = vec3(a, 0.0, b) * (0.35 + 0.65 * s) * g * beaten;
-    let lean = vec3(dir.x, 0.0, dir.y) * s * g * 1.3;
+    let flutter = vec3(a, 0.0, b) * (0.35 + 0.65 * s) * beaten;
+    let lean = vec3(air.x, 0.0, air.y) * (1.3 / max(9.0, length(air) / 1.6));
     return flutter + lean;
 }
 
@@ -1174,7 +1177,7 @@ fn lamp_mask(in: VOut) -> LampMask {
         }
     }
     let level = max(in.light.y, max(in.light.z, in.light.w)) * 15.0;
-    if level < 1.0 {
+    if level <= 0.5 {
         return mask;
     }
     // Block light is a maximum, not a sum. Estimate each nearby
@@ -1200,7 +1203,7 @@ fn lamp_mask(in: VOut) -> LampMask {
         visible = max(visible, share * vis);
     }
     // Preserve indirect fill and apply this before mixing radiance probes.
-    mask.placed = 1.0 - 0.52 * (covered - visible);
+    mask.placed = 1.0 - 0.52 * smoothstep(0.5, 1.5, level) * (covered - visible);
     return mask;
 }
 
@@ -1605,27 +1608,35 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     }
     // Rain on the ground (`rain_on_ground`, look.wgsl: the path tracer's pixels take it too).
     let leafy = in.kind.z != 0u || in.kind.x == TINT_FOLIAGE;
-    let wet = rain_on_ground(lit.rgb, n, in.rel, in.pos, in.light.x, leafy);
     FILM_SHARE = 1.0;
+    FILM_SLOPE = vec2(0.0);
+    var wet_n = n;
+    var film = 0.0;
+    var absorbed = 0.0;
     if !DRY && !leafy && n.y > 0.6 && in.dist < 24.0 {
-        let film = rain_smooth(in.light.x, in.pos);
+        film = rain_smooth(in.light.x, in.pos);
         if film > 0.0 && fantasy_opt(OPT_RAIN_DARK) < 0.5 && !in_liquid() {
-            FILM_SHARE = wet_coverage(in, film);
-            // The thin film on rough areas darkens the diffuse texture.
-            // In hollows the reflected sky replaces more of that light.
-            let diffuse = lit.rgb * (1.0 - 0.23 * film);
-            lit = vec4(mix(diffuse, wet, FILM_SHARE), lit.a);
-        } else {
-            lit = vec4(wet, lit.a);
+            // A porous surface retains moisture but loses its continuous
+            // mirror sooner. Grass has no specular map in the base pack.
+            let pores = select(select(0.25, 0.92, in.kind.x == TINT_GRASS), mat.porosity, mat.has);
+            absorbed = film * (0.18 + 0.16 * pores);
+            FILM_SHARE = wet_coverage(in, film, pores, mat);
+            let strength = local_rain() * smoothstep(0.35, 0.85, FILM_SHARE)
+                * smoothstep(0.8, 0.98, n.y) * (1.0 - smoothstep(5.0, 10.0, in.dist));
+            if strength > 0.001 {
+                FILM_SLOPE = film_rings(in.pos.xz, scene.params.w) * strength;
+                wet_n = normalize(n + vec3(FILM_SLOPE.x, 0.0, FILM_SLOPE.y));
+            }
         }
-        if film > 0.0 && in.dist < 14.0 {
-            lit = vec4(lit.rgb + wet_lamp_sheen(in, n, film, lamps_mask), lit.a);
-        }
-    } else {
-        lit = vec4(wet, lit.a);
+    }
+    let wet = rain_on_ground(lit.rgb, wet_n, in.rel, in.pos, in.light.x, leafy);
+    let diffuse = lit.rgb * (1.0 - absorbed);
+    lit = vec4(mix(diffuse, wet, FILM_SHARE), lit.a);
+    if film > 0.0 && in.dist < 14.0 {
+        lit = vec4(lit.rgb + wet_lamp_sheen(in, wet_n, film, lamps_mask), lit.a);
     }
     if fantasy_opt(OPT_RAIN_DARK) < 0.5 && !(land_from_sky() && slot_shader(in) == 0u && !mat.has) {
-        lit = vec4(lit.rgb + rain_sun(in, n), lit.a);
+        lit = vec4(lit.rgb + rain_sun(in, wet_n) * FILM_SHARE, lit.a);
     }
     // The older sky retains its surface glow. The physical sky
     // scatters light from lamps and the hand in terrain_display.
@@ -2204,14 +2215,42 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
 // about which parts of the stone are smooth enough to mirror.
 var<private> FILM_SHARE: f32 = 1.0;
 
-fn wet_coverage(in: VOut, film: f32) -> f32 {
+var<private> FILM_SLOPE: vec2<f32> = vec2(0.0);
+
+// Four nearest cells suffice: a centre jitters by at most 0.17 cells
+// and its last crest fades before a radius of 0.8. The centre changes
+// only between impacts. The surface stays still when it stops raining.
+fn film_rings(xz: vec2<f32>, time: f32) -> vec2<f32> {
+    let p = xz * 2.2;
+    let base = vec2<i32>(floor(p - 0.5));
+    var slope = vec2(0.0);
+    for (var i = 0; i < 4; i++) {
+        let cell = base + vec2(i & 1, i >> 1u);
+        let phase = cloud_hash(129u, cell);
+        let clock = time * (1.15 + 0.7 * phase) + phase * 11.0;
+        let age = fract(clock);
+        let seed = u32(floor(clock));
+        let jitter = vec2(cloud_hash(seed, cell), cloud_hash(seed + 941u, cell));
+        let offset = p - vec2<f32>(cell) - (0.33 + 0.34 * jitter);
+        let d = length(offset);
+        let x = d - 0.62 * age;
+        let wave = x * exp2(-125.0 * x * x);
+        let fade = smoothstep(0.0, 0.09, age) * (1.0 - smoothstep(0.2, 1.0, age));
+        slope += offset / max(d, 0.04) * wave * fade * (1.0 - smoothstep(0.65, 0.79, d));
+    }
+    return slope * 1.45;
+}
+
+fn wet_coverage(in: VOut, film: f32, pores: f32, mat: Mat) -> f32 {
     // Anchor depressions to the paving, fading the fine grain first.
     let p = in.pos.xz;
     let basins = fire_noise2(p * 0.84, 137u);
     let grain = fire_noise2(p * 5.8, 139u) * (1.0 - smoothstep(5.0, 13.0, in.dist));
     let water = clamp(scene.canopy.z, 0.0, 1.0);
-    let filled = smoothstep(-0.14, 0.38, basins + 0.32 * grain + 0.4 * water - 0.38 * (1.0 - film));
-    let coat = mix(0.16, 0.92, filled) * (0.93 + 0.07 * grain);
+    let hollow = select(0.0, 1.0 - mat.height, mat.has);
+    let pool = basins + 0.32 * grain + 0.45 * hollow + 0.5 * water - 0.38 * (1.0 - film);
+    let filled = smoothstep(-0.17, 0.42, pool - pores * 0.18);
+    let coat = mix(0.13, 0.96, filled) * (0.93 + 0.07 * grain) * (1.0 - pores * 0.26);
     return mix(coat, 1.0, smoothstep(12.0, 24.0, in.dist));
 }
 
@@ -2253,7 +2292,7 @@ fn wet_lamp_sheen(in: VOut, n: vec3<f32>, film: f32, lamps_mask: LampMask) -> ve
             peak = max(peak, weight * match_k * wet_lobe(to, mirror, n, gloss));
         }
         if peak > 0.0 {
-            sheen += bliss_block_light(in.light.yzw) * peak;
+            sheen += bliss_block_light(in.light.yzw) * peak * smoothstep(0.2, 0.28, level);
         }
     }
     let grazing = 1.0 - clamp(dot(n, mirror), 0.0, 1.0);
@@ -2300,7 +2339,8 @@ fn rain_mirror_alpha(in: VOut) -> f32 {
     if w <= 0.0 || in.kind.z != 0u || in.kind.x == TINT_FOLIAGE {
         return 0.0;
     }
-    let ndv = max(dot(normalize(in.normal), -normalize(in.rel)), 0.0);
+    let normal = normalize(in.normal + vec3(FILM_SLOPE.x, 0.0, FILM_SLOPE.y));
+    let ndv = clamp(dot(normal, -normalize(in.rel)), 0.0, 1.0);
     let f = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
     let gloss = 1.0 - clamp((1.0 - w) * (1.0 - w) * 1.6, 0.0, 0.85);
     // Taper the vertical faces too, as the sky reflection does.
@@ -2365,9 +2405,8 @@ fn wave_layer(p: vec2<f32>, t: f32, k: f32, cell: vec2<f32>, amp: f32) -> f32 {
 fn wave_height(p: vec2<f32>, t: f32, detail: f32) -> f32 {
     let w = wind_now();
     let speed = length(w);
-    // Turned to the wind, so the crests lie across it.
-    let dir = select(vec2(0.8, 0.6), w / max(speed, 1e-4), speed > 0.3);
-    let q = mat2x2<f32>(dir.x, -dir.y, dir.y, dir.x) * p;
+    // Advect crests without rotating distant water as wind turns.
+    let q = mat2x2<f32>(0.8, -0.6, 0.6, 0.8) * (p - scene.weather_flow.xy * 0.08);
     var h = wave_layer(q, t, 0.0, vec2(6.0, 1.6), 0.10);
     h += wave_layer(q, t, 1.0, vec2(1.6, 6.0), 0.08);
     h += wave_layer(q, t, 2.0, vec2(3.2, 3.2), 0.07);
@@ -2454,7 +2493,8 @@ fn water_sky_gate(lm: f32) -> f32 {
 }
 fn wave_normal(pos: vec3<f32>, dist: f32, glance: f32) -> vec3<f32> {
     if land_from_sky() {
-        return wave_bliss_normal(wave_bliss_parallax(pos), dist);
+        let n = wave_bliss_normal(wave_bliss_parallax(pos), dist);
+        return weather_chop(n, pos.xz, dist, wind_now(), scene.weather_flow.xy);
     }
     let t = scene.params.w;
     let p = pos.xz;
@@ -2464,7 +2504,8 @@ fn wave_normal(pos: vec3<f32>, dist: f32, glance: f32) -> vec3<f32> {
     let hx = wave_height(p + vec2(e, 0.0), t, detail);
     let hz = wave_height(p + vec2(0.0, e), t, detail);
     let k = mix(1.0, 0.5, smoothstep(24.0, 160.0, dist)) * mix(0.4, 1.0, smoothstep(0.05, 0.35, glance));
-    return normalize(vec3(-(hx - h) / e * k, 1.0, -(hz - h) / e * k));
+    let n = normalize(vec3(-(hx - h) / e * k, 1.0, -(hz - h) / e * k));
+    return weather_chop(n, p, dist, wind_now(), scene.weather_flow.xy);
 }
 
 // How deep the water is under the surface at `pos` (world): blocks straight down to the first solid

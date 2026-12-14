@@ -21,11 +21,7 @@ struct VOut {
 // absolute time by the current speed would jump when a front changes
 // direction. Both ends of a strip sample the same world-space column.
 fn rain_slope(column: vec2<f32>, wind: vec2<f32>, seed: u32) -> vec2<f32> {
-    let drift = scene.weather_flow.xy;
-    let band = fire_noise2((column - drift) * 0.12, 51u);
-    let eddy = fire_noise2((column - 0.68 * drift) * 0.31, 77u);
-    let push = 1.0 + 0.56 * band + 0.15 * eddy;
-    let air = wind * push + vec2(-wind.y, wind.x) * (0.21 * eddy);
+    let air = weather_gust(column, scene.weather_flow.xy, wind);
     // Match the column's fall-rate variation. The soft limit keeps the
     // top inside the neighbourhood during strong winds.
     let speed = 10.5 + 3.5 * f32(seed & 255u) / 255.0;

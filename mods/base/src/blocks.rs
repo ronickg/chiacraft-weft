@@ -1520,7 +1520,9 @@ pub fn register(r: &mut Registry) {
     for b in ["campfire", "mc_campfire", "mc_fire", "soul_fire"] {
         r.shader_on(b, &FLAME_GLOW);
     }
-    for b in ["lantern", "soul_lantern"] {
+    // The frosted bronze lantern needs the same highlight rolloff up
+    // close. Its glowstone light remains steady (outside FLAME_TAG).
+    for b in ["lantern", "soul_lantern", "bronze_lantern"] {
         r.shader_on(b, &LANTERN_GLOW);
     }
     r.tag("furnaces", &["furnace"]);
