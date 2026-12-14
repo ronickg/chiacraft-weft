@@ -5478,6 +5478,17 @@ impl Client {
     fn plan_far_shadows(&mut self, gpu: &mut dyn Backend, anchored: glam::Mat4, anchor: glam::DVec3) -> (glam::Mat4, glam::DVec3) {
         let Some(front) = self.shadow_far_map else { return (anchored, anchor) };
         let front_index = self.shadow_far_index;
+        // Never keep sampling a stale cascade through a teleport or a jump
+        // in the solar clock. A new job clears the partial back map at part 0.
+        let discontinuity = self.shadow_far_front.is_some_and(|(held, at)| {
+            let direction = |m: glam::Mat4| m.row(2).truncate().normalize_or_zero();
+            (anchor - at).length() > f64::from(self.shadow_far_reach) * 0.5
+                || direction(held).dot(direction(anchored)) < 0.999
+        });
+        if discontinuity {
+            self.shadow_far_pending = None;
+            self.shadow_far_drawn = None;
+        }
         if self.shadow_far_pending.is_none() {
             self.shadow_far_age = self.shadow_far_age.saturating_add(1);
             let drawn = (anchored.to_cols_array(), self.render.terrain_epoch);
@@ -5507,8 +5518,22 @@ impl Client {
                 );
                 self.shadow_far_redraws = ([0; 2], Some(now));
             }
-            // Whole the first time (the world has no map to sample meanwhile).
-            let parts = if self.shadow_far_front.is_none() { 1 } else { ((cost / FAR_PART_SECS).ceil() as u32).clamp(1, FAR_PARTS_MAX) };
+            // Recording a large cascade can take 1 ms on the CPU while its
+            // rasterization takes 12 ms. Use the most recent completed GPU
+            // frame (milliseconds, no readback stall or probes required) to
+            // spread that burst. Keep the count fixed until the map swaps.
+            let parts = if self.shadow_far_front.is_none() || discontinuity {
+                1
+            } else {
+                let cpu_parts = (cost / FAR_PART_SECS).ceil() as u32;
+                let gpu_parts = if self.shadow_far_reach > FAR_REACH {
+                    let ms = gpu.gpu_times().iter().sum::<f32>();
+                    if ms >= 16.0 { 4 } else if ms >= 8.0 { 3 } else { 2 }
+                } else {
+                    1
+                };
+                cpu_parts.max(gpu_parts).min(FAR_PARTS_MAX)
+            };
             self.shadow_far_pending = Some(FarPending { anchored, anchor, part: 0, parts, cost: 0.0 });
         }
         let p = *self.shadow_far_pending.as_ref().expect("planned above");

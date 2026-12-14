@@ -414,13 +414,27 @@ fn mc_leaves_drawn() -> bool {
     return (g.extra.w & (1u << 23u)) != 0u;
 }
 
+// The depth pass and its Equal draw must use identical clip arithmetic,
+// including leaf sway, the AO diagonal and moving structures.
 @vertex
 fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+    return face_vertex(vi, ii, false, false);
+}
+
+@vertex
+fn vs_face_depth(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> @builtin(position) @invariant vec4<f32> {
+    return face_vertex(vi, ii, true, true).clip;
+}
+
+@vertex
+fn vs_face_coverage(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+    return face_vertex(vi, ii, true, false);
+}
+
+fn face_vertex(vi: u32, ii: u32, depth: bool, position_only: bool) -> VOut {
     let f = vi / 4u;
     let w0 = records[f * 4u];
     let w1 = records[f * 4u + 1u];
-    let w2 = records[f * 4u + 2u];
-    let w3 = records[f * 4u + 3u];
     let a = face_ao(w0);
     let flip = a.x + a.z < a.y + a.w;
     var c = vi % 4u;
@@ -447,15 +461,18 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
         let rest = pos.xyz;
         pos = vec4(rest + wind(world) * 0.035, 1.0);
         out.clip = scene.view_proj * pos;
-        if taa_moving() {
+        if !depth && taa_moving() {
             let was = rest + wind_at(world, scene.taa.w) * 0.035;
             out.motion = vec3(screen_motion(out.clip, scene.taa_prev * vec4(was, 1.0), scene.taa.xy), 1.0);
         }
     }
     // The near shadow pass bends its map toward the player (`core:shadow_warp`, Bliss's).
     out.clip = shadow_warp(scene.view_proj * pos, scene.shadow.z);
+    if position_only {
+        return out;
+    }
     // A moving structure's blocks (a boat, a falling tree): where they were last frame.
-    if origins[ii].w != 0 && taa_moving() {
+    if !depth && origins[ii].w != 0 && taa_moving() {
         out.motion = vec3(screen_motion(out.clip, scene.taa_prev * vec4(finish_prev(local, origins[ii]), 1.0), scene.taa.xy), 1.0);
     }
     out.dist = length(pos.xyz);
@@ -468,19 +485,25 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     out.layer = fr.a;
     out.layer2 = fr.b;
     out.blend = fr.blend;
-    out.glow = glow_of(fr.a);
-    out.light = on_body(corner_light(w2, w3, c), origins[ii].w);
     out.slot = shader_of(tex_id) | slot_biome(w1 >> FACE_BIOME_SHIFT);
     out.pos = world;
     // A structure's blocks: where they are in the world (its own coordinates, turned and moved).
     if origins[ii].w != 0 {
         out.pos = pos.xyz + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz;
     }
-    out.normal = body_normal(NORMAL[dir], origins[ii].w);
-    out.ao = AO[a[c]];
     // w: 2 on a see-through face with the same block behind it (`FACE_BACKED`), its holes filled
     // (distant terrain's crown flag is 1).
     out.kind = vec4(tint_kind, select(0u, 1u, origins[ii].w != 0), 0u, select(0u, 2u, (w0 & FACE_BACKED) != 0u && !(mc_leaves_drawn() && near_leaf)));
+    // Overlay tint can affect alpha through a custom block shader only.
+    if depth && slot_shader(out) == 0u {
+        return out;
+    }
+    let w2 = records[f * 4u + 2u];
+    let w3 = records[f * 4u + 3u];
+    out.glow = glow_of(fr.a);
+    out.light = on_body(corner_light(w2, w3, c), origins[ii].w);
+    out.normal = body_normal(NORMAL[dir], origins[ii].w);
+    out.ao = AO[a[c]];
     var tint = vec3(1.0);
     if tint_kind != 0u {
         tint = tint_color(tint_kind, w1 >> FACE_BIOME_SHIFT, o.x * 16 + i32(local.x), o.z * 16 + i32(local.z));
@@ -3587,9 +3610,20 @@ fn backed_hole(in: VOut, nuv: vec2<f32>) -> vec4<f32> {
     return vec4(avg.rgb * 0.35, 1.0);
 }
 
+fn cutout_lod(size: f32, du: vec2<f32>, dv: vec2<f32>) -> f32 {
+    return max(log2(max(min(length(du * size), length(dv * size)), 1e-6)), 0.0);
+}
+
+fn leaf_holes(in: VOut) -> bool {
+    return scene.frame.x >= 0.5 && in.kind.z == 0u && fantasy_opt(OPT_LEAF_HOLES) >= 0.5 && scene.rt.x <= 2.5;
+}
+
+fn leaf_alpha(in: VOut, nuv: vec2<f32>, lod: f32) -> f32 {
+    return textureSampleLevel(textures[in.layer], linear_mipped, nuv, max(lod - 1.0, 0.0)).a;
+}
+
 fn sample_cutout(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>) -> vec4<f32> {
-    let size = in.size;
-    let lod = max(log2(max(min(length(du * size), length(dv * size)), 1e-6)), 0.0);
+    let lod = cutout_lod(in.size, du, dv);
     let a = textureSampleLevel(textures[in.layer], linear_mipped, nuv, lod);
     if in.blend <= 0.0 {
         return a;
@@ -3747,17 +3781,28 @@ fn cutout_albedo(in: VOut) -> vec4<f32> {
 fn fs_cutout_depth(in: VOut) {
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
-    let nuv = nearest_uv(in.size, in.uv, du, dv);
+    // Backed holes are filled by the colour pass. Coverage at a leaf
+    // edge is decided by the sharper mip alone, even during animation.
     if cutout_hidden(in) {
         discard;
     }
-    // Backed holes are filled by the color pass. They always cover
-    // depth, so no albedo, overlay or custom block shading is needed.
-    if in.kind.w != 2u {
-        let a = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv)).a;
-        if a <= cutout_edge(in, nuv, du, dv, a) {
+    if in.kind.w == 2u {
+        return;
+    }
+    let nuv = nearest_uv(in.size, in.uv, du, dv);
+    if slot_shader(in) == 0u {
+        if leaf_holes(in) {
+            if leaf_alpha(in, nuv, cutout_lod(in.size, du, dv)) <= 0.5 {
+                discard;
+            }
+        } else if sample_cutout(in, nuv, du, dv).a <= 0.1 {
             discard;
         }
+        return;
+    }
+    let a = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv)).a;
+    if a <= cutout_edge(in, nuv, du, dv, a) {
+        discard;
     }
 }
 
@@ -3779,15 +3824,15 @@ fn fs_cutout_shade(in_leaf: VOut) -> WorldOut {
 // 11-06). `base:look_leaf_holes` 0 the old cut.
 fn cutout_edge(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>, alpha: f32) -> f32 {
     // (Vanilla's 0.1 path traced plain, `scene.rt.x` 3, as the engine's `fs_cutout`.)
-    if scene.frame.x < 0.5 || in.kind.z != 0u || fantasy_opt(OPT_LEAF_HOLES) < 0.5 || scene.rt.x > 2.5 {
+    if !leaf_holes(in) {
         return 0.1;
     }
-    let lod = max(log2(max(min(length(du * in.size), length(dv * in.size)), 1e-6)), 0.0);
+    let lod = cutout_lod(in.size, du, dv);
     // At mip zero the sharper tap is exactly the base sample. Overlays
     // preserve alpha, but a custom block shader or animation can change it.
     var a = alpha;
     if lod > 0.0 || in.blend > 0.0 || slot_shader(in) != 0u {
-        a = textureSampleLevel(textures[in.layer], linear_mipped, nuv, max(lod - 1.0, 0.0)).a;
+        a = leaf_alpha(in, nuv, lod);
     }
     // The cut moved instead of the alpha: the same test, the sharper mip's alpha against 0.5.
     return select(1.0, -1.0, a > 0.5);
@@ -4144,7 +4189,7 @@ fn lod_surface(v: LodVaryings) -> VOut {
 // (lod-ab, 11-28: the pack still read the old far-grid records after the lod-paging merge, and
 // world.wgsl did not build). Far plants (cross planes) are left out: this shader textures by
 // world position and has no plane coordinates for them, the look it had before they existed.
-fn lod_vertex(vi: u32, ii: u32, cut: bool, depth_only: bool) -> VOut {
+fn lod_vertex(vi: u32, ii: u32, cut: bool, position_only: bool, coverage_only: bool) -> VOut {
     let origin = origins[ii];
     let data = u32(origin.w);
     var out: VOut;
@@ -4279,7 +4324,7 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool, depth_only: bool) -> VOut {
     if (data >> LOD_DRAW_MASKED_SHIFT) != 0u {
         out.clip.z -= abs(out.clip.z) * 0.0001;
     }
-    if depth_only {
+    if position_only {
         return out;
     }
     out.dist = length(pos.xyz);
@@ -4303,6 +4348,18 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool, depth_only: bool) -> VOut {
     // Not traced: it is past the blocks the client keeps. Its tint kind, so far water is drawn as
     // water (and far leaves as leaves); z the tile's fade between detail levels + 1 (`lod_faded`).
     let tint_kind = select(select(kind, 0u, covered), TINT_GRASS, floor_grass);
+    out.kind = vec4(tint_kind, select(select(1u, 3u, partial), FAR_COVER_MARK, cover), (data & LOD_DRAW_FADE_MASK) + 1u, 0u);
+    // chiacraft (masked parent, `core:lod_masked_parent`): a parent drawn over part of itself carries the quadrants
+    // it draws and its level over the fade's 17 bits (`lod_quad_cut`; a masked parent is L1+, so level 0 is any other).
+    if (data >> LOD_DRAW_MASKED_SHIFT) != 0u {
+        out.kind.z |= (((data >> LOD_DRAW_QUADS_SHIFT) & LOD_DRAW_QUADS_MASK) << LOD_KIND_QUADS_SHIFT)
+            | (((data >> LOD_DRAW_MASK_LEVEL_SHIFT) & LOD_DRAW_MASK_LEVEL_MASK) << LOD_KIND_LEVEL_SHIFT);
+    }
+    // Fades, masked parents, walls and water still need their exact
+    // coverage. No pass reading only depth needs the crown or biome tint.
+    if coverage_only {
+        return out;
+    }
     // y: 1 (not traced), and 2 for a box part's face (`lod_hidden`).
     // A merged far cell of leaves (an imported world's trees: blocks, not the forest's crowns) is
     // covered, so without a mark it reached the fragment with no crown flag and none of the crowns'
@@ -4348,13 +4405,7 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool, depth_only: bool) -> VOut {
     if (ct & 2048u) != 0u {
         w = select(select(select(select(select(15u, 14u, covered), 13u, grass_wall), 12u, plant), 11u, fine_leaf || box_leaves), 10u, cell_leaves);
     }
-    out.kind = vec4(tint_kind, select(select(1u, 3u, partial), FAR_COVER_MARK, cover), (data & LOD_DRAW_FADE_MASK) + 1u, w);
-    // chiacraft (masked parent, `core:lod_masked_parent`): a parent drawn over part of itself carries the quadrants
-    // it draws and its level over the fade's 17 bits (`lod_quad_cut`; a masked parent is L1+, so level 0 is any other).
-    if (data >> LOD_DRAW_MASKED_SHIFT) != 0u {
-        out.kind.z |= (((data >> LOD_DRAW_QUADS_SHIFT) & LOD_DRAW_QUADS_MASK) << LOD_KIND_QUADS_SHIFT)
-            | (((data >> LOD_DRAW_MASK_LEVEL_SHIFT) & LOD_DRAW_MASK_LEVEL_MASK) << LOD_KIND_LEVEL_SHIFT);
-    }
+    out.kind.w = w;
     var tint = vec3(1.0);
     if covered {
         // A covered face's own colour (rgb565 times the gain), as the engine's `lod_vertex`.
@@ -4420,12 +4471,22 @@ fn lod_vertex(vi: u32, ii: u32, cut: bool, depth_only: bool) -> VOut {
 // terrain has no fragment shader here, so no shading attributes are exported.
 @vertex
 fn vs_lod_depth_open(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> @builtin(position) @invariant vec4<f32> {
-    return lod_vertex(vi, ii, false, true).clip;
+    return lod_vertex(vi, ii, false, true, true).clip;
+}
+
+@vertex
+fn vs_lod_depth_mask(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> LodVaryings {
+    return lod_varyings(lod_vertex(vi, ii, fantasy_opt(OPT_LOD_CUT) > 0.5, false, true));
+}
+
+@vertex
+fn vs_lod_depth_edge(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> LodVaryings {
+    return lod_varyings(lod_vertex(vi, ii, false, false, true));
 }
 
 @vertex
 fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> LodVaryings {
-    return lod_varyings(lod_vertex(vi, ii, false, false));
+    return lod_varyings(lod_vertex(vi, ii, false, false, false));
 }
 
 // chiacraft (prepass-cost, 12-05): `vs_lod` for the far tiles in the cubes' mask laid first and
@@ -4437,7 +4498,7 @@ fn vs_lod(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> L
 // were 619k of the spawn's 1098k far quads (pw1b).
 @vertex
 fn vs_lod_cut(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> LodVaryings {
-    return lod_varyings(lod_vertex(vi, ii, fantasy_opt(OPT_LOD_CUT) > 0.5, false));
+    return lod_varyings(lod_vertex(vi, ii, fantasy_opt(OPT_LOD_CUT) > 0.5, false, false));
 }
 
 // Whether every pixel of a far face (the record `w0`, `w2`, `w3` facing `dir`, cells `scale` wide,
@@ -4982,11 +5043,11 @@ fn fs_lod_shadow(v: LodVaryings) {
 @fragment
 fn fs_lod(v: LodVaryings) -> @location(0) vec4<f32> {
     let in = lod_surface(v);
-    look_init();
     // Where cubes show the ground they stand there, except for the pixels they leave as they fade.
     if (lod_hidden(in) && !faded(in)) || lod_faded(in) || lod_quad_cut(in) {
         discard;
     }
+    look_init();
     return pass_tint(lod_color(lod_material(in)), vec3(0.15, 1.0, 0.15), false);
 }
 
@@ -5038,10 +5099,10 @@ fn lod_end_cut(in: VOut) -> bool {
 @fragment
 fn fs_lod_end(v: LodVaryings) -> @location(0) vec4<f32> {
     let in = lod_surface(v);
-    look_init();
     if lod_end_cut(in) {
         discard;
     }
+    look_init();
     return pass_tint(lod_color(lod_material(in)), vec3(0.15, 1.0, 0.15), false);
 }
 
@@ -5488,27 +5549,10 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
     // gradients from that unbroken position so block borders don't jump to a coarse mip. Far off
     // the mips make it the average color it was drawn in before (Distant Horizons 3.2 textures
     // its near levels the same way).
-    let top = in.pos.xz;
-    let east = vec2(in.pos.z, -in.pos.y);
-    let south = vec2(in.pos.x, -in.pos.y);
-    let dt = vec4(dpdx(top), dpdy(top));
-    let de = vec4(dpdx(east), dpdy(east));
-    let ds = vec4(dpdx(south), dpdy(south));
-    let n = abs(in.normal);
-    var at = top;
-    var d = dt;
-    if n.y < 0.5 {
-        if n.x > n.z {
-            at = east;
-            d = de;
-        } else {
-            at = south;
-            d = ds;
-        }
-    }
-    // The physical water path uses the biome tint and reflected sky. Only land
-    // and plain water need the block textures. Keep derivatives above this branch
-    // and the common haze after it so we only compile one copy of the haze.
+    // Derivatives must precede the distance branch. Only the detailed
+    // texture sample needs a projection onto the face axes.
+    let dx = dpdx(in.pos);
+    let dy = dpdy(in.pos);
     var avg = vec4(0.0);
     var albedo = vec4(0.0);
     if in.kind.x != TINT_WATER || scene.rt.x > 2.5 {
@@ -5525,6 +5569,14 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
         // Past `LOD_DETAIL.y` the texture counts for nothing: not sampled there (gradients given, so
         // the branch is safe), the same colour for less (Android port, 11-06).
         if detail > 0.0 {
+            let n = abs(in.normal);
+            var at = in.pos.xz;
+            var d = vec4(dx.xz, dy.xz);
+            if n.y < 0.5 {
+                let east = n.x > n.z;
+                at = vec2(select(in.pos.x, in.pos.z, east), -in.pos.y);
+                d = vec4(select(dx.x, dx.z, east), -dx.y, select(dy.x, dy.z, east), -dy.y);
+            }
             let t = sample(in, fract(at), d.xy * 2.8, d.zw * 2.8);
             albedo = vec4(mix(avg.rgb, t.rgb, t.a * detail), avg.a);
         }

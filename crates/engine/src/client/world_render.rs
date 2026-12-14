@@ -910,6 +910,10 @@ const WORLD_ENTRIES: &[&str] = &[
     "vs_quad",
     "vs_lod",
     "vs_lod_depth_open",
+    "vs_lod_depth_mask",
+    "vs_lod_depth_edge",
+    "vs_face_depth",
+    "vs_face_coverage",
     "vs_forest",
     "vs_lod_far",
     "vs_forest_shadow",
@@ -2003,7 +2007,8 @@ impl WorldRenderer {
                 }
             }
             if crate::packs::pack_uses("world.wgsl", "fs_lod_shadow") {
-                descs.push(desc(shader, "vs_lod", Some("fs_lod_shadow"), false, depth_write, Blend::None, false));
+                let vertex = lod_ground_vertex(shader, 2, false);
+                descs.push(desc(shader, vertex, Some("fs_lod_shadow"), false, depth_write, Blend::None, false));
             }
         }
         // Traced: what `finish_reload_now` makes after these for the path tracer and the depth
@@ -2761,7 +2766,7 @@ impl WorldRenderer {
         gpu.create_pipeline(&PipelineDesc {
             label: "distant terrain shadow",
             shader,
-            vertex: "vs_lod",
+            vertex: lod_ground_vertex(shader, 2, false),
             fragment: Some("fs_lod_shadow"),
             color: None,
             depth: Some(DepthState { write: true, compare: Compare::GreaterEqual }),
@@ -3008,11 +3013,11 @@ impl WorldRenderer {
                 .map(|&(key, _)| (key, 0u8))
                 .chain(self.lod_masked.iter().map(|&(key, quads, _)| (key, quads)));
             for (key, quads) in tiles {
-                let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
                 let o = key.origin();
                 if !in_part(o.x, key.level as i32, o.y, part) {
                     continue;
                 }
+                let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
                 let half = Vec3::new(key.size() as f32, (y1 - y0) as f32, key.size() as f32) / 2.0;
                 let center = Vec3::new(o.x as f32, y0 as f32, o.y as f32) + half - (cam_cube * 16).as_vec3() - cam_frac;
                 if !planes
@@ -7614,12 +7619,15 @@ fn warm_order<'a>(descs: impl Iterator<Item = &'a PipelineDesc<'a>>) -> Vec<usiz
     first.into_iter().map(|(_, i)| i).chain(again).collect()
 }
 
-/// Keep warm-up and draw pipelines identical. Only the open depth pass has
-/// no fragment stage. Its optional vertex entry can omit every interpolant.
+/// Keep warm-up and draw pipelines identical. Masked depth needs the same
+/// face culling as colour. Edge and shadow depth both need uncut positions.
+/// Older packs keep the original vertex entry for each pass.
 fn lod_ground_vertex(shader: &Shader, slot: usize, color: bool) -> &'static str {
     match slot {
+        0 if !color => fade_entry(shader, "vs_lod_depth_mask", fade_entry(shader, "vs_lod_cut", "vs_lod")),
         0 => fade_entry(shader, "vs_lod_cut", "vs_lod"),
         1 if !color => fade_entry(shader, "vs_lod_depth_open", "vs_lod"),
+        2 if !color => fade_entry(shader, "vs_lod_depth_edge", "vs_lod"),
         _ => "vs_lod",
     }
 }

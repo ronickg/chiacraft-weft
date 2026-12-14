@@ -275,8 +275,8 @@ pub(super) fn pre_descs(shader: &Shader) -> Vec<PipelineDesc<'_>> {
     let lay = Some(DepthState { write: true, compare: Compare::GreaterEqual });
     let equal = Some(DepthState { write: false, compare: Compare::Equal });
     [
-        ("faces depth", "vs_face", None, lay, false),
-        ("faces cutout depth", "vs_face", Some("fs_cutout_depth"), lay, false),
+        ("faces depth", super::fade_entry(shader, "vs_face_depth", "vs_face"), None, lay, false),
+        ("faces cutout depth", super::fade_entry(shader, "vs_face_coverage", "vs_face"), Some("fs_cutout_depth"), lay, false),
         ("quads depth", "vs_quad", None, lay, false),
         ("quads cutout depth", "vs_quad", Some("fs_cutout_depth"), lay, false),
         ("faces opaque on depth", "vs_face", Some("fs_opaque"), equal, true),
