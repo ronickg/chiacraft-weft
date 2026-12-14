@@ -12,13 +12,23 @@ enum Surface {
     Rock,
 }
 
+pub(super) fn wood_grain(name: &str) -> Option<Grain> {
+    let tile = name.strip_prefix("base:block/")?.split('/').next()?;
+    match tile {
+        t if t.starts_with("planks_") => Some(Grain::U),
+        t if t.starts_with("log_") && !t.ends_with("_top") => Some(Grain::V),
+        _ => None,
+    }
+}
+
 pub(super) fn from_color(name: &str, rgba: &[u8], size: u32) -> Option<MatMaps> {
     let tile = name.strip_prefix("base:block/")?.split('/').next()?;
     // CTM variants live under the tile's directory. Keep this to opaque,
     // low resolution building materials, where joints are drawn into the art.
+    let grain = wood_grain(name);
     let surface = match tile {
-        t if t.starts_with("planks_") => Surface::Boards,
-        t if t.starts_with("log_") && !t.ends_with("_top") => Surface::Bark,
+        _ if grain == Some(Grain::U) => Surface::Boards,
+        _ if grain == Some(Grain::V) => Surface::Bark,
         "cobblestone" | "mossy_cobblestone" => Surface::Cobble,
         "stonebrick"
         | "stone_bricks"
@@ -127,10 +137,5 @@ pub(super) fn from_color(name: &str, rgba: &[u8], size: u32) -> Option<MatMaps> 
         let dip = recess[i];
         spec.extend_from_slice(&[(smooth * (1.0 - 0.65 * dip)) as u8, 10, (pores + 12.0 * dip) as u8, 255]);
     }
-    let grain = match surface {
-        Surface::Boards => Some(Grain::U),
-        Surface::Bark => Some(Grain::V),
-        _ => None,
-    };
     Some(MatMaps { grain, spec, normal, lab: true, sss: None })
 }
