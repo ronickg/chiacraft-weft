@@ -15,6 +15,7 @@ struct VOut {
     @location(4) rel: vec3<f32>,
     @location(5) @interpolate(flat) drift: f32,
     @location(6) @interpolate(flat) air: vec4<u32>,
+    @location(7) @interpolate(flat) strike: vec2<f32>,
 }
 
 // Core rain advances (3 + random) * 3/32 turns per tick at 20 Hz.
@@ -69,8 +70,16 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
         drip.alpha = w.uv.w * warm * (1.0 - smoothstep(6.0, 8.5, length(source)));
         return drip;
     }
-    let across = normalize(vec2(w.place.z, -w.place.x) + vec2(1e-4, 0.0));
-    var world = vec3(w.place.x + across.x * (c.x - 0.5), mix(w.place.w, w.place.y, c.y), w.place.z + across.y * (c.x - 0.5));
+    var centre = w.place.xz;
+    var strike = vec2(0.0);
+    if w.wind.w > 0.0 && w.air.w == 1u && w.data.w < 64u {
+        let hit = rain_strike(vec2<i32>(floor(scene.eye.xz + centre)));
+        centre += hit.offset;
+        strike = vec2(hit.age, hit.energy);
+    }
+    let across = normalize(vec2(centre.y, -centre.x) + vec2(1e-4, 0.0));
+    let xz = centre + across * (c.x - 0.5);
+    var world = vec3(xz.x, mix(w.place.w, w.place.y, c.y), xz.y);
     // Rain ends at the column that stopped it. The top moves with
     // camera height, so anchoring there dragged drops across roofs.
     let dy = world.y - w.place.y;
@@ -97,6 +106,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     let edge = smoothstep(0.72, 1.3, r) * (1.0 - smoothstep(8.2, 9.5, r));
     out.alpha = w.uv.w * select(1.0, edge, w.wind.w > 0.0);
     out.above_base = dy;
+    out.strike = strike;
     out.drift = dot(slope, across);
     out.air = w.air;
     out.rel = world;
@@ -234,6 +244,24 @@ fn fs(in: VOut) -> WeatherOut {
             let profile = smoothstep(0.0, 0.25, along) * (1.0 - smoothstep(0.35, 1.0, along));
             cover = across * profile * (radius / width) * (0.58 + 0.42 * size);
         }
+        // The strongest impacts have a matching ring in film_rings.
+        // Follow the same tilted strip as the finer rain. Fade in the
+        // last metre of the fall and split the head at contact.
+        if in.strike.y > 0.0 && in.above_base < 1.2 && abs(x - 0.5) < 0.12 {
+            let age = in.strike.x;
+            let energy = in.strike.y;
+            let t = clamp(age / 0.115, 0.0, 1.0);
+            let radius = 0.009 * energy;
+            let spread = sqrt(radius * radius + px * px);
+            let dx = abs(x - 0.5) - 0.075 * t;
+            let h = max(-age, 0.0) * rain_speed(seed) + 0.20 * t * (1.0 - t) * energy;
+            let half_length = mix(0.058, spread, smoothstep(-0.009, 0.006, age));
+            let d = vec2(dx / spread, (in.above_base - h) / half_length);
+            let drop = exp(-dot(d, d)) * (radius / spread) * (1.0 - smoothstep(0.65, 1.0, t))
+                * (1.0 - smoothstep(0.65, 1.18, in.above_base));
+            cover = max(cover, drop);
+            impact = drop * smoothstep(-0.03, 0.0, age);
+        }
         if in.air.w == 1u && in.above_base < 0.10 {
             // At the ground the phase counts down. Before this cell's
             // head arrives, the previous impact belongs to the next row.
@@ -263,8 +291,9 @@ fn fs(in: VOut) -> WeatherOut {
                 let delta = vec2(abs(side) - reach, in.above_base - 4.0 * lift * t * (1.0 - t));
                 let bead = exp(-dot(delta, delta) / (blur * blur));
                 let weight = select(0.64 * smoothstep(0.58, 0.84, energy), 1.0, primary);
-                impact = smoothstep(0.0, 0.022, room) * bead * weight * (radius * radius / (blur * blur))
+                let spray = smoothstep(0.0, 0.022, room) * bead * weight * (radius * radius / (blur * blur))
                     * (1.0 - smoothstep(0.55, 1.0, t)) * (1.0 - smoothstep(5.0, 9.0, length(in.rel)));
+                impact = max(impact, spray);
                 cover = max(cover, impact);
             }
         }

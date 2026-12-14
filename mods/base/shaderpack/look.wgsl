@@ -47,6 +47,28 @@ fn local_rain() -> f32 {
     return scene.weather_flow.z;
 }
 
+// Larger drops and the wet surface use the same clock and point of
+// impact. The weather billboard turns about this point, so a turn of
+// the camera cannot slide a ring across the ground. Match scene.eye's
+// 8192-block wrap, including columns straddling the origin.
+struct RainStrike {
+    offset: vec2<f32>,
+    age: f32,
+    energy: f32,
+}
+
+fn rain_strike(column: vec2<i32>) -> RainStrike {
+    let cell = column & vec2(8191);
+    let offset = (vec2(cloud_hash(821u, cell), cloud_hash(823u, cell)) - 0.5) * 0.36;
+    let period = mix(0.56, 0.81, cloud_hash(827u, cell));
+    let clock = scene.params.w / period + cloud_hash(829u, cell);
+    let strike_index = u32(floor(clock));
+    // Reserve time before the strike for the trail, and after it for
+    // the second crest to decay. Change the seed only between strikes.
+    let age = (fract(clock) - 0.25) * period - 0.06 * cloud_hash(839u + strike_index, cell);
+    return RainStrike(offset, age, mix(0.48, 1.0, cloud_hash(853u + strike_index, cell)));
+}
+
 // How wet the ground is where the player is, 0..1: it wets as rain falls and dries over minutes
 // after (`scene.canopy.y`, the engine's, at the pace the base mod's air gives).
 fn ground_wet() -> f32 {
@@ -5427,6 +5449,38 @@ const OPT_CINEMATIC_BOKEH: u32 = 159u;
 const OPT_FOCUS_DISTANCE: u32 = 173u;
 const OPT_LAMP_SHADOWS: u32 = 177u;
 const OPT_LAMP_MIST: u32 = 191u;
+
+fn lamp_mist_on() -> bool {
+    if BAKED {
+        return BAKE_OPT_191 > 0.5;
+    }
+    return fantasy_opt(OPT_LAMP_MIST) > 0.5;
+}
+
+// The head of the table contains flames only, so fire_lit never
+// animates a steady bronze lantern. Merge the two sorted groups using
+// the engine's five-bit mask, with no extra GPU buffer or per-pixel sort.
+// Older engines leave y and z zero and retain the original flame list.
+fn local_lamp_count() -> f32 {
+    return scene.flame_info.x + scene.flame_info.y;
+}
+
+fn local_lamp(i: u32) -> vec4<f32> {
+    let bits = u32(scene.flame_info.z);
+    let flag = 1u << i;
+    let before = countOneBits(bits & (flag - 1u));
+    let first_steady = FLAMES - u32(scene.flame_info.y);
+    return scene.flames[select(i - before, first_steady + before, (bits & flag) != 0u)];
+}
+
+// Fade the last candidate as it trades places with the fifth.
+fn lamp_weight(i: u32) -> f32 {
+    if local_lamp_count() <= 4.0 {
+        return 1.0;
+    }
+    return smoothstep(0.0, 1.5, length(local_lamp(4u).xyz) - length(local_lamp(i).xyz));
+}
+
 // `base:look_atm_multi`: the sky's multiple scattering's background as a multiple of Bliss's (`atm_multi_k`).
 const OPT_ATM_MULTI: u32 = 105u;
 // `base:look_atm_bg`: the drawn sky's and the sky straight down's background alone, as a multiple

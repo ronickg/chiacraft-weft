@@ -1105,13 +1105,6 @@ fn lamp_shadows_on() -> bool {
     return fantasy_opt(OPT_LAMP_SHADOWS) > 0.5;
 }
 
-fn lamp_mist_on() -> bool {
-    if BAKED {
-        return BAKE_OPT_191 > 0.5;
-    }
-    return fantasy_opt(OPT_LAMP_MIST) > 0.5;
-}
-
 // Segment traversal for local emitters. Both ends are camera relative.
 // Work within the eye's cube until the integer lookup to preserve the
 // fractional part even far beyond the shader's wrapped noise domain.
@@ -1146,30 +1139,6 @@ fn lamp_path(emitter: vec3<f32>, receiver: vec3<f32>) -> f32 {
         }
     }
     return transmission;
-}
-
-// The head of the table contains flames only, so fire_lit never
-// animates a steady bronze lantern. Merge the two sorted groups using
-// the engine's five-bit mask, with no extra GPU buffer or per-pixel sort.
-// Older engines leave y and z zero and retain the original flame list.
-fn local_lamp_count() -> f32 {
-    return scene.flame_info.x + scene.flame_info.y;
-}
-
-fn local_lamp(i: u32) -> vec4<f32> {
-    let bits = u32(scene.flame_info.z);
-    let flag = 1u << i;
-    let before = countOneBits(bits & (flag - 1u));
-    let first_steady = FLAMES - u32(scene.flame_info.y);
-    return scene.flames[select(i - before, first_steady + before, (bits & flag) != 0u)];
-}
-
-// Fade the last candidate as it trades places with the fifth.
-fn lamp_weight(i: u32) -> f32 {
-    if local_lamp_count() <= 4.0 {
-        return 1.0;
-    }
-    return smoothstep(0.0, 1.5, length(local_lamp(4u).xyz) - length(local_lamp(i).xyz));
 }
 
 // Round only convex edges of full, solid material cubes. A neighbouring
@@ -1440,7 +1409,10 @@ fn lamp_mist(rel: vec3<f32>) -> vec3<f32> {
         let carried = lamp_scatter(scene.hand.xyz, dir, depth, 2.0);
         glow += bliss_block_light(hand * 0.85) * carried * 0.4;
     }
-    return glow * medium * 0.65;
+    // In rain the screen fog pass handles the broad halo, including
+    // empty sky. Keep a smaller voxel-shadowed component at surfaces.
+    let share = select(0.0, local_rain() * rain_fog_at(scene.eye.y), one_fog_on());
+    return glow * medium * mix(0.65, 0.32, share);
 }
 
 fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32, lamps_mask: LampMask) -> vec3<f32> {
@@ -1816,9 +1788,9 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
                 let blur = clamp(MAT_NVAR * 4.0, 0.0, 0.62);
                 let level = near * mix(film * (0.19 + blur), 0.97, layer.filled);
                 wet_n = normalize(mix(n, n0, level));
-                let strength = local_rain() * layer.filled * (1.0 - smoothstep(5.0, 10.0, in.dist));
+                let strength = local_rain() * layer.filled * (1.0 - smoothstep(4.0, 9.0, in.dist));
                 if strength > 0.001 {
-                    let ripple = film_rings(in.pos.xz, scene.params.w) * strength;
+                    let ripple = film_rings(g.cam_frac.xz + in.rel.xz, in.dist) * strength;
                     wet_n = normalize(wet_n + vec3(ripple.x, 0.0, ripple.y));
                 }
             }
@@ -2492,20 +2464,44 @@ fn film_finish(in: VOut) -> f32 {
 // Share the actual film normal with the screen reflection's Fresnel term.
 var<private> FILM_NORMAL: vec3<f32> = vec3(0.0, 1.0, 0.0);
 
-// Four nearest cells suffice: a centre jitters by at most 0.17 cells
-// and its last crest fades before a radius of 0.8. The centre changes
-// only between impacts. The surface stays still when it stops raining.
-fn film_rings(xz: vec2<f32>, time: f32) -> vec2<f32> {
-    let p = xz * 2.2;
+// A compact damped wave. Both the leading crest and the return
+// trough fade before the next strike, with zero slope at the centre.
+fn strike_wave(delta: vec2<f32>, front: f32, width: f32) -> vec2<f32> {
+    let d = length(delta);
+    let x = (d - front) / width;
+    return delta / max(d, width) * x * exp2(-1.6 * x * x);
+}
+
+fn film_rings(local: vec2<f32>, dist: f32) -> vec2<f32> {
+    let origin = g.cam_cube.xz * 16;
+    let cell_id = vec2<i32>(floor(local));
+    let strike = rain_strike(origin + cell_id);
+    let age = strike.age;
+    var major = vec2(0.0);
+    if age > 0.0 && age < 0.35 {
+        let delta = fract(local) - 0.5 - strike.offset;
+        let front = 0.76 * age;
+        let envelope = smoothstep(0.0, 0.028, age) * (1.0 - smoothstep(0.08, 0.35, age));
+        let width = 0.019 + 0.032 * age + 0.003 * dist;
+        let lead = strike_wave(delta, front, width);
+        let echo = strike_wave(delta, front - 0.066, width) * smoothstep(0.08, 0.14, age);
+        // The nearest possible block edge is 0.32 from the impact.
+        major = (lead + 0.48 * echo) * (0.28 * strike.energy * envelope)
+            * (1.0 - smoothstep(0.26, 0.315, length(delta)));
+    }
+    // Smaller untracked strikes. Two cells per block keep the pattern
+    // continuous as the camera origin shifts between cubes.
+    let p = local * 2.0;
     let base = vec2<i32>(floor(p - 0.5));
     var slope = vec2(0.0);
     for (var i = 0; i < 4; i++) {
         let cell = base + vec2(i & 1, i >> 1u);
-        let phase = cloud_hash(129u, cell);
-        let clock = time * (1.15 + 0.7 * phase) + phase * 11.0;
+        let key = cell + origin * 2;
+        let phase = cloud_hash(129u, key);
+        let clock = scene.params.w * (1.15 + 0.7 * phase) + phase * 11.0;
         let age = fract(clock);
         let seed = u32(floor(clock));
-        let jitter = vec2(cloud_hash(seed, cell), cloud_hash(seed + 941u, cell));
+        let jitter = vec2(cloud_hash(seed, key), cloud_hash(seed + 941u, key));
         let offset = p - vec2<f32>(cell) - (0.33 + 0.34 * jitter);
         let d = length(offset);
         let x = d - 0.62 * age;
@@ -2513,7 +2509,7 @@ fn film_rings(xz: vec2<f32>, time: f32) -> vec2<f32> {
         let fade = smoothstep(0.0, 0.09, age) * (1.0 - smoothstep(0.2, 1.0, age));
         slope += offset / max(d, 0.04) * wave * fade * (1.0 - smoothstep(0.65, 0.79, d));
     }
-    return slope * 1.45;
+    return major + slope * 1.75;
 }
 
 // Damp pores change diffuse colour before enough water accumulates
@@ -2573,9 +2569,11 @@ fn lamp_lobe(to: vec3<f32>, mirror: vec3<f32>, n: vec3<f32>, coat: LampFinish) -
         // Broaden along the view at grazing angles. Preserve a
         // narrower cross-streak across a continuous water film.
         let spread = (1.0 - cosine) * 0.48 + lateral * lateral * 1.24;
-        let core = exp2(-spread * coat.gloss * 3.6);
+        // Resolve a narrow reflection inside the wet highlight. The
+        // moving film normal steers it away from individual wave crests.
+        let core = exp2(-spread * coat.gloss * 5.4);
         let skirt = exp2(-spread * coat.gloss * 0.48);
-        water = (2.2 * core + 0.26 * skirt) * coat.film;
+        water = (2.65 * core + 0.22 * skirt) * coat.film;
     }
     return (base + vec3(water)) * facing / (1.0 + d2 * 0.09);
 }
@@ -2615,13 +2613,16 @@ fn lamp_sheen(in: VOut, n: vec3<f32>, film: f32, mat: Mat, lamps_mask: LampMask,
     }
     if level > 0.2 && bulbs > 0u {
         var peak = vec3(0.0);
+        var total = vec3(0.0);
         for (var i = 0u; i < bulbs; i++) {
             let f = local_lamp(i);
             let to = f.xyz - in.rel;
             let predicted = floor(f.w) - dot(abs(to), vec3(1.0));
             let match_k = 1.0 - smoothstep(1.0, 4.0, abs(predicted - level * 15.0));
             let weight = lamp_weight(i) * lamps_mask.sheen[i];
-            peak = max(peak, weight * match_k * lamp_lobe(to, mirror, n, coat));
+            let reflected = weight * match_k * lamp_lobe(to, mirror, n, coat);
+            peak = max(peak, reflected);
+            total += reflected;
         }
         if any(peak > vec3(0.0)) {
             // Use the local light's hue but avoid attenuating its reflection
@@ -2631,7 +2632,10 @@ fn lamp_sheen(in: VOut, n: vec3<f32>, film: f32, mat: Mat, lamps_mask: LampMask,
             let hue = in.light.yzw / level;
             let water = smoothstep(0.0, 0.48, film);
             let source = mix(hue, sqrt(hue), 0.83 * water) * mix(level, max(level, 0.94), water);
-            sheen += bliss_block_light(source) * peak * smoothstep(0.2, 0.36, level);
+            // Keep the dry response. On standing water blend overlapping
+            // lamps without summing their full diffuse light a second time.
+            let reflected = peak + (total - peak) * (0.55 * wet);
+            sheen += bliss_block_light(source) * reflected * smoothstep(0.2, 0.36, level);
         }
     }
     return sheen * (1.0 - smoothstep(9.0, 14.0, in.dist));

@@ -282,6 +282,63 @@ fn fs_low(in: VOut) -> @location(0) vec4<f32> {
     return post_low(pass_.slot, px);
 }
 
+// A broad rain halo belongs to the air, including rays through
+// leaves that terminate on the sky. Integrate it once at the chosen
+// fog resolution. The world pass retains the local voxel shadows.
+fn shower_light(rel: vec3<f32>, pass_: Pass) -> vec3<f32> {
+    if DRY || !lamp_mist_on() || scene.rt.x > 1.5 || !land_from_sky() || local_rain() <= 0.0 {
+        return vec3(0.0);
+    }
+    let count = min(4u, u32(local_lamp_count()));
+    let rain = local_rain() * rain_fog_at(scene.eye.y) * (1.0 - cave_k())
+        * smoothstep(0.1, 0.75, scene.frame_look.y) * fog_strength();
+    if count == 0u || rain <= 0.0 {
+        return vec3(0.0);
+    }
+    let depth = max(length(rel), 0.001);
+    let dir = rel / depth;
+    var light = 0.0;
+    for (var i = 0u; i < count; i++) {
+        let lamp = local_lamp(i);
+        let at = lamp.xyz;
+        let centre = dot(at, dir);
+        let radius2 = 16.0;
+        let d2 = max(0.0, dot(at, at) - centre * centre);
+        if d2 >= radius2 || centre <= 0.0 || centre >= depth + 4.0 {
+            continue;
+        }
+        // Visibility of the lamp centre limits spill through nearby walls.
+        // Fade at screen edges where there is no depth to consult.
+        let clip = scene.view_proj * vec4(at, 1.0);
+        if clip.w <= 0.0 {
+            continue;
+        }
+        let ndc = clip.xy / clip.w;
+        let edge = 1.0 - smoothstep(0.78, 1.0, max(abs(ndc.x), abs(ndc.y)));
+        let range = length(at);
+        let weight = lamp_weight(i) * edge * (1.0 - smoothstep(11.0, 16.0, range));
+        if weight <= 0.0 {
+            continue;
+        }
+        let uv = ndc * vec2(0.5, -0.5) + 0.5;
+        let gap = range - length(view_rel(uv, pass_));
+        let visible = 1.0 - smoothstep(0.88, 1.8, gap);
+        // Integrate a softened inverse-square falloff analytically,
+        // clipping the segment at both the eye and the opaque depth.
+        let span = sqrt(radius2 - d2);
+        let a = max(-centre, -span);
+        let b = min(depth - centre, span);
+        let inv = inverseSqrt(0.8 + d2);
+        let integral = max(0.0, atan(b * inv) - atan(a * inv)) * inv;
+        let p = dir.xz * min(depth, centre) - at.xz;
+        let density = 1.0 + 0.23 * fire_noise2(p * 0.5 - scene.weather_flow.xy * 0.15, 157u);
+        let radial = 1.0 - d2 / radius2;
+        let power = floor(lamp.w) / 15.0;
+        light += power * power * weight * visible * density * radial * radial * integral;
+    }
+    return bliss_block_light(vec3(0.9)) * min(0.034 * rain, 0.06) * (light / (1.0 + 0.18 * light));
+}
+
 // The one fog (`one_fog`: Bliss's fog and air) over the world's image, before temporal
 // anti-aliasing (the engine's pass before TAA, run while `core:ground_map` is on): marched once per
 // pixel to the depth there (the nearest surface, water's too; the sky to the march's far end). In
@@ -306,7 +363,12 @@ fn fs_pre_taa(in: VOut) -> @location(0) vec4<f32> {
         return vec4(color.rgb * f.a + f.rgb, color.a);
     }
     look_init();
-    return vec4(one_fog(color.rgb, cloud_fog_span(in.uv, view_rel(in.uv, pass_))), color.a);
+    let rel = cloud_fog_span(in.uv, view_rel(in.uv, pass_));
+    let fogged = one_fog(color.rgb, rel);
+    if dbg == 3u || dbg == 4u || dbg == 5u {
+        return vec4(fogged, color.a);
+    }
+    return vec4(fogged + shower_light(rel, pass_), color.a);
 }
 
 fn fog_pass_enabled() -> bool {
@@ -328,7 +390,9 @@ fn fs_pre_taa_half(in: VOut) -> @location(0) vec4<f32> {
     let full = vec2<i32>(textureDimensions(textures[render_target(pass_.depth)]));
     let at = min(vec2<i32>(in.clip.xy) * 2, full - vec2(1));
     let uv = (vec2<f32>(at) + 0.5) / vec2<f32>(full);
-    return one_fog_parts(cloud_fog_span(uv, view_rel(uv, pass_)));
+    let rel = cloud_fog_span(uv, view_rel(uv, pass_));
+    let fog = one_fog_parts(rel);
+    return vec4(fog.rgb + shower_light(rel, pass_), fog.a);
 }
 
 // The half-size fog at full pixel `px` (Bliss's BilateralUpscale, method only): its own half pixel and the
