@@ -2184,7 +2184,13 @@ fn lightning_glow_at(rel: vec3<f32>) -> vec3<f32> {
         return vec3(0.0);
     }
     let d = rel - end.xyz;
-    return vec3(0.75, 0.8, 1.0) * scene.lightning_start[0].w * 3.0 / (1.0 + dot(d, d) / (180.0 * 180.0));
+    // The diffuse pool belongs to the impact site. Long paths through
+    // rain attenuate it further, otherwise a strike across the valley
+    // can illuminate nearby sand as if it were under the channel.
+    let distance2 = dot(d, d);
+    let pool = 1.0 / (1.0 + distance2 / (180.0 * 180.0));
+    let transmission = 1.0 / (1.0 + distance2 * rain_amount() / (370.0 * 370.0));
+    return vec3(0.75, 0.8, 1.0) * scene.lightning_start[0].w * (3.0 * pool * transmission);
 }
 
 // Project the segment onto the ray, clipped by opaque terrain. Keep the
