@@ -1747,7 +1747,6 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     // Rain on the ground (`rain_on_ground`, look.wgsl: the path tracer's pixels take it too).
     let leafy = in.kind.z != 0u || in.kind.x == TINT_FOLIAGE;
     FILM_SHARE = 1.0;
-    FILM_SLOPE = vec2(0.0);
     var wet_n = n;
     var film = 0.0;
     var absorbed = 0.0;
@@ -1767,13 +1766,17 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
                 FILM_SHARE = wet_coverage(in, film, pores, mat);
                 // A continuous film levels fine relief before drop rings
                 // disturb it. Thin wet spots still follow individual stones.
-                let level = film * near * smoothstep(0.43, 0.94, FILM_SHARE);
-                wet_n = normalize(mix(n, n0, level * 0.72));
+                let filled = smoothstep(0.31, 0.85, FILM_SHARE);
+                // Floor the smoothing on rough wet stone to keep its
+                // texel normals from flashing at grazing angles.
+                let blur = clamp(MAT_NVAR * 4.0, 0.0, 0.62);
+                let level = near * film * mix(0.26 + blur, 0.92, filled);
+                wet_n = normalize(mix(n, n0, level));
                 let strength = local_rain() * smoothstep(0.35, 0.85, FILM_SHARE)
                     * smoothstep(0.8, 0.98, n0.y) * (1.0 - smoothstep(5.0, 10.0, in.dist));
                 if strength > 0.001 {
-                    FILM_SLOPE = film_rings(in.pos.xz, scene.params.w) * strength;
-                    wet_n = normalize(wet_n + vec3(FILM_SLOPE.x, 0.0, FILM_SLOPE.y));
+                    let ripple = film_rings(in.pos.xz, scene.params.w) * strength;
+                    wet_n = normalize(wet_n + vec3(ripple.x, 0.0, ripple.y));
                 }
             }
         } else if !remix_rain_on() && in.light.x > 0.82 {
@@ -1791,6 +1794,7 @@ fn shade_soft_lit(in: VOut, albedo_in: vec4<f32>, soft: f32) -> vec4<f32> {
     // A coating near a blocker sees less of the sky.
     if film > 0.0 {
         FILM_SHARE *= mix(0.36, 1.0, contact);
+        FILM_NORMAL = wet_n;
     }
     if dot(grain, grain) > 0.5 && snow < 1.0 {
         let sheen = wood_sheen(in, mat, n, grain, light, lamps_mask, max(film, absorbed));
@@ -2390,7 +2394,8 @@ fn mat_shine(in: VOut, m_in: Mat, n: vec3<f32>, albedo: vec3<f32>, light: vec3<f
 // about which parts of the stone are smooth enough to mirror.
 var<private> FILM_SHARE: f32 = 1.0;
 
-var<private> FILM_SLOPE: vec2<f32> = vec2(0.0);
+// Share the actual film normal with the screen reflection's Fresnel term.
+var<private> FILM_NORMAL: vec3<f32> = vec3(0.0, 1.0, 0.0);
 
 // Four nearest cells suffice: a centre jitters by at most 0.17 cells
 // and its last crest fades before a radius of 0.8. The centre changes
@@ -2424,9 +2429,13 @@ fn wet_coverage(in: VOut, film: f32, pores: f32, mat: Mat) -> f32 {
     let water = clamp(scene.canopy.z, 0.0, 1.0);
     // Retain water in shallow joints without needing exaggerated POM.
     let hollow = select(0.0, max(1.0 - mat.height, 1.0 - mat.ao), mat.has);
-    let pool = basins + 0.32 * grain + 0.45 * hollow + 0.5 * water - 0.38 * (1.0 - film);
-    let filled = smoothstep(-0.17, 0.42, pool - pores * 0.18);
-    let coat = mix(0.13, 0.96, filled) * (0.93 + 0.07 * grain) * (1.0 - pores * 0.26);
+    // Rain joins small depressions first. A porous raised face
+    // retains a thin, rough film between the pools.
+    let pool = 0.78 * basins + 0.21 * grain + 0.65 * hollow + 0.52 * water
+        + 0.10 * film - 0.38 * (1.0 - film) - 0.24 * pores;
+    let filled = smoothstep(-0.19, 0.48, pool);
+    let skin = mix(0.42, 0.15, pores);
+    let coat = mix(skin, 0.98, filled) * (0.96 + 0.04 * grain);
     return mix(coat, 1.0, smoothstep(12.0, 24.0, in.dist));
 }
 
@@ -2448,7 +2457,9 @@ fn lamp_lobe(to: vec3<f32>, mirror: vec3<f32>, n: vec3<f32>, coat: LampFinish) -
     var water = 0.0;
     if coat.film > 0.0 {
         let lateral = dot(l, cross(n, mirror));
-        let spread = (1.0 - cosine) * 0.60 + lateral * lateral * 0.95;
+        // Broaden along the view at grazing angles. Preserve a
+        // narrower cross-streak across a continuous water film.
+        let spread = (1.0 - cosine) * 0.48 + lateral * lateral * 1.24;
         let core = exp2(-spread * coat.gloss * 3.6);
         let skirt = exp2(-spread * coat.gloss * 0.48);
         water = (2.2 * core + 0.26 * skirt) * coat.film;
@@ -2474,15 +2485,16 @@ fn lamp_sheen(in: VOut, n: vec3<f32>, film: f32, mat: Mat, lamps_mask: LampMask,
     let dry = f * (finish * (1.0 - wet) * polish * (0.5 + 2.5 * polish));
     var coat = LampFinish(dry, 3.0 + 68.0 * polish * polish, 0.0, 0.0);
     if film > 0.0 {
-        let texture_k = noise3(in.pos * 3.5);
+        // Smooth puddles carry a continuous image of the lamp. Break
+        // it up only on exposed rough peaks, fading fine grain early.
         let relief = fire_noise2(in.pos.xz * 13.0, 141u);
-        let breakup = mix(1.0, smoothstep(-0.62, 0.37, relief),
-            0.84 * (1.0 - smoothstep(3.0, 8.0, in.dist)));
+        let breakup = mix(1.0, smoothstep(-0.7, 0.36, relief),
+            0.68 * (1.0 - wet) * (1.0 - smoothstep(3.0, 8.0, in.dist)));
         let grazing = 1.0 - ndv;
-        let gain = (0.48 + 4.4 * FILM_SHARE) * (1.0 + grazing * grazing);
+        let gain = (0.62 + 4.0 * FILM_SHARE) * (0.84 + 1.30 * grazing * grazing);
         let finish_gloss = select(1.0, mix(0.42, 1.35, polish), mat.has);
-        coat.gloss = mix(44.0 * finish_gloss, 135.0, wet);
-        coat.film = film * gain * breakup * (0.22 + texture_k * 0.78);
+        coat.gloss = mix(39.0 * finish_gloss, 152.0, wet);
+        coat.film = film * gain * breakup;
     }
     var sheen = vec3(0.0);
     if hand > 0.0 {
@@ -2551,7 +2563,7 @@ fn rain_mirror_alpha(in: VOut) -> f32 {
     if w <= 0.0 || in.kind.z != 0u || in.kind.x == TINT_FOLIAGE {
         return 0.0;
     }
-    let normal = normalize(in.normal + vec3(FILM_SLOPE.x, 0.0, FILM_SLOPE.y));
+    let normal = normalize(FILM_NORMAL);
     let ndv = clamp(dot(normal, -normalize(in.rel)), 0.0, 1.0);
     let f = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
     let gloss = 1.0 - clamp((1.0 - w) * (1.0 - w) * 1.6, 0.0, 0.85);
@@ -3312,6 +3324,7 @@ fn opaque(in: VOut) -> vec4<f32> {
         albedo = backed_hole(in, nuv);
     }
     albedo = far_flat(in, albedo);
+    FILM_NORMAL = in.normal;
     let lit = shade(in, albedo);
     return vec4(lit.rgb, mirror_alpha(in, albedo.rgb));
 }
