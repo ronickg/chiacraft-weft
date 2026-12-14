@@ -2656,6 +2656,11 @@ impl WorldRenderer {
     /// The two passes of a run of `kind` (0 faces, 1 quads) and `layer` (1 cutout) when cutout
     /// blocks are split (`cutout_split`): depth, then shade.
     fn split_of(&self, kind: u8, layer: u8) -> Option<(PipelineId, PipelineId)> {
+        // The cube prepass already covers both faces and quads. Keep
+        // the Equal draw in that case, including the coplanar alpha test.
+        if self.prepass_now {
+            return None;
+        }
         let s = self.cutout_split?;
         (layer == 1 && kind < 2).then(|| (s[kind as usize * 2], s[kind as usize * 2 + 1]))
     }
@@ -5897,6 +5902,9 @@ impl WorldRenderer {
             let (_, layer, _, id, base, max) = groups[i];
             if layer > 0 && !cpu_opaque_drawn {
                 self.emit(list, 0..firsts);
+                // The table is layer-major. Split the expensive foreground
+                // shading once at this boundary, never per page or mesh.
+                crate::diag::probe(list, "cube_opaque");
                 cpu_opaque_drawn = true;
             }
             self.bind_run(list, pipe, buf, self.table.out.as_ref().map_or(obuf, |o| o.origins));
@@ -5947,6 +5955,9 @@ impl WorldRenderer {
         self.far_table.cap_miss.log("far table");
         if !cpu_opaque_drawn {
             self.emit(list, 0..firsts);
+            crate::diag::probe(list, "cube_opaque");
+        } else if !old_order() {
+            crate::diag::probe(list, "table_cutout");
         }
         self.emit(list, firsts..self.translucent);
         self.emit_far_table(list, false);

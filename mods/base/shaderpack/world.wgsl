@@ -2060,25 +2060,45 @@ fn pom_wrap(uv: vec2<f32>) -> vec2<f32> {
     return select(uv, fract(uv), (uv < vec2(0.0)) | (uv > vec2(1.0)));
 }
 
-// The smooth march's height at `uv` (wrapped round the tile): near (under mip 1), filtered here in
-// full precision from the four texels round it, wrapping across the tile's edge as the next block
-// continues it. The sampler's bilinear weights come in 1/256 of a texel: where parallax stretches a
-// rivet's side across a hundred pixels, those steps drew its edge as a saw-tooth (mm8-mm10; neither
-// more steps nor finer refinement changed it). Further, the sampler's own filtering.
-fn pom_height(ni: u32, uv: vec2<f32>, lod: f32) -> f32 {
+// Each smooth parallax ray keeps its last four heights through the
+// march and refinement. The interpolation weights still change every
+// step. Filter in f32 to keep steep bevels smooth at grazing angles.
+struct PomFootprint {
+    cell: vec2<i32>,
+    heights: vec4<f32>,
+}
+
+fn pom_heights(ni: u32, cell: vec2<i32>, dims: vec2<i32>) -> vec4<f32> {
+    let b = cell + vec2(1);
+    if all(cell >= vec2(0)) && all(b < dims) {
+        // A gather centred between the four texels returns BL, BR, TR, TL.
+        return textureGather(3, textures[ni], nearest_clamp, vec2<f32>(b) / vec2<f32>(dims)).wzxy;
+    }
+    // pom_wrap limits uv to [0, 1]. At a tile edge the sampler
+    // clamps, so fetch the wrapped pair on each axis explicitly.
+    let a = select(cell, dims - vec2(1), cell < vec2(0));
+    let z = select(b, vec2(0), b >= dims);
+    return vec4(textureLoad(textures[ni], a, 0).a,
+                textureLoad(textures[ni], vec2(z.x, a.y), 0).a,
+                textureLoad(textures[ni], vec2(a.x, z.y), 0).a,
+                textureLoad(textures[ni], z, 0).a);
+}
+
+fn pom_height(ni: u32, uv: vec2<f32>, lod: f32, dims: vec2<i32>, cache: ptr<function, PomFootprint>) -> f32 {
     if lod >= 1.0 {
         return mat_height(ni, uv, lod);
     }
-    let dims = vec2<i32>(textureDimensions(textures[ni], 0));
     let p = uv * vec2<f32>(dims) - 0.5;
-    let i0 = vec2<i32>(floor(p));
+    let cell = vec2<i32>(floor(p));
+    if any(cell != (*cache).cell) {
+        (*cache).cell = cell;
+        (*cache).heights = pom_heights(ni, cell, dims);
+    }
     let f = p - floor(p);
-    let a = (i0 % dims + dims) % dims;
-    let b = (a + vec2(1)) % dims;
-    let h00 = textureLoad(textures[ni], a, 0).a;
-    let h10 = textureLoad(textures[ni], vec2(b.x, a.y), 0).a;
-    let h01 = textureLoad(textures[ni], vec2(a.x, b.y), 0).a;
-    let h11 = textureLoad(textures[ni], b, 0).a;
+    let h00 = (*cache).heights.x;
+    let h10 = (*cache).heights.y;
+    let h01 = (*cache).heights.z;
+    let h11 = (*cache).heights.w;
     let top = pom_step_mix(h00, h10, f.x);
     let bottom = pom_step_mix(h01, h11, f.x);
     // Down the cell: steep where either column jumps.
@@ -2238,6 +2258,12 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
     // than two steps' worth (a rivet's or bevel's edge, which even steps jumped over and drew as a
     // saw-tooth, mm8); the crossing then narrowed by halving the last step (3 times, 5 from High)
     // and placed between the two ends by their heights (the secant, from High).
+    // -1 is a valid wrapped cell along either edge.
+    var cache = PomFootprint(vec2(-2), vec4(0.0));
+    var dims = vec2(0);
+    if f >= 0.0 && lod < 1.0 {
+        dims = vec2<i32>(textureDimensions(textures[ni], 0));
+    }
     var st = step;
     for (var i = 0; i < rolled(192); i++) {
         if f < 0.0 {
@@ -2247,7 +2273,7 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
             break;
         }
         let fnext = min(f + st, 1.0);
-        let h = pom_height(ni, pom_wrap(in.uv + span * fnext), lod);
+        let h = pom_height(ni, pom_wrap(in.uv + span * fnext), lod, dims, &cache);
         if 1.0 - fnext <= h {
             var lo = f;
             var hi = fnext;
@@ -2259,7 +2285,7 @@ fn pom_uv(in: VOut, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
                     break;
                 }
                 let mid = 0.5 * (lo + hi);
-                let hm = pom_height(ni, pom_wrap(in.uv + span * mid), lod);
+                let hm = pom_height(ni, pom_wrap(in.uv + span * mid), lod, dims, &cache);
                 if 1.0 - mid <= hm {
                     hi = mid;
                     h_hi = hm;
@@ -3514,7 +3540,7 @@ fn fs_cutout(in_leaf: VOut) -> WorldOut {
     BLADE_N = blade_normal(in);
     // Also where the cubes end (`band_left`): the engine draws the fading band's cutout blocks
     // with this too (no fading twin: one compile, first-compile-2).
-    if cutout_thinned(in) || band_left(in) {
+    if cutout_hidden(in) {
         discard;
     }
     let du = dpdx(in.uv) * mip_scale();
@@ -3588,7 +3614,7 @@ fn fs_gb_opaque(in: VOut) -> GbOut {
 // Cut as `fs_cutout` cuts, so it lands where the world's pass drew.
 @fragment
 fn fs_gb_cutout(in: VOut) -> GbOut {
-    if cutout_thinned(in) {
+    if cutout_hidden(in) {
         discard;
     }
     let du = dpdx(in.uv) * mip_scale();
@@ -3626,12 +3652,22 @@ fn cutout_thinned(in: VOut) -> bool {
     return false;
 }
 
+// All passes must leave the same pixels to distant terrain. Writing
+// depth for a fading leaf would hide the LOD behind its discarded color.
+fn cutout_hidden(in: VOut) -> bool {
+    return cutout_thinned(in) || band_left(in);
+}
+
 fn cutout_albedo(in: VOut) -> vec4<f32> {
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
     mat_place(in, nuv, du, dv);
-    return shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv));
+    let albedo = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv));
+    if in.kind.w == 2u && albedo.a <= cutout_edge(in, nuv, du, dv) {
+        return backed_hole(in, nuv);
+    }
+    return albedo;
 }
 
 // Cut as `fs_cutout` cuts (`cutout_edge`), so the shading finds its depth wherever it drew.
@@ -3640,10 +3676,16 @@ fn fs_cutout_depth(in: VOut) {
     let du = dpdx(in.uv) * mip_scale();
     let dv = dpdy(in.uv) * mip_scale();
     let nuv = nearest_uv(in.size, in.uv, du, dv);
-    let a = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv)).a;
-    let edge = cutout_edge(in, nuv, du, dv);
-    if cutout_thinned(in) || (a <= edge && in.kind.w != 2u) {
+    if cutout_hidden(in) {
         discard;
+    }
+    // Backed holes are filled by the color pass. They always cover
+    // depth, so no albedo, overlay or custom block shading is needed.
+    if in.kind.w != 2u {
+        let a = shader_cut(in, with_overlay(in, sample_cutout(in, nuv, du, dv), nuv, du, dv)).a;
+        if a <= cutout_edge(in, nuv, du, dv) {
+            discard;
+        }
     }
 }
 
