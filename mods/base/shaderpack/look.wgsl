@@ -3466,7 +3466,7 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
     if w.y >= ceiling || w.y <= base_y - 1.0 {
         return 0.0;
     }
-    let cov = bc_coverage(layer, w);
+    var cov = bc_coverage(layer, w);
     if cov <= 0.001 {
         return 0.0;
     }
@@ -3478,6 +3478,18 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
     let lean = pow(max(w.y - (lo + 20.0), 0.0) / 20.0, 1.5) * 4.0;
     p.x += lean;
     p.z += lean;
+    // Carve billows between the broad cover map and the fine erosion.
+    // Rotate the lattice off the cover axes. Keep this octave in the
+    // light and ground shadow taps so hollows admit light from above.
+    if layer == 0u {
+        let q = vec3(0.8 * p.x + 0.6 * p.z, p.y, 0.8 * p.z - 0.6 * p.x);
+        let billow = noise3(q / vec3(63.0, 38.0, 63.0));
+        let valley = 1.0 - smoothstep(0.19, 0.68, billow);
+        let skirt = 1.0 - smoothstep(lo + 12.0, lo + 60.0, w.y);
+        // Let the densest storm columns stay connected. Only erode
+        // existing cover so the empty-space rejection still holds.
+        cov *= 1.0 - valley * (0.23 + 0.48 * skirt);
+    }
     // Its grain: about 0.7 blocks a texel in the low layer (1.4 in the high), slices 17 blocks apart.
     let c1 = select(vec2(43.2, 34.6), vec2(21.6, 17.3), layer == 0u);
     // The view's grain fractal (`bc_r3f`, 3 octaves), as made since 11-29: one octave's
@@ -3789,7 +3801,7 @@ fn bc_lighting(density: f32, sky: vec3<f32>, sky_scatter: f32, od: f32, sun1: ve
     let tau = max(od, 0.0);
     let powder = 1.0 - exp(-8.0 * density);
     let single = exp(-9.0 * tau);
-    let diffuse = exp(-1.65 * tau);
+    let diffuse = exp(-2.05 * tau);
     let direct = sun1 * single + sun_multi * powder * diffuse * (0.72 + 0.28 * diffuse);
     let depth = clamp(sky_scatter, 0.0, 1.0);
     let core = (1.0 - diffuse) * depth;
@@ -3849,17 +3861,26 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
             let with_density = dens * cumulus;
             if with_density > 1e-5 {
                 let mu_e = cumulus * faded;
+                // Short intervals resolve nearby folds. The more distant
+                // intervals cover the rest of the column. Keep the total
+                // weight at three for a uniformly filled layer.
                 var od = 0.0;
                 for (var j = 0; j < rolled(3); j++) {
-                    od += bc_cumulus(layer, w + l * (20.0 + f32(j) * (20.0 + dither * 20.0)), 0u) * dens;
+                    let distance = vec3(6.0, 23.0, 55.0)[j] + dither * vec3(3.0, 9.0, 24.0)[j];
+                    od += bc_cumulus(layer, w + l * distance, 0u) * dens * vec3(0.55, 0.95, 1.5)[j];
                 }
+                // Sky visibility is independent of the sun direction.
+                // A thick roof blocks diffuse skylight even in overcast
+                // weather. Sample vertically across the slab boundary.
+                let roof = bc_cumulus(layer, w + vec3(0.0, 22.0, 0.0), 0u);
+                let sky_visibility = exp(-2.6 * dens * (0.75 * roof + 0.25 * cumulus));
                 if upper_live {
                     od += upper_density * 2.0 * bc_cumulus(1u, w + projected * max(BC_L1 + 70.0 * dither - w.y, 0.0), 0u);
                 }
                 od += bc_alto(w + projected * max(BC_ALTO - w.y, 0.0)) * 0.1 * (1.0 - abs(l.y));
                 let slab_y = clamp((pos.y - lo) / (hi - lo), 0.0, 1.0);
                 let sky_scatter = select(1.0 - slab_y, 2.0 * slab_y * (1.0 - slab_y), tower);
-                let lit = bc_lighting(with_density, sky * occlusion, sky_scatter, od, sun1, sun_multi, distant);
+                let lit = bc_lighting(with_density, sky * (occlusion * sky_visibility), sky_scatter, od, sun1, sun_multi, distant);
                 let kept = exp(-mult * mu_e);
                 color += max(lit, vec3(0.0)) * ((1.0 - kept) * through);
                 through *= kept;
@@ -6062,7 +6083,10 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     let clearing = scene.weather_flow.w * (1.0 - local_rain()) * rain_fog_at(scene.eye.y)
         * smoothstep(0.0, 0.12, scene.sun.y) * (1.0 - smoothstep(0.32, 0.78, scene.sun.y));
     // Soften the forward aureole without dimming side-lit fog.
-    let direct_fog = sun * (sun_phase / (1.0 + 0.28 * sun_phase));
+    // At low sun the long slant path amplifies forward scattering.
+    // Compress its peak without dimming the solar disc or the water.
+    let slant = 1.0 - smoothstep(0.0, 0.28, abs(scene.sun.y));
+    let direct_fog = sun * (sun_phase / (1.0 + (0.28 + 0.46 * slant) * sun_phase));
     // Thin the night veil near the camera while retaining a luminous
     // horizon. Local dust, storm shafts and cloud shadows stay separate.
     let night_air = (1.0 - smoothstep(-0.22, -0.02, scene.sun.y)) * open;
@@ -6163,11 +6187,11 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         } else {
             lit *= cloud_shadow_map(dir * t);
         }
-        d *= 1.0 - 0.40 * night_air * (1.0 - smoothstep(16.0, 150.0, t));
+        d *= 1.0 - 0.68 * night_air * (1.0 - smoothstep(40.0, 285.0, t));
         let density = d + ds + front_density;
         if density > 0.0 {
             let kept = exp(-density * step);
-            let lit_by = direct_fog * lit + sky_fog;
+            let lit_by = direct_fog * lit + sky_fog * (1.0 - 0.24 * night_air);
             gained += through * (1.0 - kept) * lit_by * (d + ds * gale_tint + front_light) / density;
             through *= kept;
             seen *= mix(1.0, kept, eye_lz);
@@ -7251,7 +7275,7 @@ fn finish_bliss(c_in: vec3<f32>, k: FinishK) -> vec3<f32> {
             // Recover detail without raising black. The extra light rolls
             // off relative to highlights and softens the blue rod response.
             let y = luma(x);
-            let fill = mix(x, vec3(1.0, 1.0, 1.02) * y, 0.52);
+            let fill = mix(x, vec3(y), 0.72);
             // Keep the toe steeper for moonlit surfaces. The rational
             // shoulder limits added energy on lanterns and bright rain.
             let shoulder = 28.0 * y;

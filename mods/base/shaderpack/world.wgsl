@@ -4610,12 +4610,17 @@ fn surface_glint(n: vec3<f32>, v: vec3<f32>, shadow: f32, footprint: f32, water:
         let ray_error = dot(delta, delta);
         var filtered = spec;
         if disc > 0.0 && ray_error < 0.12 {
-            let width2 = 4.0 * (disc + r * max(lh * lh, 0.45));
-            let height2 = 4.0 * (disc + r * 2.5);
+            // At grazing angles cross-slope variation projects to a
+            // narrow streak. Keep the disc and a footprint floor so
+            // unresolved waves still give a continuous path.
+            let grazing = 1.0 - smoothstep(0.06, 0.38, lh);
+            let floor2 = mix(0.45, 0.075 + 0.10 * variance, grazing);
+            let width2 = 4.0 * (disc + r * max(lh * lh, floor2));
+            let height2 = 4.0 * (disc + r * mix(2.5, 1.35, grazing));
             let dy2 = delta.y * delta.y;
             let radius2 = (ray_error - dy2) / width2 + dy2 / height2;
             let solar = exp(-0.5 * radius2) * inverseSqrt(width2 * height2) / 6.2831853;
-            let weight = 0.55 * (1.0 - smoothstep(0.04, 0.12, ray_error))
+            let weight = (0.55 + 0.22 * grazing) * (1.0 - smoothstep(0.04, 0.12, ray_error))
                 * smoothstep(0.0, 0.04, scene.sun.y) * smoothstep(0.0, 0.05, nl);
             filtered = mix(spec, solar * f_ggx, weight);
         }
