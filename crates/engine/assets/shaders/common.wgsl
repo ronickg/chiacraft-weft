@@ -105,18 +105,24 @@ fn water_ripple_normal(swell: vec3<f32>, at: vec2<f32>, to_eye: vec3<f32>, dist:
     let glance = abs(to_eye.y);
     let drift = flow.xy;
     let rain = clamp(flow.z, 0.0, 1.0);
-    let gain = mix(0.30, 0.59, smoothstep(0.04, 0.65, glance));
+    // Long swells set the mean slope. Short crossing wave packets break
+    // up the reflection without rotating the surface when the wind turns.
+    let gain = mix(0.23, 0.48, smoothstep(0.04, 0.65, glance));
     var slope = swell.xz * (gain / max(swell.y, 0.25));
-    // Fade the shortest ripples first as the projected footprint grows.
     let stretch = dist / max(glance, 0.08);
-    if stretch < 90.0 {
+    if stretch < 105.0 {
         let p = at - 0.08 * drift;
+        let envelope = sin(vec2(dot(p, vec2(1.13, 0.77)), dot(p, vec2(-0.68, 1.75)))
+            - time * vec2(1.31, 1.64));
         let a = vec2(0.8, 0.6);
         let b = vec2(-0.28, 0.96);
-        let phase = vec2(dot(p, a), dot(p, b)) * vec2(10.4, 18.3)
-            - time * vec2(5.1, 7.3);
-        let waves = cos(phase) * (vec2(1.0) - smoothstep(vec2(24.0, 12.0), vec2(90.0, 50.0), vec2(stretch)));
-        slope += (a * waves.x + b * waves.y * 0.65) * (0.014 + 0.010 * rain);
+        let c = vec2(0.96, -0.28);
+        let phase = vec3(dot(p, a), dot(p, b), dot(p, c)) * vec3(12.4, 20.3, 31.2)
+            - time * vec3(5.6, 7.3, 9.1) + vec3(envelope.y, envelope.x, envelope.x - envelope.y);
+        // Remove each frequency before its projected wavelength aliases.
+        let fade = vec3(1.0) - smoothstep(vec3(38.0, 18.0, 10.0), vec3(105.0, 62.0, 35.0), vec3(stretch));
+        let waves = cos(phase) * fade * vec3(1.0 + 0.28 * envelope.x, 0.74, 0.46);
+        slope += (a * waves.x + b * waves.y + c * waves.z) * (0.019 + 0.012 * rain);
     }
     let n = weather_chop(normalize(vec3(slope.x, 1.0, slope.y)), at, dist, wind, drift);
     // Limit slopes facing away from the eye smoothly at grazing angles.
