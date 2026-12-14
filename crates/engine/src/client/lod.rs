@@ -3039,9 +3039,11 @@ fn mesh(
             (lo, hi) = (lo.min(y), hi.max(y + 1));
             if let Some((floor, roof)) = cave_gap(words, i, j) {
                 for (dir, by) in [(3, floor - 1), (2, roof)] {
-                    if dir == 3 && !cave_has_floor(words, i, j) {
-                        continue;
-                    }
+                    // A coarse search can stop at the adjacent lip while the
+                    // cave continues below. Close that sampled interval in
+                    // shadow so a view under the roof cannot see the sky.
+                    let truncated_floor = dir == 3 && !cave_has_floor(words, i, j);
+                    let loss = if truncated_floor { CAVE_LIGHT_REACH } else { CAVE_LIGHT_REACH.min(open_reach(i, j)) };
                     let (tex, tint) = face_of(terrain.stone, dir as usize);
                     faces.push(Face {
                         blend: 0,
@@ -3052,7 +3054,7 @@ fn mesh(
                         tint,
                         biome,
                         ao: 0xFF,
-                        light: shade_sky(light, CAVE_LIGHT_REACH.min(open_reach(i, j))),
+                        light: shade_sky(light, loss),
                         part: ALWAYS,
                         cover: None,
                     });
@@ -3196,7 +3198,9 @@ fn mesh(
                             start = end;
                         }
                     };
-                    let under_floor = if cave_has_floor(words, i, j) { i16::MIN as i32 } else { floor };
+                    // Continue the sides below the floor, including a sampled
+                    // floor next to a deeper opening. Keep open shafts open.
+                    let under_floor = if gap.is_some() || cave_has_floor(words, i, j) { i16::MIN as i32 } else { floor };
                     for (a, b, shadow, side) in std::iter::once(sky).chain(below_roof) {
                         for (solid_lo, solid_hi) in [(under_floor, floor), (roof, y + 1)] {
                             let (lo, hi) = (a.max(solid_lo), b.min(solid_hi));
@@ -3214,6 +3218,20 @@ fn mesh(
                     continue;
                 }
                 let mut skirt = ny.min(y - 1) - s - 2;
+                // A coarse edge can interpolate its neighbour up a steep slope,
+                // above the finer tile that actually meets it. Reach down to the
+                // low samples in the two-column border, including the ends of
+                // the step. Interior walls and roofed openings stay unchanged.
+                if edge && s > 1 {
+                    for across in 1..=BORDER {
+                        for along in -1..=1 {
+                            let x = i + di * across + dj * along;
+                            let z = j + dj * across + di * along;
+                            let raw = words[sample_offset(x, z)] as i16 as i32;
+                            skirt = skirt.min(raw - s - 2);
+                        }
+                    }
+                }
                 // Under a sea the wall goes on down to where the ground really is, the tile's
                 // deepest for all (their rows stay alike): seen from the cubes' water at the edge
                 // of the view, a look goes under the floor laid higher.
@@ -5255,6 +5273,7 @@ impl QuadsRule {
 struct SelectCtx<'a> {
     max_level: u32,
     memory_min_level: u32,
+    still: bool,
     split_now: &'a FxHashSet<TileKey>,
     shown_above: &'a FxHashSet<TileKey>,
     /// The let-go splits the charge reads (`Lod::damped_drop_gone` under `core:drop_damp`).
@@ -5311,6 +5330,14 @@ fn select_dist(
         // in it, as the screen-area rule gave it, where DH's first band ends sooner (Ultra's 600 > HIGH's 563).
         let in_ring = (key.distance(p).0 as i32) < view.ring;
         let wanted = if in_ring { 0 } else { dist_level(d, rule) };
+        // A stationary camera should see the same bamboo and fine crowns on a
+        // reopen and a return flight. Use the geometric midpoint of the first
+        // hysteresis band instead of inheriting the approach's level. Keep the
+        // outer bands and the moving camera stable under the existing cap.
+        if ctx.still && key.level == 1 && wanted == 1 {
+            let (unit, base, _) = rule;
+            return d < unit * base * base.sqrt();
+        }
         key.level > wanted || (key.level == wanted && split_now.contains(&key))
     };
     let push = |key: TileKey, tree: &mut FxHashSet<TileKey>, queue: &mut BinaryHeap<_>| {
@@ -5877,6 +5904,8 @@ pub struct Lod {
     /// whether the pick since is the still one (`STILL_PICK`, no split hysteresis).
     moved_at: Instant,
     still_pick: bool,
+    /// True once a stationary selection has actually been applied, including worker picks.
+    still_applied: bool,
     // Ordinary-view tiles protected from eviction, and where they were last seen.
     remembered: FxHashMap<TileKey, DVec3>,
     /// chiacraft (lod-ab): spare tiles `make_room` let go, for the churn log.
@@ -6580,6 +6609,7 @@ impl Lod {
             turn_hold: false,
             moved_at: Instant::now(),
             still_pick: false,
+            still_applied: false,
             remembered: FxHashMap::default(),
             room_freed: 0,
             standin: FxHashSet::default(),
@@ -8623,14 +8653,22 @@ impl Lod {
         // by `core:lod_split_keep` (up to 12.5% over the tile budget) kept whatever the way in had
         // split, so more than one set was stable. Once the view has stood `STILL_PICK`, picked again
         // without the hold; its first move brings the hold back.
-        if self.wanted_at.is_some_and(|v| selection.similar(v)) {
+        if self.wanted_at.is_some_and(|v| selection.similar(v) || (by_distance() && all_around() && selection.same_place(v))) {
             if !self.still_pick && self.moved_at.elapsed() >= STILL_PICK {
+                // Invalidate worker results that still use the moving split band.
+                if by_distance() {
+                    self.pick_epoch += 1;
+                }
                 self.still_pick = true;
                 self.dirty = true;
             }
         } else {
             self.moved_at = Instant::now();
+            if self.still_pick && by_distance() {
+                self.pick_epoch += 1;
+            }
             self.still_pick = false;
+            self.still_applied = false;
         }
         // chiacraft (lod-backpressure): tiles held for speed are asked once the camera slows (a stop
         // need not bring a new pick before the queue drains).
@@ -8997,7 +9035,7 @@ impl Lod {
                 // under floor 6, counted settled).
                 && self.memory_min_level == 0
                 // chiacraft (converge): nor before the still pick (one set for a pose).
-                && self.still_pick
+                && self.still_pick && self.still_applied
                 // chiacraft (import-wait): nor while an imported dimension's saved columns are awaited.
                 && self.import_wait.is_none_or(|(d, _)| d != self.dim)
                 && self.pending.is_empty()
@@ -12115,8 +12153,8 @@ impl Lod {
     }
 
     /// chiacraft (fardist, 12-07, LOD study #1): the tiles all around `view` at the level their distance
-    /// wants (`dist_level`, to the tile's centre, its height range counted), made or not: no leaf budget,
-    /// no screen area, no still pick, so turning, stopping or zooming never changes far detail. A tile
+    /// wants (`dist_level`, to the tile's centre, its height range counted), independent of screen area.
+    /// Only the innermost split settles to a fixed boundary when still. In motion a tile
     /// split now stays split while its children are one level finer than wanted (the band against
     /// flapping at a boundary); it merges once the camera is a whole band away. The memory floor and the
     /// quad cap (`SELECT_SHARE` of the far-tile memory) still hold, nearest tiles split first.
@@ -12161,6 +12199,7 @@ impl Lod {
         let ctx = SelectCtx {
             max_level: self.max_level,
             memory_min_level: self.memory_min_level,
+            still: self.still_pick,
             split_now: &split_now,
             shown_above,
             drop_gone: damped.as_ref().unwrap_or(&self.drop_gone),
@@ -12225,6 +12264,7 @@ impl Lod {
         }
         // chiacraft (pick cost, 12-11: laptop 3x "lod pick" 0.36 ms a frame on 732058d33, 1.45 on b4c51c9eb with
         // the drop key): its parts, in the `update split` line.
+        self.still_applied = self.still_pick;
         let part = crate::diag::part("lod pick: select");
         let mut sorted = None;
         let (mut needed, wide) = match (given, normal) {
@@ -13225,6 +13265,7 @@ impl Lod {
             rule,
             max_level,
             memory_min_level: self.memory_min_level,
+            still: self.still_pick,
             split_now,
             shown_above,
             drop_gone: self.damped_drop_gone().unwrap_or_else(|| self.drop_gone.clone()),
@@ -14554,6 +14595,7 @@ mod pick_thread {
         pub rule: (f64, f64, f64),
         pub max_level: u32,
         pub memory_min_level: u32,
+        pub still: bool,
         pub split_now: FxHashSet<TileKey>,
         pub shown_above: FxHashSet<TileKey>,
         pub drop_gone: FxHashSet<TileKey>,
@@ -14753,6 +14795,7 @@ mod pick_thread {
             let ctx = SelectCtx {
                 max_level: ask.max_level,
                 memory_min_level: ask.memory_min_level,
+                still: ask.still,
                 split_now: &ask.split_now,
                 shown_above: &ask.shown_above,
                 drop_gone: &ask.drop_gone,
@@ -14988,6 +15031,7 @@ mod tests {
         let ctx = SelectCtx {
             max_level: root_level(view.reach),
             memory_min_level: 0,
+            still: false,
             split_now: &empty,
             shown_above: &empty,
             drop_gone: &empty,

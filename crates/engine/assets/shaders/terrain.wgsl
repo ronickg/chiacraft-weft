@@ -1991,7 +1991,12 @@ fn lod_openings(@builtin(global_invocation_id) id: vec3<u32>) {
     let low_x = min(lod_height(scratch, k - 1u), lod_height(scratch, k + 1u));
     let low_z = min(lod_height(scratch, k - LOD_SIDE), lod_height(scratch, k + LOD_SIDE));
     var lip = min(low_x, low_z);
-    if s == 1 {
+    // The outermost real column and its copy in the next tile's border must
+    // see the same lip. Only the immediate neighbours are guaranteed in both
+    // tiles. Use that same short search at the seam as the coarser LODs, so
+    // a long undercut cannot run past their end wall during refinement.
+    let inner = all(id.xy > vec2(LOD_BORDER)) && all(id.xy < vec2(LOD_SIDE - LOD_BORDER - 1u));
+    if s == 1 && inner {
         // Follow the opening into adjacent roofed columns, where the nearest
         // surface is the roof rather than the floor visible through the mouth.
         let at = vec2<i32>(i32(i), i32(j));

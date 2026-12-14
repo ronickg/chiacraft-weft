@@ -41,3 +41,24 @@ python3 tools/checks/lod_fast.py --log stdout.log --expect-settles 2
 The log check requires a script pass and both successful terrain checks. It rejects timeouts, unknown settings and script failures. It only checks those markers. Inspect tpopen.mp4 for missing water and coarse blocks, especially around the four-second turn. Use the longer flight for streaming or frame pacing changes. This short route omits that flight and the long fixed waits.
 
 For the known 16:9 island route at FOV 70, add `--island-video captures/tpopen.mp4` to the log command. Requires ffmpeg on PATH. This flags a possible exposed dark edge in the left-side water during the first three seconds. It samples at 60 Hz and flags three successive frames with more than 3% very dark pixels (all channels below 20) in a 120×65 box at (0, 95) after scaling to 320×180. This heuristic is specific to that view in clear daylight. Other worlds, camera angles and shader packs can trigger false positives. It cannot certify the rest of the image or detect all missing water.
+
+## Review the recorded pixels
+
+A tile can cover its entire footprint while a wall inside it is missing. For
+a shader-free daylight recording looking down at the ground, use Python 3
+with `opencv-python-headless` installed in a separate environment.
+
+```sh
+python3 tools/checks/flight_sky.py flight.mp4 > candidates.csv
+```
+
+The default RGB sample is the pale sky visible through the seed 1 sinkhole.
+Use `--sky RRGGBB` to sample a different sky. The CSV lists zero-based frames,
+times for a constant-rate recording, and boxes in source pixels. Inspect the
+frames on either side too. This colour filter ignores the upper third, small
+or narrow gaps and dark holes. It can flag snow, water or the horizon in a
+banked turn. Keep visual review separate from the tile coverage counters.
+
+For the original side view, use seed 1, clear weather, time 7000, 70° FOV,
+position (2947, 248, -146), yaw 104° and pitch -29°. The exposed rock below
+the roof crosses Z = -32. A top-down shot can hide this seam.
