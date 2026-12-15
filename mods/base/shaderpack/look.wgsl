@@ -3550,12 +3550,12 @@ fn bc_sample_column(layer: u32, w: vec3<f32>, lod: u32, column: vec3<f32>) -> f3
     }
     let lo = select(BC_L1, BC_L0, layer == 0u);
     let hi = lo + BC_WIDTH;
-    var p = w;
-    p.x -= bc_drift() * 0.25;
-    p.z -= bc_drift() * 0.25;
-    let lean = pow(max(w.y - (lo + 20.0), 0.0) / 20.0, 1.5) * 4.0;
-    p.x += lean;
-    p.z += lean;
+    // The lower layer's billows can only reduce coverage. Reject an
+    // already empty light tap before the 3D weather noise (bound below).
+    let textured = bliss_noise_ero();
+    if lod == 0u && !textured && cov <= 0.012 {
+        return 0.0;
+    }
     // Carve billows between the broad cover map and the fine erosion.
     // Rotate the lattice off the cover axes. Keep this octave in the
     // light and ground shadow taps so hollows admit light from above.
@@ -3577,7 +3577,19 @@ fn bc_sample_column(layer: u32, w: vec3<f32>, lod: u32, column: vec3<f32>) -> f3
     // 0: one octave (before), for A/Bs.
     let fbm = look_opt(OPT_CLOUD_FBM, 1.0);
     let frac = lod > 0u && fbm > 0.5 && abs(fbm - 2.0) >= 0.5;
-    if bliss_noise_ero() {
+    // Single-octave value noise is at most 0.5975 after remapping.
+    // For coverage <= 0.012 the minimum erosion is
+    // 0.5 * (1 - 0.5975)^4 * (1 - 0.012)^2 > 0.012.
+    if !textured && !frac && cov <= 0.012 {
+        return 0.0;
+    }
+    var p = w;
+    p.x -= bc_drift() * 0.25;
+    p.z -= bc_drift() * 0.25;
+    let lean = pow(max(w.y - (lo + 20.0), 0.0) / 20.0, 1.5) * 4.0;
+    p.x += lean;
+    p.z += lean;
+    if textured {
         // Its samples: x and z in quarter blocks, y in 192ths; layer 0 at x200 and x600, layer 1 at x100 and x450.
         let sp = vec3(p.x / 4.0, w.y / 192.0, p.z / 4.0);
         var nb = (1.0 - bn_density(sp * select(100.0, 200.0, layer == 0u), false)) * sqrt(1.0 - cov);
@@ -3586,12 +3598,6 @@ fn bc_sample_column(layer: u32, w: vec3<f32>, lod: u32, column: vec3<f32>) -> f3
         }
         nb = nb * nb;
         return max(cov - nb * nb * 0.5, 0.0);
-    }
-    // Single-octave value noise is at most 0.5975 after remapping.
-    // For coverage <= 0.012 the minimum erosion is
-    // 0.5 * (1 - 0.5975)^4 * (1 - 0.012)^2 > 0.012.
-    if !frac && cov <= 0.012 {
-        return 0.0;
     }
     var n = (1.0 - bc_erosion(p, c1, frac)) * sqrt(1.0 - cov);
     if lod > 0u {
@@ -3906,7 +3912,7 @@ fn bc_phase(x: f32, g: f32) -> f32 {
 }
 // Its light on a sample (DoCloudLighting): the sun's single (exp(-10 od)) and many-times scattered
 // light (exp(-3 od), dark edges by powder), and the sky's, twice on the tops, less on the bellies.
-fn bc_lighting(density: f32, sky: vec3<f32>, sky_scatter: f32, od: f32, sun1: vec3<f32>, sun_multi: vec3<f32>, distant: f32) -> vec3<f32> {
+fn bc_lighting(density: f32, sky: vec3<f32>, sky_scatter: f32, od: f32, sun1: vec3<f32>, sun_multi: vec3<f32>, bounce_weight: f32) -> vec3<f32> {
     // Reuse the optical depth taps for single and multiple scattering.
     // Thin sun-facing edges transmit direct light. In the interior a
     // broader, less directional component survives several scatterings.
@@ -3918,7 +3924,7 @@ fn bc_lighting(density: f32, sky: vec3<f32>, sky_scatter: f32, od: f32, sun1: ve
     let depth = clamp(sky_scatter, 0.0, 1.0);
     let core = (1.0 - diffuse) * depth;
     let occluded = clamp(depth * sqrt(max(depth * density, 0.0)), 0.0, 1.0);
-    let bounce = mix(1.0, 1.82 * (1.0 - 0.84 * occluded), pow(distant, 1.0 - bc_rain() * 0.5));
+    let bounce = mix(1.0, 1.82 * (1.0 - 0.84 * occluded), bounce_weight);
     let ambient = sky * bounce * mix(vec3(1.04, 1.06, 1.1), vec3(0.33, 0.45, 0.66), core);
     return direct + ambient;
 }
@@ -3949,8 +3955,11 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
         return vec4(color, through);
     }
     let dens = bc_density(layer);
+    let bounce_weight = pow(distant, 1.0 - bc_rain() * 0.5);
+    let upper_tap_y = BC_L1 + 70.0 * dither;
     let eye = atmosphere_eye() * vec3(1.0, 0.0, 1.0);
     let l = light_dir();
+    let alto_weight = 1.0 - abs(l.y);
     // The high layer's shade on the low one's sky light, from straight above where the look enters.
     // Keep the projected shadow lookup finite at sunrise and sunset.
     let projected = l / max(abs(l.y), 0.015);
@@ -3958,7 +3967,7 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
     let upper_live = layer == 0u && upper_density > 0.0 && fantasy_opt(OPT_CLOUD_L1) >= 0.5;
     var occlusion = 1.0;
     if upper_live {
-        let up = bc_cumulus(1u, start + eye + vec3(0.0, max(BC_L1 + 70.0 * dither - start.y, 0.0), 0.0), 0u);
+        let up = bc_cumulus(1u, start + eye + vec3(0.0, max(upper_tap_y - start.y, 0.0), 0.0), 0u);
         occlusion = mix(1.0, (1.0 - bc_density(1u)) * 0.8 + 0.2, (1.0 - exp2(-5.0 * up * up)) * distant);
     }
     // The three self-shadow taps share one jitter for this whole ray.
@@ -4002,12 +4011,14 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
                 let roof_depth = dens * (0.75 * roof + 0.25 * cumulus);
                 let sky_visibility = exp(-sky_extinction * roof_depth);
                 if upper_live {
-                    od += upper_density * 2.0 * bc_cumulus(1u, w + projected * max(BC_L1 + 70.0 * dither - w.y, 0.0), 0u);
+                    od += upper_density * 2.0 * bc_cumulus(1u, w + projected * max(upper_tap_y - w.y, 0.0), 0u);
                 }
-                od += bc_alto(w + projected * max(BC_ALTO - w.y, 0.0)) * 0.1 * (1.0 - abs(l.y));
+                if alto_weight != 0.0 {
+                    od += bc_alto(w + projected * max(BC_ALTO - w.y, 0.0)) * 0.1 * alto_weight;
+                }
                 let slab_y = clamp((pos.y - lo) / (hi - lo), 0.0, 1.0);
                 let sky_scatter = select(1.0 - slab_y, 2.0 * slab_y * (1.0 - slab_y), tower);
-                var lit = bc_lighting(with_density, sky * (occlusion * sky_visibility), sky_scatter, od, sun1, sun_multi, distant);
+                var lit = bc_lighting(with_density, sky * (occlusion * sky_visibility), sky_scatter, od, sun1, sun_multi, bounce_weight);
                 // Cloud-only and ground strokes both illuminate the deck
                 // from the real strike origin. Integrate at cloud samples
                 // so nearer folds can hide the flash, just like sunlight.
@@ -4058,7 +4069,7 @@ fn bc_alto_layer(start: vec3<f32>, dir: vec3<f32>, mult: f32, dither: f32, sky: 
         let q = w + l * (1.0 + f32(j) * dither) / (pow(abs(l.y * 0.5), 3.0) * 0.995 + 0.005);
         od += bc_alto(q) * dens * (1.0 - abs(l.y));
     }
-    let lit = bc_lighting(mu_e, sky, 0.5, od, sun1, sun_multi, distant) * select(1.0, 4.0, look_debug() == 21u);
+    let lit = bc_lighting(mu_e, sky, 0.5, od, sun1, sun_multi, pow(distant, 1.0 - bc_rain() * 0.5)) * select(1.0, 4.0, look_debug() == 21u);
     let kept = exp(-mult * mu_e);
     return vec4(max(lit - lit * kept, vec3(0.0)), kept);
 }
@@ -6362,14 +6373,16 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         if !direct_live || cost == 2u || (land <= 0.0 && cost != 10u) {
         } else if from_sky {
             if mapped {
+                // Both upper projections are valid for the full ray. Issue
+                // the reads before the lower layer's analytic density work.
+                let high = textureSampleLevel(textures[cray.tex], linear_clamp, vec2(0.5) + cray.b1 * t, 0.0).b;
+                let alto = textureSampleLevel(textures[cray.tex], linear_clamp, vec2(0.5) + cray.b2 * t, 0.0).a;
                 var low = 0.0;
                 if at.y <= BC_L0 + 30.0 {
                     low = textureSampleLevel(textures[cray.tex], linear_clamp, vec2(0.5) + cray.b0 * t, 0.0).r;
                 } else if at.y < BC_L0 + BC_WIDTH {
                     low = bc_cumulus(0u, dir * t + atmosphere_eye(), 0u) * bc_density(0u);
                 }
-                let high = textureSampleLevel(textures[cray.tex], linear_clamp, vec2(0.5) + cray.b1 * t, 0.0).b;
-                let alto = textureSampleLevel(textures[cray.tex], linear_clamp, vec2(0.5) + cray.b2 * t, 0.0).a;
                 let s = clamp(low + high + alto * cray.alto_k, 0.0, 1.0);
                 lit *= select(mix(1.0, exp(s * s * -100.0), cray.shadow_fade), 1.0 - cray.shadow_fade, low + high >= 0.42);
             } else if cloud_ray {

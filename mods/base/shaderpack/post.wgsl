@@ -564,12 +564,16 @@ fn cloud_drawn_at(uv: vec2<f32>) -> f32 {
     }
     let tsize = vec2<i32>(textureDimensions(textures[ti]));
     let home = vec2<i32>(uv * vec2<f32>(tsize));
-    let taps = array<vec2<i32>, 5>(vec2(0, 0), vec2(-1, -1), vec2(1, 1), vec2(-1, 1), vec2(1, -1));
-    var most = bilinear;
-    for (var i = 0; i < 5; i++) {
-        most = max(most, textureLoad(textures[ti], clamp(home + taps[i], vec2(0), tsize - 1), 0).a);
-    }
-    return most;
+    // Match the five cloud resolve locations, including clamped edges.
+    // Read each alpha independently to avoid a serial maximum per fetch.
+    let lo = clamp(home - vec2(1), vec2(0), tsize - 1);
+    let hi = clamp(home + vec2(1), vec2(0), tsize - 1);
+    let mid = textureLoad(textures[ti], clamp(home, vec2(0), tsize - 1), 0).a;
+    let a = textureLoad(textures[ti], lo, 0).a;
+    let b = textureLoad(textures[ti], hi, 0).a;
+    let c = textureLoad(textures[ti], vec2(lo.x, hi.y), 0).a;
+    let d = textureLoad(textures[ti], vec2(hi.x, lo.y), 0).a;
+    return max(max(bilinear, mid), max(max(a, b), max(c, d)));
 }
 
 // A copy of the world before what is seen through is drawn (`Post::copy_behind`): its color and
