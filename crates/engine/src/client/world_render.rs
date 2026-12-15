@@ -37,7 +37,7 @@ const LOD_FACE_BYTES: usize = 192 << 20;
 /// Pages are taken as tiles need them, so a bigger cap costs memory only when the view asks for more.
 /// Upstream's 192 MiB for every GPU held far detail down (far_detail 6 and 8 dropped, 11-xx) and freed
 /// land the camera would fly back over.
-pub(super) fn lod_face_bytes() -> usize {
+fn lod_selection_bytes() -> usize {
     let read = |name: &str| crate::config::try_by_name(name).map_or(0.0, crate::config::get);
     let set = read("core:lod_face_mb");
     if set > 0.0 {
@@ -51,6 +51,27 @@ pub(super) fn lod_face_bytes() -> usize {
         mb => ((mb / 16) << 20).clamp(LOD_FACE_BYTES, 2048 << 20),
     }
 }
+/// Keep extra space for tiles that were just visible, without spending it on
+/// finer picks. On a 6 GiB GPU a 512-chunk turn can otherwise evict the
+/// previous view before its replacement even finishes uploading.
+pub(super) fn lod_face_bytes() -> usize {
+    let selected = lod_selection_bytes();
+    let read = |name: &str| crate::config::try_by_name(name).map_or(0.0, crate::config::get);
+    if !cfg!(target_os = "android")
+        && read("core:lod_face_mb") == 0.0
+        && read("core:gpu_class") == 2.0
+        && (4096..=8192).contains(&(read("core:gpu_memory_mb") as usize))
+    {
+        selected + (selected * 2 / 3).min(256 << 20)
+    } else {
+        selected
+    }
+}
+
+pub(super) fn lod_selection_quads() -> usize {
+    lod_selection_bytes() / (FACE_WORDS as usize * 4)
+}
+
 /// chiacraft (ringbudget): the far-tile budget in quads, for lod.rs's log.
 pub(super) fn lod_budget_quads() -> usize {
     lod_face_bytes() / (FACE_WORDS as usize * 4)
@@ -5463,6 +5484,10 @@ impl WorldRenderer {
         // `FAR_TABLE_PUTS` a frame: turning it on spreads the scans over a few frames.
         if table_on {
             let span = crate::diag::span("world/far table put");
+            // These draws were emitted by the CPU above. Promoting them into
+            // the GPU table is optional work for future frames. Avoid rebuilding
+            // the whole table in a single frame after a mask invalidation.
+            let start = std::time::Instant::now();
             let mut room = FAR_TABLE_PUTS;
             for &(key, fade) in &far_walk {
                 if room == 0 {
@@ -5510,6 +5535,9 @@ impl WorldRenderer {
                     },
                 );
                 room -= 1;
+                if room % 32 == 0 && start.elapsed() >= std::time::Duration::from_micros(450) {
+                    break;
+                }
             }
             drop(span);
         }

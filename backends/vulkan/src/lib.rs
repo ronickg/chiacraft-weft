@@ -1464,14 +1464,17 @@ impl VulkanBackend {
         if frame.waited {
             return;
         }
+        let started = std::time::Instant::now();
         unsafe {
             self.device
                 .wait_for_fences(&[frame.fence], true, u64::MAX)
                 .ok();
         }
+        let ready = std::time::Instant::now();
         frame.waited = true;
         frame.staging.current = 0;
         frame.staging.used = 0;
+        let early = self.early.len();
         for (to, data) in std::mem::take(&mut self.early) {
             let src = self.stage(&data);
             self.uploads.push(match to {
@@ -1479,6 +1482,7 @@ impl VulkanBackend {
                 Early::Texture { dst, mip } => Upload::Texture { src, dst, mip },
             });
         }
+        let staged = std::time::Instant::now();
         let frame = &mut self.frames[self.slot];
         self.profile.clear();
         if frame.marks > 1 {
@@ -1505,11 +1509,19 @@ impl VulkanBackend {
         for f in frame.framebuffers.drain(..) {
             unsafe { self.device.destroy_framebuffer(f, None) };
         }
+        let reset = std::time::Instant::now();
         let deferred = std::mem::take(&mut frame.deferred);
+        let retired = deferred.len();
         for d in deferred {
             self.destroy_now(d);
         }
         self.rt_slot_ready();
+        let finished = std::time::Instant::now();
+        if finished - started >= std::time::Duration::from_millis(4) {
+            let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+            log::debug!(target: "frame", "Vulkan slot {}: fence {:.2} ms, stage {:.2} ms ({early} writes), reset {:.2} ms, retire {:.2} ms ({retired} resources)",
+                self.slot, ms(ready - started), ms(staged - ready), ms(reset - staged), ms(finished - reset));
+        }
     }
 
     /// Writes the compiled pipelines out, if any were added: once a frame at most, as a phone's

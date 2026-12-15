@@ -8722,8 +8722,23 @@ impl Lod {
         let now = Instant::now();
         // chiacraft (lod-coarsen, 12-07): the frame time `fade_len`'s frame floor reads.
         if let Some(last) = self.last_update {
-            let dt = (now - last).as_micros().min(100_000) as u64;
+            let elapsed = now - last;
+            let dt = elapsed.as_micros().min(100_000) as u64;
             let old = FRAME_US.load(std::sync::atomic::Ordering::Relaxed);
+            // A single missed frame must not skip half a handover. Advance both
+            // sides together by at most two normal frames, allowing sustained low
+            // frame rates to adapt. Keep the zero-minimum time-only mode intact.
+            let step = Duration::from_micros(old.saturating_mul(2).max(33_334));
+            if elapsed > step && config::try_by_name("core:lod_fade_min_frames").is_none_or(|id| config::get(id) > 0.0) {
+                for fade in self.transitions.values_mut() {
+                    if last.saturating_duration_since(fade.start) < fade.duration {
+                        fade.start += elapsed - step;
+                    }
+                }
+                for start in self.first_shown.values_mut() {
+                    *start += elapsed - step;
+                }
+            }
             FRAME_US.store(if old == 0 { dt } else { (old * 7 + dt) / 8 }, std::sync::atomic::Ordering::Relaxed);
         }
         self.last_update = Some(now);
@@ -9567,7 +9582,19 @@ impl Lod {
             }
             found
         };
-        for &key in &next {
+        // Frontiers are disjoint covers. An unchanged tile cannot have an
+        // ancestor in the previous frontier. Its only possible fading ancestor
+        // is already recorded, so walk the tree only for newly visible tiles.
+        for (&parent, fade) in &old {
+            if fade.refining {
+                for &key in &fade.fine {
+                    if next.contains(&key) {
+                        groups.entry(parent).or_insert_with(|| (true, Vec::new())).1.push(key);
+                    }
+                }
+            }
+        }
+        for &key in next.difference(&self.frontier) {
             if let Some(parent) = ancestor(key, &|k| self.frontier.contains(k) || old.contains_key(k)) {
                 groups
                     .entry(parent)
@@ -10477,14 +10504,18 @@ impl Lod {
     fn trim(&mut self, needed: &FxHashSet<TileKey>, render: &mut super::world_render::WorldRenderer) {
         self.generation += 1;
         let recent_window = trim_recent();
+        let now = Instant::now();
         let mut spare = Vec::new();
         let mut quads = 0;
         for (&key, tile) in self.ready.iter_mut_meta() {
             // chiacraft (lod-ab, 12-01): nor one shown within `core:lod_trim_recent_ms`: dropped
             // as a spare the moment its level was left, it had to be made again when the selection
             // came back to it a moment later, the coarser level standing in meanwhile.
-            let recent = self.left_at.get(&key).is_some_and(|t| t.elapsed() < recent_window);
-            if needed.contains(&key) || recent || self.cover_held.contains_key(&key) || self.memory_min_level == 0 && self.remembered.contains_key(&key) {
+            if needed.contains(&key)
+                || self.left_at.get(&key).is_some_and(|t| now.saturating_duration_since(*t) < recent_window)
+                || self.cover_held.contains_key(&key)
+                || self.memory_min_level == 0 && self.remembered.contains_key(&key)
+            {
                 tile.last_used = self.generation;
             } else {
                 quads += tile.quads;
@@ -12005,7 +12036,7 @@ impl Lod {
         // 64-block slabs). Ring splits stop at `ring_share()` of the budget; the nearest, largest
         // tiles split first, so the ground just past the cubes keeps its blocks.
         let quads_of = self.pick_quads();
-        let cap = (super::world_render::lod_budget_quads() as f64 * ring_share()) as usize;
+        let cap = (super::world_render::lod_selection_quads() as f64 * ring_share()) as usize;
         let mut quads: usize = tree.iter().map(quads_of).sum();
         let mut ring_held = 0;
         let total_cap = self.pick_cap();
@@ -12124,7 +12155,7 @@ impl Lod {
     /// Off: the share alone, as before.
     fn pick_cap(&self) -> usize {
         let budget = super::world_render::lod_budget_quads();
-        let cap = (budget as f64 * self.select_share) as usize;
+        let cap = (super::world_render::lod_selection_quads() as f64 * self.select_share) as usize;
         if !pick_real_cost() {
             return cap;
         }
@@ -13128,9 +13159,15 @@ impl Lod {
                     return true;
                 }
             }
-            if !required && !self.showable(key) && children.iter().all(|&k| self.showable(k)) {
-                shown.extend(children);
-                return true;
+            if !required {
+                if self.showable(key) {
+                    shown.push(key);
+                    return true;
+                }
+                if children.iter().all(|&k| self.showable(k)) {
+                    shown.extend(children);
+                    return true;
+                }
             }
         }
         if self.showable(key) {

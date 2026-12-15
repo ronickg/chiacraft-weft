@@ -1636,6 +1636,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:lod_keep_spares", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (farevict): far-tile face memory in MiB; 0 by the GPU (`world_render::lod_face_bytes`:
         // a sixteenth of its memory, 192 MiB to 2 GiB; 512 where unknown; 192 on a phone).
+        // Automatic mode also reserves up to 256 MiB for revisiting tiles on 4-8 GiB discrete GPUs.
         number("core:lod_face_mb", ck::INT, 0.0, 0.0, 8192.0, 64.0),
         // chiacraft (lod-block-ring): blocks past the cubes' end within which distant terrain is
         // level 0, 1-block cells (`client::lod` `block_ring`); 0 off. Off on a phone (android-shaders,
