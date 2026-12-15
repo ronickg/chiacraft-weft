@@ -1230,7 +1230,47 @@ fn bake(model: Model, blocks: &[(IVec3, u32)], colors: &Colors) -> Vec<Vec<u8>> 
         mip.truncate(((atlas >> level) * ((ELEVATIONS * FRAME) >> level) * 4) as usize);
     }
     keep_coverage(&mut mips, atlas);
+    if model.height > 20 {
+        keep_trunks(&mut mips, atlas);
+    }
     mips
+}
+
+/// Area coverage alone can spend every surviving texel on the crown of a tall
+/// tree. In the horizontal views preserve vertical runs that reach the ground.
+/// Work from the original silhouette so a branch or a gap never grows into a
+/// trunk. No change to the full-size view, or to the views looking up or down.
+fn keep_trunks(mips: &mut [Vec<u8>], atlas: u32) {
+    let (full, smaller) = mips.split_first_mut().unwrap();
+    let middle = ELEVATIONS / 2 * FRAME;
+    let ground = (FRAME as f32 * 0.5 * (1.0 + EXTENT.recip())).round() as u32;
+    let alpha = |x, y| full[(((middle + y) * atlas + x) * 4 + 3) as usize];
+    for x in 0..atlas {
+        let mut top = ground;
+        while top > FRAME / 2 && alpha(x, top - 1) >= 192 {
+            top -= 1;
+        }
+        if ground - top < 3 {
+            continue;
+        }
+        for (i, pixels) in smaller.iter_mut().enumerate() {
+            let step = 2u32 << i;
+            if FRAME / step < 2 {
+                break;
+            }
+            // Enough opacity to survive filtering between two texels. Weight
+            // partial rows by their overlap to stop at the original ground.
+            // At 2x2 each texel covers half the billboard. A smaller boost
+            // keeps overlapping stems from forming a solid wall on the ridge.
+            let gain = if FRAME / step == 2 { 2.0 } else { 2.5 };
+            for y in top / step..ground.div_ceil(step) {
+                let rows = ground.min((y + 1) * step) - top.max(y * step);
+                let floor = (gain * FOREST_CUT * 255.0 * rows as f32 / step as f32).round() as u8;
+                let at = (((middle / step + y) * (atlas / step) + x / step) * 4 + 3) as usize;
+                pixels[at] = pixels[at].max(floor);
+            }
+        }
+    }
 }
 
 /// The alpha test both forest shaders cut the atlas at (`fs_forest`, the engine's and the pack's).

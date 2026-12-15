@@ -644,6 +644,7 @@ pub struct GpuTerrain {
     pub lod_shader: Option<u64>,
     lod_rx: Receiver<super::lod::LodJob>,
     lod_queue: VecDeque<super::lod::LodJob>,
+    light_frames: u8,
     slots: Vec<Slot>,
     /// (dim, seed) and its description, for cubes and for tiles.
     desc: Option<((u32, u64), Vec<i32>, usize, bool)>,
@@ -733,6 +734,7 @@ impl GpuTerrain {
             lod_shader: None,
             lod_rx,
             lod_queue: VecDeque::new(),
+            light_frames: 0,
             slots: Vec::new(),
             desc: None,
             on,
@@ -964,10 +966,35 @@ impl GpuTerrain {
         }
         // chiacraft (job-backpressure, 12-06): the queue's length for the flight measure, empty too.
         super::lod::timing::GPU_QUEUE.store(self.lod_queue.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        // At a capped frame rate a cold world can spend seconds waiting for
+        // four tiles per frame even on a mostly idle GPU. Only grow a sustained
+        // backlog while stationary. A cube dispatch, movement, missing timings
+        // or a busy GPU immediately restores the ordinary limit.
+        let backlog = self.lod_queue.len() >= 8 * LOD_LAND_BATCH
+            && self.lod_queue.front().is_some_and(|job| job.has_land())
+            && s.flight.is_empty()
+            && super::lod::ahead::velocity().length_squared() < 1.0;
+        if backlog {
+            let ms = gpu.gpu_times().iter().sum::<f32>();
+            let target = (super::frame_target() * 1000.0) as f32;
+            if ms > 0.0 && ms < target * 0.40 {
+                self.light_frames = self.light_frames.saturating_add(1);
+            } else if !(ms > 0.0 && ms < target * 0.60) {
+                self.light_frames = 0;
+            }
+        } else {
+            self.light_frames = 0;
+        }
         let Some(first) = self.lod_queue.front() else { return };
         let key = first.description().0;
         let mut batch = Vec::new();
-        let most = if first.has_land() { LOD_LAND_BATCH } else { LOD_BATCH };
+        let most = if !first.has_land() {
+            LOD_BATCH
+        } else if self.light_frames >= 8 {
+            2 * LOD_LAND_BATCH
+        } else {
+            LOD_LAND_BATCH
+        };
         while batch.len() < most
             && self
                 .lod_queue

@@ -18,6 +18,13 @@ mod horizon;
 mod rt;
 pub use crate::gpu_layout::Globals;
 
+/// Initial atlas upload. Keep partially filled texture indices out of tile
+/// records and the GPU terrain description, even if a world reload interrupts it.
+struct ForestUpload {
+    remaining: std::vec::IntoIter<Vec<Vec<u8>>>,
+    textures: Vec<(TextureId, u32)>,
+}
+
 const FACE_WORDS: u32 = 4;
 const QUAD_WORDS: u32 = 8;
 const PAGE_BYTES: u64 = 64 << 20;
@@ -1270,13 +1277,14 @@ pub struct WorldRenderer {
     /// (`Lod::morph_grid`), written after each frame's draws in `origins` (`lod_draw` MORPH).
     pub lod_morph: FxHashMap<super::lod::TileKey, std::sync::Arc<[i32]>>,
     /// upstream Weft's: the coarsest tiles made and drawn on the GPU alone (`far_lod`), the
-    /// forest atlases (`set_forest`), and its sun-shadow tiles (unused here: our packs' cascades
+    /// forest atlases (`upload_forest`), and its sun-shadow tiles (unused here: our packs' cascades
     /// draw `lod_draw`).
     pub(super) far_lod: far_lod::FarLod,
     /// chiacraft (far-slab, 12-07): this frame's view for the far tiles' frustum test
     /// (`core:far_slab`), set in `draw` for `draw_translucent` too.
     far_cull: Option<far_lod::FarCull>,
     forest_textures: Vec<(TextureId, u32)>,
+    forest_upload: Option<ForestUpload>,
     pub(super) lod_shadow_tiles: Vec<(super::lod::TileKey, f32)>,
     pub(super) lod_shadow_hole: i32,
     /// Distant forests and see-through surfaces (upstream Weft's `vs_forest`/`fs_forest`,
@@ -1681,6 +1689,7 @@ impl WorldRenderer {
             far_lod,
             far_cull: None,
             forest_textures: Vec::new(),
+            forest_upload: None,
             lod_shadow_tiles: Vec::new(),
             lod_shadow_hole: 0,
             lod_extra,
@@ -3737,7 +3746,7 @@ impl WorldRenderer {
         self.table_only_regions.clear();
         self.table.destroy(gpu);
         self.far_table.destroy(gpu);
-        self.set_forest(gpu, Vec::new());
+        self.clear_forest(gpu);
         // chiacraft (farsig): every far tile goes (`FarSignals::changed`).
         self.lod_far_changed.extend(self.lod.keys().copied());
         self.lod.clear();
@@ -3864,11 +3873,34 @@ impl WorldRenderer {
         }
     }
 
-    pub(super) fn set_forest(&mut self, gpu: &mut dyn Backend, atlases: Vec<Vec<Vec<u8>>>) {
+    pub(super) fn clear_forest(&mut self, gpu: &mut dyn Backend) {
+        if let Some(upload) = self.forest_upload.take() {
+            for (tex, _) in upload.textures {
+                gpu.destroy_texture(tex);
+            }
+        }
         for (tex, _) in self.forest_textures.drain(..) {
             gpu.destroy_texture(tex);
         }
-        for mips in atlases {
+        self.far_lod.invalidate_description(gpu);
+    }
+
+    /// Start with the bake result, then advance on subsequent frames. Limit
+    /// both CPU recording time and bytes queued for submission. The caller
+    /// keeps completed terrain tiles waiting until all atlas indices are ready.
+    pub(super) fn upload_forest(&mut self, gpu: &mut dyn Backend, images: Option<Vec<Vec<Vec<u8>>>>) -> bool {
+        if let Some(images) = images {
+            self.clear_forest(gpu);
+            self.forest_upload = Some(ForestUpload {
+                textures: Vec::with_capacity(images.len()),
+                remaining: images.into_iter(),
+            });
+        }
+        let Some(upload) = &mut self.forest_upload else { return false };
+        let _part = crate::diag::span("forest upload");
+        let start = std::time::Instant::now();
+        // Up to 32 atlases (roughly 9 MiB with the 32-pixel views).
+        for mips in upload.remaining.by_ref().take(32) {
             let size = crate::gpu_layout::forest::VIEWS * crate::gpu_layout::forest::FRAME;
             let tex = gpu.create_texture(
                 &TextureDesc {
@@ -3883,11 +3915,18 @@ impl WorldRenderer {
             for (level, pixels) in mips.iter().enumerate() {
                 gpu.write_texture(tex, level as u32, pixels);
             }
-            self.forest_textures.push((tex, gpu.texture_index(tex)));
+            upload.textures.push((tex, gpu.texture_index(tex)));
+            if start.elapsed() >= std::time::Duration::from_micros(1500) {
+                break;
+            }
         }
-        // chiacraft (far-tree-cover #9): the coarse tiles' tree layer names them by texture index
-        // in the far description (`forest_texture_indices`): made again for the next tiles.
+        if !upload.remaining.as_slice().is_empty() {
+            return false;
+        }
+        self.forest_textures = std::mem::take(&mut upload.textures);
+        self.forest_upload = None;
         self.far_lod.invalidate_description(gpu);
+        true
     }
 
     /// chiacraft (far-tree-cover #9, 12-07): each forest atlas's texture index, by model, for the

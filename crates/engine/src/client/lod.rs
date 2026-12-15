@@ -7803,7 +7803,7 @@ impl Lod {
             render.lod_masked.clear();
             render.lod_shadow_tiles.clear();
             render.invalidate_lod_sun();
-            render.set_forest(gpu, Vec::new());
+            render.clear_forest(gpu);
         }
         render.far_lod.collect(gpu);
         if reach == 0 {
@@ -7879,8 +7879,9 @@ impl Lod {
                 }
             }
         }
-        if let Some(images) = self.baking.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            render.set_forest(gpu, images);
+        if let Some(rx) = &self.baking
+            && render.upload_forest(gpu, rx.try_recv().ok())
+        {
             self.baking = None;
         }
         self.forest_colors(gpu, render, world, c);
