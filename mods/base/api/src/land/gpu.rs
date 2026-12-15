@@ -78,7 +78,7 @@ const LAKE: usize = 8;
 const SEG: usize = 7;
 const CRATER: usize = 8;
 const TARN: usize = 7;
-const VOLCANO: usize = 14;
+const VOLCANO: usize = 15;
 
 /// Every salt the header carries: `SALTS`, then the areas' noises not among them, in order.
 fn salts() -> Vec<u64> {
@@ -202,6 +202,8 @@ pub fn source() -> String {
         ("TARN_CELL", TARN_CELL),
         ("VOLCANO_FLOOR", q12(super::VOLCANO_FLOOR)),
         ("VOLCANO_RIBS", q12(super::VOLCANO_RIBS)),
+        ("CALDERA_ISLAND", q12(super::CALDERA_ISLAND)),
+        ("CALDERA_ISLAND_RISE", q4(super::CALDERA_ISLAND_RISE)),
         ("SNOW_K", (super::SNOW_COOLING * (1 << 20) as f64).round().clamp(-65536.0, 65536.0) as i32),
         ("GLACIER_FILL", g.fill),
         ("GLACIER_SIDE", g.side),
@@ -485,24 +487,12 @@ fn sections(f: &Fields, points: &[(i32, i32)], start: usize, out: &mut Vec<i32>)
     }
     count(out, c, n);
 
-    // Volcanoes: every one whose foot reaches a point (`volcanoes::add`'s 3 by 3 cells).
+    // Volcanoes, calderas and cinder cones: every one whose foot reaches a point (`volcanoes::add`).
     let c = section(out, 9);
     let mut n = 0;
-    let sp = super::VOLCANO_SPACING as i32;
-    for cz in div_floor(z0, sp).0 - 1..=div_floor(z1, sp).0 + 1 {
-        for cx in div_floor(x0, sp).0 - 1..=div_floor(x1, sp).0 + 1 {
-            if !super::volcanoes::on() {
-                continue;
-            }
-            if let Some(v) = super::volcanoes::volcano(f, cx, cz) {
-                let r = (v.foot >> 4) + 2;
-                if v.x + r < x0 || v.x - r > x1 || v.z + r < z0 || v.z - r > z1 {
-                    continue;
-                }
-                out.extend_from_slice(&v.words());
-                n += 1;
-            }
-        }
+    for v in super::volcanoes::all_in(f, x0, z0, x1, z1) {
+        out.extend_from_slice(&v.words());
+        n += 1;
     }
     count(out, c, n);
 }

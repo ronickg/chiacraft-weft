@@ -128,23 +128,28 @@ fn main() {
         }
         return;
     }
-    if kind == "volcano" {
-        // Volcanoes by their sites; each with a script to see it from the air, a stand-off away.
-        let mut sites = l::volcanoes_near(&f, 0, 0, 16_000);
+    if kind == "volcano" || kind == "caldera" || kind == "cinder" {
+        // Volcanoes (calderas, cinder cones) by their sites; each with a script to see it from the
+        // air, a stand-off away.
+        let mut sites = match &*kind {
+            "caldera" => l::calderas_near(&f, 0, 0, 20_000),
+            "cinder" => l::cinders_near(&f, 0, 0, 8_000),
+            _ => l::volcanoes_near(&f, 0, 0, 16_000),
+        };
         sites.sort_by_key(|v| v.x as i64 * v.x as i64 + v.z as i64 * v.z as i64);
         if sites.is_empty() {
-            println!("no volcano near spawn on seed {seed}");
+            println!("no {kind} near spawn on seed {seed}");
         }
         for v in sites.into_iter().take(count) {
             let foot = v.foot >> 4;
-            let kind = if v.kind == l::volcanoes::SHIELD { "shield" } else { "strato" };
+            let kind = ["strato", "shield", "caldera", "cinder cone"][v.kind as usize];
             let dist = ((v.x as f64).powi(2) + (v.z as f64).powi(2)).sqrt().round();
             println!(
                 "# volcano ({kind}) at x {} z {}, foot {foot}, summit {}, lake {}, {dist} blocks from spawn",
                 v.x,
                 v.z,
                 v.summit_y(),
-                v.floor_y() + 1
+                if v.kind == l::volcanoes::CALDERA { v.lake } else { v.floor_y() + 1 }
             );
             let (cz, cam) = (v.z + foot * 2, v.summit_y() + foot / 2 + 20);
             println!("chat /tp {}.5 {cam} {cz}.5\nidle\nlook 0 -20\nwait 2\nwhere", v.x);

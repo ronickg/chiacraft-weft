@@ -273,6 +273,25 @@ fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
             .field(l::VOLCANO_FIELD, from..to)
             .field(l::VOLCANO_FLOW_FIELD, l::VOLCANO_FLOW_LINE..)
     };
+    // Calderas and cinder cones (the same module, sites of their own): over the snow, as the
+    // crater's magma. A caldera's cinder island, the clay bed under its lake, its walls; the land's
+    // own outside. A cinder cone's red scoria round its crater, black cinders down its flanks.
+    let site = |name: &str, field: &'static str, from: f64, top: &str, filler: &str| {
+        BiomeRule::new("mountains")
+            .named(name)
+            .height(SEA + 1..)
+            .field(field, from..)
+            .surface(top, filler, 3)
+            .bare_above(i32::MAX)
+    };
+    let ring = |share: f64| 1.0 - share * share;
+    let caldera_floor = l::CALDERA_CRATER * l::VOLCANO_FLOOR;
+    t = t
+        .rule(site("caldera_island", l::CALDERA_FIELD, ring(l::CALDERA_CRATER * l::CALDERA_ISLAND), "blackstone", "tuff"))
+        .rule(site("caldera_bed", l::CALDERA_FIELD, ring(caldera_floor), "clay", "gravel"))
+        .rule(site("caldera_wall", l::CALDERA_FIELD, ring(l::CALDERA_CRATER), "tuff", "smooth_basalt"))
+        .rule(site("cinder_crater", l::CINDER_FIELD, ring(l::CINDER_CRATER), "red_terracotta", "blackstone"))
+        .rule(site("cinder_cone", l::CINDER_FIELD, 0.1, "blackstone", "tuff"));
     t = t
         .rule(volcano("volcano_crater", l::VOLCANO_MAGMA_FROM, "magma_block", "blackstone", 3).height(SEA + l::VOLCANO_CRATER_RISE..))
         .rule(flows("volcano_hot_flow", l::VOLCANO_FLOW_HOT, l::VOLCANO_MAGMA_FROM, "magma_block", "blackstone"));

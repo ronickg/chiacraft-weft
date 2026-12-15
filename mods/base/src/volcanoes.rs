@@ -16,7 +16,7 @@ use base_api::land as l;
 use weft_sdk::terrain::Column;
 use weft_sdk::*;
 
-use base_api::blocks::LAVA;
+use base_api::blocks::{LAVA, WATER};
 
 /// Magma, Minecraft's name (`mc_set`): the crater's floor and the bombs' glow.
 static MAGMA: Block = Block::named("magma_block");
@@ -78,6 +78,9 @@ pub fn register(r: &mut Registry) {
     r.decoration(lava_lakes)
         .dimension(&crate::OVERWORLD)
         .touches(lava_touches);
+    r.decoration(caldera_lakes)
+        .dimension(&crate::OVERWORLD)
+        .touches(caldera_touches);
     r.client_frame(frame);
 }
 
@@ -86,7 +89,7 @@ fn craters_in(seed: u64, [ox, oy, oz]: [i32; 3]) -> Vec<l::volcanoes::Volcano> {
     let f = l::fields(seed);
     l::volcanoes_near(&f, ox + 8, oz + 8, 8 + (l::VOLCANO_RADIUS * 1.5 * 0.2) as i32)
         .into_iter()
-        .filter(|v| (oy..oy + 16).contains(&(v.floor_y() + 1)))
+        .filter(|v| v.erupts() && (oy..oy + 16).contains(&(v.floor_y() + 1)))
         .collect()
 }
 
@@ -126,6 +129,51 @@ fn lava_lakes(g: &mut Gen) {
 
 /// A volcano the client erupts: its lake's middle, crater radius and site.
 type Fountain = ([f64; 3], f64, u32);
+
+/// The calderas whose lake (from over its floor to its top) the cube at `[ox, oy, oz]` holds
+/// some of.
+fn lakes_in(seed: u64, [ox, oy, oz]: [i32; 3]) -> Vec<l::volcanoes::Volcano> {
+    let f = l::fields(seed);
+    l::calderas_near(&f, ox + 8, oz + 8, 8)
+        .into_iter()
+        .filter(|v| v.lake != 0 && v.floor_y() < oy + 16 && v.lake >= oy)
+        .collect()
+}
+
+/// finish pool S5b: only cubes a caldera's lake reaches into.
+fn caldera_touches(seed: u64, _: u32, origin: [i32; 3], _: Option<&[Column; 256]>) -> bool {
+    !lakes_in(seed, origin).is_empty()
+}
+
+/// A caldera's lake: still water up to its top over every column inside the crater's rim
+/// lower than that (the wall round it holds it; the island stands out of it).
+fn caldera_lakes(g: &mut Gen) {
+    let BlockPos { x: ox, y: oy, z: oz } = g.origin();
+    let lakes = lakes_in(g.seed(), [ox, oy, oz]);
+    if lakes.is_empty() {
+        return;
+    }
+    let Some(&cols) = g.columns() else { return };
+    let water = WATER.id();
+    for v in lakes {
+        let rim = (v.crater >> 4) - 1;
+        for z in 0..16 {
+            for x in 0..16 {
+                let (dx, dz) = (ox + x - v.x, oz + z - v.z);
+                if dx * dx + dz * dz > rim * rim {
+                    continue;
+                }
+                let c = cols[(z * 16 + x) as usize];
+                for y in (c.height + 1).max(oy)..=v.lake.min(oy + 15) {
+                    let ly = (y - oy) as usize;
+                    if g.get(x as usize, ly, z as usize) == 0 {
+                        g.set(x as usize, ly, z as usize, water);
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// The client's fountains: the volcanoes erupting round it, kept a moment.
 struct Fountains {
@@ -194,6 +242,7 @@ fn frame(c: &Client) {
         let f = l::fields(seed);
         let mut near: Vec<_> = l::volcanoes_near(&f, px, pz, REACH)
             .into_iter()
+            .filter(|v| v.erupts())
             .map(|v| {
                 let d = ((v.x - px) as f64).hypot((v.z - pz) as f64);
                 let site = (v.x as u32).wrapping_mul(73_856_093) ^ (v.z as u32).wrapping_mul(19_349_663);

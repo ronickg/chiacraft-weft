@@ -136,6 +136,15 @@ cirques by flow.
 
 ### 4. More from the air (later, after Ronald picks)
 
+**Built (12-15, code only, not run):** calderas and cinder cones, in `volcanoes` as kinds 2 and
+3 on sites of their own (`base:caldera`, `base:cinders`), in the same GPU table. Calderas: one
+per 512-block cell kept 15%, 110-340 blocks to the foot, a low shield-shaped rise round a crater
+0.6 of the foot, its floor at least 2 over the sea, a lake filling 0.6 of the drop (decoration,
+so the far view shows its clay bed, not water, as the tarns), a cinder island 8 out of it.
+Cinder cones: one per 80-block cell kept 30%, 10-30 blocks to the foot, straight 33 deg flanks,
+a summit crater; red scoria round it, black cinders down them. Where a cone stands on a
+volcano's flank the higher wins (no parasitic cones yet).
+
 - Calderas: a volcano kind with a wide collapsed crater holding a lake (Crater Lake), a cinder
   cone island in it.
 - Cinder cone fields: many small steep cones (30-60 RB) with dark scoria, in the province.

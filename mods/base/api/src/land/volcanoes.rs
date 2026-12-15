@@ -20,7 +20,9 @@ use weft_sdk::noise::fixed::{self, ONE, div_floor, q4, q12};
 use crate::SEA;
 
 use super::{
-    Here, VOLCANO_AREA, VOLCANO_CHANCE, VOLCANO_CRATER, VOLCANO_DEEPEST, VOLCANO_DEPTH, VOLCANO_FLOOR, VOLCANO_HEIGHT, VOLCANO_JITTER,
+    CALDERA_ABOVE_SEA, CALDERA_CHANCE, CALDERA_CRATER, CALDERA_DEPTH, CALDERA_HEIGHT, CALDERA_ISLAND, CALDERA_ISLAND_RISE, CALDERA_LAKE,
+    CALDERA_RADIUS, CALDERA_SPACING, CINDER_CHANCE, CINDER_CRATER, CINDER_DEPTH, CINDER_HEIGHT, CINDER_RADIUS, CINDER_SPACING, Here,
+    VOLCANO_AREA, VOLCANO_CHANCE, VOLCANO_CRATER, VOLCANO_DEEPEST, VOLCANO_DEPTH, VOLCANO_FLOOR, VOLCANO_HEIGHT, VOLCANO_JITTER,
     VOLCANO_RADIUS, VOLCANO_RIBS, VOLCANO_SHIELD_CHANCE, VOLCANO_SPACING, base_ground_flat, salt,
 };
 
@@ -28,9 +30,13 @@ use super::{
 /// `set_on` off the game), else the world's setting in the game (`in_game`), else on.
 pub static VOLCANOES: weft_sdk::Config<bool> = weft_sdk::Config::named("base:volcanoes");
 
+/// The sites worked out, by grid, seed and cell.
+type Sites = HashMap<(u8, u64, i32, i32), Option<Volcano>>;
+
 std::thread_local! {
     static ON: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-    static SITES: RefCell<HashMap<(u64, i32, i32), Option<Volcano>>> = RefCell::new(HashMap::default());
+    /// Each grid's sites (`Grid` as the key's first word), worked out once.
+    static SITES: RefCell<Sites> = RefCell::new(HashMap::default());
     /// The last cell `add` asked about and the volcanoes of the cells round it.
     static AROUND: RefCell<((u64, i32, i32), Vec<Volcano>)> = const { RefCell::new(((0, i32::MIN, i32::MIN), Vec::new())) };
 }
@@ -58,14 +64,50 @@ pub fn refresh() {
     set_on(VOLCANOES.get());
 }
 
-/// The two kinds (`VOLCANO_SHIELD_CHANCE`): a steep stratovolcano with a deep crater, or a broad,
-/// low shield with a pit.
+/// The kinds: a steep stratovolcano with a deep crater, or a broad, low shield with a pit
+/// (`VOLCANO_SHIELD_CHANCE`), both on the volcanoes' sites; a caldera with its lake and island
+/// (`CALDERA_*`), and a small cinder cone (`CINDER_*`), each on sites of their own.
 pub const STRATO: i32 = 0;
 pub const SHIELD: i32 = 1;
+pub const CALDERA: i32 = 2;
+pub const CINDER: i32 = 3;
+
+/// The three grids of sites, each with its salt, spacing, chance and radius.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Grid {
+    Volcanoes,
+    Calderas,
+    Cinders,
+}
+
+impl Grid {
+    fn salt(self) -> u64 {
+        match self {
+            Grid::Volcanoes => salt::VOLCANOES,
+            Grid::Calderas => salt::CALDERAS,
+            Grid::Cinders => salt::CINDERS,
+        }
+    }
+
+    /// Spacing, chance and radius (blocks), as the field's `Expr::sites` takes them.
+    pub fn sites(self) -> (f64, f64, f64) {
+        match self {
+            Grid::Volcanoes => (VOLCANO_SPACING, VOLCANO_CHANCE, VOLCANO_RADIUS),
+            Grid::Calderas => (CALDERA_SPACING, CALDERA_CHANCE, CALDERA_RADIUS),
+            Grid::Cinders => (CINDER_SPACING, CINDER_CHANCE, CINDER_RADIUS),
+        }
+    }
+
+    /// The widest foot a site of it has (blocks): radius times 1.5 times sqrt(2), and a block.
+    fn reach(self) -> i32 {
+        (self.sites().2 * 1.5 * 1.4143) as i32 + 1
+    }
+}
 
 /// A volcano: its middle (blocks), foot radius, height, crater radius (Q4), its crater floor's
-/// height (Q4, absolute), the ground at its middle before it (Q4), its kind, and its ribs: two
-/// angular waves `k` times round, each turned by a phase (cos, sin in Q12).
+/// height (Q4, absolute), the ground at its middle before it (Q4), its kind, its ribs: two
+/// angular waves `k` times round, each turned by a phase (cos, sin in Q12), and a caldera's lake's
+/// top block (y; 0 for none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Volcano {
     pub x: i32,
@@ -77,6 +119,7 @@ pub struct Volcano {
     pub ground: i32,
     pub kind: i32,
     pub ribs: [i32; 6],
+    pub lake: i32,
 }
 
 impl Volcano {
@@ -91,22 +134,34 @@ impl Volcano {
     }
 
     /// The words the GPU twin reads for it (`gpu.wgsl`, `BLT_VOLCANO`).
-    pub fn words(&self) -> [i32; 14] {
+    pub fn words(&self) -> [i32; 15] {
         let [k1, c1, s1, k2, c2, s2] = self.ribs;
-        [self.x, self.z, self.foot, self.height, self.crater, self.floor, self.ground, self.kind, k1, c1, s1, k2, c2, s2]
+        [self.x, self.z, self.foot, self.height, self.crater, self.floor, self.ground, self.kind, k1, c1, s1, k2, c2, s2, self.lake]
+    }
+
+    /// Whether it has a lava lake and erupts (a stratovolcano or a shield).
+    pub fn erupts(&self) -> bool {
+        self.kind == STRATO || self.kind == SHIELD
+    }
+
+    /// A caldera's island's height over its floor (Q4) at its middle: out of the lake by
+    /// `CALDERA_ISLAND_RISE`.
+    pub fn island(&self) -> i32 {
+        if self.kind != CALDERA || self.lake == 0 { 0 } else { ((self.lake << 4) + 8 + q4(CALDERA_ISLAND_RISE) - self.floor).max(0) }
     }
 }
 
 /// The site of cell (`cx`, `cz`) as `fixed::site` places it: its middle and radius (blocks) and
 /// its hash, if the cell has one.
-fn point(seed: u32, cx: i32, cz: i32) -> Option<(i32, i32, i32, u32)> {
-    let sp = q4(VOLCANO_SPACING).clamp(16, 512 * 16);
+fn point(grid: Grid, seed: u32, cx: i32, cz: i32) -> Option<(i32, i32, i32, u32)> {
+    let (spacing, chance, radius) = grid.sites();
+    let sp = q4(spacing).clamp(16, 512 * 16);
     let h = fixed::hash(seed, cx, 0, cz);
     let h2 = fixed::fmix(h);
-    if (h & 4095) as i32 > q12(VOLCANO_CHANCE) {
+    if (h & 4095) as i32 > q12(chance) {
         return None;
     }
-    let r = ((q4(VOLCANO_RADIUS).clamp(16, 512 * 16) * (2048 + ((h >> 12) & 4095) as i32)) >> 12) >> 4;
+    let r = ((q4(radius).clamp(16, 512 * 16) * (2048 + ((h >> 12) & 4095) as i32)) >> 12) >> 4;
     let px = (cx * sp + (((h2 & 4095) as i32 * sp) >> 12)) >> 4;
     let pz = (cz * sp + ((((h2 >> 12) & 4095) as i32 * sp) >> 12)) >> 4;
     Some((px, pz, r, h2))
@@ -121,53 +176,106 @@ fn kept(f: &fixed::Fields, x: i32, z: i32, reach: i32) -> bool {
 
 /// Cell (`cx`, `cz`)'s volcano, if it has one (spacing `VOLCANO_SPACING`), worked out once.
 pub fn volcano(f: &fixed::Fields, cx: i32, cz: i32) -> Option<Volcano> {
-    let key = (f.seed, cx, cz);
+    site(f, Grid::Volcanoes, cx, cz)
+}
+
+/// Cell (`cx`, `cz`) of `grid`'s site, if it has one, worked out once.
+pub fn site(f: &fixed::Fields, grid: Grid, cx: i32, cz: i32) -> Option<Volcano> {
+    let key = (grid as u8, f.seed, cx, cz);
     if let Some(hit) = SITES.with(|c| c.borrow().get(&key).copied()) {
         return hit;
     }
-    let seed = fixed::seed32(f.seed, salt::VOLCANOES);
-    let site = point(seed, cx, cz).and_then(|(x, z, r, h2)| {
-        // The foot where the field's `sites` reaches: sqrt(2) radii.
-        let foot = r * 16 * 5793 / 4096;
-        if !kept(f, x, z, (foot >> 4) * 7 / 10) {
-            return None;
-        }
-        let ground = base_ground_flat(&Here::new(f, x * 16, z * 16));
-        if ground < q4((SEA - VOLCANO_DEEPEST) as f64) {
-            return None;
-        }
-        let k = fixed::fmix(h2 ^ 0x701C);
-        let kind = if (k & 4095) < q12(VOLCANO_SHIELD_CHANCE) as u32 { SHIELD } else { STRATO };
-        let k = kind as usize;
-        // Height from the foot (its steepness), jittered.
-        let jitter = ONE - q12(VOLCANO_JITTER) + ((k_bits(h2, 4) as i32 * 2 * q12(VOLCANO_JITTER)) >> 12);
-        let height = ((((foot as i64 * q12(VOLCANO_HEIGHT[k]) as i64) >> 12) * jitter as i64) >> 12) as i32;
-        let crater = ((foot as i64 * q12(VOLCANO_CRATER[k]) as i64) >> 12) as i32;
-        let rim = (height * profile(kind, crater * ONE / foot.max(1))) >> 12;
-        let depth = q4(VOLCANO_DEPTH[k].1 as f64)
-            .min(((crater as i64 * q12(VOLCANO_DEPTH[k].0) as i64) >> 12) as i32)
-            .max(q4(4.0));
-        // The floor at a block's middle, so its top block is the same everywhere and the lava
-        // lake on it is level.
-        let floor = (((ground + rim - depth) >> 4) << 4) + 8;
-        let wave = |bits: u32| {
-            let a = (bits & 1023) as f64 / 1024.0 * std::f64::consts::TAU;
-            (q12(a.cos()), q12(a.sin()))
-        };
-        let (c1, s1) = wave(k_bits(h2, 16));
-        let (c2, s2) = wave(fixed::fmix(h2 ^ 0x2B) >> 4);
-        let k1 = 6 + (fixed::fmix(h2 ^ 0x31) % 5) as i32;
-        let k2 = k1 + 3 + (fixed::fmix(h2 ^ 0x32) % 4) as i32;
-        Some(Volcano { x, z, foot, height, crater, floor, ground, kind, ribs: [k1, c1, s1, k2, c2, s2] })
-    });
+    let seed = fixed::seed32(f.seed, grid.salt());
+    let site = point(grid, seed, cx, cz).and_then(|(x, z, r, h2)| build(f, grid, x, z, r, h2));
     SITES.with(|c| {
         let mut c = c.borrow_mut();
-        if c.len() > 4096 {
+        if c.len() > 16384 {
             c.clear();
         }
         c.insert(key, site);
     });
     site
+}
+
+/// The volcano at a site of `grid` (middle `x`, `z`, radius `r`, blocks; hash `h2`), if the
+/// province keeps it.
+fn build(f: &fixed::Fields, grid: Grid, x: i32, z: i32, r: i32, h2: u32) -> Option<Volcano> {
+    // The foot where the field's `sites` reaches: sqrt(2) radii.
+    let foot = r * 16 * 5793 / 4096;
+    if !kept(f, x, z, (foot >> 4) * 7 / 10) {
+        return None;
+    }
+    let ground = base_ground_flat(&Here::new(f, x * 16, z * 16));
+    if ground < q4((SEA - VOLCANO_DEEPEST) as f64) {
+        return None;
+    }
+    let kind = match grid {
+        Grid::Calderas => CALDERA,
+        Grid::Cinders => CINDER,
+        Grid::Volcanoes => {
+            let k = fixed::fmix(h2 ^ 0x701C);
+            if (k & 4095) < q12(VOLCANO_SHIELD_CHANCE) as u32 { SHIELD } else { STRATO }
+        }
+    };
+    let (high, wide, (share, most)) = match kind {
+        CALDERA => (CALDERA_HEIGHT, CALDERA_CRATER, CALDERA_DEPTH),
+        CINDER => (CINDER_HEIGHT, CINDER_CRATER, CINDER_DEPTH),
+        k => (VOLCANO_HEIGHT[k as usize], VOLCANO_CRATER[k as usize], VOLCANO_DEPTH[k as usize]),
+    };
+    // Height from the foot (its steepness), jittered.
+    let jitter = ONE - q12(VOLCANO_JITTER) + ((k_bits(h2, 4) as i32 * 2 * q12(VOLCANO_JITTER)) >> 12);
+    let height = ((((foot as i64 * q12(high) as i64) >> 12) * jitter as i64) >> 12) as i32;
+    let crater = ((foot as i64 * q12(wide) as i64) >> 12) as i32;
+    let rim = (height * profile(kind, crater * ONE / foot.max(1))) >> 12;
+    let mut depth = q4(most as f64)
+        .min(((crater as i64 * q12(share) as i64) >> 12) as i32)
+        .max(q4(4.0));
+    let mut lake = 0;
+    if kind == CALDERA {
+        // The floor over the sea (its lake is its own), at least 4 under the rim.
+        let lowest = q4((SEA + CALDERA_ABOVE_SEA) as f64);
+        depth = depth.min(ground + rim - lowest).max(q4(4.0));
+    }
+    // The floor at a block's middle, so its top block is the same everywhere and the lava
+    // lake on it is level.
+    let floor = (((ground + rim - depth) >> 4) << 4) + 8;
+    if kind == CALDERA && floor >= q4((SEA + CALDERA_ABOVE_SEA) as f64) {
+        // The lake: a share of the drop from the rim, two blocks at least.
+        lake = (floor >> 4) + (((ground + rim - floor) * q12(CALDERA_LAKE)) >> 16).max(2);
+    }
+    let wave = |bits: u32| {
+        let a = (bits & 1023) as f64 / 1024.0 * std::f64::consts::TAU;
+        (q12(a.cos()), q12(a.sin()))
+    };
+    let (c1, s1) = wave(k_bits(h2, 16));
+    let (c2, s2) = wave(fixed::fmix(h2 ^ 0x2B) >> 4);
+    let k1 = 6 + (fixed::fmix(h2 ^ 0x31) % 5) as i32;
+    let k2 = k1 + 3 + (fixed::fmix(h2 ^ 0x32) % 4) as i32;
+    Some(Volcano { x, z, foot, height, crater, floor, ground, kind, ribs: [k1, c1, s1, k2, c2, s2], lake })
+}
+
+/// Every site of the three grids whose foot reaches the square from (`x0`, `z0`) to (`x1`, `z1`)
+/// (blocks, inclusive).
+pub fn all_in(f: &fixed::Fields, x0: i32, z0: i32, x1: i32, z1: i32) -> Vec<Volcano> {
+    let mut out = Vec::new();
+    if !on() {
+        return out;
+    }
+    for grid in [Grid::Volcanoes, Grid::Calderas, Grid::Cinders] {
+        let sp = grid.sites().0 as i32;
+        let reach = grid.reach();
+        for cz in div_floor(z0 - reach, sp).0..=div_floor(z1 + reach, sp).0 {
+            for cx in div_floor(x0 - reach, sp).0..=div_floor(x1 + reach, sp).0 {
+                if let Some(v) = site(f, grid, cx, cz) {
+                    let r = (v.foot >> 4) + 2;
+                    if v.x + r >= x0 && v.x - r <= x1 && v.z + r >= z0 && v.z - r <= z1 {
+                        out.push(v);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Twelve bits of a site's hash from `shift`, as a Q12 fraction's numerator.
@@ -178,7 +286,11 @@ fn k_bits(h: u32, shift: u32) -> u32 {
 /// The flank's height over the land (Q12 of the volcano's height) at `s` (Q12 of the foot).
 pub fn profile(kind: i32, s: i32) -> i32 {
     let s = s.clamp(0, ONE);
-    if kind == SHIELD {
+    if kind == CINDER {
+        // Straight flanks, as scoria rests.
+        return ONE - s;
+    }
+    if kind == SHIELD || kind == CALDERA {
         // A broad dome: (1 - s^2)^2.
         let a = ONE - ((s * s) >> 12);
         (a * a) >> 12
@@ -219,6 +331,14 @@ pub fn shape(v: &Volcano, x: i32, z: i32, base: impl FnOnce() -> i32) -> i32 {
         let sf = (sc * q12(VOLCANO_FLOOR)) >> 12;
         let base = base();
         if s <= sf {
+            // A caldera's island: a cone of cinders out of its lake.
+            let island = v.island();
+            if island > 0 {
+                let ri = ((v.crater as i64 * q12(CALDERA_ISLAND) as i64) >> 12) as i32;
+                if d < ri {
+                    return v.floor + ((island as i64 * (ri - d) as i64) / ri.max(1) as i64) as i32 - base;
+                }
+            }
             return v.floor - base;
         }
         let rim = base + ((v.height * profile(v.kind, sc)) >> 12);
@@ -253,14 +373,8 @@ pub fn add(h: &Here, base: impl Fn() -> i32) -> i32 {
         let mut a = a.borrow_mut();
         if a.0 != (h.f.seed, cx, cz) {
             a.0 = (h.f.seed, cx, cz);
-            a.1.clear();
-            for dz in -1..=1 {
-                for dx in -1..=1 {
-                    if let Some(v) = volcano(h.f, cx + dx, cz + dz) {
-                        a.1.push(v);
-                    }
-                }
-            }
+            // The volcanoes, calderas and cinder cones reaching the cell.
+            a.1 = all_in(h.f, cx * sp, cz * sp, cx * sp + sp - 1, cz * sp + sp - 1);
         }
         let mut best: Option<i32> = None;
         for v in &a.1 {

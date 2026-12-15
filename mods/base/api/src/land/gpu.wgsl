@@ -624,7 +624,10 @@ fn bl_line_rivers(t: u32, x: i32, z: i32, land: i32) -> i32 {
 
 fn bl_volcano_profile(kind: i32, s0: i32) -> i32 {
     let s = clamp(s0, 0, ONE);
-    if (kind == 1) {
+    if (kind == 3) {
+        return ONE - s;
+    }
+    if (kind == 1 || kind == 2) {
         let a = ONE - ((s * s) >> 12u);
         return (a * a) >> 12u;
     }
@@ -661,6 +664,15 @@ fn bl_volcano_shape(t: u32, r: u32, x: i32, z: i32, base: i32) -> i32 {
     if (s < sc) {
         let sf = (sc * BL_VOLCANO_FLOOR) >> 12u;
         if (s <= sf) {
+            // A caldera's island (`Volcano::island`).
+            let lake = bl_w(t, r + 14u);
+            if (kind == 2 && lake != 0) {
+                let island = max((lake << 4u) + 8 + BL_CALDERA_ISLAND_RISE - flr, 0);
+                let ri = (bl_w(t, r + 4u) * BL_CALDERA_ISLAND) >> 12u;
+                if (island > 0 && d < ri) {
+                    return flr + island * (ri - d) / max(ri, 1) - base;
+                }
+            }
             return flr - base;
         }
         let rim = base + ((height * bl_volcano_profile(kind, sc)) >> 12u);

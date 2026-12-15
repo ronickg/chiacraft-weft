@@ -100,6 +100,8 @@ pub mod salt {
     pub const GEOTHERMAL: u64 = 0x701F;
     pub const VENTS: u64 = 0x7020;
     pub const CREVASSES: u64 = 0x7021;
+    pub const CALDERAS: u64 = 0x7022;
+    pub const CINDERS: u64 = 0x7023;
 }
 
 /// One factor of where a feature applies: 0 at `from`, 1 at `to` (Q12 after `q12`).
@@ -631,6 +633,37 @@ pub const VOLCANO_FLOW_SIZE: f64 = 40.0;
 pub const VOLCANO_FLOW_LINE: f64 = 0.92;
 pub const VOLCANO_FLOW_HOT: f64 = 0.86;
 pub const VOLCANO_CRATER_RISE: i32 = 20;
+/// Calderas (`volcanoes`, kind `CALDERA`; Crater Lake): in the same province, on their own sites
+/// (`CALDERA_SPACING`, `CALDERA_CHANCE`, `CALDERA_RADIUS` times 0.5 to 1.5), a low broad rise
+/// (`CALDERA_HEIGHT` of the foot, the shield's profile) round a wide collapsed crater
+/// (`CALDERA_CRATER` of the foot) `CALDERA_DEPTH` deep (share of the crater, most blocks), its
+/// floor at least `CALDERA_ABOVE_SEA` over the sea; a lake fills `CALDERA_LAKE` of the drop from
+/// the rim to the floor, a cinder island (`CALDERA_ISLAND` of the crater across) rising
+/// `CALDERA_ISLAND_RISE` out of it (Wizard Island). The surface (`CALDERA_FIELD`): the island's
+/// cinders, the lake's clay bed, the crater's walls, the land's own outside.
+pub const CALDERA_SPACING: f64 = 512.0;
+pub const CALDERA_CHANCE: f64 = 0.15;
+pub const CALDERA_RADIUS: f64 = 160.0;
+pub const CALDERA_HEIGHT: f64 = 0.1;
+pub const CALDERA_CRATER: f64 = 0.6;
+pub const CALDERA_DEPTH: (f64, i32) = (0.35, 45);
+pub const CALDERA_ABOVE_SEA: i32 = 2;
+pub const CALDERA_LAKE: f64 = 0.6;
+pub const CALDERA_ISLAND: f64 = 0.15;
+pub const CALDERA_ISLAND_RISE: f64 = 8.0;
+pub const CALDERA_FIELD: &str = "base:caldera";
+/// Cinder cones (kind `CINDER`): many small steep cones over the province, on their own sites
+/// (`CINDER_SPACING`, `CINDER_CHANCE`, `CINDER_RADIUS` times 0.5 to 1.5; 10 to 30 blocks to the
+/// foot), straight flanks `CINDER_HEIGHT` of the foot high (about 33 deg, as scoria rests), a
+/// summit crater `CINDER_CRATER` of the foot, `CINDER_DEPTH` deep. The surface (`CINDER_FIELD`):
+/// red scoria at the crater, black cinders down the flanks.
+pub const CINDER_SPACING: f64 = 80.0;
+pub const CINDER_CHANCE: f64 = 0.3;
+pub const CINDER_RADIUS: f64 = 14.0;
+pub const CINDER_HEIGHT: f64 = 0.45;
+pub const CINDER_CRATER: f64 = 0.3;
+pub const CINDER_DEPTH: (f64, i32) = (0.5, 6);
+pub const CINDER_FIELD: &str = "base:cinders";
 
 /// Geothermal basins (`geothermal`; `notes/LAND_WONDERS.md`, step 2): in the band just outside the
 /// volcanic province (`GEO_AREA`: the province's noise from 0.16 to 0.28, where Yellowstone's
@@ -1156,6 +1189,18 @@ pub fn rule_fields() -> Vec<(&'static str, Expr)> {
         (VOLCANO_FIELD, volcano_field()),
         (VOLCANO_FLOW_FIELD, Expr::ridge(salt::VOLCANO_FLOWS, VOLCANO_FLOW_SIZE)),
         (GEO_FIELD, geo_field()),
+        (
+            CALDERA_FIELD,
+            Expr::sites(salt::CALDERAS, CALDERA_SPACING, CALDERA_CHANCE, CALDERA_RADIUS)
+                .ramp(2.0, 0.0)
+                .and(VOLCANO_AREA.mask()),
+        ),
+        (
+            CINDER_FIELD,
+            Expr::sites(salt::CINDERS, CINDER_SPACING, CINDER_CHANCE, CINDER_RADIUS)
+                .ramp(2.0, 0.0)
+                .and(VOLCANO_AREA.mask()),
+        ),
         (VENT_FIELD, vent_field()),
         (GLACIER_FIELD, glacier_field()),
         (GLACIER_COLD_FIELD, Expr::temperature()),
@@ -1454,6 +1499,22 @@ pub fn volcano_height(f: &Fields, x: i32, z: i32) -> i32 {
 /// The volcanoes whose middles are within `r` blocks of (`x`, `z`) (blocks).
 pub fn volcanoes_near(f: &Fields, x: i32, z: i32, r: i32) -> Vec<volcanoes::Volcano> {
     volcanoes::near(f, x, z, r)
+}
+
+/// The calderas whose foot reaches within `r` blocks of (`x`, `z`) (blocks).
+pub fn calderas_near(f: &Fields, x: i32, z: i32, r: i32) -> Vec<volcanoes::Volcano> {
+    volcanoes::all_in(f, x - r, z - r, x + r, z + r)
+        .into_iter()
+        .filter(|v| v.kind == volcanoes::CALDERA)
+        .collect()
+}
+
+/// The cinder cones whose middles are within `r` blocks of (`x`, `z`) (blocks).
+pub fn cinders_near(f: &Fields, x: i32, z: i32, r: i32) -> Vec<volcanoes::Volcano> {
+    volcanoes::all_in(f, x - r, z - r, x + r, z + r)
+        .into_iter()
+        .filter(|v| v.kind == volcanoes::CINDER && (v.x - x).abs() <= r && (v.z - z).abs() <= r)
+        .collect()
 }
 
 /// What the erosion filter adds (Q4) at (`x`, `z`) (Q4), as `customs` adds it.
@@ -3376,6 +3437,44 @@ mod tests {
         assert!(none, "glaciers off, still ice");
         let wgsl = gpu::source();
         assert!(wgsl.contains("fn bl_glacier") && wgsl.contains("BLS_GLACIERS_ON"), "no glacier twin on the GPU");
+    }
+
+    /// Calderas hold a lake over a level floor with an island standing out of it, and cinder cones
+    /// stand in clusters with a crater on top; both on the engine's own sites (`CALDERA_FIELD`,
+    /// `CINDER_FIELD`) inside the province.
+    #[test]
+    fn calderas_and_cinder_cones() {
+        let f = fields(1);
+        let calderas = calderas_near(&f, 0, 0, 20_000);
+        assert!(!calderas.is_empty(), "no caldera in 40 km");
+        for v in &calderas {
+            let (x, z) = (v.x, v.z);
+            assert_eq!(VOLCANO_AREA.value(&f, x * 16, z * 16), ONE, "caldera at {x} {z}: outside the province");
+            let seed = fixed::seed32(f.seed, salt::CALDERAS);
+            let site = fixed::site(seed, x * 16, z * 16, q4(CALDERA_SPACING), q12(CALDERA_CHANCE), q4(CALDERA_RADIUS));
+            assert_eq!(site, 0, "caldera at {x} {z}: not on the engine's site");
+            if v.lake == 0 {
+                continue;
+            }
+            assert!(v.floor_y() >= SEA + CALDERA_ABOVE_SEA && v.lake > v.floor_y(), "caldera at {x} {z}: lake {} on floor {}", v.lake, v.floor_y());
+            // The island out of the lake at its middle, the level floor under the lake beside it.
+            assert!(land_height(&f, x * 16, z * 16) >> 4 > v.lake, "caldera at {x} {z}: island under the lake");
+            let off = ((v.crater as f64 * CALDERA_ISLAND) as i32 >> 4) + 3;
+            let flat = (v.crater as f64 * VOLCANO_FLOOR) as i32 >> 4;
+            if off < flat - 2 {
+                assert_eq!(land_height(&f, (x + off) * 16, z * 16) >> 4, v.floor_y(), "caldera at {x} {z}: floor");
+            }
+        }
+        let cinders = cinders_near(&f, calderas[0].x, calderas[0].z, 3000);
+        assert!(cinders.len() >= 10, "{} cinder cones by a caldera", cinders.len());
+        for v in cinders.iter().take(20) {
+            let (x, z) = (v.x, v.z);
+            assert_eq!(v.kind, volcanoes::CINDER);
+            let seed = fixed::seed32(f.seed, salt::CINDERS);
+            let site = fixed::site(seed, x * 16, z * 16, q4(CINDER_SPACING), q12(CINDER_CHANCE), q4(CINDER_RADIUS));
+            assert_eq!(site, 0, "cinder cone at {x} {z}: not on the engine's site");
+            assert!(v.words().len() == 15 && v.height > 0 && v.lake == 0, "cinder cone at {x} {z}");
+        }
     }
 
     /// The volcanoes' twin on the GPU reads the same sites: their table words.
