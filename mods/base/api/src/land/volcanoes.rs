@@ -389,6 +389,32 @@ pub fn add(h: &Here, base: impl Fn() -> i32) -> i32 {
     })
 }
 
+/// The top block of a caldera's lake over column (`x`, `z`) (blocks), if one's crater holds it
+/// (the column's ground under it is the caller's to compare): the far view's water. Only the
+/// calderas' own cells, worked out once each.
+pub fn caldera_lake(f: &fixed::Fields, x: i32, z: i32) -> Option<i32> {
+    if !on() {
+        return None;
+    }
+    let grid = Grid::Calderas;
+    let sp = grid.sites().0 as i32;
+    let reach = grid.reach();
+    for cz in div_floor(z - reach, sp).0..=div_floor(z + reach, sp).0 {
+        for cx in div_floor(x - reach, sp).0..=div_floor(x + reach, sp).0 {
+            if let Some(v) = site(f, grid, cx, cz)
+                && v.lake != 0
+            {
+                let (dx, dz) = (x - v.x, z - v.z);
+                let rim = (v.crater >> 4) - 1;
+                if dx * dx + dz * dz <= rim * rim {
+                    return Some(v.lake);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// The volcanoes whose middles are within `r` blocks of (`x`, `z`) (blocks).
 pub fn near(f: &fixed::Fields, x: i32, z: i32, r: i32) -> Vec<Volcano> {
     if !on() {

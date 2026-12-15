@@ -401,6 +401,9 @@ fn finish(t: TerrainBuilder<'_>) {
         // Distant terrain runs no decorations: it asks this what its steep faces show.
         // Far crowns' leaves by the season (a bloom over out of its months).
         .far_leaves(crate::blocks::far_leaves)
+        // chiacraft (far-inland-water): the water decorations put over the land above the sea
+        // (tarns, calderas' lakes), for the far view.
+        .far_water(|seed, x, z, _ground| l::far_water(&l::fields(seed), x, z))
         .faces(l::SNOW_FALL, |f| {
             let [x, _, z] = f.pos();
             // A steep cell is asked once for its top and once per wall band down, the same column

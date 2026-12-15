@@ -1677,6 +1677,13 @@ pub fn tarn_level(f: &Fields, x: i32, z: i32) -> Option<i32> {
     tarns::at(f, x, z, &|x, z| before_tarns(f, x * 16, z * 16) >> 4).map(|t| t.level)
 }
 
+/// The top block of the water a decoration puts over column (`x`, `z`) (blocks) above the sea,
+/// if any: a tarn's, a caldera's lake. For the far view (`TerrainBuilder::far_water`), which runs
+/// no decorations; the engine draws it only over ground lower than it.
+pub fn far_water(f: &Fields, x: i32, z: i32) -> Option<i32> {
+    volcanoes::caldera_lake(f, x, z).or_else(|| tarn_level(f, x, z))
+}
+
 /// The tarns (middle x, z, radius, water level; blocks) within `r` blocks of (`x`, `z`) (blocks).
 pub fn tarns_near(f: &Fields, x: i32, z: i32, r: i32) -> Vec<(i32, i32, i32, i32)> {
     tarns::near(f, x, z, r, &|x, z| before_tarns(f, x * 16, z * 16) >> 4)

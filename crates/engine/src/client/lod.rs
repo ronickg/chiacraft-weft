@@ -173,6 +173,13 @@ fn water_beds() -> bool {
     config::try_by_name("core:far_water_beds").is_none_or(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (far-inland-water, 12-15): `core:far_inland_water`, water a mod's decorations put over
+/// columns above the sea (tarns, calderas' lakes) on far tiles too (on by default; far tiles made
+/// after a change).
+fn inland_water() -> bool {
+    config::try_by_name("core:far_inland_water").is_none_or(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft (far-water-match, 12-08): `core:far_water_blend`, far sea tops by a biome border mixing
 /// the two waters' tints (on by default; far tiles made after a change).
 pub(crate) fn water_blend() -> bool {
@@ -2406,6 +2413,31 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
                 } else if !job.edits.is_empty() {
                     apply_surface_edits(c, &job.edits, at, heights.clone(), job.terrain.stone, &mut words[w..w + WORDS]);
                 }
+            }
+        }
+        // chiacraft (far-inland-water, 12-15, `core:far_inland_water`): water over columns above the
+        // sea that the terrain's mod puts there by decoration (tarns, calderas' lakes), drawn as a
+        // generated sea over its bed (see-through, by its depth). Not over a saved column's own
+        // water, nor where the sample already has water as high.
+        if inland_water()
+            && let Some(terrain) = content().dims[job.dim as usize].terrain.as_ref()
+            && let (Some(fw), Some((_, water))) = (terrain.far_water, terrain.sea)
+        {
+            let (s, o) = (1 << job.key.level, job.key.origin());
+            for k in 0..SAMPLES {
+                let (i, j) = ((k as i32 % SIDE) - BORDER, (k as i32 / SIDE) - BORDER);
+                let at = o + IVec2::new(i * s + s / 2, j * s + s / 2);
+                let w = k * WORDS;
+                if job.columns.get(&at).is_some_and(|col| col.has_water()) {
+                    continue;
+                }
+                let ground = (words[w] as u16) as i16 as i32;
+                let over = words[w + 2];
+                let Some(level) = fw.level(job.seed, job.dim, at.x, at.y, ground) else { continue };
+                if over >> 16 != 0 && (over as u16) as i16 as i32 >= level {
+                    continue;
+                }
+                words[w + 2] = (level as i16 as u16 as u32) | (water << 16);
             }
         }
         tile_probe(&job, &words);

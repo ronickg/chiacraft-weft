@@ -1299,6 +1299,10 @@ pub mod comp {
         /// leaves that change with the seasons (a bloom) ask here, and the tiles are made again
         /// when an answer changes.
         pub const FAR_LEAVES: &str = "terrain.far_leaves";
+        /// chiacraft (far-inland-water, `callback`, `FarWaterArgs`): the water standing over a
+        /// column above the sea (a mountain tarn, a caldera's lake) that decorations put there, for
+        /// distant terrain, which runs none: its top block, or none. Pure, called from many threads.
+        pub const FAR_WATER: &str = "terrain.far_water";
         // These four were `terrain_op::FACES`, `CONTINENT_SCALE`, `FAR_LEAVES` and
         // `FeatureDesc::custom` on `Host::reg_terrain` before upstream's terrain became an entry.
     }
@@ -7076,6 +7080,20 @@ pub struct FarLeavesArgs {
     pub time: u64,
     /// The leaves' state; output: the state to draw.
     pub state: u32,
+}
+
+/// chiacraft (far-inland-water): a column distant terrain asks for its own water
+/// (`comp::terrain::FAR_WATER`).
+#[repr(C)]
+pub struct FarWaterArgs {
+    pub seed: u64,
+    pub dim: u32,
+    pub x: i32,
+    pub z: i32,
+    /// The column's ground (its top block's y), as the far tile has it.
+    pub ground: i32,
+    /// Output: the water's top block, or `i32::MIN` for none (the default).
+    pub level: i32,
 }
 
 /// chiacraft: a steep column's top as distant terrain sees it (`comp::terrain::FACES`).

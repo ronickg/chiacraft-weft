@@ -34,6 +34,7 @@ mod ours {
     pub static FACES: Component<abi::Callback, Terrain> = Component::named(t::FACES);
     pub static FACE_FALL: Component<i32, Terrain> = Component::named(t::FACE_FALL);
     pub static FAR_LEAVES: Component<abi::Callback, Terrain> = Component::named(t::FAR_LEAVES);
+    pub static FAR_WATER: Component<abi::Callback, Terrain> = Component::named(t::FAR_WATER);
 }
 
 /// Surface `height` and `biome` id of a column.
@@ -809,6 +810,20 @@ impl TerrainBuilder<'_> {
     pub fn far_leaves(self, f: impl Fn(u64, u32) -> u32 + Send + Sync + 'static) -> Self {
         let call = callback(move |a: &mut abi::FarLeavesArgs| a.state = f(a.time, a.state));
         self.set(&ours::FAR_LEAVES, call)
+    }
+
+    /// chiacraft (far-inland-water): water a decoration puts over columns above the sea (a
+    /// tarn, a crater's lake), for distant terrain, which runs no decorations: `f(seed, x, z,
+    /// ground)` gives the top block of the water over column (`x`, `z`) whose ground is `ground`
+    /// high, or none. Drawn in the sea's water, see-through over its bed. Pure, called from many
+    /// threads for every far sample: keep it cheap.
+    pub fn far_water(self, f: impl Fn(u64, i32, i32, i32) -> Option<i32> + Send + Sync + 'static) -> Self {
+        let call = callback(move |a: &mut abi::FarWaterArgs| {
+            if let Some(level) = f(a.seed, a.x, a.z, a.ground) {
+                a.level = level;
+            }
+        });
+        self.set(&ours::FAR_WATER, call)
     }
 }
 

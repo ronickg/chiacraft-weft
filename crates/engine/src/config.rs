@@ -738,6 +738,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (farwater-beds, 12-06): an imported world's lakes and seas drawn as water over their
         // saved bed (`client::lod::water_beds`); off: as the terrain formula says, as before.
         number("core:far_water_beds", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        number("core:far_inland_water", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-water-match, 12-08): far water mixed over the far ground drawn under it
         // (the world's copy before the see-through pass), that ground lit as the water above leaves
         // it, as near water over its bed; 0: opaque over one sand colour, as before; 2: the CPU
