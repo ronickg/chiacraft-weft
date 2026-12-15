@@ -9130,7 +9130,7 @@ impl Lod {
                 && self.pending.is_empty()
                 // Ground can be resident while the frontier still shows a coarse
                 // parent. Ignore waits for tiles outside the current selection.
-                && self.grove_wait.keys().all(|k| !self.wanted.contains(k))
+                && self.grove_wait.keys().all(|k| !self.wanted_set.contains(k))
                 // Stale tiles the view no longer wants wait for the trim, never for a remake.
                 && !self.wanted.iter().any(|k| self.stale.contains(k))
                 && self.wanted.iter().all(|k| k.level < floor || self.ready.contains_key(k)),
@@ -9510,9 +9510,13 @@ impl Lod {
     }
 
     fn change_frontier(&mut self, next: FxHashSet<TileKey>, now: Instant) {
-        if self.frontier == next {
+        // Reuse the same changes for diagnostics, visibility history, parent
+        // matching and first fades. Both sets stay fixed through this pass.
+        let departed: Vec<_> = self.frontier.difference(&next).copied().collect();
+        if departed.is_empty() && self.frontier.len() == next.len() {
             return;
         }
+        let arrived: Vec<_> = next.difference(&self.frontier).copied().collect();
         // chiacraft (ancestor drop, 12-10, tlACFac 540.48 s: one pick took 166 shown tiles, near bands too):
         // shown tiles that left in one change for a coarser tile, counted and logged when more than 32 and
         // 5% of the shown set (`lod held`'s one-pick cuts), with those within 512 blocks.
@@ -9524,7 +9528,7 @@ impl Lod {
             // chiacraft (TP1 diagnostic, 12-11): the coarser tiles that took their place, and the tiles that left.
             let mut took: FxHashMap<TileKey, u32> = FxHashMap::default();
             let mut left = Vec::new();
-            for &key in self.frontier.difference(&next) {
+            for &key in &departed {
                 let mut up = key;
                 while up.level < self.max_level {
                     up = up.parent();
@@ -9611,7 +9615,7 @@ impl Lod {
             let p = self
                 .wanted_at
                 .map_or(glam::DVec2::ZERO, |v| glam::DVec2::new(v.pos.x, v.pos.z));
-            for &key in next.difference(&self.frontier) {
+            for &key in &arrived {
                 if let Some(&t) = self.left_at.get(&key)
                     && now - t < Duration::from_secs(2)
                 {
@@ -9633,7 +9637,7 @@ impl Lod {
         // chiacraft (lod-ab, 12-01): when each tile last left the shown set, for the flap log and for
         // `trim`, which keeps a tile shown within `core:lod_trim_recent_ms` (`trim_recent`).
         let window = trim_recent().max(Duration::from_secs(2));
-        for &key in self.frontier.difference(&next) {
+        for &key in &departed {
             self.left_at.insert(key, now);
         }
         self.left_at.retain(|_, t| now - *t < window);
@@ -9670,7 +9674,7 @@ impl Lod {
                 }
             }
         }
-        for &key in next.difference(&self.frontier) {
+        for &key in &arrived {
             if let Some(parent) = ancestor(key, &|k| self.frontier.contains(k) || old.contains_key(k)) {
                 groups
                     .entry(parent)
@@ -9686,7 +9690,7 @@ impl Lod {
         // tile (O(n x m): 180-320 ms frames while a world loads with `core:hole_log` on). The same cuts.
         let mut above_next: Option<FxHashSet<TileKey>> = None;
         let cut_set = log_cuts && flag("core:cut_log_set");
-        for &key in self.frontier.difference(&next) {
+        for &key in &departed {
             if let Some(parent) = ancestor(key, &|k| next.contains(k)) {
                 groups
                     .entry(parent)
@@ -9875,7 +9879,7 @@ impl Lod {
                 }
                 set
             });
-            for &key in next.difference(&self.frontier) {
+            for &key in &arrived {
                 let fading_in = match &fading {
                     Some(set) => set.contains(&key),
                     None => self
@@ -10581,7 +10585,7 @@ impl Lod {
         self.generation += 1;
         let recent_window = trim_recent();
         let now = Instant::now();
-        let mut spare = Vec::new();
+        let mut count = 0;
         let mut quads = 0;
         for (&key, tile) in self.ready.iter_mut_meta() {
             // chiacraft (lod-ab, 12-01): nor one shown within `core:lod_trim_recent_ms`: dropped
@@ -10595,10 +10599,9 @@ impl Lod {
                 tile.last_used = self.generation;
             } else {
                 quads += tile.quads;
-                spare.push((tile.last_used, key, tile.quads));
+                count += 1;
             }
         }
-        let mut count = spare.len();
         // Room for the other directions around the camera, including empty tiles.
         // chiacraft (lod-ab): under a raised floor still a few spares (upstream kept none), or
         // tiles at the edge of the view are remade every time they flicker back in.
@@ -10622,6 +10625,14 @@ impl Lod {
         let over = |render: &super::world_render::WorldRenderer, count: usize| render.lod_budget_used() > target || count > most;
         if if keep_spares { !over(&*render, count) } else { count <= limit && quads <= spare_quads } {
             return;
+        }
+        // Only materialize the eviction list when over budget. This generation
+        // was assigned above, so every unmarked tile is a spare.
+        let mut spare = Vec::with_capacity(count);
+        for (&key, tile) in self.ready.iter_mut_meta() {
+            if tile.last_used != self.generation {
+                spare.push((tile.last_used, key, tile.quads));
+            }
         }
         spare.sort_unstable();
         for (_, key, size) in spare {
@@ -13653,6 +13664,8 @@ impl Lod {
         };
         type Ranked = (u8, f64, bool, usize, TileKey, bool);
         let mut ranked: Vec<Ranked> = Vec::new();
+        // Reuse the ancestor path across missing tiles on this pick.
+        let mut chain = Vec::new();
         for (rank, &key) in self.wanted.iter().enumerate() {
             if self.pending.contains(&key) {
                 continue;
@@ -13672,7 +13685,7 @@ impl Lod {
             {
                 Some(key)
             } else {
-                let mut chain = Vec::new();
+                chain.clear();
                 let mut up = key;
                 let found = loop {
                     if up.level >= self.max_level {
@@ -13687,7 +13700,7 @@ impl Lod {
                         break Some(up);
                     }
                 };
-                for k in chain {
+                for &k in &chain {
                     drawn.insert(k, found);
                 }
                 found

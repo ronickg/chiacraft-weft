@@ -1022,30 +1022,45 @@ impl ClientWorld {
             b.touched.par_extend(resent.par_iter().with_min_len(PAR_MIN).filter_map(changed));
         }
         let touched = std::mem::take(&mut b.touched);
-        let mut members: Vec<IVec3> = if local || touched.len() < 2 * PAR_MIN {
-            touched.into_iter().flat_map(|(p, mask)| around(p, mask)).filter(|p| cubes.contains_key(p)).collect()
-        } else {
-            touched.into_par_iter().with_min_len(PAR_MIN).flat_map_iter(|(p, mask)| around(p, mask))
-                .filter(|p| cubes.contains_key(p)).collect()
-        };
         let mut fresh = std::mem::take(&mut b.fresh);
-        if local {
-            members.sort_unstable_by_key(|p| p.to_array());
+        let compact = local.then(|| compact_neighbors(&touched)).flatten();
+        let tagged: Vec<_> = if let Some(members) = compact {
+            // Visit each affected coordinate once, in the same x/y/z order as
+            // the sorted fallback. Merge the fresh list as we go.
             fresh.sort_unstable_by_key(|p| p.to_array());
+            let mut fresh = fresh.into_iter().peekable();
+            members.into_iter().filter_map(|p| {
+                let slot = cubes.get(&p)?;
+                while fresh.peek().is_some_and(|f| f.to_array() < p.to_array()) {
+                    fresh.next();
+                }
+                Some((p, fresh.peek() == Some(&p) && slot.cube.uniform_state() == Some(AIR)))
+            }).collect()
         } else {
-            members.par_sort_unstable_by_key(|p| p.to_array());
-            fresh.par_sort_unstable_by_key(|p| p.to_array());
-        }
-        members.dedup();
-        let tag = |p: IVec3| {
-            let new_air = cubes[&p].cube.uniform_state() == Some(AIR)
-                && fresh.binary_search_by_key(&p.to_array(), |f| f.to_array()).is_ok();
-            (p, new_air)
-        };
-        let tagged: Vec<_> = if local || members.len() < 2 * PAR_MIN {
-            members.into_iter().map(tag).collect()
-        } else {
-            members.into_par_iter().with_min_len(PAR_MIN).map(tag).collect()
+            let mut members: Vec<IVec3> = if local || touched.len() < 2 * PAR_MIN {
+                touched.into_iter().flat_map(|(p, mask)| around(p, mask)).filter(|p| cubes.contains_key(p)).collect()
+            } else {
+                touched.into_par_iter().with_min_len(PAR_MIN).flat_map_iter(|(p, mask)| around(p, mask))
+                    .filter(|p| cubes.contains_key(p)).collect()
+            };
+            if local {
+                members.sort_unstable_by_key(|p| p.to_array());
+                fresh.sort_unstable_by_key(|p| p.to_array());
+            } else {
+                members.par_sort_unstable_by_key(|p| p.to_array());
+                fresh.par_sort_unstable_by_key(|p| p.to_array());
+            }
+            members.dedup();
+            let tag = |p: IVec3| {
+                let new_air = cubes[&p].cube.uniform_state() == Some(AIR)
+                    && fresh.binary_search_by_key(&p.to_array(), |f| f.to_array()).is_ok();
+                (p, new_air)
+            };
+            if local || members.len() < 2 * PAR_MIN {
+                members.into_iter().map(tag).collect()
+            } else {
+                members.into_par_iter().with_min_len(PAR_MIN).map(tag).collect()
+            }
         };
         drop(p);
         if carry {
@@ -2337,6 +2352,52 @@ pub fn note_received(k: usize, pos: IVec3) {
 /// The cube marks by cause since the last call, with the last cube of each, then cleared.
 pub fn take_bumps() -> ([u64; 13], [Option<IVec3>; 13]) {
     BUMPS.with(|b| std::mem::take(&mut *b.borrow_mut()))
+}
+
+/// Streaming a slab of cubes touches up to 27 overlapping neighbours each.
+/// Use a 64-bit z row for each (x, y), bounded to 32 KiB even across a
+/// teleport. Small, scattered and partial updates use the general path.
+fn compact_neighbors(touched: &[(IVec3, u32)]) -> Option<Vec<IVec3>> {
+    if touched.len() < 32 {
+        return None;
+    }
+    let (mut lo, mut hi) = (touched[0].0, touched[0].0);
+    for &(p, mask) in touched {
+        if mask != ALL_AROUND {
+            return None;
+        }
+        lo = lo.min(p);
+        hi = hi.max(p);
+    }
+    // Include the one-cube border on both sides. Check bounds before
+    // subtraction so a wide batch can't overflow a signed coordinate.
+    if lo.min_element() == i32::MIN || hi.max_element() == i32::MAX
+        || hi.x.abs_diff(lo.x) > 61 || hi.y.abs_diff(lo.y) > 61 || hi.z.abs_diff(lo.z) > 61
+    {
+        return None;
+    }
+    let height = (hi.y - lo.y + 3) as usize;
+    let mut rows = vec![0u64; (hi.x - lo.x + 3) as usize * height];
+    for &(p, _) in touched {
+        let d = p - lo;
+        let mask = 7u64 << d.z;
+        let base = d.x as usize * height + d.y as usize;
+        for x in 0..3 {
+            let at = base + x * height;
+            rows[at] |= mask;
+            rows[at + 1] |= mask;
+            rows[at + 2] |= mask;
+        }
+    }
+    let origin = lo - IVec3::ONE;
+    let mut members = Vec::with_capacity(rows.iter().map(|row| row.count_ones() as usize).sum());
+    for (i, mut row) in rows.into_iter().enumerate() {
+        while row != 0 {
+            members.push(origin + IVec3::new((i / height) as i32, (i % height) as i32, row.trailing_zeros() as i32));
+            row &= row - 1;
+        }
+    }
+    Some(members)
 }
 
 /// The cubes of `mask` around `pos` (`cube::around_mask`), loaded or not.

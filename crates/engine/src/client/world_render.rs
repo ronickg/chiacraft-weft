@@ -4344,7 +4344,8 @@ impl WorldRenderer {
             .filter_map(|(key, s)| {
                 let eye = if key.0 == 0 { cam } else { frames.iter().find(|f| f.0 == key.0)?.1.to_local(cam) };
                 let here = eye - (key.1 * 16).as_dvec3();
-                if (here - DVec3::splat(8.0)).length() > SORT_REACH + 14.0 {
+                let distance = (here - DVec3::splat(8.0)).length();
+                if distance > SORT_REACH + 14.0 {
                     return None;
                 }
                 let block = here.floor().as_ivec3();
@@ -4355,23 +4356,29 @@ impl WorldRenderer {
                 // the eye has moved `core:sort_far_step` blocks since (at 20x every cube in reach
                 // crossed a block a frame and was sorted and written again each frame).
                 if far_step > 0
-                    && (here - DVec3::splat(8.0)).length() > SORT_NEAR
+                    && distance > SORT_NEAR
                     && s.seen_from
                         .is_some_and(|f| (block - f).abs().max_element() < far_step)
                 {
                     return None;
                 }
                 s.seen_from = Some(block);
-                Some((*key, s, (here * f64::from(crate::gpu_layout::quad::POS_SCALE) * 2.0).as_ivec3()))
+                // Upload already copied this order to the GPU. Preserve equal-distance
+                // ties exactly as the stable sort does, and stop at the first inversion.
+                let eye = (here * f64::from(crate::gpu_layout::quad::POS_SCALE) * 2.0).as_ivec3();
+                if s.quads.iter().map(|q| depth_key(q, eye)).is_sorted() {
+                    return None;
+                }
+                Some((*key, s, eye))
             })
             .collect();
+        fn depth_key(q: &[u32; 8], eye: IVec3) -> std::cmp::Reverse<i64> {
+            let m = crate::gpu_layout::quad_middle(q);
+            let d = [m[0] - eye.x, m[1] - eye.y, m[2] - eye.z].map(|v| v as i64);
+            std::cmp::Reverse(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+        }
         let sort = |(_, s, eye): &mut (MeshKey, &mut SortedQuads, IVec3)| {
-            let eye = *eye;
-            s.quads.sort_by_cached_key(|q| {
-                let m = crate::gpu_layout::quad_middle(q);
-                let d = [m[0] - eye.x, m[1] - eye.y, m[2] - eye.z].map(|v| v as i64);
-                std::cmp::Reverse(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
-            });
+            s.quads.sort_by_cached_key(|q| depth_key(q, *eye));
         };
         // A few thousand quads (a lake, a window) sort here in a fraction of a millisecond; handed
         // to the pool they waited for a worker to wake and get a core, up to 15 ms on a busy Mac
@@ -4932,11 +4939,23 @@ impl WorldRenderer {
                 }
             }
             let t_result = at.elapsed();
+            // Only for an eye within `horizon::EYE` of where it was found; farther, nothing is cut
+            // until a run from nearer lands (the picture never changes, only the saving waits).
+            if self
+                .lod_hidden
+                .as_ref()
+                .is_some_and(|c| c.eye.distance(cam.pos) > horizon::EYE)
+            {
+                self.lod_hidden = None;
+                self.lod_hidden_gen += 1;
+            }
             // The drawn tiles changed: still good while every tile whose ground it used is drawn.
-            let sum = self
-                .lod_draw
-                .iter()
-                .fold(0u64, |s, &(k, _)| s.wrapping_add(tile_hash(k)));
+            // A job already in flight with no usable result needs no signature.
+            let sum = if self.lod_hidden.is_some() || self.lod_job.is_none() {
+                self.lod_draw.iter().fold(0u64, |s, &(k, _)| s.wrapping_add(tile_hash(k)))
+            } else {
+                0
+            };
             if let Some(c) = &mut self.lod_hidden
                 && c.drawn != sum
             {
@@ -4948,16 +4967,6 @@ impl WorldRenderer {
                         self.lod_hidden_gen += 1;
                     }
                 }
-            }
-            // Only for an eye within `horizon::EYE` of where it was found; farther, nothing is cut
-            // until a run from nearer lands (the picture never changes, only the saving waits).
-            if self
-                .lod_hidden
-                .as_ref()
-                .is_some_and(|c| c.eye.distance(cam.pos) > horizon::EYE)
-            {
-                self.lod_hidden = None;
-                self.lod_hidden_gen += 1;
             }
             if self.lod_hidden.is_none() {
                 uncut += 1;
@@ -4978,12 +4987,9 @@ impl WorldRenderer {
                     .iter()
                     .map(|&(key, fade)| {
                         let (y1, spill) = self.lod.get(&key).map_or((i32::MAX, 0), |e| (e.2.1, e.3));
-                        let o = key.origin().as_dvec2();
-                        let reach = f64::from(spill) + 1.0;
-                        let tile = horizon::TileBox { lo: o - reach, hi: o + f64::from(key.size()) + reach, top: f64::from(y1) };
                         (
                             key,
-                            tile,
+                            (y1, spill),
                             self.lod_occ
                                 .get(&key)
                                 .filter(|_| !fades || fade > 1.0)
@@ -5001,7 +5007,18 @@ impl WorldRenderer {
                         let at = std::time::Instant::now();
                         let refs: Vec<_> = boxes
                             .iter()
-                            .map(|(k, t, o)| (*k, *t, o.as_deref()))
+                            // Snapshot only mutable mesh metadata on the render thread.
+                            // Expand each tile to its padded bounds on the horizon worker.
+                            .map(|&(key, (y1, spill), ref occ)| {
+                                let o = key.origin().as_dvec2();
+                                let reach = f64::from(spill) + 1.0;
+                                let tile = horizon::TileBox {
+                                    lo: o - reach,
+                                    hi: o + f64::from(key.size()) + reach,
+                                    top: f64::from(y1),
+                                };
+                                (key, tile, occ.as_deref())
+                            })
                             .collect();
                         // Two blocks: drawn an eighth lower, walls a quarter back, a plant's height over its ground.
                         let hidden = horizon::hidden(eye, &refs, 2.0);
@@ -5191,7 +5208,7 @@ impl WorldRenderer {
             }
             drop(part);
             let part = crate::diag::span("far table/active");
-            table.set_active(held.iter().copied());
+            table.swap_active(held);
             drop(part);
             let mut flags = 0;
             for (on, flag) in [

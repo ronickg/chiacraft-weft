@@ -220,10 +220,9 @@ pub struct FarTable {
     per_page: Vec<u32>,
     /// This frame's places, in `lod_draw`'s order.
     active: Vec<u32>,
-    /// chiacraft (no-draw-count cap): which places were drawn last frame, and per page how many places became
+    /// chiacraft (no-draw-count cap): per page how many places became
     /// drawable (newly held, or no longer behind nearer far land) this frame and in the last few (`grown`): a
     /// capped bucket gets room for all their runs, since its last-time count can't know them (`growth`).
-    was_active: Vec<bool>,
     grow_now: Vec<u32>,
     grown: std::collections::VecDeque<Vec<u32>>,
     actives: Vec<(BufferId, u32)>,
@@ -341,10 +340,6 @@ impl FarTable {
         self.entries[slot as usize].flags = FAR_ENTRY_FREE;
         self.mark_full(slot);
         self.free.push(slot);
-        // A place given to another tile is new when next drawn.
-        if let Some(w) = self.was_active.get_mut(slot as usize) {
-            *w = false;
-        }
     }
 
     /// Sets whether `key` is behind nearer far land (the horizon cull's set changed).
@@ -396,28 +391,16 @@ impl FarTable {
         self.per_page[p] = self.per_page[p].saturating_add_signed(by);
     }
 
-    /// This frame's places to draw, in order; replaces the last frame's.
-    pub fn set_active(&mut self, slots: impl IntoIterator<Item = u32>) {
-        for &s in &self.active {
-            if let Some(w) = self.was_active.get_mut(s as usize) {
-                *w = false;
-            }
-        }
-        self.active.clear();
-        self.active.extend(slots);
-        if self.was_active.len() < self.entries.len() {
-            self.was_active.resize(self.entries.len(), false);
-        }
+    /// Take the ordered draw list and return the old allocation to the caller.
+    /// The previous implementation cleared every active bit before checking
+    /// membership, so every slot counted toward the conservative growth cap.
+    /// Keep that bound even for reused slots and sudden changes of view.
+    pub fn swap_active(&mut self, slots: &mut Vec<u32>) {
+        std::mem::swap(&mut self.active, slots);
         for i in 0..self.active.len() {
-            let s = self.active[i] as usize;
-            if !self.was_active[s]
-                && let Some((_, f)) = self.facts[s]
-            {
-                self.grow(f.page);
+            if let Some((_, facts)) = &self.facts[self.active[i] as usize] {
+                self.grow(facts.page);
             }
-        }
-        for &s in &self.active {
-            self.was_active[s as usize] = true;
         }
     }
 
