@@ -1342,9 +1342,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // are staged once, not copied into lists of their own first (off until proven; read live; no menu row).
         number("core:near_stage_first", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (nu1, 12-11): near re-meshes of cubes already drawn go to the front of the budgeted uploads,
-        // their old mesh shown till then; edits and first meshes still go at once (off until proven; read live;
-        // no menu row).
-        number("core:near_remesh_budget", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // their old mesh shown till then. Edits and first meshes still go at once.
+        number("core:near_remesh_budget", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (nu1, 12-11): a "near uploads" line for each near upload part past 5 ms: meshes, from
         // batches, first meshes, faces, quads, MB, take and upload ms (a diagnostic; off; no menu row).
         number("core:near_probe", ck::BOOL, 0.0, 0.0, 1.0, 0.0),

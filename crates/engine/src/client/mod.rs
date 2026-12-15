@@ -944,7 +944,7 @@ fn near_stage_first() -> bool {
     crate::config::try_by_name("core:near_stage_first").is_some_and(|id| crate::config::get(id) != 0.0)
 }
 
-/// chiacraft (NU1): `core:near_remesh_budget` (off until proven), read live: near re-meshes of cubes
+/// chiacraft (NU1): `core:near_remesh_budget`, read live: near re-meshes of cubes
 /// already drawn go to the front of the budgeted uploads (`upload_meshes`).
 fn near_remesh_budget() -> bool {
     crate::config::try_by_name("core:near_remesh_budget").is_some_and(|id| crate::config::get(id) != 0.0)
@@ -3418,11 +3418,13 @@ impl Client {
             .set_body_lights(bodies.iter().chain(entities.iter().map(|(p, l)| (p, l))), epoch + self.world.glow.epoch);
         drop(p);
         // Edits and what is around the player go right away.
-        let p = crate::diag::part("uploads near (no budget)");
+        let p = crate::diag::part("near mesh processing");
         let began = Instant::now();
-        let (mut now, later) = self.world.take_meshes(center);
+        let (mut now, later) = self.world.take_meshes_paced(center, paced);
         let took = began.elapsed();
         let batched = self.world.took_batched;
+        self.stream_uploads.collect_us = took.as_micros();
+        self.stream_uploads.waiting = self.world.waiting_meshes();
         // chiacraft (NU1, 12-11, `core:near_remesh_budget`): a cube near the player already drawn keeps
         // its old mesh until its new one is uploaded, so its re-mesh can wait for the budget, at the
         // front of the queue (the next frame's first, unless far more wait). Batches (edits, shown
@@ -3461,6 +3463,9 @@ impl Client {
             self.world.mark_shown(result.pos);
         }
         let (uploaded, sent) = (uploading.elapsed(), ahead.len());
+        self.stream_uploads.near_upload_us = uploaded.as_micros();
+        self.stream_uploads.near_count = n;
+        self.stream_uploads.remesh_count = sent;
         for r in ahead.into_iter().rev() {
             self.meshes.push_front(r);
         }
@@ -3483,6 +3488,7 @@ impl Client {
         }
         // chiacraft (NU1, `core:near_probe`): a near part past 5 ms says what it held.
         let ms = began.elapsed().as_secs_f32() * 1000.0;
+        self.stream_uploads.near_us = began.elapsed().as_micros();
         if probe && ms > 5.0 {
             log::debug!(
                 target: "frame",

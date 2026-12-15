@@ -101,6 +101,9 @@ pub struct ClientWorld {
     in_flight: FxHashSet<IVec3>,
     tx: Sender<MeshResult>,
     rx: Receiver<MeshResult>,
+    // Keep edit and nearby jobs out of the background completion backlog.
+    air_ready: Vec<(IVec3, u32)>,
+    loading: (Sender<MeshResult>, Receiver<MeshResult>),
     pub removed: Vec<IVec3>,
     /// Cubes to look at again for redstone wire (`wires.rs`).
     wire_dirty: rustc_hash::FxHashSet<IVec3>,
@@ -467,6 +470,8 @@ impl ClientWorld {
             in_flight: FxHashSet::default(),
             tx,
             rx,
+            air_ready: Vec::new(),
+            loading: unbounded(),
             removed: Vec::new(),
             unloaded: Vec::new(),
             next_version: 0,
@@ -929,9 +934,7 @@ impl ClientWorld {
                 s.dirty = false;
                 let version = s.version;
                 self.ready.remove(&p);
-                let _ = self
-                    .tx
-                    .send(MeshResult { pos: p, version, mesh: Mesh::default(), hash: 0 });
+                self.air_ready.push((p, version));
                 return;
             }
             // chiacraft (mesh wait M0, `core:load_times`): what it waited on, once it is meshable.
@@ -2005,7 +2008,7 @@ impl ClientWorld {
             }
         };
         for (pos, around, version, hidden, glow) in jobs {
-            let tx = self.tx.clone();
+            let tx = if urgent { self.tx.clone() } else { self.loading.0.clone() };
             let filler = self.filler;
             let ctm = tiles.clone();
             let busy = if urgent { super::cube_times::MESH_URGENT } else { super::cube_times::MESH };
@@ -2053,19 +2056,47 @@ impl ClientWorld {
     /// Finished meshes that are still current, those of a batch once it is complete: the ones
     /// to show now (batches of edits, cubes near `center`), and the rest.
     pub fn take_meshes(&mut self, center: IVec3) -> (Vec<MeshResult>, Vec<MeshResult>) {
+        self.take_meshes_paced(center, false)
+    }
+
+    pub(super) fn waiting_meshes(&self) -> usize {
+        self.loading.1.len()
+    }
+
+    pub(super) fn take_meshes_paced(&mut self, center: IVec3, paced: bool) -> (Vec<MeshResult>, Vec<MeshResult>) {
         let mut now = Vec::new();
-        let mut out = Vec::new();
-        while let Ok(r) = self.rx.try_recv() {
-            self.in_flight.remove(&r.pos);
+        let mut near = Vec::new();
+        let mut later = Vec::with_capacity(self.waiting_meshes().min(512));
+        let began = Instant::now();
+        let mut received = 0;
+        // Empty cubes have no job. An older job for the same position
+        // can still be in flight when the synchronous result arrives.
+        let air = self.air_ready.drain(..).map(|(pos, version)| {
+            (false, MeshResult { pos, version, mesh: Mesh::default(), hash: 0 })
+        });
+        let urgent = self.rx.try_iter().map(|r| (true, r));
+        let loading = &self.loading.1;
+        let bulk = std::iter::from_fn(|| {
+            // Deferred results retain their batch membership and in-flight slot.
+            if paced && received > 0 && received % 32 == 0
+                && (received >= 512 || began.elapsed() >= Duration::from_micros(350))
             {
-                use std::sync::atomic::Ordering::Relaxed;
-                let k = match self.cubes.get(&r.pos) {
-                    Some(s) if s.version == r.version => 1 + s.shown as usize,
-                    _ => 0,
-                };
-                MESHES[k].fetch_add(1, Relaxed);
+                return None;
             }
-            if self.cubes.get(&r.pos).map(|s| s.version) != Some(r.version) {
+            let r = loading.try_recv().ok()?;
+            received += 1;
+            Some((true, r))
+        });
+        for (worker, r) in air.chain(urgent).chain(bulk) {
+            if worker {
+                self.in_flight.remove(&r.pos);
+            }
+            let k = match self.cubes.get(&r.pos) {
+                Some(s) if s.version == r.version => 1 + s.shown as usize,
+                _ => 0,
+            };
+            MESHES[k].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if k == 0 {
                 continue;
             }
             // Into the oldest batch waiting for it; the others stop waiting for it too.
@@ -2077,7 +2108,8 @@ impl ClientWorld {
             }
             match into {
                 Some(i) => self.batches[i].results.push(r),
-                None => out.push(r),
+                None if (r.pos - center).abs().max_element() <= URGENT => near.push(r),
+                None => later.push(r),
             }
         }
         // Complete once nothing it waits for can still come now (a cube waiting for a neighbor
@@ -2097,11 +2129,11 @@ impl ClientWorld {
             false
         });
         self.took_batched = now.len();
-        let (near, rest): (Vec<MeshResult>, Vec<MeshResult>) = out
-            .into_iter()
-            .partition(|r| (r.pos - center).abs().max_element() <= URGENT);
+        if now.is_empty() {
+            return (near, later);
+        }
         now.extend(near);
-        (now, rest)
+        (now, later)
     }
 
     /// Whether a finished mesh is still the newest for its cube.
