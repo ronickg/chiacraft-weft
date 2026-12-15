@@ -4240,13 +4240,14 @@ struct UiCallbacks {
 fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     // NVIDIA Reflex: the frame starts here (it may sleep first, so input is read as late as it
     // can be), in the mode the settings say; the backend marks its submit and present itself.
+    let tracing = api::launch_options().contains_key("frame-trace");
     r.gpu.set_low_latency(crate::settings::reflex());
     // chiacraft (gate-cache-probe): live, for the warms behind.
     weft_render::crumb::set_cache_probe(crate::settings::compile_cache_probe());
-    r.gpu
-        .latency_mark(weft_render::LatencyMark::SimulationStart);
+    let marker_start = tracing.then(Instant::now);
+    r.gpu.latency_mark(weft_render::LatencyMark::SimulationStart);
+    let marker_end = tracing.then(Instant::now);
     report_latency(r);
-    let tracing = api::launch_options().contains_key("frame-trace");
     let latency_end = tracing.then(Instant::now);
     r.retired = None;
     // chiacraft: a fixed-clock capture steps exactly 1/fps (`chiacraft::capture`).
@@ -4356,14 +4357,16 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     // prof[1] still holds elapsed time through the client update here. Below it
     // becomes time *after* that update. Attribute slow setup to this submission,
     // not to the previous FLIGHT1 row emitted at the end of this frame.
-    if let (Some(latency), Some(capture), Some(start)) = (latency_end, capture_end, start_end)
+    if let (Some(pre), Some(post), Some(latency), Some(capture), Some(start)) =
+        (marker_start, marker_end, latency_end, capture_end, start_end)
         && r.game.is_some()
         && r.prof[1] - r.prof[0] >= 1.0
     {
         let setup = (r.prof[1] - r.prof[0]) * 1000.0;
-        log::info!(target: "frame", "SETUP1 {} latency_us={} capture_us={} start_us={} settings_input_us={:.0}",
+        log::info!(target: "frame", "SETUP1 {} latency_us={} capture_us={} start_us={} settings_input_us={:.0} pre_marker_us={} marker_us={} report_us={}",
             r.frame_no + 1, (latency - now).as_micros(), (capture - latency).as_micros(),
-            (start - capture).as_micros(), (setup - (start - now).as_secs_f32() * 1e6).max(0.0));
+            (start - capture).as_micros(), (setup - (start - now).as_secs_f32() * 1e6).max(0.0),
+            (pre - now).as_micros(), (post - pre).as_micros(), (latency - post).as_micros());
     }
     // chiacraft (lod-ab): the steps after the client's update, each timed: a frame whose "ui"
     // part (the time from the client's update to the frame's start) took long names the step

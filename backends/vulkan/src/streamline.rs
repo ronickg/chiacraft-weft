@@ -27,6 +27,7 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
 
 use ash::vk;
 use ash::vk::Handle;
@@ -599,7 +600,9 @@ impl Streamline {
             token: null_mut(),
             fresh: false,
             latency: None,
-            frames: 0,
+            last_report: None,
+            #[cfg(windows)]
+            timer: None,
             frame_gen_why: String::new(),
             sl: self,
         };
@@ -686,6 +689,26 @@ impl Streamline {
     }
 }
 
+// Request short wake intervals only while the player uses Reflex. The
+// Windows multimedia timer requires one release per successful request.
+#[cfg(windows)]
+struct ReflexTimer;
+
+#[cfg(windows)]
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn timeBeginPeriod(period: u32) -> u32;
+    fn timeEndPeriod(period: u32) -> u32;
+}
+
+#[cfg(windows)]
+impl Drop for ReflexTimer {
+    fn drop(&mut self) {
+        // SAFETY: the guard is created only after timeBeginPeriod(1) succeeds.
+        unsafe { timeEndPeriod(1) };
+    }
+}
+
 struct Dlss {
     sl: Streamline,
     dlss_optimal: Option<FnDlssOptimal>,
@@ -706,9 +729,11 @@ struct Dlss {
     token: *mut c_void,
     /// Whether `token` is this frame's (taken at its start, until its present).
     fresh: bool,
-    /// The PC latency measured lately (ms), read every 30 frames.
+    /// The PC latency measured lately (ms).
     latency: Option<f32>,
-    frames: u64,
+    last_report: Option<Instant>,
+    #[cfg(windows)]
+    timer: Option<ReflexTimer>,
     frame_gen_why: String,
 }
 
@@ -738,14 +763,16 @@ impl Dlss {
         if unsafe { get(&mut *st) } != OK || st.latency_report_available == 0 {
             return;
         }
-        let spans: Vec<f32> = st
-            .frame_report
-            .iter()
-            .filter(|r| r.sim_start_time > 0 && r.gpu_render_end_time > r.sim_start_time)
-            .map(|r| (r.gpu_render_end_time - r.sim_start_time) as f32 / 1000.0)
-            .collect();
-        if !spans.is_empty() {
-            self.latency = Some(spans.iter().sum::<f32>() / spans.len() as f32);
+        let mut total = 0.0;
+        let mut count = 0;
+        for r in &st.frame_report {
+            if r.sim_start_time > 0 && r.gpu_render_end_time > r.sim_start_time {
+                total += (r.gpu_render_end_time - r.sim_start_time) as f32;
+                count += 1;
+            }
+        }
+        if count > 0 {
+            self.latency = Some(total / (1000.0 * count as f32));
         }
     }
 }
@@ -1008,19 +1035,28 @@ impl Upscaler for Dlss {
     }
 
     fn mark(&mut self, mark: Mark) {
+        let mut slow_setup = None;
         if mark == Mark::SimulationStart {
-            // A frame starts: its token, then Reflex's sleep (where the driver holds the frame back
-            // so input is read as late as it can be), then the marker.
+            // Poll the optional 64-frame report by time, before entering the
+            // driver's sleep-to-input interval. Keep sleep and markers every frame,
+            // including mode Off, per the Streamline Reflex integration guide.
+            let start = Instant::now();
+            if self.reflex_state.is_some() && self.last_report.is_none_or(|t| start.duration_since(t) >= Duration::from_millis(250)) {
+                self.read_latency();
+                self.last_report = Some(start);
+            }
+            let report = Instant::now();
             self.fresh = self.new_token();
             if !self.fresh {
                 return;
             }
+            let token = Instant::now();
             if let Some(sleep) = self.reflex_sleep {
                 unsafe { sleep(self.token) };
             }
-            self.frames += 1;
-            if self.frames.is_multiple_of(30) {
-                self.read_latency();
+            let woke = Instant::now();
+            if woke - start >= Duration::from_millis(6) {
+                slow_setup = Some((report - start, token - report, woke - token));
             }
         }
         if !self.fresh {
@@ -1040,6 +1076,10 @@ impl Upscaler for Dlss {
             Mark::PresentEnd => 5,
         };
         unsafe { set(id, self.token) };
+        if let Some((report, token, sleep)) = slow_setup {
+            log::info!(target: "frame", "Reflex setup mode={} report_us={} token_us={} sleep_us={}",
+                self.low_latency, report.as_micros(), token.as_micros(), sleep.as_micros());
+        }
     }
 
     fn set_low_latency(&mut self, mode: u32) {
@@ -1059,6 +1099,15 @@ impl Upscaler for Dlss {
         let r = unsafe { set(&opts) };
         log::info!("streamline: Reflex {} ({r})", ["off", "on", "on with boost"][mode as usize]);
         self.low_latency = mode;
+        if r == OK {
+            #[cfg(windows)]
+            if mode == 0 {
+                self.timer = None;
+            } else if self.timer.is_none() && self.reflex_sleep.is_some() {
+                // SAFETY: winmm takes a millisecond interval, no pointers.
+                self.timer = (unsafe { timeBeginPeriod(1) } == 0).then(|| ReflexTimer);
+            }
+        }
     }
 
     fn latency_ms(&self) -> Option<f32> {
