@@ -112,7 +112,8 @@ def sweep_route():
     for label, clouds, shadows in [("all", 1, 2), ("no-clouds", 0, 2), ("no-shadows", 1, 0), ("repeat", 1, 2)]:
         lines += [f"set_config core:test_clouds {clouds}", f"set_config core:shadows {shadows}",
                   "chat /time set 7000", "wait 3", f"rec sweep {label} begin", "wait 6", f"rec sweep {label} end"]
-    return "\n".join(lines + ["quit", ""])
+    # GPU timestamps arrive later than the submission that produced them.
+    return "\n".join(lines + ["wait 1", "quit", ""])
 
 
 if __name__ == "__main__":
