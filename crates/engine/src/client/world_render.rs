@@ -1392,6 +1392,7 @@ pub struct WorldRenderer {
     // be passed to the immediately following draw if shadow_share matches.
     shadow_tint_draws: Vec<DrawRecord>,
     shadow_batches: ShadowBatches,
+    shadow_chunks: Vec<(ShadowBatches, Vec<DrawRecord>)>,
     /// Draws of each region seen, kept between frames.
     parts: Vec<Vec<DrawRecord>>,
     /// Of the last `draw`: where its translucent draws start in `scratch.2`, and the buffers
@@ -1777,6 +1778,7 @@ impl WorldRenderer {
             shadow_share: None,
             shadow_tint_draws: Vec::new(),
             shadow_batches: ShadowBatches::default(),
+            shadow_chunks: Vec::new(),
             translucent: 0,
             buffers: None,
             biomes,
@@ -2991,6 +2993,100 @@ impl WorldRenderer {
         }
         let share_tint = cascade == 0 && !tint && tint_pipes.is_some() && part == (0, 1) && shadow_list_share();
         let layers = if tint { 2..3 } else if share_tint { 0..3 } else { 0..2 };
+        if walked {
+            // Keep the original region order, including table-only casters. Helpers
+            // never access the GPU or the shared command buffers.
+            enum Casters<'a> {
+                Mixed(&'a [(MeshKey, GpuMesh)]),
+                Opaque(&'a [(IVec3, GpuMesh)]),
+            }
+            let mut work = Vec::new();
+            let mut count = 0;
+            let mut visit = |r: IVec3, group, n: usize| {
+                if !in_part(r.x, r.y, r.z, part) {
+                    return;
+                }
+                let center = ((r << REGION) - cam_cube).as_vec3() * 16.0 - cam_frac + Vec3::splat(side / 2.0);
+                let mut inside = true;
+                for pl in &planes {
+                    let d = pl.dot(center.extend(1.0));
+                    if d <= -side * 0.8661 {
+                        return;
+                    }
+                    inside &= d > side * 0.8661;
+                }
+                work.push((inside, group));
+                count += n;
+            };
+            for (&(f, r), meshes) in &self.regions {
+                if f == 0 {
+                    visit(r, Casters::Mixed(meshes), meshes.len());
+                }
+            }
+            if !tint {
+                for (&r, cubes) in &self.table_only_regions {
+                    visit(r, Casters::Opaque(cubes), cubes.len());
+                }
+            }
+            let collect = |groups: &[(bool, Casters<'_>)], out: &mut ShadowBatches, glass: &mut Vec<DrawRecord>| {
+                for (inside, group) in groups {
+                    let mut add = |key: MeshKey, m: &GpuMesh| {
+                        let c = (key.1 - cam_cube).as_vec3() * 16.0 - cam_frac + Vec3::splat(8.0);
+                        if *inside || planes.iter().all(|pl| pl.dot(c.extend(1.0)) > -13.86) {
+                            mesh_draws(m, key, c, 0, cam_cube, sides, layers.clone(), |d| {
+                                if d.1 == 2 {
+                                    glass.push(d);
+                                } else {
+                                    out.push(d.0, d.1, d.2, d.3, d.4);
+                                }
+                            });
+                        }
+                    };
+                    match group {
+                        Casters::Mixed(meshes) => {
+                            for (key, m) in *meshes {
+                                if key.0 == 0 {
+                                    add(*key, m);
+                                }
+                            }
+                        }
+                        Casters::Opaque(cubes) => {
+                            for (pos, m) in *cubes {
+                                add((0, *pos), m);
+                            }
+                        }
+                    }
+                }
+            };
+            if count >= 4096 && work.len() >= 16 && near_frame_helpers() {
+                // Bound scratch ownership and retain per-page capacities across
+                // cascades. Merge in index order, including the shared tint list.
+                let chunk = work.len().div_ceil(16);
+                let n = work.len().div_ceil(chunk);
+                let stride = batches.stride;
+                if self.shadow_chunks.len() < n {
+                    self.shadow_chunks.resize_with(n, Default::default);
+                }
+                let chunks = &mut self.shadow_chunks[..n];
+                crate::frame_par_mut(chunks, &|i, (out, glass)| {
+                    out.reset(stride);
+                    glass.clear();
+                    collect(&work[i * chunk..((i + 1) * chunk).min(work.len())], out, glass);
+                });
+                for (out, glass) in chunks {
+                    if batches.pages.len() < out.pages.len() {
+                        batches.pages.resize_with(out.pages.len(), Vec::new);
+                    }
+                    for (dst, src) in batches.pages.iter_mut().zip(&mut out.pages) {
+                        dst.append(src);
+                    }
+                    batches.len += out.len;
+                    translucent.append(glass);
+                }
+            } else {
+                collect(&work, &mut batches, &mut translucent);
+            }
+        }
         let mut emit = |d: DrawRecord| {
             if d.1 == 2 {
                 translucent.push(d);
@@ -2998,52 +3094,6 @@ impl WorldRenderer {
                 batches.push(d.0, d.1, d.2, d.3, d.4);
             }
         };
-        for (&(f, r), meshes) in self.regions.iter().filter(|_| walked) {
-            if f != 0 || !in_part(r.x, r.y, r.z, part) {
-                continue;
-            }
-            let center = ((r << REGION) - cam_cube).as_vec3() * 16.0 - cam_frac + Vec3::splat(side / 2.0);
-            if !planes
-                .iter()
-                .all(|pl| pl.dot(center.extend(1.0)) > -side * 0.8661)
-            {
-                continue;
-            }
-            for &(key, m) in meshes {
-                if key.0 != 0 {
-                    continue;
-                }
-                let lo = (key.1 - cam_cube).as_vec3() * 16.0 - cam_frac;
-                let c = lo + Vec3::splat(8.0);
-                if planes.iter().all(|pl| pl.dot(c.extend(1.0)) > -13.86) {
-                    mesh_draws(&m, key, c, 0, cam_cube, sides, layers.clone(), &mut emit);
-                }
-            }
-        }
-        // The world's meshes with nothing translucent are kept only for `CubeTable` (`table_only`),
-        // not in `regions`: they cast too (chiacraft's sun shadows), or most terrain would cast none.
-        // By region, culled as a whole first (chiacraft, v64-speed).
-        for (&r, cubes) in self.table_only_regions.iter().filter(|_| walked && !tint) {
-            if !in_part(r.x, r.y, r.z, part) {
-                continue;
-            }
-            let center = ((r << REGION) - cam_cube).as_vec3() * 16.0 - cam_frac + Vec3::splat(side / 2.0);
-            if !planes
-                .iter()
-                .all(|pl| pl.dot(center.extend(1.0)) > -side * 0.8661)
-            {
-                continue;
-            }
-            for (pos, m) in cubes {
-                let pos = *pos;
-                let key = (0, pos);
-                let lo = (pos - cam_cube).as_vec3() * 16.0 - cam_frac;
-                let c = lo + Vec3::splat(8.0);
-                if planes.iter().all(|pl| pl.dot(c.extend(1.0)) > -13.86) {
-                    mesh_draws(m, key, c, 0, cam_cube, sides, layers.clone(), &mut emit);
-                }
-            }
-        }
         // Leaning structures (a falling tree), every face (the light's side turns with them).
         for (i, &(id, origin, _)) in leaning.iter().enumerate().filter(|_| part.0 == 0 && walked) {
             let at = (origin - (cam_cube * 16).as_dvec3()).as_vec3();
@@ -6090,6 +6140,9 @@ impl WorldRenderer {
         if let Some(mut params) = far_params
             && let Some(pipe) = self.occlusion.far_cull_pipe()
         {
+            if crate::settings::gpu_probes() {
+                params.flags |= crate::gpu_layout::FAR_PROBE_LEVELS;
+            }
             // Never split if the backend estimates counts from an older frame.
             if INDIRECT_COUNT && gpu.draw_count() && !debug_no_draw_count() && !table_check
                 && crate::config::try_by_name("core:far_clusters").is_some_and(|id| crate::config::get(id) > 0.5)

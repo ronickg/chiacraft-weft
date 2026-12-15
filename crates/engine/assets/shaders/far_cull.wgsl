@@ -104,6 +104,9 @@ fn draw(t: Tile, layer: u32, s: u32, len: u32, plants: bool) {
 }
 
 fn emit_run(t: Tile, layer: u32, kind: u32, s: u32, len: u32) {
+    if (far.flags & FAR_PROBE_LEVELS) != 0u {
+        atomicAdd(&sums[14u + min(t.level, 7u)], len);
+    }
     let bucket = t.page * FAR_BUCKETS + slot_of(kind, layer);
     let at = buckets[bucket].base + atomicAdd(&buckets[bucket].count, 1u);
     let d = at * 5u;
@@ -120,13 +123,21 @@ fn emit_run(t: Tile, layer: u32, kind: u32, s: u32, len: u32) {
 // The boxes contain the whole generating solid. Expand again for the
 // 1/8-block bias, jitter and roundoff. Depth tests retain camera motion
 // padding and abandon off-screen or near-plane crossings as for tiles.
-fn cluster_hidden(i: u32, j: u32, base: vec3<i32>, frac: vec3<f32>, refine: bool) -> bool {
+fn cluster_hidden(i: u32, j: u32, side: u32, base: vec3<i32>, frac: vec3<f32>, refine: bool) -> bool {
     let packed = table[i].clusters[j];
     let w = vec3(packed[0], packed[1], packed[2]);
     let a = bitcast<vec3<i32>>(w << vec3(16u)) >> vec3(16u);
     let b = bitcast<vec3<i32>>(w) >> vec3(16u);
     let lo = vec3<f32>(base + a) - frac;
     let hi = vec3<f32>(base + b) - frac;
+    // Apply the tile's facing test to the tighter box only for a single
+    // normal. Mixed ranges (6) and eye-plane crossings stay conservative.
+    if side < 6u {
+        let axis = side % 3u;
+        if select(hi[axis] < -1.0, lo[axis] > 1.0, side < 3u) {
+            return true;
+        }
+    }
     let center = (lo + hi) * 0.5;
     let half = (hi - lo) * 0.5;
     let guard = 1.0 + 0.005 * (length(center) + length(half));
@@ -255,10 +266,19 @@ fn far_cull(@builtin(global_invocation_id) id: vec3<u32>) {
             t.count += n;
         }
         let base = vec3(lo.x, -cc.y * 16, lo.z);
+        // Set bits arrive in face order. Advance the side cursor at most
+        // five times per tile, including empty and skipped directions.
+        var rank = 0u;
+        var side_end = table[i].counts[0][0];
         while candidates != 0u {
             let j = firstTrailingBit(candidates);
             candidates &= candidates - 1u;
-            if cluster_hidden(i, j, base, frac, refine) {
+            while rank < 5u && j * t.stride >= side_end {
+                rank++;
+                side_end += table[i].counts[0][rank];
+            }
+            let single = min(t.count, (j + 1u) * t.stride) <= side_end;
+            if cluster_hidden(i, j, select(6u, rank, single), base, frac, refine) {
                 t.skip |= 1u << j;
             }
         }

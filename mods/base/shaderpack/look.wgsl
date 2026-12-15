@@ -3960,6 +3960,21 @@ fn bc_light_fill(pixel: vec2<f32>) -> vec4<f32> {
     let xz = bc_light_origin() + (pixel - tile * 128.0 - 0.5) * BC_LIGHT_DX;
     let y = BC_LIGHT_BASE + (tile.x + 4.0 * tile.y) * 3.0 * BC_LIGHT_DY;
     let column = bc_column(0u, vec3(xz.x, y, xz.y));
+    // Bound all four vertical slices before entering the 3D noise loop.
+    // Deck coverage cannot exceed the horizontal term minus the top
+    // penalty at the lowest slice and the base penalty at the highest.
+    // A charged tower can bypass that bound, so keep its entire column.
+    let last = y + 3.0 * BC_LIGHT_DY;
+    let hi = BC_L0 + BC_WIDTH;
+    if column.b <= 0.60 || last < hi - 48.0 {
+        let cov = column.x + max(max(column.g, column.b) - bc_rain(), 0.0) * 0.54 + column.b * 0.12;
+        let bottom = BC_L0 + mix(29.0, 6.0, smoothstep(-0.60, 0.10, cov));
+        let top = max(y - (hi - 75.0), 0.0) / 200.0 + max(y - (hi - 10.0), 0.0) / 15.0;
+        let limit = min(cov + bc_cover(0u), clamp(hi - y, 0.0, 1.0)) - top - max(bottom - last, 0.0) / 39.0;
+        if limit < 0.0009 {
+            return vec4(0.0);
+        }
+    }
     var slices = vec4(0.0);
     for (var j = 0; j < rolled(4); j++) {
         let h = y + f32(j) * BC_LIGHT_DY;
@@ -4034,6 +4049,10 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
     let tap_x = vec4(l.x * taps, 0.0);
     let tap_y = vec4(l.y * taps, 22.0);
     let tap_z = vec4(l.z * taps, 0.0);
+    // Outside this interval both analytic and cached sun samples are
+    // zero. Include the volume's interpolation fringe above the deck.
+    let volume = layer == 0u && scene.upscale.z >= 0.5 && bc_cover_map_on();
+    let light_top = select(ceiling, max(ceiling, BC_LIGHT_BASE + 48.0 * BC_LIGHT_DY), volume);
     var pos = start;
     for (var i = 0; i < rolled(steps); i++) {
         if (i > 0 && length(pos - cam) > far) || (pos.y >= hi && step.y > 0.0) || (pos.y <= lo && step.y < 0.0) {
@@ -4058,8 +4077,15 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
                 // shares the primary column, including its storm cell.
                 var od = 0.0;
                 var roof = 0.0;
-                let count = select(3, 4, w.y + 22.0 < ceiling);
-                for (var j = 0; j < rolled(count); j++) {
+                // Compact the remaining taps without changing the order or
+                // weighting. A low sun can leave the bottom of the slab.
+                let heights = vec3(w.y) + tap_y.xyz;
+                let valid = (heights > vec3(base_y - 1.0)) & (heights < vec3(light_top));
+                var pending = select(0u, 1u, valid.x) | select(0u, 2u, valid.y)
+                    | select(0u, 4u, valid.z) | select(0u, 8u, w.y + 22.0 < ceiling);
+                while pending != 0u {
+                    let j = firstTrailingBit(pending);
+                    pending &= pending - 1u;
                     let sample_w = w + vec3(tap_x[j], tap_y[j], tap_z[j]);
                     let cached = bc_local_light(layer, sample_w);
                     var light = cached.x;

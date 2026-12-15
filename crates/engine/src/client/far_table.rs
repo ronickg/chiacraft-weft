@@ -22,16 +22,16 @@ const ENTRY_BYTES: u64 = size_of::<FarEntry>() as u64;
 
 /// The most draws one tile writes into a bucket of each slot (`far_cull.wgsl` `slot_of`): its ground's
 /// runs over 12 groups (at most 6) and, in kind 3, its plants; forest one; see-through runs over 6 (3).
-// Removing a union of up to four disjoint holes in eight consecutive
-// clusters adds at most four runs, only in the open ground bucket.
-const RUNS: [u32; FAR_BUCKETS as usize] = [7, 10, 6, 1, 3];
+// Removing a union of up to eight disjoint holes in sixteen consecutive
+// clusters adds at most eight runs, only in the open ground bucket.
+const RUNS: [u32; FAR_BUCKETS as usize] = [7, 14, 6, 1, 3];
 
 /// Upload-only acceleration data. The bounds alone do not change the disk
 /// format, RT geometry, cover scan, shadows or the near transition mesh.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Clusters {
     stride: u32,
-    bounds: [[u32; 3]; 8],
+    bounds: [[u32; 3]; 16],
 }
 
 const MIN_CLUSTER_FACES: usize = 512;
@@ -94,7 +94,9 @@ pub fn clusters(key: TileKey, faces: &[[u32; 4]]) -> Option<Clusters> {
     let scale = 1i32 << key.level.saturating_sub(lod_draw::PACKED_LEVEL);
     let pad = if key.level == 0 { l::DETAIL_PAD as i32 } else { 0 };
     let mut result = Clusters::default();
-    let stride = faces.len().div_ceil(result.bounds.len());
+    // Give dense tiles finer boxes without doubling depth probes on sparse tiles.
+    let groups = if faces.len() >= 2048 { result.bounds.len() } else { 8 };
+    let stride = faces.len().div_ceil(groups);
     result.stride = stride as u32;
     let wide = (1 << l::SIZE_BITS) - 1;
     for (bounds, group) in result.bounds.iter_mut().zip(faces.chunks(stride)) {
@@ -595,7 +597,8 @@ impl FarTable {
                 self.drawn_kind = std::array::from_fn(|k| words[8 + k] as u64);
                 self.horizon_quads = words[11] as u64;
                 if words[12] > 0 && crate::settings::gpu_probes() {
-                    log::debug!(target: "frame", "far clusters: {} of {} quads skipped", words[13], words[12]);
+                    log::info!(target: "frame", "FARVIS1 candidates={:?} submitted={:?} eligible={} rejected={}",
+                        &words[..8], &words[14..FAR_SUMS_BUCKETS as usize], words[12], words[13]);
                 }
                 if let Some(e) = expect {
                     self.compare(&e, words);
