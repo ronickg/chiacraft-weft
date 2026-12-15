@@ -1966,10 +1966,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // 0: a tile made picks the whole tree at once as before, the leaner parts kept. tlPC1ac: 250 made near tiles
         // later (asked-to-shown p50 26 -> 44 ms at 3x) and 10x coverage worse (`client::lod` `pick_refresh`).
         number("core:lod_pick_refresh_ms", ck::INT, 250.0, 0.0, 1000.0, 50.0),
-        // chiacraft (pick thread, 12-11): the far tree chosen and ordered on a thread of its own, used a frame or two
-        // later; till its tree comes the last one covers again. Off: on the frame thread, as before
-        // (`client::lod` `pick_thread`). tlPC0/1/8ac: a pick 1.5-2 ms, lod pick p95 1.5-2.6 ms at 3x.
-        number("core:lod_pick_thread", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // Select and order distance LODs on a worker. Keep the last accepted tree live between results.
+        number("core:lod_pick_thread", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (column settle, 12-11): a made far tile stale by newly saved columns only is asked again once no
         // column under it changed for this long (ms), its old copy shown meanwhile; 0: at once, as before
         // (`client::lod` `column_settle`). tfallTP1sA/sB: an L6 made 7-11 times in 6-9 s as columns landed under it.

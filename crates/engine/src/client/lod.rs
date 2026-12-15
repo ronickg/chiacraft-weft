@@ -1022,10 +1022,9 @@ fn free_cover() -> bool {
 static FREE_NO_COVER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FREE_LAG_KEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// chiacraft (pick thread, 12-11): `core:lod_pick_thread` (off): the far tree chosen and ordered on a thread of its
-/// own (`pick_thread`). Off: on the frame thread, as before.
+/// The worker implements the all-around distance rule. Other modes keep their own selectors.
 fn pick_thread_on() -> bool {
-    crate::config::try_by_name("core:lod_pick_thread").is_some_and(|id| crate::config::get(id) != 0.0)
+    by_distance() && all_around() && flag("core:lod_pick_thread")
 }
 
 /// chiacraft (pick cost): `core:lod_pick_refresh_ms` (250), the longest a tree may trail tiles made under
@@ -5283,6 +5282,19 @@ impl QuadsRule {
     }
 }
 
+fn split_ancestors(keys: impl Iterator<Item = TileKey>, max_level: u32) -> FxHashSet<TileKey> {
+    let mut above = FxHashSet::default();
+    for mut key in keys {
+        while key.level < max_level {
+            key = key.parent();
+            if !above.insert(key) {
+                break;
+            }
+        }
+    }
+    above
+}
+
 /// chiacraft (pick thread, 12-11): what `select_by_distance` reads besides the tiles' heights and quads, so the
 /// same choice runs on the frame thread (`Lod`'s maps) or the pick thread (its mirror).
 struct SelectCtx<'a> {
@@ -5457,8 +5469,7 @@ struct LodView {
 /// Inputs that invalidate a settled distance plan. Per-tile arrival costs deliberately stay out:
 /// pressure recovery changes the share or floor and can invalidate the plan even at the floor.
 #[derive(Clone, Copy, PartialEq)]
-struct SettledPlan {
-    pos: DVec3,
+struct PickSettings {
     reach: i32,
     hide: i32,
     ring: i32,
@@ -5466,6 +5477,8 @@ struct SettledPlan {
     rule: (f64, f64, f64),
     share: f64,
     budget: usize,
+    selection_budget: usize,
+    far_gpu: bool,
     floor: u32,
     drop: bool,
     real_cost: bool,
@@ -5917,8 +5930,7 @@ pub struct Lod {
     pending: FxHashSet<TileKey>,
     /// Tiles wanted, nearest first (the coarser first among tiles as near; chiacraft, lod-ab 11-29), and the view that selected them.
     wanted: Vec<TileKey>,
-    /// chiacraft (pick cost, P4, `core:lod_pick_lean`): `wanted` as a set, built once per pick and kept with it
-    /// (`outside_quads`, `merge_track` made it again each, three times a pick).
+    /// Membership for the memory cap, merge tracking and cover holds. Keep in sync with `wanted`.
     wanted_set: FxHashSet<TileKey>,
     /// chiacraft (TP1 diagnostic, 12-11): the pick's tree while `change_frontier` runs, and a copy while
     /// tiles a pick cut are tracked (`tp_held`: when each left; `tp_logged`: the last `lod held tiles` line).
@@ -6134,7 +6146,10 @@ pub struct Lod {
     band: FxHashSet<TileKey>,
     band_rule: Option<(f64, f64, f64)>,
     /// When set, `band` is the selected topology before temporary stand-ins and residency decisions.
-    settled_plan: Option<SettledPlan>,
+    settled_plan: Option<(DVec3, PickSettings)>,
+    // Settings of the active worker epoch, and the newest request still outstanding.
+    pick_settings: Option<PickSettings>,
+    pick_pending: Option<u64>,
     /// chiacraft (saved-guess): dropped guesses' columns without and with far cover
     /// (`check_dropped_cover`), a few uncovered ones for the next log line, and its last time.
     drop_cover: [u64; 2],
@@ -6747,6 +6762,8 @@ impl Lod {
             band: FxHashSet::default(),
             band_rule: None,
             settled_plan: None,
+            pick_settings: None,
+            pick_pending: None,
             drop_cover: [0; 2],
             drop_uncovered: Vec::new(),
             drop_logged: None,
@@ -7818,6 +7835,8 @@ impl Lod {
                 render.remove_lod(key);
             }
             self.pick_epoch += 1;
+            self.pick_settings = None;
+            self.pick_pending = None;
             self.last_needed.clear();
             self.band.clear();
             self.band_rule = None;
@@ -8726,7 +8745,22 @@ impl Lod {
         // chiacraft (pick thread, `core:lod_pick_thread`): a result in hand is taken in on this frame.
         self.pick_thread_sync();
         self.pick_frame += 1;
-        let thread_done = self.pick_thread.as_ref().and_then(|t| t.take());
+        // Invalidate even if the camera hasn't moved. In particular, never apply a high-budget
+        // result after a memory backoff, or allow a pre-zoom result to replace lens coverage.
+        let settings = (self.pick_thread.is_some() && !zooming && self.plan_key(selection, zooming).is_none()
+            && !self.import_wait.is_some_and(|(d, _)| d == self.dim))
+            .then(|| self.pick_settings_for(selection));
+        if settings != self.pick_settings {
+            self.pick_settings = settings;
+            self.pick_epoch += 1;
+            self.pick_pending = None;
+            self.dirty = true;
+        }
+        let thread_done = self.pick_thread.as_ref().and_then(|t| t.take())
+            .filter(|done| done.epoch == self.pick_epoch);
+        if thread_done.as_ref().is_some_and(|done| Some(done.frame) == self.pick_pending) {
+            self.pick_pending = None;
+        }
         // A settings change can arrive while nothing else is dirty.
         if self.settled_plan.is_some() && self.settled_plan != self.plan_key(selection, zooming) {
             self.dirty = true;
@@ -8843,16 +8877,10 @@ impl Lod {
             let pick_start = Instant::now();
             // chiacraft (pick thread): the thread chooses for the plain all-around view; a release, a cut, a new lens or
             // reach, zoom and import holds pick here. A result too old for the view now is dropped.
-            let thread_ok = self.pick_thread.is_some()
-                && normal.is_none()
-                && all_around()
-                && by_distance()
-                && !released
-                && !cut
-                && !other
-                && !self.import_wait.is_some_and(|(d, _)| d == self.dim);
+            let thread_ok = settings.is_some() && !released && !cut && !other;
             if self.pick_thread.is_some() && (released || cut || other) {
                 self.pick_epoch += 1;
+                self.pick_pending = None;
             }
             let done = match thread_done {
                 Some(done) if thread_ok && self.pick_fits(&done, selection) => Some(done),
@@ -8863,16 +8891,16 @@ impl Lod {
                 None => None,
             };
             let mut needed = if let Some(done) = done {
-                // Moved, or tiles came, since it was asked: ask for the view now, and use this one meanwhile.
-                if wants && !turned {
-                    self.ask_pick(selection, heights);
-                }
                 self.thread_probe[1] += 1;
                 if self.thread_ages.len() < 1 << 16 {
                     self.thread_ages.push(self.pick_frame.saturating_sub(done.frame) as u32);
                     self.thread_ms.push(done.ms);
                 }
                 let needed = self.pick_from(selection, heights, None, Some((done.needed, done.order)));
+                // Snapshot the accepted split band, not the one from before this result.
+                if wants && !turned {
+                    self.ask_pick(selection, heights);
+                }
                 self.picks_made += 1;
                 self.last_needed.clone_from(&needed);
                 self.last_full_pick = Some(now);
@@ -9068,7 +9096,7 @@ impl Lod {
                 // under floor 6, counted settled).
                 && self.memory_min_level == 0
                 // chiacraft (converge): nor before the still pick (one set for a pose).
-                && self.still_pick && self.still_applied
+                && self.still_pick && self.still_applied && self.pick_pending.is_none()
                 // chiacraft (import-wait): nor while an imported dimension's saved columns are awaited.
                 && self.import_wait.is_none_or(|(d, _)| d != self.dim)
                 && self.pending.is_empty()
@@ -12217,13 +12245,7 @@ impl Lod {
     /// climb's estimate only (conservative there): in the cap it would pump in flight, a coarser pick
     /// leaving more children shown and the cap smaller again (Horizon gap's review).
     fn outside_quads(&self, shown: bool) -> usize {
-        let built: FxHashSet<TileKey>;
-        let wanted = if pick_lean() {
-            &self.wanted_set
-        } else {
-            built = self.wanted.iter().copied().collect();
-            &built
-        };
+        let wanted = &self.wanted_set;
         let mut held: FxHashSet<TileKey> = self.standin.iter().copied().collect();
         for (&parent, fade) in &self.transitions {
             held.insert(parent);
@@ -12265,17 +12287,7 @@ impl Lod {
         let shown_above: &FxHashSet<TileKey> = if drop && self.frontier_above_fresh {
             &self.frontier_above
         } else if drop {
-            let mut above = FxHashSet::default();
-            for &k in &self.frontier {
-                let mut up = k;
-                while up.level < self.max_level {
-                    up = up.parent();
-                    if !above.insert(up) {
-                        break;
-                    }
-                }
-            }
-            built = above;
+            built = split_ancestors(self.frontier.iter().copied(), self.max_level);
             &built
         } else {
             built = FxHashSet::default();
@@ -12304,35 +12316,18 @@ impl Lod {
         select_dist(view, heights, rule, &ctx, span_of, self.pick_quads())
     }
 
-    /// chiacraft (pick thread, 12-11): the splits the band keeps (`select_dist`'s `split_now`), built here for
-    /// either thread.
+    // The worker can skip requests. Hysteresis must use the band accepted for rendering,
+    // even if a newer result was computed and discarded. Walk ancestors on the selector thread.
     fn split_now(&self, rule: (f64, f64, f64)) -> FxHashSet<TileKey> {
-        let mut split_now = FxHashSet::default();
-        // chiacraft (lod-detail-band, 12-08): the band holds only for tiles the last pick chose under
-        // this rule. A change of `core:lod_detail` (or the unit, the base) moves every boundary by up to
-        // a level, and the band kept the old rule's finer tiles a whole level: from 4 to 2 and from 2 to
-        // 3 the pick kept detail 4's tiles, and 2 and 3 drew the same (tfalldet1: 3639 draws each).
-        let banded = self.band_rule == Some(rule);
-        for &k in self
-            .frontier
-            .iter()
-            .filter(|k| banded && self.band.contains(k))
-        {
-            let mut k = k;
-            while k.level < self.max_level {
-                k = k.parent();
-                if !split_now.insert(k) {
-                    break;
-                }
-            }
+        if self.band_rule != Some(rule) {
+            return FxHashSet::default();
         }
-        split_now
+        split_ancestors(self.frontier.intersection(&self.band).copied(), self.max_level)
     }
 
-    fn plan_key(&self, view: LodView, zooming: bool) -> Option<SettledPlan> {
+    fn plan_key(&self, view: LodView, zooming: bool) -> Option<(DVec3, PickSettings)> {
         if !self.still_pick
             || zooming
-            || self.pick_thread.is_some()
             || self.memory_retry.is_some()
             || self.import_wait.is_some_and(|(d, _)| d == self.dim)
             || !opt_in("core:lod_stable_plan")
@@ -12341,8 +12336,11 @@ impl Lod {
         {
             return None;
         }
-        Some(SettledPlan {
-            pos: view.pos,
+        Some((view.pos, self.pick_settings_for(view)))
+    }
+
+    fn pick_settings_for(&self, view: LodView) -> PickSettings {
+        PickSettings {
             reach: view.reach,
             hide: view.hide,
             ring: view.ring,
@@ -12350,11 +12348,13 @@ impl Lod {
             rule: dist_rule(view.reach as f64, lod_detail()),
             share: self.select_share,
             budget: super::world_render::lod_budget_quads(),
+            selection_budget: super::world_render::lod_selection_quads(),
+            far_gpu: self.far_gpu,
             floor: self.memory_min_level,
             drop: drop_covered(),
             real_cost: pick_real_cost(),
             near_edge: split_near_edge(),
-        })
+        }
     }
 
     fn pick(&mut self, view: LodView, heights: (f64, f64), normal: Option<LodView>) -> FxHashSet<TileKey> {
@@ -12461,10 +12461,8 @@ impl Lod {
         self.wanted
             .extend(needed.iter().copied().filter(|k| !self.drop_gone.contains(k)));
         let lean = pick_lean();
-        if lean {
-            self.wanted_set.clear();
-            self.wanted_set.extend(self.wanted.iter().copied());
-        }
+        self.wanted_set.clear();
+        self.wanted_set.extend(self.wanted.iter().copied());
         if drop_covered() {
             self.merge_track(&needed);
             // chiacraft (ancestor drop): the climb's own estimate, from this pick (`lod memory soft`).
@@ -12483,9 +12481,7 @@ impl Lod {
         }
         if let Some(wide) = &wide {
             self.wanted.extend(wide.difference(&needed).copied());
-            if lean {
-                self.wanted_set.extend(wide.difference(&needed).copied());
-            }
+            self.wanted_set.extend(wide.difference(&needed).copied());
         }
         drop(part);
         self.prune_cover_held();
@@ -12760,14 +12756,7 @@ impl Lod {
         if self.cover_held.is_empty() {
             return;
         }
-        // `wanted_set` is kept as `wanted` only under `core:lod_pick_lean`; else a set of it is made here.
-        let built: FxHashSet<TileKey>;
-        let wanted = if pick_lean() {
-            &self.wanted_set
-        } else {
-            built = self.wanted.iter().copied().collect();
-            &built
-        };
+        let wanted = &self.wanted_set;
         let ready = &self.ready;
         self.cover_held.retain(|up, (at, tiles)| {
             tiles.retain(|t| !ready.contains_key(t) && wanted.contains(t));
@@ -12889,13 +12878,7 @@ impl Lod {
                 }
             }
         }
-        let built: FxHashSet<TileKey>;
-        let wanted = if pick_lean() {
-            &self.wanted_set
-        } else {
-            built = self.wanted.iter().copied().collect();
-            &built
-        };
+        let wanted = &self.wanted_set;
         let mut done = Vec::new();
         self.merge_wait.retain(|k, t| {
             if self.frontier.contains(k) {
@@ -13304,6 +13287,13 @@ impl Lod {
     /// chiacraft (pick thread): starts or stops the thread with its key; a new one gets the whole mirror.
     fn pick_thread_sync(&mut self) {
         let on = pick_thread_on();
+        if self.pick_thread.as_ref().is_some_and(|t| t.stopped()) {
+            log::warn!("lod pick thread stopped; refreshing selection");
+            self.pick_thread = None;
+            self.ready.track = false;
+            self.pick_pending = None;
+            self.dirty = true;
+        }
         if on == self.pick_thread.is_some() {
             return;
         }
@@ -13312,6 +13302,8 @@ impl Lod {
         self.ready.changed.clear();
         self.ready.cleared = false;
         self.pick_epoch += 1;
+        self.pick_pending = None;
+        self.dirty = true;
         if !on {
             self.pick_thread = None;
             self.ready.track = false;
@@ -13375,26 +13367,8 @@ impl Lod {
     fn ask_pick(&mut self, view: LodView, heights: (f64, f64)) {
         let max_level = root_level(view.reach);
         let rule = dist_rule(view.reach as f64, lod_detail());
-        let saved = std::mem::replace(&mut self.max_level, max_level);
-        let split_now = self.split_now(rule);
-        let drop = drop_covered();
-        let shown_above = if !drop {
-            FxHashSet::default()
-        } else if self.frontier_above_fresh {
-            self.frontier_above.clone()
-        } else {
-            let mut above = FxHashSet::default();
-            for &k in &self.frontier {
-                let mut up = k;
-                while up.level < max_level {
-                    up = up.parent();
-                    if !above.insert(up) {
-                        break;
-                    }
-                }
-            }
-            above
-        };
+        let _part = crate::diag::part("lod pick: snapshot");
+        let lean = pick_lean();
         let ask = pick_thread::Ask {
             frame: self.pick_frame,
             epoch: self.pick_epoch,
@@ -13404,18 +13378,18 @@ impl Lod {
             max_level,
             memory_min_level: self.memory_min_level,
             still: self.still_pick,
-            split_now,
-            shown_above,
+            frontier: self.frontier.clone(),
+            band: if self.band_rule == Some(rule) { self.band.clone() } else { FxHashSet::default() },
             drop_gone: self.damped_drop_gone().unwrap_or_else(|| self.drop_gone.clone()),
-            drop,
+            drop: drop_covered(),
             cap: self.pick_cap(),
             quads: self.quads_rule(),
-            stale: self.stale.clone(),
-            lean: pick_lean(),
+            stale: if lean { self.stale.clone() } else { FxHashSet::default() },
+            lean,
         };
-        self.max_level = saved;
         let delta = self.pick_delta();
         if let Some(t) = &self.pick_thread {
+            self.pick_pending = Some(self.pick_frame);
             t.send(delta, Some(ask));
             self.thread_probe[0] += 1;
         }
@@ -14740,8 +14714,8 @@ mod pick_thread {
         pub max_level: u32,
         pub memory_min_level: u32,
         pub still: bool,
-        pub split_now: FxHashSet<TileKey>,
-        pub shown_above: FxHashSet<TileKey>,
+        pub frontier: FxHashSet<TileKey>,
+        pub band: FxHashSet<TileKey>,
         pub drop_gone: FxHashSet<TileKey>,
         pub drop: bool,
         pub cap: usize,
@@ -14877,6 +14851,10 @@ mod pick_thread {
             Some(PickThread { shared, handle: Some(handle) })
         }
 
+        pub fn stopped(&self) -> bool {
+            self.handle.as_ref().is_none_or(|h| h.is_finished())
+        }
+
         /// The changes, and an ask if any (replacing one not taken yet).
         pub fn send(&self, delta: Delta, ask: Option<Ask>) {
             let (lock, wake) = &*self.shared;
@@ -14906,7 +14884,7 @@ mod pick_thread {
         fn drop(&mut self) {
             {
                 let (lock, wake) = &*self.shared;
-                lock.lock().unwrap().quit = true;
+                lock.lock().unwrap_or_else(|e| e.into_inner()).quit = true;
                 wake.notify_one();
             }
             if let Some(h) = self.handle.take() {
@@ -14917,8 +14895,6 @@ mod pick_thread {
 
     fn run(shared: Shared) {
         let mut mirror = Mirror::default();
-        let mut last = FxHashSet::default();
-        let mut last_rule = None;
         let (lock, wake) = &*shared;
         loop {
             let (ask, delta) = {
@@ -14933,19 +14909,22 @@ mod pick_thread {
             };
             mirror.apply(delta);
             let start = Instant::now();
-            if last_rule != Some((ask.epoch, ask.rule)) {
-                last.clear();
-            }
+            let split_now = super::split_ancestors(ask.frontier.intersection(&ask.band).copied(), ask.max_level);
+            let shown_above = if ask.drop {
+                super::split_ancestors(ask.frontier.iter().copied(), ask.max_level)
+            } else {
+                FxHashSet::default()
+            };
             let ctx = SelectCtx {
                 max_level: ask.max_level,
                 memory_min_level: ask.memory_min_level,
                 still: ask.still,
-                split_now: &ask.split_now,
-                shown_above: &ask.shown_above,
+                split_now: &split_now,
+                shown_above: &shown_above,
                 drop_gone: &ask.drop_gone,
                 drop: ask.drop,
                 cap: ask.cap,
-                last: &last,
+                last: &ask.band,
             };
             let m = &mirror;
             let span_of = |k: TileKey| {
@@ -14957,13 +14936,6 @@ mod pick_thread {
             let rule = ask.quads;
             let quads_of = |k: &TileKey| rule.quads(k, || m.ready.get(k).map(|r| r.0), || m.made.get(k).copied());
             let needed = select_dist(ask.view, ask.heights, ask.rule, &ctx, span_of, quads_of);
-            // chiacraft (cap edge): this thread's last tree, for the next ask's `CAP_BAND`.
-            if !ask.drop {
-                last.clone_from(&needed);
-                last_rule = Some((ask.epoch, ask.rule));
-            } else {
-                last_rule = None;
-            }
             let order_ctx = OrderCtx::new(ask.view, ask.heights, ask.max_level, ask.lean);
             let order = order_tiles(
                 needed.iter().copied().collect(),
