@@ -94,8 +94,14 @@ fn column_tint(x: i32, z: i32, tint: u32, fallback: vec3<f32>) -> vec4<f32> {
         return vec4(0.0);
     }
     let rgb = unpack_rgb(packed);
+    let age = g.ids.y - biomes[owner + 2u];
+    if (tint == 1u || tint == 2u) && age < 250u {
+        // A newly owned column joins the existing corner average gradually.
+        // The saved history below is water only.
+        let weight = smoothstep(0.0, 250.0, f32(age));
+        return vec4(rgb * weight, weight);
+    }
     if tint == WATER_TINT {
-        let age = g.ids.y - biomes[owner + 2u];
         if age < 250u {
             let old = biomes[owner + 3u + cell];
             let previous = select(fallback, unpack_rgb(old), old != 0u);
@@ -487,19 +493,21 @@ fn fs_opaque_face(in: VOut) -> @location(0) vec4<f32> {
 // low 16 bits, blocks across from the camera, the band from bit 16), drawn by these (`world_render`'s
 // fade pipelines; `occlusion.wgsl` sends them there), dither into distant terrain, which draws exactly
 // the pixels they leave (`cubes_have`): the tile-to-cube switch is a dither over the band, not a snap.
-fn cube_faded(rel: vec3<f32>, pixel: vec2<f32>) -> bool {
+fn cube_coverage(rel: vec3<f32>, byte: u32) -> f32 {
+    // Arrival and distance can overlap. Two opposed comparisons with the
+    // same rank erased the entire cube when both fades reached halfway.
+    let arrived = min(f32(byte) / 254.0, 1.0);
     let end = f32(g.extra.y & 65535u);
     if end <= 0.0 {
-        return false;
+        return arrived;
     }
     let band = max(f32(g.extra.y >> 16u), 1.0);
-    let f = clamp((length(rel.xz) - (end - band)) / band, 0.0, 1.0);
-    return lod_threshold(pixel) < f;
+    return arrived * (1.0 - smoothstep(end - band, end, length(rel.xz)));
 }
 
 @fragment
 fn fs_opaque_fade(in: VOut) -> @location(0) vec4<f32> {
-    if cube_faded(in.rel, in.clip.xy) || cube_fading_in(in.rel, in.clip.xy) {
+    if cube_faded(in.rel, in.clip.xy) {
         discard;
     }
     return pass_tint(opaque_color(in), vec3(1.0, 0.15, 0.15), false);
@@ -507,7 +515,7 @@ fn fs_opaque_fade(in: VOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_cutout_fade(in: VOut) -> @location(0) vec4<f32> {
-    if cube_faded(in.rel, in.clip.xy) || cube_fading_in(in.rel, in.clip.xy) {
+    if cube_faded(in.rel, in.clip.xy) {
         discard;
     }
     return pass_tint(cutout_color(in), vec3(1.0, 0.15, 0.15), false);
@@ -515,7 +523,7 @@ fn fs_cutout_fade(in: VOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_translucent_fade(in: VOut) -> @location(0) vec4<f32> {
-    if cube_faded(in.rel, in.clip.xy) || cube_fading_in(in.rel, in.clip.xy) {
+    if cube_faded(in.rel, in.clip.xy) {
         discard;
     }
     return pass_tint(translucent_color(in), vec3(0.15, 0.35, 1.0), true);
@@ -942,14 +950,14 @@ fn lod_input(v: LodOut) -> VOut {
     return out;
 }
 
-// The point of a far face the cubes' mask is read at (`lod_vertex`'s `world`, less its 0.125). A
+// The point of a far face the cubes' mask is read at. A
 // wall lies on the line between two columns: it is of the one its box stands in, a little behind
 // it, or the mask's pick between them flickers along it. A plant is of the column it stands in
 // (its tile's scale is 1: `FAR_PLANT_LEVELS` under `PACKED_LEVEL`).
 fn lod_at(v: LodOut) -> vec3<f32> {
     let at = v.rel + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz;
     if (v.flags & LOD_PLANT) != 0u {
-        return vec3(floor(at.x) + 0.5, at.y + 0.125, floor(at.z) + 0.5);
+        return vec3(floor(at.x) + 0.5, at.y, floor(at.z) + 0.5);
     }
     return at - FACE_DIRS[(v.flags >> LOD_DIR_SHIFT) & FACE_DIR_MASK] * 0.25;
 }
@@ -1022,11 +1030,25 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
         let edge = vec4<f32>(vec4<u32>(w3, w3 >> 5u, w3 >> 10u, w3 >> 15u) & vec4(LOD_FACE_EDGE_MASK)) / 16.0;
         // Plant AO stores the packed cell width (0xff on older tiles).
         let width = select(f32(ao_byte), 1.0, ao_byte == 255u);
-        shape = vec3(mix(edge.x, edge.y, u) * width, shape.y, mix(edge.z, edge.w, u) * width);
+        // A tile stores one of the near plant's two crossed planes.
+        // Vary the diagonal by world cell so a whole field cannot go
+        // edge-on at once. Keep the cell extent and vertical UVs intact.
+        let cell = (origin.xz + g.cam_cube.xz) * 16 + vec2<i32>(lod_pos(w0, w2).xz * scale);
+        let key = bitcast<u32>(cell.x) * 0x9e3779b9u ^ bitcast<u32>(cell.y) * 0x85ebca6bu;
+        let z = select(u, 1.0 - u, ((key ^ (key >> 16u)) & 1u) != 0u);
+        shape = vec3(mix(edge.x, edge.y, u) * width, shape.y, mix(edge.z, edge.w, z) * width);
     }
     // chiacraft (lod-morph): fading over its parent, the ground slides to it (`lod_morph`).
     shape.y += lod_morph(data, w0, w2, shape);
-    let local = (lod_pos(w0, w2) + shape) * vec3(scale, 1.0, scale) - vec3(0.0, 0.125, 0.0);
+    // Keep the waterline recessed. Solids use the actual block plane in
+    // the handover, with the clip-depth bias below breaking coplanar ties.
+    // Ease back to the distant mesh offset well beyond the cube boundary.
+    let grid = (lod_pos(w0, w2) + shape) * vec3(scale, 1.0, scale);
+    let radius = max(256.0, f32(g.extra.w & 0x7fffffu) * 16.0);
+    let distance_xz = length(vec2<f32>(origin.xz) * 16.0 + grid.xz - g.cam_frac.xz);
+    let water = !covered && kind == WATER_TINT;
+    let drop = select(smoothstep(radius, radius + 128.0, distance_xz), 1.0, water);
+    let local = grid - vec3(0.0, 0.125 * drop, 0.0);
     let pos = finish(local, vec4<i32>(origin.xyz, 0));
     out.clip = scene.view_proj * pos;
     // Reverse-Z: a fallback wall sharing a plane with loaded geometry stays behind it.
@@ -1042,7 +1064,7 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     out.flags = (dir << LOD_DIR_SHIFT) | select(0u, LOD_BOX, partial) | select(0u, LOD_CUTOUT, (partial && covered && !floor) || cell_leaves);
     out.flags |= sea_depth << LOD_SEA_SHIFT;
     let o = origin + g.cam_cube;
-    let world = vec3<f32>(o.xyz * 16) + local + vec3(0.0, 0.125, 0.0);
+    let world = vec3<f32>(o.xyz * 16) + grid;
     out.uv = lod_uv(dir, world);
     if plant {
         out.uv = vec2(select(1.0 - u, u, dir == 0u || dir == 5u), 1.0 - corner.y);
@@ -1061,6 +1083,15 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     if covered {
         let rgb = w1 >> FACE_BIOME_SHIFT;
         tint_bits = LOD_TINT_565 | (rgb & 0xffffu);
+        if plant {
+            // plant_record stores the tinted mean for the pack's solid
+            // tufts. This pass samples the actual texture, so recover the
+            // tint first. Limit amplification of quantized dark channels.
+            let mean = unpack_rgb(tex_info[tex_id * 4u + 3u]);
+            let gain = lod_tint_of(tint_bits);
+            let tint = min(gain / max(mean, vec3(1.0 / 31.0)), vec3(1.0));
+            out.corner_tint = vec4(select(gain, tint, mean > vec3(0.0)), 1.0);
+        }
         // chiacraft (lod-ab step 2b, `core:lod_leaf_table`): a far leaf box carries its biome and
         // tint kind instead (`lod_leaf_table`), tinted from the live table as the cubes are.
         if table_leaves {
@@ -1118,7 +1149,10 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
             let near = blended_corner(live_kind, block.x, block.y, color);
             color = mix(near, color, smoothstep(end, end + 32.0, dist));
         }
-        out.corner_tint = vec4(color, 1.0);
+        // vs_face interpolates the product. Interpolating tint and AO
+        // separately adds cross terms at shadowed biome boundaries.
+        out.corner_tint = vec4(color * shade, 1.0);
+        shade = 1.0;
     }
     if any(lod_tint_of(tint_bits) != vec3(1.0)) {
         out.flags |= LOD_TINTED;
@@ -1207,25 +1241,13 @@ fn lod_threshold(pixel: vec2<f32>) -> f32 {
 // chiacraft (lod-ab N3): whether the cubes have the column at `pos` at this pixel: `shown_by_cubes`,
 // and for a column they took less than `core:lod_fade_ms` ago only the share of pixels its fade has
 // reached (a byte a column after the layers, `Lod::update_mask`; 255 done), the tile drawn in the rest.
-fn cubes_have(pos: vec3<f32>, part: u32, pixel: vec2<f32>) -> bool {
+fn cubes_have(pos: vec3<f32>, rel: vec3<f32>, part: u32, pixel: vec2<f32>) -> bool {
     if !shown_by_cubes(pos, part) {
         return false;
     }
-    // chiacraft (lod-ab, 11-29): a pixel the cubes leave in their fade band (`cube_faded`) is ours.
-    if cube_faded(pos - (vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz), pixel) {
-        return false;
-    }
-    let half = i32(g.extra.w & 0x7FFFFFu);
-    let w = 2 * half + 1;
-    let col = vec2<i32>(floor(pos.xz / 16.0));
-    let i = u32(((col.y % w) + w) % w * w + ((col.x % w) + w) % w);
-    let words = (u32(w * w) + 31u) / 32u;
-    let mask_header = 2u * words;
-    let byte = cube_fade_byte(pos, false);
-    if byte == 255u {
-        return true;
-    }
-    return lod_threshold(pixel) < f32(byte) / 254.0;
+    // The mask uses a point inside the owner. Distance uses the surface
+    // itself, exactly as the near pass does, even along a vertical wall.
+    return lod_threshold(pixel) < cube_coverage(rel, cube_fade_byte(pos, false));
 }
 
 // chiacraft (cube-fade-in, 12-08): the fade byte (`Lod::update_mask`) of the column at `pos` for its
@@ -1277,10 +1299,10 @@ fn cube_fade_byte(pos: vec3<f32>, only_new: bool) -> u32 {
 // of the two. The point is moved a little away from the eye, into the block whose face it is, so a
 // face on a cube's border reads its own cube. The fade pipelines draw cubes put lately (`CubeTable`'s
 // `FADE_IN`); a cube in no new bits draws whole.
-fn cube_fading_in(rel: vec3<f32>, pixel: vec2<f32>) -> bool {
+fn cube_faded(rel: vec3<f32>, pixel: vec2<f32>) -> bool {
     let pos = rel + normalize(rel) * 0.02 + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz;
     let byte = cube_fade_byte(pos, true);
-    return byte != 255u && !(lod_threshold(pixel) < f32(byte) / 254.0);
+    return lod_threshold(pixel) >= cube_coverage(rel, byte);
 }
 
 // chiacraft (lod-handover, 12-07): a tile shown for the first time, with no coarser or finer tile
@@ -1300,7 +1322,9 @@ fn lod_fade_visible(fade: f32, pixel: vec2<f32>) -> bool {
     if fade > 1.0 {
         return true;
     }
-    let threshold = lod_threshold(pixel);
+    // Use a different ordering for parent/child selection so overlapping
+    // cube fades do not systematically remove one level of the pair.
+    let threshold = lod_threshold(pixel.yx);
 
     if fade < 0.0 {
         return threshold >= fade + 1.0;
@@ -1384,7 +1408,7 @@ fn fs_forest(in: VOut) -> @location(0) vec4<f32> {
     let footprint = max(length(du), length(dv)) * f32(FOREST_FRAME);
     let level = clamp(log2(max(1.0, footprint)), 0.0, log2(f32(FOREST_FRAME)));
     let uv = nearest_uv(f32(FOREST_FRAME), in.uv, du, dv);
-    if !lod_fade_visible(bitcast<f32>(in.backed), in.clip.xy) || cubes_have(world_at(in), 0u, in.clip.xy) {
+    if !lod_fade_visible(bitcast<f32>(in.backed), in.clip.xy) || cubes_have(world_at(in), in.rel, 0u, in.clip.xy) {
         discard;
     }
     let angles = vec2(in.blend, in.size);
@@ -1412,7 +1436,7 @@ fn fs_lod(v: LodOut) -> @location(0) vec4<f32> {
         discard;
     }
     let at = lod_at(v);
-    if cubes_have(at, 0u, in.clip.xy) {
+    if cubes_have(at, v.rel, 0u, in.clip.xy) {
         let dir = (v.flags >> LOD_DIR_SHIFT) & FACE_DIR_MASK;
         // A near column may omit a side against its neighbor. Keep the wall
         // across the boundary until that neighboring column also draws cubes.
@@ -1448,7 +1472,14 @@ fn fs_lod_open(v: LodOut) -> @location(0) vec4<f32> {
 fn lod_face_color(v: LodOut, in: VOut, du: vec2<f32>, dv: vec2<f32>, filled: bool) -> vec4<f32> {
     let uv = fract(in.uv);
     let nuv = nearest_uv(in.size, uv, du, dv);
-    var albedo = sample(in, nuv, du, dv);
+    // Match cutout_color's mip choice on foliage. A grazing plant
+    // otherwise becomes a solid strip as it changes representation.
+    var albedo: vec4<f32>;
+    if (v.flags & (LOD_LEAVES | LOD_PLANT)) != 0u {
+        albedo = sample_cutout(in, nuv, du, dv);
+    } else {
+        albedo = sample(in, nuv, du, dv);
+    }
     if (v.flags & LOD_CUTOUT) != 0u {
         if (v.flags & LOD_LEAVES) != 0u {
             // mip_chain_dark already counts holes as black. Match a backed cube
@@ -1509,7 +1540,7 @@ fn fs_lod_surface(v: LodOut) -> @location(0) vec4<f32> {
     if !lod_fade_visible(bitcast<f32>(in.backed), in.clip.xy) || lod_quad_cut(v) {
         discard;
     }
-    if cubes_have(lod_at(v), 1u, in.clip.xy) {
+    if cubes_have(lod_at(v), v.rel, 1u, in.clip.xy) {
         discard;
     }
     let nuv = nearest_uv(in.size, fract(in.uv), du, dv);
@@ -1607,7 +1638,7 @@ fn fs_lod_far(in: FarOut) -> @location(0) vec4<f32> {
     if !lod_fade_visible(far_draw.fade, in.clip.xy) {
         discard;
     }
-    if cubes_have(p, 0u, in.clip.xy) && (in.dir == 3u || shown_beside(p + FACE_DIRS[in.dir] * 0.5)) {
+    if cubes_have(p, in.rel, 0u, in.clip.xy) && (in.dir == 3u || shown_beside(p + FACE_DIRS[in.dir] * 0.5)) {
         discard;
     }
     return pass_tint(ground_debug(vec4(far_lit(in).rgb, 1.0), vec3(1.0, 0.55, 0.15)), vec3(0.15, 1.0, 0.15), false);
@@ -1616,7 +1647,7 @@ fn fs_lod_far(in: FarOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_lod_far_water(in: FarOut) -> @location(0) vec4<f32> {
     let p = in.rel + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz - vec3(0.0, 0.25, 0.0);
-    if !lod_fade_visible(far_draw.fade, in.clip.xy) || cubes_have(p, 1u, in.clip.xy) {
+    if !lod_fade_visible(far_draw.fade, in.clip.xy) || cubes_have(p, in.rel, 1u, in.clip.xy) {
         discard;
     }
     if water_debugging() {

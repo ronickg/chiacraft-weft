@@ -44,6 +44,17 @@ build, column and flag counts separately. Keep these data out of warm flight
 aggregates. Record the snow ridge around 11 seconds on a separate pass and
 inspect both sides of the transition at native pixel size.
 
+For fixed camera comparisons, substitute `tools/checks/stream_handoff.txt`
+for the flight script. Use the combined defaults and a separate `--shot-dir`
+for each build and view distance. Capture once with `--view 4` and once with
+`--view 16`. Keep resolution, FOV, world, season and resource packs identical.
+The lower central part of each frame shows the handoff particularly clearly.
+Compare the valley grass, ridge steps and pine crowns in each 4-chunk view
+against the same 16-chunk reference. At 3840 × 2160, use x [640,3200) and
+y [900,1980) for a repeatable mean absolute RGB difference. The reference
+still contains distant tiles. Compare both 16-chunk frames too, since a change
+to the near renderer can otherwise masquerade as a closer match.
+
 Mode 1 observes the proposed limit and tracks job lifetime without limiting
 dispatch. Mode 0 disables tickets, so issued/retired/finished and age have no
 meaning. Input invalidation and dirty-column correctness apply in all modes.

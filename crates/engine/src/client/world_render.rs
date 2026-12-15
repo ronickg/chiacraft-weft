@@ -709,7 +709,10 @@ fn fades_settled(mask: &[u32], half: i32, first: IVec2, last: IVec2) -> bool {
     let w = 2 * half + 1;
     let header = 2 * ((w * w) as usize).div_ceil(32);
     let Some(&stride) = mask.get(header + 1) else { return false };
-    let fades = header + 2 + (w * w) as usize * stride as usize;
+    // The high bit selects per-cube handover. Counting it as layer words
+    // puts the fade bytes past the buffer, so even fully covered tiles draw.
+    let layers = (stride & !crate::client::lod::PER_CUBE) as usize;
+    let fades = header + 2 + (w * w) as usize * layers;
     (first.y..=last.y).all(|z| {
         (first.x..=last.x).all(|x| {
             let i = (z.rem_euclid(w) * w + x.rem_euclid(w)) as usize;
