@@ -3367,7 +3367,18 @@ impl Client {
         self.stream_uploads = Default::default();
         let paced = streaming::setting("core:stream_uploads", 1.0) != 0.0;
         let mesh_cap = if paced {
-            streaming::setting("core:stream_mesh_kib", 2048.0) as usize * 1024
+            let cap = streaming::setting("core:stream_mesh_kib", 2048.0) as usize * 1024;
+            // Smooth bursts at chunk boundaries. Only constrain optional work
+            // in fast motion with a short queue. First meshes nearby and edits
+            // still go immediately, and a started column always goes up whole.
+            if lod::ahead::velocity().length_squared() > 64.0 * 64.0
+                && self.meshes.len() < UPLOAD_BACKLOG
+                && self.col_wait.len() < 32
+            {
+                cap.min(1024 * 1024)
+            } else {
+                cap
+            }
         } else {
             usize::MAX
         };
@@ -3437,11 +3448,15 @@ impl Client {
         // chiacraft (NU1, `core:near_stage_first`): the slot's staging made ready first, as the budgeted
         // uploads below do. Before it, each write is copied into a Vec of its own (the Vulkan
         // backend's `early` list) and staged again at the wait: two copies and a fresh allocation per
-        // layer. The wait itself only moves up from "prepare uploads" in the same frame.
+        // layer. During paced streaming use direct staging only when ready.
         if !now.is_empty() && near_stage_first() {
             let _p = crate::diag::part("prepare uploads (near)");
             let start = Instant::now();
-            gpu.prepare_uploads();
+            if paced {
+                gpu.prepare_stream_uploads();
+            } else {
+                gpu.prepare_uploads();
+            }
             self.stream_uploads.prepare_us += start.elapsed().as_micros();
         }
         let probe = near_probe();
@@ -3581,7 +3596,11 @@ impl Client {
         if !self.meshes.is_empty() {
             let _p = crate::diag::part("prepare uploads");
             let t = Instant::now();
-            gpu.prepare_uploads();
+            if paced {
+                gpu.prepare_stream_uploads();
+            } else {
+                gpu.prepare_uploads();
+            }
             self.stream_uploads.prepare_us += t.elapsed().as_micros();
             // chiacraft (lod-ab): a long wait for the GPU, with the GPU parts of the last frame it
             // finished (`GPU_PARTS` order) and their total, on the frame channel.

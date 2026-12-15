@@ -1006,6 +1006,21 @@ impl GpuTerrain {
         } else {
             LOD_LAND_BATCH
         };
+        // tile-key: skip (dispatch count only, no changes to job contents)
+        let most = if most == LOD_LAND_BATCH
+            && !s.flight.is_empty()
+            && self.lod_queue.len() <= 4 * LOD_LAND_BATCH
+            && super::lod::ahead::velocity().length_squared() > 64.0 * 64.0
+            && super::streaming::setting("core:stream_uploads", 1.0) != 0.0
+        {
+            // On a fast flyover, four landforms can add 2–3 ms on top of
+            // cube generation. Keep the requested order and let larger
+            // backlogs, idle cube slots and stationary loads run at full rate.
+            LOD_LAND_BATCH / 2
+        } else {
+            most
+        };
+        // tile-key: end skip
         while batch.len() < most
             && self
                 .lod_queue
@@ -1037,6 +1052,10 @@ impl GpuTerrain {
         let land = land_mode(batch[0].has_land());
         let stride = 4 + custom * LOD_CUSTOM_WORDS + if land != 0 { LOD_CUSTOM_WORDS } else { 0 };
         let mut jobs = vec![0i32; batch.len() * stride];
+        // tile-key: skip (capacity only, place_job still patches all offsets)
+        let extra: usize = batch.iter().map(|job| job.custom.len().saturating_sub(stride - 4)).sum();
+        jobs.reserve(extra);
+        // tile-key: end skip
         log::debug!(target: "load", "lod dispatch {} tiles", batch.len());
         for (i, j) in batch.iter().enumerate() {
             let o = j.key.origin();

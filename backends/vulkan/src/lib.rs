@@ -1478,7 +1478,7 @@ impl VulkanBackend {
         unsafe {
             self.device
                 .wait_for_fences(&[frame.fence], true, u64::MAX)
-                .ok();
+                .expect("Vulkan frame slot fence wait failed");
         }
         let ready = std::time::Instant::now();
         frame.waited = true;
@@ -4221,6 +4221,19 @@ impl Backend for VulkanBackend {
 
     fn accel_generation(&self) -> u64 {
         self.rt.as_ref().map_or(0, |rt| rt.generation)
+    }
+
+    fn prepare_stream_uploads(&mut self) {
+        let frame = &self.frames[self.slot];
+        if frame.waited {
+            return;
+        }
+        // A busy slot can still accept CPU-owned early writes. Never reset
+        // staging here until the fence has signalled. begin_frame, stage and
+        // defer all retain the mandatory wait and drain writes in order.
+        if early_wait() || unsafe { self.device.get_fence_status(frame.fence) }.unwrap_or(false) {
+            self.ensure_slot_ready();
+        }
     }
 
     fn prepare_uploads(&mut self) {

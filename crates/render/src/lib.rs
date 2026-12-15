@@ -1020,6 +1020,12 @@ pub trait Backend: Send {
 
     /// Waits for the staging slot before a budgeted batch of uploads.
     fn prepare_uploads(&mut self);
+
+    /// Prefer direct staging when available. Backends that queue early writes
+    /// can defer an outstanding slot wait until they actually need the slot.
+    fn prepare_stream_uploads(&mut self) {
+        self.prepare_uploads();
+    }
     /// `None` when the surface cannot be drawn to right now (minimized).
     fn begin_frame(&mut self) -> Option<FrameInfo>;
     /// Submits the frame. Returns whether it was presented.
