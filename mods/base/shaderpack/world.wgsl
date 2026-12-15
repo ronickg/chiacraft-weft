@@ -3021,18 +3021,16 @@ fn water_depth(pos: vec3<f32>) -> f32 {
 fn shore_distance(pos: vec3<f32>) -> f32 {
     let c = vec3<i32>(floor(pos - vec3(0.0, 0.05, 0.0)));
     let f = pos.xz - floor(pos.xz);
+    // The widest foam band ends at 0.22 + 0.16 * noise, below
+    // half a block. Only the nearer face on each axis can reach it.
+    let edge = min(f, vec2(1.0) - f);
+    let side = select(vec2(-1), vec2(1), f > vec2(0.5));
     var d = 1.0;
-    if solid_at(c + vec3(-1, 0, 0)) {
-        d = min(d, f.x);
+    if edge.x < 0.39 && solid_at(c + vec3(side.x, 0, 0)) {
+        d = edge.x;
     }
-    if solid_at(c + vec3(1, 0, 0)) {
-        d = min(d, 1.0 - f.x);
-    }
-    if solid_at(c + vec3(0, 0, -1)) {
-        d = min(d, f.y);
-    }
-    if solid_at(c + vec3(0, 0, 1)) {
-        d = min(d, 1.0 - f.y);
+    if edge.y < min(d, 0.39) && solid_at(c + vec3(0, 0, side.y)) {
+        d = edge.y;
     }
     return d;
 }
@@ -3219,19 +3217,22 @@ fn water_under(in: VOut, n: vec3<f32>, v: vec3<f32>, scatter: vec3<f32>, shadow:
     }
     var through = length(straight.xyz - in.rel);
     // Bent at the surface; where that lands on something standing above the water, unbent.
-    let bent = refract(-v, n, 1.0 / 1.33);
     var detail = 1.0;
     if land_from_sky() {
         detail = water_bed_detail(in.rel, v.y);
     }
     // Intersect the bent ray with the estimated bed plane. At grazing
     // angles the straight distance overshoots the bed by several blocks.
-    let drop = max(in.rel.y - straight.y, 0.0);
-    let ray_len = select(through, drop / max(-bent.y, 0.15), land_from_sky());
-    let aim = scene.view_proj * vec4(in.rel + bent * (detail * min(ray_len, 6.0)), 1.0);
     var at = uv;
     var fb = straight;
-    if detail > 0.0 && aim.w > 0.0 {
+    var aim = vec4(0.0);
+    if detail > 0.0 {
+        let bent = refract(-v, n, 1.0 / 1.33);
+        let drop = max(in.rel.y - straight.y, 0.0);
+        let ray_len = select(through, drop / max(-bent.y, 0.15), land_from_sky());
+        aim = scene.view_proj * vec4(in.rel + bent * (detail * min(ray_len, 6.0)), 1.0);
+    }
+    if aim.w > 0.0 {
         let target_uv = vec2(aim.x / aim.w * 0.5 + 0.5, 0.5 - aim.y / aim.w * 0.5);
         // Feather refraction on the way out of the copied image. A hard
         // fallback snaps a whole band of the lake bed to the straight ray.
@@ -3494,9 +3495,14 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool, cs: f32) -> WaterLit {
         glint = palette().sun * light_strength() * min(spec + sparkle, mix(40.0, 1.5, golden())) * shadow * smoothstep(0.0, 0.1, l.y + 0.05);
     }
     // Foam where it laps the land, in a wobbling line on the pixel grid.
-    let px = floor(in.pos.xz * 16.0) / 16.0;
+    var under = vec4(0.0, 0.0, 0.0, 8.0);
+    if copied_floor {
+        under = water_under(in, n, v, scatter, shadow);
+    }
     var wobble = 0.0;
-    if foam_strength > 0.0 {
+    // Outside both bands, noise cannot change either smoothstep.
+    if foam_strength > 0.0 && (shore < 0.39 || under.w < 0.41) {
+        let px = floor(in.pos.xz * 16.0) / 16.0;
         wobble = noise3(vec3(px.x * 2.0, scene.params.w * 0.6, px.y * 2.0));
     }
     let foam = (1.0 - smoothstep(0.06, 0.22 + 0.16 * wobble, shore)) * 0.7 * foam_strength;
@@ -3504,7 +3510,6 @@ fn water(in: VOut, albedo: vec4<f32>, see_through: bool, cs: f32) -> WaterLit {
     // surface itself, bent by the waves, tinted by the true depth, with caustics, and foam wherever
     // the water meets something. Opaque from here: the water does its own mixing.
     if copied_floor {
-        let under = water_under(in, n, v, scatter, shadow);
         let foam_all = max(foam, (1.0 - smoothstep(0.05, 0.3 + 0.1 * wobble, under.w)) * 0.6 * foam_strength);
         let surface = refl * fresnel + glint + (lit * 0.9 + vec3(0.03)) * foam_all;
         var below = under.rgb * (1.0 - fresnel) * (1.0 - foam_all);

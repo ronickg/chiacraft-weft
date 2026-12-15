@@ -3459,10 +3459,16 @@ fn precipitation_volume(w: vec3<f32>, cell: vec4<f32>) -> f32 {
 
 // The sky-occlusion tap is directly above the density sample. Reuse its
 // horizontal cover and storm texture while evaluating both vertical profiles.
-fn bc_column(layer: u32, xz: vec2<f32>) -> vec3<f32> {
+fn bc_column(layer: u32, w: vec3<f32>) -> vec3<f32> {
+    let xz = w.xz;
     var front = vec2(0.0);
     if layer == 0u && scene.storm_map.y > 0.0 {
         front = storm_cell(xz - atmosphere_eye().xz).gb;
+        // Above the deck only a charged tower can contribute. The roof
+        // tap shares this column and is always higher than its main tap.
+        if w.y >= BC_L0 + BC_WIDTH && front.y <= 0.60 {
+            return vec3(0.0, front);
+        }
     }
     return vec3(bc_cover_read(layer, xz), front);
 }
@@ -3540,7 +3546,7 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
     if w.y >= ceiling || w.y <= base_y - 1.0 {
         return 0.0;
     }
-    return bc_sample_column(layer, w, lod, bc_column(layer, w.xz));
+    return bc_sample_column(layer, w, lod, bc_column(layer, w));
 }
 
 fn bc_sample_column(layer: u32, w: vec3<f32>, lod: u32, column: vec3<f32>) -> f32 {
@@ -3594,6 +3600,12 @@ fn bc_sample_column(layer: u32, w: vec3<f32>, lod: u32, column: vec3<f32>) -> f3
         let sp = vec3(p.x / 4.0, w.y / 192.0, p.z / 4.0);
         var nb = (1.0 - bn_density(sp * select(100.0, 200.0, layer == 0u), false)) * sqrt(1.0 - cov);
         if lod > 0u {
+            // As in the procedural path, the second tap can only erode
+            // more. Keep the same fourth power and rounding as below.
+            let nb2 = nb * nb;
+            if nb >= 0.0 && nb2 * nb2 * 0.5 >= cov {
+                return 0.0;
+            }
             nb += abs(bn_density(sp * select(450.0, 600.0, layer == 0u), false) - (1.0 - clamp((hi - w.y) / 100.0, 0.0, 1.0))) * 0.75 * (1.0 - cov);
         }
         nb = nb * nb;
@@ -3966,11 +3978,9 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
     let upper_density = bc_density(1u);
     let upper_live = layer == 0u && upper_density > 0.0 && fantasy_opt(OPT_CLOUD_L1) >= 0.5;
     var occlusion = 1.0;
-    if upper_live {
-        let up = bc_cumulus(1u, start + eye + vec3(0.0, max(upper_tap_y - start.y, 0.0), 0.0), 0u);
-        occlusion = mix(1.0, (1.0 - bc_density(1u)) * 0.8 + 0.2, (1.0 - exp2(-5.0 * up * up)) * distant);
-    }
-    // The three self-shadow taps share one jitter for this whole ray.
+    // The upper deck shadows this entire ray. Defer the lookup until
+    // the first non-empty step and retain the original start position.
+    var need_occlusion = upper_live;
     let taps = vec3(6.0, 23.0, 55.0) + dither * vec3(3.0, 9.0, 24.0);
     let sky_extinction = 2.6 + 1.45 * bc_rain();
     let weights = vec3(0.55, 0.95, 1.5);
@@ -3984,11 +3994,16 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
         }
         if pos.y > lo && pos.y < hi {
             let w = pos + eye;
-            let column = bc_column(layer, w.xz);
+            let column = bc_column(layer, w);
             let cumulus = bc_sample_column(layer, w, 1u, column);
             let faded = dens * select(pow(clamp((pos.y - lo) / 25.0, 0.0, 1.0), 2.0), 1.0, tower);
             let with_density = dens * cumulus;
             if with_density > 1e-5 {
+                if need_occlusion {
+                    let up = bc_cumulus(1u, start + eye + vec3(0.0, max(upper_tap_y - start.y, 0.0), 0.0), 0u);
+                    occlusion = mix(1.0, (1.0 - bc_density(1u)) * 0.8 + 0.2, (1.0 - exp2(-5.0 * up * up)) * distant);
+                    need_occlusion = false;
+                }
                 let mu_e = cumulus * faded;
                 // Short intervals resolve nearby folds. The more distant
                 // intervals cover the rest of the column. Keep the total
