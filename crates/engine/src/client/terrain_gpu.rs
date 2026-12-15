@@ -1236,7 +1236,8 @@ impl GpuTerrain {
         }
         let Some(next) = (0..2).find(|&k| s.reading[k].is_none()) else {
             self.admission.frame.slot_busy = true;
-            self.admission.frame.queued = self.queue.len() + self.rx.len();
+            self.admission.frame.deferred = self.rx.len();
+            self.admission.frame.queued = self.queue.len() + self.admission.frame.deferred;
             if timed {
                 super::cube_times::SLOT_FULL.fetch_add(1, Ordering::Relaxed);
             }
@@ -1244,13 +1245,23 @@ impl GpuTerrain {
         };
         let before = self.queue.len();
         let near = super::terrain::cube_queue_near();
-        for job in self.rx.try_iter() {
+        // A reversal can deliver tens of thousands of requests in a
+        // single turn. Bound intake before moving and sorting the jobs,
+        // even if producers keep sending. Three full dispatches leave
+        // headroom to reject stale jobs and rank the nearby columns.
+        // The channel retains the rest. Leave FIFO and observe-only
+        // admission unchanged.
+        let paced = near && self.admission.frame.mode == 2 && super::terrain::cube_view().1 > 0;
+        let intake = if paced { 3 * BATCH } else { usize::MAX };
+        let intake_span = crate::diag::span("cubes/intake");
+        for job in self.rx.try_iter().take(intake) {
             if near && super::terrain::left_behind(job.pos) {
                 super::terrain::drop_job(&job.done, job.epoch, job.pos, 0);
             } else {
                 self.queue.push_back(job);
             }
         }
+        drop(intake_span);
         if timed && self.queue.len() > before {
             super::cube_times::stamp_all(self.queue.iter().skip(before).map(|j| j.pos), super::cube_times::Stage::Queued);
         }
@@ -1258,7 +1269,9 @@ impl GpuTerrain {
         // is made nearest the centre now first (each column still top down); upstream's FIFO kept
         // seconds of jobs for places behind ahead of the new place's nearest cubes.
         let view = super::terrain::cube_view();
-        let plan = self.admission.plan(self.queue.len(), BATCH, view);
+        let deferred = if paced { self.rx.len() } else { 0 };
+        self.admission.frame.deferred = deferred;
+        let plan = self.admission.plan(self.queue.len() + deferred, BATCH, view);
         if near {
             let prioritize = self.admission.frame.mode == 2;
             let lead = if plan.predict { plan.lead() } else { glam::DVec2::ZERO };
@@ -1271,6 +1284,7 @@ impl GpuTerrain {
                 return;
             }
             if view.1 > 0 && self.admission.needs_order {
+                let _order = crate::diag::span("cubes/order");
                 self.sorted_for = view;
                 self.admission.sorted_lead = lead;
                 self.admission.needs_order = false;
