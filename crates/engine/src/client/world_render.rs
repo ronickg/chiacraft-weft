@@ -449,50 +449,29 @@ struct FarSignals {
     globals_changed: bool,
 }
 
-/// chiacraft (farsig): the part of a far tile's records that the camera does not move: its quads, counts,
-/// heights and spill, whether it is done fading (`fade` 2.0: `Lod::solid_fade`, no transition), whether
-/// nearer far land hides it, and its cover scan as last found (`None`: not asked since its columns
-/// changed, or asked for other heights). Frustum, seen sides, `ground_kind`, `near_cubes` and the cover
-/// entry's window/centre/fade distance test stay per frame (the CPU closure in `draw`, or R4's cull).
-#[derive(Clone, Copy, PartialEq)]
-#[allow(dead_code)] // fields read by R4's FarTable
+/// Camera-independent tile data shared by CPU draws and GPU table preparation.
 struct FarStatic {
     alloc: (u32, u32),
     ys: (i32, i32, i32),
     counts: super::lod::Counts,
-    settled: bool,
     behind: bool,
-    cover: Option<(super::lod::Cover, bool)>,
 }
 
 /// The far tiles' quads, counts per part and side, heights and spill (`WorldRenderer::lod`).
 type FarTiles = FxHashMap<super::lod::TileKey, (Alloc, super::lod::Counts, (i32, i32), i32)>;
 
-/// chiacraft (farsig): `FarStatic` of `key` drawn at `fade`, from the renderer's maps (pure; `None`: no quads).
-/// `cover`: `None` leaves `FarStatic::cover` out (the CPU closure asks the cache itself, one lookup less).
-fn far_static(
-    tiles: &FarTiles,
-    hidden: Option<&HorizonCache>,
-    cover: Option<&FxHashMap<super::lod::TileKey, CoverEntry>>,
-    key: super::lod::TileKey,
-    fade: f32,
-) -> Option<FarStatic> {
+fn far_static(tiles: &FarTiles, hidden: Option<&HorizonCache>, key: super::lod::TileKey) -> Option<FarStatic> {
     let &(a, counts, (y0, y1), spill) = tiles.get(&key)?;
     Some(FarStatic {
         alloc: (a.page, a.offset),
         ys: (y0, y1, spill),
         counts,
-        settled: fade >= 2.0,
         behind: hidden.is_some_and(|c| c.hidden.contains(&key)),
-        cover: cover
-            .and_then(|c| c.get(&key))
-            .filter(|e| e.tile == (y0, y1, spill))
-            .map(|e| (e.cover, e.settled)),
     })
 }
 
 /// chiacraft (far-gpu-table): far tiles put into the table a frame at most (each may scan its cover).
-const FAR_TABLE_PUTS: usize = 2048;
+const FAR_TABLE_PUTS: usize = 1024;
 
 /// chiacraft (farkept): `core:far_records_kept` (off until measured) and `core:far_giveup_probe` (on).
 fn far_records_kept() -> bool {
@@ -550,6 +529,7 @@ struct FarSums {
 /// chiacraft (farrec): one chunk of far tiles' draw records, by run, in the order its tiles came.
 #[derive(Default)]
 struct FarChunk {
+    promotions: Vec<(super::lod::TileKey, super::far_table::FarFacts)>,
     buckets: Vec<FarBucket>,
     /// The bucket the last record went to (a tile's records mostly share one).
     last: usize,
@@ -1270,6 +1250,7 @@ pub struct WorldRenderer {
     /// (`far_cull.wgsl`), the horizon set it last read (`lod_hidden_gen`), this frame's tiles left to the
     /// CPU's far loop, whether the table's draws go out this frame, and the frame slot they were made in.
     far_table: super::far_table::FarTable,
+    far_promote_stats: [u64; 4],
     far_table_hidden_gen: u64,
     far_walk: Vec<(super::lod::TileKey, f32)>,
     far_held: Vec<u32>,
@@ -1696,6 +1677,7 @@ impl WorldRenderer {
             lod_kept_globals: None,
             far_signals: FarSignals::default(),
             far_table: Default::default(),
+            far_promote_stats: [0; 4],
             far_table_hidden_gen: 0,
             far_walk: Vec::new(),
             far_held: Vec::new(),
@@ -3202,6 +3184,10 @@ impl WorldRenderer {
             list.push(Cmd::DrawIndexedIndirect { buffer: ibuf, offset: start as u64 * 20, count: (end - start) as u32 });
             start = end;
         }
+    }
+
+    pub(super) fn far_promote_stats(&self) -> [u64; 4] {
+        self.far_promote_stats
     }
 
     pub(super) fn far_upload_stats(&self) -> [u64; 4] {
@@ -5250,13 +5236,60 @@ impl WorldRenderer {
         let hidden_set = self.lod_hidden.as_ref();
         let morph_grids = &self.lod_morph;
         let forest = self.lod_extra.is_some();
+        // Only settled, unslotted tiles are candidates. Select a deterministic prefix
+        // so work stealing never changes which tiles enter the table first.
+        let promote_end = if !table_on {
+            0
+        } else if walk.len() <= FAR_TABLE_PUTS {
+            walk.len()
+        } else {
+            walk.iter()
+                .enumerate()
+                .filter_map(|(i, &(key, fade))| (fade >= 2.0 && tiles.contains_key(&key)).then_some(i + 1))
+                .nth(FAR_TABLE_PUTS - 1)
+                .unwrap_or(walk.len())
+        };
+        let clusters = &self.lod_clusters;
+        let resolve_cover = |key: super::lod::TileKey, tile: (i32, i32, i32), out: &mut FarChunk| {
+            use super::lod::Cover;
+            if let Some(e) = cover_entries.get(&key).filter(|e| e.tile == tile) {
+                return (e.cover, e.settled);
+            }
+            let (y0, y1, spill) = tile;
+            let cover = super::lod::cover_scan(&mask_cpu.0, mask_cpu.1.1, key, (y0, y1), spill);
+            let settled = matches!(cover, Cover::Covered(f, l, _) if fades_settled(&mask_cpu.0, mask_cpu.1.1, f, l));
+            out.sums.cover_scans += 1;
+            out.cover_new.push((key, CoverEntry { tile, cover, settled }));
+            (cover, settled)
+        };
         // `quads`: a masked parent's quadrants it draws (`lod_masked`), 0 for every other tile.
-        let tile = |key: super::lod::TileKey, fade: f32, quads: u8, out: &mut FarChunk| {
+        let tile = |key: super::lod::TileKey, fade: f32, quads: u8, promote: bool, out: &mut FarChunk| {
             let part_only = quads != 0;
             // chiacraft (farsig): the camera-free part, shared with R4's `FarTable` (`far_static`).
-            let Some(st) = far_static(tiles, hidden_set, None, key, fade) else { return };
+            let Some(st) = far_static(tiles, hidden_set, key) else { return };
             let ((page, offset), counts, (y0, y1, spill), behind_hill) = (st.alloc, st.counts, st.ys, st.behind);
             let o = key.origin();
+            // Prepare off-screen tiles too. The table culls against the next camera.
+            let scanned = (promote && may_cover(key)).then(|| resolve_cover(key, st.ys, out));
+            if promote {
+                let cover = match scanned {
+                    Some((super::lod::Cover::Covered(f, l, m), true)) => Some((f.to_array(), l.to_array(), m as i32)),
+                    _ => None,
+                };
+                out.promotions.push((key, super::far_table::FarFacts {
+                    org: [o.x, o.y, y0, y1],
+                    size: key.size(),
+                    spill,
+                    level: key.level,
+                    page,
+                    offset,
+                    behind: behind_hill,
+                    cover,
+                    counts,
+                    clusters: clusters.get(&key).copied().unwrap_or_default(),
+                    data: crate::gpu_layout::lod_draw_data(key.level, 2.0),
+                }));
+            }
             let half = Vec3::new(key.size() as f32, (y1 - y0) as f32, key.size() as f32) / 2.0;
             let center = Vec3::new(o.x as f32, y0 as f32, o.y as f32) + half - (cam_cube * 16).as_vec3() - cam_frac;
             if !planes
@@ -5330,20 +5363,7 @@ impl WorldRenderer {
                 false
             } else {
                 use super::lod::Cover;
-                let (cover, settled) = match cover_entries
-                    .get(&key)
-                    .filter(|e| e.tile == (y0, y1, spill))
-                {
-                    Some(e) => (e.cover, e.settled),
-                    None => {
-                        let c = super::lod::cover_scan(&mask_cpu.0, mask_cpu.1.1, key, (y0, y1), spill);
-                        let settled = matches!(c, Cover::Covered(f, l, _) if fades_settled(&mask_cpu.0, mask_cpu.1.1, f, l));
-                        out.sums.cover_scans += 1;
-                        out.cover_new
-                            .push((key, CoverEntry { tile: (y0, y1, spill), cover: c, settled }));
-                        (c, settled)
-                    }
-                };
+                let (cover, settled) = scanned.unwrap_or_else(|| resolve_cover(key, st.ys, out));
                 let center = IVec2::new(cam_cube.x, cam_cube.z);
                 let covered = match cover {
                     Cover::Covered(first, last, margin)
@@ -5517,20 +5537,21 @@ impl WorldRenderer {
         // usually). Each chunk's start, length and slowest tile tell a heavy tile from a stalled thread.
         let probe = crate::log::on(crate::log::Channel::Frame, log::Level::Debug);
         let began = std::time::Instant::now();
-        let run = |c: &[(super::lod::TileKey, f32)]| {
+        let run = |index: usize, c: &[(super::lod::TileKey, f32)]| {
             let mut out = FarChunk::default();
             let start = began.elapsed().as_secs_f32() * 1000.0;
             let (mut slow, mut slow_key) = (0f32, None);
-            for &(key, fade) in c {
+            for (j, &(key, fade)) in c.iter().enumerate() {
+                let promote = index * FAR_CHUNK + j < promote_end && fade >= 2.0;
                 if probe {
                     let t = std::time::Instant::now();
-                    tile(key, fade, 0, &mut out);
+                    tile(key, fade, 0, promote, &mut out);
                     let ms = t.elapsed().as_secs_f32() * 1000.0;
                     if ms > slow {
                         (slow, slow_key) = (ms, Some(key));
                     }
                 } else {
-                    tile(key, fade, 0, &mut out);
+                    tile(key, fade, 0, promote, &mut out);
                 }
             }
             if probe {
@@ -5539,17 +5560,17 @@ impl WorldRenderer {
             out
         };
         let mut chunks: Vec<FarChunk> = if parallel && far_frame_helpers() {
-            crate::frame_par(walk.len().div_ceil(FAR_CHUNK), &|i| run(&walk[i * FAR_CHUNK..((i + 1) * FAR_CHUNK).min(walk.len())]))
+            crate::frame_par(walk.len().div_ceil(FAR_CHUNK), &|i| run(i, &walk[i * FAR_CHUNK..((i + 1) * FAR_CHUNK).min(walk.len())]))
         } else if parallel {
-            crate::far_records().install(|| walk.par_chunks(FAR_CHUNK).map(run).collect())
+            crate::far_records().install(|| walk.par_chunks(FAR_CHUNK).enumerate().map(|(i, c)| run(i, c)).collect())
         } else {
-            vec![run(walk)]
+            vec![run(0, walk)]
         };
         // chiacraft (masked parent): the parents drawn over part of themselves, beside the walk (never in the table).
         if !self.lod_masked.is_empty() {
             let mut out = FarChunk::default();
             for &(key, quads, fade) in &self.lod_masked {
-                tile(key, fade, quads, &mut out);
+                tile(key, fade, quads, false, &mut out);
             }
             chunks.push(out);
         }
@@ -5592,7 +5613,7 @@ impl WorldRenderer {
                         edge += 1;
                     }
                 }
-                tile(key, fade, 0, &mut out);
+                tile(key, fade, 0, false, &mut out);
             }
             let mut per_bucket: Vec<(u32, u32)> = Vec::new();
             for ((_, kind, layer, page), recs) in &out.buckets {
@@ -5618,6 +5639,11 @@ impl WorldRenderer {
             .iter_mut()
             .flat_map(|c| std::mem::take(&mut c.kept_new))
             .collect();
+        let promotions: Vec<_> = chunks
+            .iter_mut()
+            .filter(|c| !c.promotions.is_empty())
+            .map(|c| std::mem::take(&mut c.promotions))
+            .collect();
         let (buckets, morphs, sums) = FarChunk::join(chunks, parallel);
         drop(span);
         let span = crate::diag::span("world/far cover");
@@ -5637,67 +5663,25 @@ impl WorldRenderer {
                 self.lod_cover.entries.capacity(), self.lod_cover.index.capacity());
         }
         drop(span);
-        // chiacraft (far-gpu-table): walked tiles done fading go into the table, their camera-free facts
-        // (`far_static`) and, with `core:lod_cull_covered`, their cover scan (made here if the loop didn't
-        // ask, kept in `lod_cover` so a change over its columns lets the tile go again). At most
-        // `FAR_TABLE_PUTS` a frame: turning it on spreads the scans over a few frames.
+        // Today's CPU records are complete. Commit only whole slots for next
+        // frame, leaving deferred tiles on the CPU path with their cover cached.
+        self.far_promote_stats = [0, 0, 0, (records_ms * 1000.0) as u64];
         if table_on {
-            let span = crate::diag::span("world/far table put");
-            // These draws were emitted by the CPU above. Promoting them into
-            // the GPU table is optional work for future frames. Avoid rebuilding
-            // the whole table in a single frame after a mask invalidation.
+            let _span = crate::diag::span("world/far table put");
             let start = std::time::Instant::now();
-            let mut room = FAR_TABLE_PUTS;
-            // Include rejected candidates in the time limit. All have already
-            // gone through the CPU draw path, so deferred promotions keep coverage.
-            for (i, &(key, fade)) in far_walk.iter().enumerate() {
-                if room == 0 || (i % 32 == 0 && i != 0 && start.elapsed() >= std::time::Duration::from_micros(450)) {
+            let ready = promotions.iter().map(Vec::len).sum::<usize>();
+            let mut committed = 0;
+            for (key, facts) in promotions.into_iter().flatten() {
+                if committed != 0 && start.elapsed() >= std::time::Duration::from_micros(300) {
                     break;
                 }
-                if fade < 2.0 || self.far_table.slot(key).is_some() {
-                    continue;
-                }
-                let Some(st) = far_static(&self.lod, self.lod_hidden.as_ref(), Some(&self.lod_cover.entries), key, fade) else { continue };
-                let (y0, y1, spill) = st.ys;
-                let cover = if !may_cover(key) {
-                    None
-                } else {
-                    use super::lod::Cover;
-                    let (c, settled) = st.cover.unwrap_or_else(|| {
-                        let c = super::lod::cover_scan(&mask_cpu.0, mask_cpu.1.1, key, (y0, y1), spill);
-                        let settled = matches!(c, Cover::Covered(f, l, _) if fades_settled(&mask_cpu.0, mask_cpu.1.1, f, l));
-                        self.lod_cover
-                            .insert(key, CoverEntry { tile: st.ys, cover: c, settled });
-                        (c, settled)
-                    });
-                    match c {
-                        Cover::Covered(f, l, m) if settled => Some((f.to_array(), l.to_array(), m as i32)),
-                        _ => None,
-                    }
-                };
-                let o = key.origin();
-                if st.behind {
+                if facts.behind {
                     self.far_table_behind.push(key);
                 }
-                self.far_table.put(
-                    key,
-                    super::far_table::FarFacts {
-                        org: [o.x, o.y, y0, y1],
-                        size: key.size(),
-                        spill,
-                        level: key.level,
-                        page: st.alloc.0,
-                        offset: st.alloc.1,
-                        behind: st.behind,
-                        cover,
-                        counts: st.counts,
-                        clusters: self.lod_clusters.get(&key).copied().unwrap_or_default(),
-                        data: crate::gpu_layout::lod_draw_data(key.level, 2.0),
-                    },
-                );
-                room -= 1;
+                self.far_table.put(key, facts);
+                committed += 1;
             }
-            drop(span);
+            self.far_promote_stats[..3].copy_from_slice(&[start.elapsed().as_micros() as u64, ready as u64, committed]);
         }
         self.far_walk = far_walk;
         if kept {

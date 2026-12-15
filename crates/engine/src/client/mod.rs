@@ -3347,6 +3347,7 @@ impl Client {
         let cover = self.lod.trace_cover(&self.render_camera(), self.view_radius);
         self.gpu_terrain.admission.trace(
             id, &self.stream_uploads, &self.stream_settle, self.meshes.len(), self.col_wait.len(), cover, self.render.far_upload_stats(),
+            self.render.far_promote_stats(),
         );
     }
 
