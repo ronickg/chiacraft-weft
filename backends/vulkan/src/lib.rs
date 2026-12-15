@@ -865,7 +865,15 @@ impl VulkanBackend {
                 physical_device: pdev,
                 debug_settings: Default::default(),
                 buffer_device_address: ray_query,
-                allocation_sizes: Default::default(),
+                // On Windows the laptop's long fence waits lined up with a
+                // second 64 MiB host-visible block during flight. Put both slots'
+                // staging chunks and dynamic buffers in a larger initial block.
+                // Keep the device-only block size and other device tiers unchanged.
+                allocation_sizes: if cfg!(windows) && device_class == 2 && (4096..=8192).contains(&device_memory_mb) {
+                    gpu_allocator::AllocationSizes::new(256 << 20, 128 << 20)
+                } else {
+                    Default::default()
+                },
             })
             .map_err(err("GPU allocator"))?;
             let spill = spill_types(&instance.get_physical_device_memory_properties(pdev));
