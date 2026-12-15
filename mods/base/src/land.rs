@@ -319,6 +319,19 @@ fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
         .rule(flows("volcano_flow", l::VOLCANO_BASALT_FROM, l::VOLCANO_FLOW_HOT, "blackstone", "smooth_basalt"))
         .rule(volcano("volcano_ash", l::VOLCANO_ASH_FROM, "tuff", "smooth_basalt", 4))
         .rule(volcano("volcano_basalt", l::VOLCANO_BASALT_FROM, "smooth_basalt", "smooth_basalt", 4));
+    // Lava fields (`base_api::land::LAVA_FIELD_AREA`): black rough `aa` where their roughness is up,
+    // grey smooth pahoehoe where it is down; the volcanoes' own surfaces win on their cones.
+    let lava = |name: &str, top: &str| {
+        BiomeRule::new("mountains")
+            .named(name)
+            .height(SEA + 1..)
+            .field(l::LAVA_FIELD_FIELD, 0.5..)
+            .surface(top, "smooth_basalt", 4)
+            .bare_above(i32::MAX)
+    };
+    t = t
+        .rule(lava("lava_field_aa", "blackstone").field(l::LAVA_ROUGH_FIELD, 0.0..))
+        .rule(lava("lava_field_pahoehoe", "smooth_basalt"));
     t = t
         .rule(
             BiomeRule::new("mountains")

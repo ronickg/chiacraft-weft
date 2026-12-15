@@ -102,6 +102,10 @@ pub mod salt {
     pub const CREVASSES: u64 = 0x7021;
     pub const CALDERAS: u64 = 0x7022;
     pub const CINDERS: u64 = 0x7023;
+    pub const LAVA_FIELDS: u64 = 0x7024;
+    pub const LAVA_ROUGH: u64 = 0x7025;
+    pub const LAVA_TUBES: u64 = 0x7026;
+    pub const SKYLIGHTS: u64 = 0x7027;
 }
 
 /// One factor of where a feature applies: 0 at `from`, 1 at `to` (Q12 after `q12`).
@@ -664,6 +668,37 @@ pub const CINDER_HEIGHT: f64 = 0.45;
 pub const CINDER_CRATER: f64 = 0.3;
 pub const CINDER_DEPTH: (f64, i32) = (0.5, 6);
 pub const CINDER_FIELD: &str = "base:cinders";
+/// Lava fields (Hawaii's, Iceland's): young flows in patches over the province (`LAVA_FIELD_AREA`:
+/// the province and a noise of their own `LAVA_FIELD_SIZE` blocks across, a sharp front where it
+/// crosses `LAVA_FIELD_FROM`), standing `LAVA_FIELD_THICK` blocks on the land with a rough top
+/// (`LAVA_ROUGH` blocks up and down, a noise `LAVA_ROUGH_SIZE` across). Under them lava tubes:
+/// tunnels `LAVA_TUBE_HIGH` high (lower to their sides) `LAVA_TUBE_ROOF` under the top, along a
+/// noise's zero lines (`LAVA_TUBE_SCALE` across, half width `LAVA_TUBE_WIDTH`; the decoration
+/// carves them), their roofs fallen in where a second noise (`LAVA_SKYLIGHT_SIZE`) is over
+/// `LAVA_SKYLIGHTS`: trenches and skylights down to the tube's floor, as height, seen from the
+/// air. The surface: black `aa` where the roughness (`LAVA_ROUGH_FIELD`) is up, grey pahoehoe
+/// where down (`LAVA_FIELD_FIELD`).
+pub const LAVA_FIELD_SIZE: f64 = 500.0;
+pub const LAVA_FIELD_FROM: f64 = 0.08;
+pub const LAVA_FIELD_AREA: Area = Area {
+    all: &[
+        Ramp::Noise { salt: salt::VOLCANIC, scale: VOLCANO_PROVINCE, from: 0.26, to: 0.30 },
+        Ramp::Noise { salt: salt::LAVA_FIELDS, scale: LAVA_FIELD_SIZE, from: LAVA_FIELD_FROM, to: LAVA_FIELD_FROM + 0.02 },
+        Ramp::Continent(0.0, 0.03),
+    ],
+    not: false,
+};
+pub const LAVA_FIELD_THICK: f64 = 3.0;
+pub const LAVA_ROUGH: f64 = 1.5;
+pub const LAVA_ROUGH_SIZE: f64 = 5.0;
+pub const LAVA_TUBE_HIGH: i32 = 4;
+pub const LAVA_TUBE_ROOF: i32 = 3;
+pub const LAVA_TUBE_SCALE: f64 = 140.0;
+pub const LAVA_TUBE_WIDTH: f64 = 0.02;
+pub const LAVA_SKYLIGHT_SIZE: f64 = 30.0;
+pub const LAVA_SKYLIGHTS: f64 = 0.35;
+pub const LAVA_FIELD_FIELD: &str = "base:lava_field";
+pub const LAVA_ROUGH_FIELD: &str = "base:lava_rough";
 
 /// Geothermal basins (`geothermal`; `notes/LAND_WONDERS.md`, step 2): in the band just outside the
 /// volcanic province (`GEO_AREA`: the province's noise from 0.16 to 0.28, where Yellowstone's
@@ -1096,6 +1131,9 @@ pub fn features() -> Vec<Landform> {
             .mask(HIGHLANDS_AREA.mask())
             .named("highlands"),
         preset::dunes(DUNES.0, DUNES.1).mask(DUNES_AREA.mask()),
+        Landform::new(lava_field_expr())
+            .mask(LAVA_FIELD_AREA.mask())
+            .named("lava_fields"),
         Landform::new(mountains_expr())
             .mask(MOUNTAINS_RISE.mask())
             .named("mountain_rise"),
@@ -1189,6 +1227,8 @@ pub fn rule_fields() -> Vec<(&'static str, Expr)> {
         (VOLCANO_FIELD, volcano_field()),
         (VOLCANO_FLOW_FIELD, Expr::ridge(salt::VOLCANO_FLOWS, VOLCANO_FLOW_SIZE)),
         (GEO_FIELD, geo_field()),
+        (LAVA_FIELD_FIELD, LAVA_FIELD_AREA.mask()),
+        (LAVA_ROUGH_FIELD, Expr::fbm(salt::LAVA_ROUGH, LAVA_ROUGH_SIZE, 2)),
         (
             CALDERA_FIELD,
             Expr::sites(salt::CALDERAS, CALDERA_SPACING, CALDERA_CHANCE, CALDERA_RADIUS)
@@ -1261,6 +1301,49 @@ pub fn moraine_field() -> Expr {
     let (a, b) = (GLACIER_FILL, GLACIER_FILL * GLACIER_MORAINE_SIDE);
     let mid = (a + b) / 2.0;
     r().ramp(a, mid).min(r().ramp(b, mid)).and(MOUNTAINS_RISE.mask())
+}
+
+/// The lava fields' height over the land (Q4, before their area's mask): their thickness, the
+/// rough top, the tubes' fallen roofs. Pointwise, as `lava_field` gives it.
+fn lava_field_expr() -> Expr {
+    let line = Expr::fbm(salt::LAVA_TUBES, LAVA_TUBE_SCALE, 2)
+        .abs()
+        .ramp(LAVA_TUBE_WIDTH, LAVA_TUBE_WIDTH * 0.5);
+    let fallen = Expr::fbm(salt::SKYLIGHTS, LAVA_SKYLIGHT_SIZE, 2).ramp(LAVA_SKYLIGHTS, LAVA_SKYLIGHTS + 0.1);
+    Expr::blocks(LAVA_FIELD_THICK)
+        + Expr::fbm(salt::LAVA_ROUGH, LAVA_ROUGH_SIZE, 2) * Expr::blocks(LAVA_ROUGH)
+        + Expr::blocks(-((LAVA_TUBE_ROOF + LAVA_TUBE_HIGH) as f64)) * line * fallen
+}
+
+/// `lava_field_expr` at (`x`, `z`) (Q4): the same integers.
+pub fn lava_field(f: &Fields, x: i32, z: i32) -> i32 {
+    let rough = mul(f.fbm(salt::LAVA_ROUGH, x, z, q4(LAVA_ROUGH_SIZE), 2), q4(LAVA_ROUGH));
+    let line = ramp(f.fbm(salt::LAVA_TUBES, x, z, q4(LAVA_TUBE_SCALE), 2).abs(), q12(LAVA_TUBE_WIDTH), q12(LAVA_TUBE_WIDTH * 0.5));
+    let fallen = if line == 0 {
+        0
+    } else {
+        ramp(f.fbm(salt::SKYLIGHTS, x, z, q4(LAVA_SKYLIGHT_SIZE), 2), q12(LAVA_SKYLIGHTS), q12(LAVA_SKYLIGHTS + 0.1))
+    };
+    q4(LAVA_FIELD_THICK) + rough + mul(mul(q4(-((LAVA_TUBE_ROOF + LAVA_TUBE_HIGH) as f64)), line), fallen)
+}
+
+/// A lava tube under column (`x`, `z`) (blocks), if one runs there under a roof: how high it is
+/// over its floor here (blocks: `LAVA_TUBE_HIGH` along its line, lower to its sides), its floor
+/// `LAVA_TUBE_ROOF + LAVA_TUBE_HIGH - 1` under the column's top.
+pub fn lava_tube(f: &Fields, x: i32, z: i32) -> Option<i32> {
+    let (qx, qz) = (x * 16, z * 16);
+    let n = f.fbm(salt::LAVA_TUBES, qx, qz, q4(LAVA_TUBE_SCALE), 2).abs();
+    let w = q12(LAVA_TUBE_WIDTH);
+    if n >= w || LAVA_FIELD_AREA.value(f, qx, qz) < q12(0.5) {
+        return None;
+    }
+    if f.fbm(salt::SKYLIGHTS, qx, qz, q4(LAVA_SKYLIGHT_SIZE), 2) >= q12(LAVA_SKYLIGHTS) {
+        return None;
+    }
+    // An arch: full height along the line, 1 - (n / w)^2 of it out to its sides.
+    let u = n * ONE / w;
+    let high = (LAVA_TUBE_HIGH * (ONE - ((u * u) >> 12)) + ONE - 1) >> 12;
+    (high > 0).then_some(high)
 }
 
 /// The mountain ranges as an expression: ridge lines `MOUNTAINS.1` apart with rough hills on top,
@@ -1535,6 +1618,7 @@ fn base_under(h: &Here) -> i32 {
         + masked(h, &ISLANDS_AREA, || q4(ISLAND_HEIGHT))
         + masked(h, &HIGHLANDS_AREA, || q4(HIGHLANDS))
         + masked(h, &DUNES_AREA, || shape::dunes(f, x, z, q4(DUNES.0), q4(DUNES.1)))
+        + masked(h, &LAVA_FIELD_AREA, || lava_field(f, x, z))
         + weighted(h.rise(), || shape::mountains(f, x, z, q4(MOUNTAINS.0), q4(MOUNTAINS.1)))
         + mesa_at(h)
 }
@@ -3475,6 +3559,45 @@ mod tests {
             assert_eq!(site, 0, "cinder cone at {x} {z}: not on the engine's site");
             assert!(v.words().len() == 15 && v.height > 0 && v.lake == 0, "cinder cone at {x} {z}");
         }
+    }
+
+    /// Lava fields stand in the province a few blocks thick with a rough top; tubes run under them
+    /// on the same lines the trenches fall in along (a tube never where its roof fell), the
+    /// trenches as deep as the tube's floor.
+    #[test]
+    fn lava_fields_and_tubes() {
+        let f = fields(1);
+        let (mut field, mut tubes, mut trenches) = (0, 0, 0);
+        let mut origin = None;
+        'find: for gz in -80..=80 {
+            for gx in -80..=80 {
+                let (x, z) = (gx * 128, gz * 128);
+                if LAVA_FIELD_AREA.value(&f, x * 16, z * 16) == ONE {
+                    origin = Some((x, z));
+                    break 'find;
+                }
+            }
+        }
+        let (ox, oz) = origin.expect("no lava field in 20 km");
+        for z in oz - 200..oz + 200 {
+            for x in ox - 200..ox + 200 {
+                if LAVA_FIELD_AREA.value(&f, x * 16, z * 16) < ONE {
+                    continue;
+                }
+                field += 1;
+                let add = lava_field(&f, x * 16, z * 16);
+                let deepest = -q4((LAVA_TUBE_ROOF + LAVA_TUBE_HIGH) as f64) + q4(LAVA_FIELD_THICK - LAVA_ROUGH) - 1;
+                assert!(add >= deepest && add <= q4(LAVA_FIELD_THICK + LAVA_ROUGH) + 1, "lava field at {x} {z}: {add}");
+                if lava_tube(&f, x, z).is_some() {
+                    tubes += 1;
+                    assert!(add > 0, "tube at {x} {z} under a fallen roof");
+                }
+                if add < 0 {
+                    trenches += 1;
+                }
+            }
+        }
+        assert!(field > 1000 && tubes > 50 && trenches > 5, "{field} lava columns, {tubes} tube columns, {trenches} in trenches");
     }
 
     /// The volcanoes' twin on the GPU reads the same sites: their table words.

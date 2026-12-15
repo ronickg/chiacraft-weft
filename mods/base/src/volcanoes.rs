@@ -81,6 +81,9 @@ pub fn register(r: &mut Registry) {
     r.decoration(caldera_lakes)
         .dimension(&crate::OVERWORLD)
         .touches(caldera_touches);
+    r.decoration(lava_tubes)
+        .dimension(&crate::OVERWORLD)
+        .touches(tube_touches);
     r.client_frame(frame);
 }
 
@@ -170,6 +173,57 @@ fn caldera_lakes(g: &mut Gen) {
                         g.set(x as usize, ly, z as usize, water);
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Whether the lava fields reach the 16 by 16 columns at (`ox`, `oz`) (blocks): their area at its
+/// corners and middle (a field is hundreds of blocks across).
+fn on_lava_field(f: &weft_sdk::noise::fixed::Fields, ox: i32, oz: i32) -> bool {
+    [(0, 0), (15, 0), (0, 15), (15, 15), (8, 8)]
+        .iter()
+        .any(|&(dx, dz)| l::LAVA_FIELD_AREA.value(f, (ox + dx) * 16, (oz + dz) * 16) > 0)
+}
+
+/// The depths (under a column's top) a tube's blocks lie at: its roof's underside to its floor.
+fn tube_depths() -> std::ops::RangeInclusive<i32> {
+    l::LAVA_TUBE_ROOF..=l::LAVA_TUBE_ROOF + l::LAVA_TUBE_HIGH - 1
+}
+
+/// finish pool S5b: only cubes on a lava field holding a tube's depth under some column's top.
+fn tube_touches(seed: u64, _: u32, [ox, oy, oz]: [i32; 3], cols: Option<&[Column; 256]>) -> bool {
+    let f = l::fields(seed);
+    if !on_lava_field(&f, ox, oz) {
+        return false;
+    }
+    let Some(cols) = cols else { return true };
+    let d = tube_depths();
+    cols.iter()
+        .any(|c| c.height - d.end() <= oy + 15 && c.height - d.start() >= oy)
+}
+
+/// Lava tubes under the lava fields (`base_api::land::lava_tube`): each column on a tube's line
+/// hollowed from its floor up, an arch `LAVA_TUBE_ROOF` under the top; where the roof fell in, the
+/// land's own trench opens into it.
+fn lava_tubes(g: &mut Gen) {
+    let BlockPos { x: ox, y: oy, z: oz } = g.origin();
+    let f = l::fields(g.seed());
+    if !on_lava_field(&f, ox, oz) {
+        return;
+    }
+    let Some(&cols) = g.columns() else { return };
+    let floor_down = l::LAVA_TUBE_ROOF + l::LAVA_TUBE_HIGH - 1;
+    for z in 0..16 {
+        for x in 0..16 {
+            let h = cols[(z * 16 + x) as usize].height;
+            if h - floor_down > oy + 15 || h - l::LAVA_TUBE_ROOF < oy {
+                continue;
+            }
+            let Some(high) = l::lava_tube(&f, ox + x, oz + z) else { continue };
+            let floor = h - floor_down;
+            for y in floor.max(oy)..(floor + high).min(oy + 16) {
+                g.set(x as usize, (y - oy) as usize, z as usize, 0);
             }
         }
     }

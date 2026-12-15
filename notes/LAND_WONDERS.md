@@ -145,6 +145,14 @@ Cinder cones: one per 80-block cell kept 30%, 10-30 blocks to the foot, straight
 a summit crater; red scoria round it, black cinders down them. Where a cone stands on a
 volcano's flank the higher wins (no parasitic cones yet).
 
+**Lava fields and tubes (12-15, code only, not run):** patches of young flows over the province
+(their own 500-block noise, a sharp front), 3 blocks thick with a rough top (+-1.5, a 5-block
+noise): an Expr landform, so the engine and the GPU make it with no customs work (`base_under`
+copies it). Black `aa` where the roughness is up, grey pahoehoe where down. Tubes along a 140-block
+noise's zero lines, about 3 wide and 4 high under a 3-block roof, carved by decoration; where a
+30-block noise is high their roofs fell in: trenches and skylights down to the tube's floor, as
+height (seen far), open into the tube. They stay when `base:volcanoes` is off.
+
 - Calderas: a volcano kind with a wide collapsed crater holding a lake (Crater Lake), a cinder
   cone island in it.
 - Cinder cone fields: many small steep cones (30-60 RB) with dark scoria, in the province.
