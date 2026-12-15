@@ -937,10 +937,17 @@ impl App {
                 .contains_key("ui-audit")
                 .then(Default::default),
             post,
-            audio: crate::audio::Audio::new().map(|mut a| {
-                a.muted = self.opts.automated;
-                a
-            }),
+            // Muting an automated run still starts the mixer and performs
+            // acoustic queries. Allow a separate flight without either.
+            audio: if api::launch_options().contains_key("no-audio") {
+                log::info!("Audio disabled by --no-audio");
+                None
+            } else {
+                crate::audio::Audio::new().map(|mut a| {
+                    a.muted = self.opts.automated;
+                    a
+                })
+            },
             screens: Vec::new(),
             hud: {
                 let mut h = Hud::default();
