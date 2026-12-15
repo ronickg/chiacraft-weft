@@ -3204,6 +3204,10 @@ impl WorldRenderer {
         }
     }
 
+    pub(super) fn far_upload_stats(&self) -> [u64; 4] {
+        self.far_table.upload_stats
+    }
+
     /// `core:ground_map` turned on or off since the world shader was composed (`reload_shaders`
     /// composes it again with or without it).
     /// chiacraft: whether a traced world shader is compiling behind, and whether one draws
@@ -3590,10 +3594,14 @@ impl WorldRenderer {
         // Keep the packs' offsets. Append each slot's column, change time and
         // preceding water colours (see column_tint in the engine shader).
         let words = 256 * crate::content::content().tint_kinds.len();
-        let size = (self.biome_table.len() + (tiles * tiles) as usize * (words + 259)) * 4;
         self.water_tints = vec![None; (tiles * tiles) as usize];
         let entries = (4 * 1024 * 1024 / (words.max(1) * 4)).max(1);
         self.tint_cache = vec![None; entries.min(self.water_tints.len())];
+        // Keep the existing water layout for shader packs. Append a pair of
+        // words per slot (arrival and history address), then one previous
+        // grass/leaf pair per cell of the bounded tint cache.
+        let size = (self.biome_table.len() + self.water_tints.len() * (words + 259 + 2)
+            + self.tint_cache.len() * 514) * 4;
         self.biomes = gpu.create_buffer(size as u64, usage::STORAGE, "biomes");
         gpu.write_buffer(self.biomes, 0, bytemuck::cast_slice(&self.biome_table));
         // Zero marks a block without blended colors yet.
@@ -3654,39 +3662,68 @@ impl WorldRenderer {
     }
 
     pub(super) fn upload_tints(&mut self, gpu: &mut dyn Backend, col: IVec2, tints: Box<[u32]>, cache: bool) -> usize {
-        let t = self.tint_tiles as i32;
         let slot = self.tint_slot(col);
         let index = slot % self.tint_cache.len();
         let cached = &mut self.tint_cache[index];
-        if cache && cached.as_ref().is_some_and(|(owner, prev)| *owner == col && prev == &tints) {
-            return 0;
-        }
-        let bytes = tints.len() * 4;
-        gpu.write_buffer(self.biomes, ((self.biome_table.len() + slot * tints.len()) * 4) as u64, bytemuck::cast_slice(&tints));
-        // Neighbours arriving can change the blend after a column is visible.
-        // Repeated identical uploads must not restart the fade. A cleared or
-        // reassigned slot starts from the face's own tint, never its old owner.
-        let kinds = tints.len() / 256;
-        let water = std::array::from_fn(|i| if kinds >= 3 { tints[i * kinds + 2] } else { 0 });
+        let previous = cached.as_ref().filter(|(owner, _)| cache && *owner == col).map(|(_, data)| &**data);
         let words = tints.len();
-        *cached = cache.then_some((col, tints));
+        let kinds = words / 256;
+        let base = self.biome_table.len();
+        let slots = self.water_tints.len();
+        let water_base = base + slots * words;
+        let vegetation = water_base + slots * 259;
+        let now = self.tint_clock.elapsed().as_millis() as u32;
         let last = &mut self.water_tints[slot];
-        let mut history = [0u32; 259];
-        if let Some((owner, old)) = last {
-            if *owner == col {
-                if *old == water {
-                    return bytes;
+        let same = last.as_ref().is_some_and(|(owner, _)| *owner == col);
+        let mut bytes = 0;
+        let mut write = |offset: usize, data: &[u32]| {
+            gpu.write_buffer(self.biomes, (offset * 4) as u64, bytemuck::cast_slice(data));
+            bytes += data.len() * 4;
+        };
+        // Neighbour arrivals often affect only a border. Send one contiguous
+        // span, never a set of small per-cell writes.
+        let dst = base + slot * words;
+        if let Some(old) = previous {
+            let Some(first) = old.iter().zip(tints.iter()).position(|(a, b)| a != b) else { return 0 };
+            let tail = old.iter().zip(tints.iter()).rev().take_while(|(a, b)| a == b).count();
+            write(dst + first, &tints[first..words - tail]);
+        } else {
+            write(dst, &tints);
+        }
+
+        let header = vegetation + slot * 2;
+        if !same {
+            write(header, &[now, 0]);
+        } else if let Some(old) = previous {
+            // Water-only changes leave the foliage transition untouched.
+            if kinds >= 2 && old.chunks_exact(kinds).zip(tints.chunks_exact(kinds)).any(|(a, b)| a[..2] != b[..2]) {
+                let at = vegetation + slots * 2 + index * 514;
+                let mut history = [0u32; 514];
+                history[0] = slot as u32;
+                history[1] = now;
+                for (pair, cell) in history[2..].chunks_exact_mut(2).zip(old.chunks_exact(kinds)) {
+                    pair.copy_from_slice(&cell[..2]);
                 }
+                write(at, &history);
+                write(header + 1, &[at as u32]);
+            }
+        } else {
+            // A direct-mapped cache eviction loses the previous colours.
+            write(header + 1, &[0]);
+        }
+
+        let water = std::array::from_fn(|i| if kinds >= 3 { tints[i * kinds + 2] } else { 0 });
+        if !same || last.as_ref().is_some_and(|(_, old)| *old != water) {
+            let mut history = [0u32; 259];
+            if let Some((owner, old)) = last && *owner == col {
                 history[3..].copy_from_slice(old);
             }
+            *last = Some((col, water));
+            history[..3].copy_from_slice(&[col.x as u32, col.y as u32, now]);
+            write(water_base + slot * 259, &history);
         }
-        *last = Some((col, water));
-        history[0] = col.x as u32;
-        history[1] = col.y as u32;
-        history[2] = self.tint_clock.elapsed().as_millis() as u32;
-        let at = self.biome_table.len() + (t * t) as usize * words + slot * history.len();
-        gpu.write_buffer(self.biomes, (at * 4) as u64, bytemuck::cast_slice(&history));
-        bytes + history.len() * 4
+        *cached = cache.then_some((col, tints));
+        bytes
     }
 
     /// (chiacraft) The light-giving blocks of one drawn world cube, as its mesh lists them
@@ -5989,6 +6026,7 @@ impl WorldRenderer {
         }
         // chiacraft (far-gpu-table): the held far tiles' draws, against the same view and depth.
         self.far_table_draw = false;
+        self.far_table.upload_stats = [0; 4];
         if let Some(mut params) = far_params
             && let Some(pipe) = self.occlusion.far_cull_pipe()
         {

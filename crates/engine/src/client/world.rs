@@ -1610,7 +1610,8 @@ impl ClientWorld {
         let start = Instant::now();
         let budget = Duration::from_secs_f64(super::streaming::setting("core:stream_tint_ms", 0.5) / 1000.0);
         let cap = super::streaming::setting("core:stream_tint_kib", 256.0) as usize * 1024;
-        let max_write = (256 * content().tint_kinds.len() + 259) * 4;
+        // A resident edit may write both water and previous vegetation.
+        let max_write = (256 * content().tint_kinds.len() + 259 + 514 + 1) * 4;
         let mut write = |update, stats: &mut super::streaming::Uploads| {
             let t0 = Instant::now();
             upload(update, stats);

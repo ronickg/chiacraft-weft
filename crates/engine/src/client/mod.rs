@@ -3346,7 +3346,7 @@ impl Client {
     pub(crate) fn trace_streaming(&self, id: u64) {
         let cover = self.lod.trace_cover(&self.render_camera(), self.view_radius);
         self.gpu_terrain.admission.trace(
-            id, &self.stream_uploads, &self.stream_settle, self.meshes.len(), self.col_wait.len(), cover,
+            id, &self.stream_uploads, &self.stream_settle, self.meshes.len(), self.col_wait.len(), cover, self.render.far_upload_stats(),
         );
     }
 
@@ -3370,25 +3370,6 @@ impl Client {
         if std::mem::take(&mut self.world.tints_changed) {
             self.render.set_biome_table(gpu, self.world.biome_tints());
         }
-        drop(p);
-        let p = crate::diag::part("tints");
-        let tints_start = Instant::now();
-        let renderer = &mut self.render;
-        self.world.take_tints(
-            glam::IVec2::new(center.x, center.z),
-            reach,
-            paced,
-            &mut self.stream_uploads,
-            |update, stats| match update {
-                world::TintUpdate::Clear(cols) => renderer.clear_tints(gpu, cols, stats),
-                world::TintUpdate::Blend(col, tints) => {
-                    let bytes = renderer.upload_tints(gpu, col, tints, paced);
-                    stats.bytes += bytes;
-                    stats.skipped += usize::from(bytes == 0);
-                }
-            },
-        );
-        self.stream_uploads.read_us = tints_start.elapsed().as_micros().saturating_sub(self.stream_uploads.write_ns / 1000);
         drop(p);
         let p = crate::diag::part("view and glow");
         if self.has_world() && self.terrain_view != (center, self.view_radius) {
@@ -3597,6 +3578,28 @@ impl Client {
                 log::debug!(target: "frame", "slow prepare uploads {ms:.1} ms: last GPU frame {:.1} ms ({})", g.iter().sum::<f32>(), g.iter().map(|v| format!("{v:.1}")).collect::<Vec<_>>().join(" "));
             }
         }
+        // The tint buffer is consumed at draw time. Reuse the mesh queue's
+        // prepared staging slot instead of allocating a temporary copy for
+        // every early tint write. No extra fence wait on tint-only frames.
+        let p = crate::diag::part("tints");
+        let tints_start = Instant::now();
+        let renderer = &mut self.render;
+        self.world.take_tints(
+            glam::IVec2::new(center.x, center.z),
+            reach,
+            paced,
+            &mut self.stream_uploads,
+            |update, stats| match update {
+                world::TintUpdate::Clear(cols) => renderer.clear_tints(gpu, cols, stats),
+                world::TintUpdate::Blend(col, tints) => {
+                    let bytes = renderer.upload_tints(gpu, col, tints, paced);
+                    stats.bytes += bytes;
+                    stats.skipped += usize::from(bytes == 0);
+                }
+            },
+        );
+        self.stream_uploads.read_us = tints_start.elapsed().as_micros().saturating_sub(self.stream_uploads.write_ns / 1000);
+        drop(p);
         // chiacraft (near-order, LOD code review #3, `core:mesh_lead_order`): with more than a few
         // hundred waiting, nearest the stretch from the camera to the lead point first (the finish
         // queue's score), not oldest first: at speed the oldest are often behind the camera.

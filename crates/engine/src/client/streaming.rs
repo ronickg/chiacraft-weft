@@ -171,7 +171,16 @@ impl Admission {
         }
     }
 
-    pub fn trace(&self, id: u64, uploads: &Uploads, settle: &SettleStats, meshes: usize, columns: usize, [near, fallback, bare]: [usize; 3]) {
+    pub fn trace(
+        &self,
+        id: u64,
+        uploads: &Uploads,
+        settle: &SettleStats,
+        meshes: usize,
+        columns: usize,
+        [near, fallback, bare]: [usize; 3],
+        [far_us, far_writes, far_bytes, far_flags]: [u64; 4],
+    ) {
         let f = &self.frame;
         let predict = setting("core:stream_predict", 1.0) as u8;
         let paced = setting("core:stream_uploads", 1.0) as u8;
@@ -182,7 +191,7 @@ impl Admission {
         let finished = self.feedback.finished.load(Relaxed);
         let p90 = if self.p90 == u64::MAX { 513 } else { self.p90 };
         log::info!(target: "frame",
-            "STREAM1 {id} predict={predict} paced={paced} near={near} fallback={fallback} bare={bare} drop_queue={drop_queue} drop_unpack={drop_unpack} drop_finish={drop_finish} early={early} made={made} gone={gone} mode={} limit={} allowed={} queued={} sent={} reserved={} late_rank={} slot_busy={} issued={} retired={} finished={} age90_ms={p90} mesh_queue={meshes} column_queue={columns} tint_read_us={} tint_write_us={} tint_bytes={} tint_skip={} tint_stale={} tint_pending={} mesh_bytes={} mesh_us={} prepare_us={} mesh_limited={} tint_clear_columns={} tint_clear_writes={} settle_us={} settle_slice_us={} settle_cubes={} settle_pending={} near_us={} collect_us={} near_upload_us={} near_count={} remesh_count={} mesh_waiting={}",
+            "STREAM1 {id} predict={predict} paced={paced} near={near} fallback={fallback} bare={bare} drop_queue={drop_queue} drop_unpack={drop_unpack} drop_finish={drop_finish} early={early} made={made} gone={gone} mode={} limit={} allowed={} queued={} sent={} reserved={} late_rank={} slot_busy={} issued={} retired={} finished={} age90_ms={p90} mesh_queue={meshes} column_queue={columns} tint_read_us={} tint_write_us={} tint_bytes={} tint_skip={} tint_stale={} tint_pending={} mesh_bytes={} mesh_us={} prepare_us={} mesh_limited={} tint_clear_columns={} tint_clear_writes={} settle_us={} settle_slice_us={} settle_cubes={} settle_pending={} near_us={} collect_us={} near_upload_us={} near_count={} remesh_count={} mesh_waiting={} far_us={far_us} far_writes={far_writes} far_bytes={far_bytes} far_flags={far_flags}",
             f.mode, self.limit, f.allowed, f.queued, f.sent, f.reserved, f.late, f.slot_busy as u8,
             self.issued, retired, finished, uploads.read_us, uploads.write_ns / 1000, uploads.bytes, uploads.skipped,
             uploads.stale, uploads.pending, uploads.mesh_bytes, uploads.mesh_us, uploads.prepare_us, uploads.limited as u8,

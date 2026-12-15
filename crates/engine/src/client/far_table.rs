@@ -198,6 +198,14 @@ struct Expect {
     edge: u32,
 }
 
+#[derive(Clone, Copy, Default)]
+enum Change {
+    #[default]
+    Clean,
+    Flags(u32), // GPU value before this frame's first visibility change
+    Full,
+}
+
 #[derive(Default)]
 pub struct FarTable {
     entries: Vec<FarEntry>,
@@ -205,6 +213,8 @@ pub struct FarTable {
     slot_of: FxHashMap<TileKey, u32>,
     free: Vec<u32>,
     dirty: Vec<u32>,
+    changes: Vec<Change>,
+    pub(super) upload_stats: [u64; 4],
     buffer: Option<(BufferId, u32)>,
     /// Places by page, for each bucket's room.
     per_page: Vec<u32>,
@@ -243,6 +253,8 @@ impl FarTable {
         if self.entries.capacity() == 0 {
             self.entries.reserve_exact(slots);
             self.facts.reserve_exact(slots);
+            self.changes.reserve_exact(slots);
+            self.dirty.reserve_exact(slots);
             self.slot_of.reserve(slots);
         }
     }
@@ -280,6 +292,16 @@ impl FarTable {
         self.slot_of.get(&key).copied()
     }
 
+    // A slot can be released, reused and hidden before the next cull.
+    // Publish its final state once, with replacement taking precedence.
+    fn mark_full(&mut self, slot: u32) {
+        let change = &mut self.changes[slot as usize];
+        if matches!(*change, Change::Clean) {
+            self.dirty.push(slot);
+        }
+        *change = Change::Full;
+    }
+
     /// Keeps `facts` for `key`: a new place, or the old one written again if they differ.
     pub fn put(&mut self, key: TileKey, facts: FarFacts) -> u32 {
         if let Some(&slot) = self.slot_of.get(&key) {
@@ -291,7 +313,7 @@ impl FarTable {
                 self.page_count(facts.page, 1);
                 self.facts[slot as usize] = Some((key, facts));
                 self.entries[slot as usize] = facts.entry();
-                self.dirty.push(slot);
+                self.mark_full(slot);
             }
             return slot;
         }
@@ -299,13 +321,14 @@ impl FarTable {
             self.entries
                 .push(FarEntry { flags: FAR_ENTRY_FREE, ..bytemuck::Zeroable::zeroed() });
             self.facts.push(None);
+            self.changes.push(Change::Clean);
             self.entries.len() as u32 - 1
         });
         self.page_count(facts.page, 1);
         self.facts[slot as usize] = Some((key, facts));
         self.entries[slot as usize] = facts.entry();
         self.slot_of.insert(key, slot);
-        self.dirty.push(slot);
+        self.mark_full(slot);
         slot
     }
 
@@ -316,7 +339,7 @@ impl FarTable {
             self.page_count(f.page, -1);
         }
         self.entries[slot as usize].flags = FAR_ENTRY_FREE;
-        self.dirty.push(slot);
+        self.mark_full(slot);
         self.free.push(slot);
         // A place given to another tile is new when next drawn.
         if let Some(w) = self.was_active.get_mut(slot as usize) {
@@ -332,8 +355,13 @@ impl FarTable {
         {
             f.behind = behind;
             let page = f.page;
-            self.entries[slot as usize] = f.entry();
-            self.dirty.push(slot);
+            let i = slot as usize;
+            let entry = &mut self.entries[i];
+            if matches!(self.changes[i], Change::Clean) {
+                self.changes[i] = Change::Flags(entry.flags);
+                self.dirty.push(slot);
+            }
+            entry.flags ^= FAR_ENTRY_BEHIND;
             if !behind {
                 self.grow(page);
             }
@@ -440,31 +468,47 @@ impl FarTable {
                 );
             }
             self.buffer = Some((b, cap));
-            self.dirty.clear();
+            for slot in self.dirty.drain(..) {
+                self.changes[slot as usize] = Change::Clean;
+            }
+            self.upload_stats = [t.elapsed().as_micros() as u64, u64::from(n > 0), n as u64 * ENTRY_BYTES, 0];
             return;
         }
         let t = std::time::Instant::now();
         let _span = crate::diag::span("far table/writes");
         let (mut writes, mut bytes) = (0u32, 0u64);
         let Some((buffer, _)) = self.buffer else { return };
-        self.dirty.sort_unstable();
-        self.dirty.dedup();
-        let mut i = 0;
-        while i < self.dirty.len() {
-            let first = self.dirty[i];
-            let mut end = i + 1;
-            while end < self.dirty.len() && self.dirty[end] == first + (end - i) as u32 {
-                end += 1;
+        let mut flags_only = 0;
+        // A horizon change needs only the flags word. Keep full entries
+        // together for contiguous copies. Never defer a newly visible tile.
+        self.dirty.retain(|&slot| {
+            let i = slot as usize;
+            match std::mem::take(&mut self.changes[i]) {
+                Change::Full => true,
+                Change::Flags(old) if old != self.entries[i].flags => {
+                    let offset = slot as u64 * ENTRY_BYTES + std::mem::offset_of!(FarEntry, flags) as u64;
+                    gpu.write_buffer(buffer, offset, bytemuck::bytes_of(&self.entries[i].flags));
+                    flags_only += 1;
+                    false
+                }
+                _ => false,
             }
-            let run = &self.entries[first as usize..first as usize + (end - i)];
+        });
+        self.dirty.sort_unstable();
+        for group in self.dirty.chunk_by(|a, b| *b == *a + 1) {
+            let first = group[0] as usize;
+            let run = &self.entries[first..first + group.len()];
             gpu.write_buffer(buffer, first as u64 * ENTRY_BYTES, bytemuck::cast_slice(run));
-            (writes, bytes) = (writes + 1, bytes + run.len() as u64 * ENTRY_BYTES);
-            i = end;
+            writes += 1;
+            bytes += run.len() as u64 * ENTRY_BYTES;
         }
         self.dirty.clear();
-        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        bytes += flags_only * 4;
+        let elapsed = t.elapsed();
+        self.upload_stats = [elapsed.as_micros() as u64, writes as u64 + flags_only, bytes, flags_only];
+        let ms = elapsed.as_secs_f64() * 1000.0;
         if crate::diag::watchdog_on() && (ms >= 5.0 || bytes >= 1 << 20) {
-            log::info!(target: "load", "far table writes: {writes} ranges, {} KB, {ms:.2} ms", bytes >> 10);
+            log::info!(target: "load", "far table writes: {writes} ranges, {flags_only} flags, {} KB, {ms:.2} ms", bytes >> 10);
         }
     }
 

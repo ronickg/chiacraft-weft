@@ -99,14 +99,27 @@ fn column_tint(x: i32, z: i32, tint: u32, fallback: vec3<f32>) -> vec4<f32> {
         return vec4(0.0);
     }
     let rgb = unpack_rgb(packed);
-    let age = g.ids.y - biomes[owner + 2u];
-    if (tint == 1u || tint == 2u) && age < 250u {
-        // A newly owned column joins the existing corner average gradually.
-        // The saved history below is water only.
+    if tint == 1u || tint == 2u {
+        // Independent clocks for first coverage and later blend revisions.
+        // A wet shoreline update must not restart the canopy fade.
+        let header = (g.ids.z + u32(t * t) * 256u) * g.extra.z + u32(t * t) * 259u + slot * 2u;
+        let age = g.ids.y - biomes[header];
         let weight = smoothstep(0.0, 250.0, f32(age));
-        return vec4(rgb * weight, weight);
+        let history = biomes[header + 1u];
+        var current = rgb;
+        // Another resident slot can evict this history, but cannot tint this column.
+        if history != 0u && biomes[history] == slot {
+            let revision = g.ids.y - biomes[history + 1u];
+            if revision < 250u {
+                let old = biomes[history + 2u + cell * 2u + (tint - 1u)];
+                let previous = select(fallback, unpack_rgb(old), old != 0u);
+                current = mix(previous, rgb, smoothstep(0.0, 250.0, f32(revision)));
+            }
+        }
+        return vec4(current * weight, weight);
     }
     if tint == WATER_TINT {
+        let age = g.ids.y - biomes[owner + 2u];
         if age < 250u {
             let old = biomes[owner + 3u + cell];
             let previous = select(fallback, unpack_rgb(old), old != 0u);
