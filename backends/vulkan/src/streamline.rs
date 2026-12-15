@@ -597,6 +597,9 @@ impl Streamline {
             reflex_state: None,
             pcl_marker: None,
             low_latency: u32::MAX,
+            reflex_retry: None,
+            last_reflex_set: None,
+            last_simulation: None,
             token: null_mut(),
             fresh: false,
             latency: None,
@@ -724,6 +727,11 @@ struct Dlss {
     pcl_marker: Option<FnPclSetMarker>,
     /// The Reflex mode set last (`u32::MAX` none yet).
     low_latency: u32,
+    // Recovery goes through the normal pre-frame options call. Never
+    // interrupt a sleep, skip a token or change the player's chosen mode.
+    reflex_retry: Option<u32>,
+    last_reflex_set: Option<Instant>,
+    last_simulation: Option<Instant>,
     /// This frame's token (`slGetNewFrameToken`), taken at the frame's start: the markers, the
     /// constants and the evaluate all name the same frame.
     token: *mut c_void,
@@ -1051,10 +1059,25 @@ impl Upscaler for Dlss {
                 return;
             }
             let token = Instant::now();
-            if let Some(sleep) = self.reflex_sleep {
-                unsafe { sleep(self.token) };
-            }
+            let result = self.reflex_sleep.map_or(OK, |sleep| unsafe { sleep(self.token) });
             let woke = Instant::now();
+            // A normal sleep can take nearly a frame. Look for an isolated
+            // multi-frame wait relative to the previous simulation cadence,
+            // not just a slow GPU. Re-submit the same uncapped options on
+            // the next frame, outside this frame's input/marker interval.
+            let waited = woke - token;
+            let overrun = self.last_simulation.is_some_and(|prev| {
+                waited >= Duration::from_millis(32) && waited > (token - prev) * 2
+            });
+            self.last_simulation = Some(token);
+            if (result != OK || (self.low_latency != 0 && overrun))
+                && self.reflex_retry.is_none()
+                && self.low_latency <= 2
+                && self.last_reflex_set.is_none_or(|t| woke - t >= Duration::from_secs(2))
+            {
+                self.reflex_retry = Some(self.low_latency);
+                log::warn!("Reflex sleep result={result} wait_us={}, refreshing mode {}", waited.as_micros(), self.low_latency);
+            }
             if woke - start >= Duration::from_millis(6) {
                 slow_setup = Some((report - start, token - report, woke - token));
             }
@@ -1085,8 +1108,17 @@ impl Upscaler for Dlss {
     fn set_low_latency(&mut self, mode: u32) {
         let Some(set) = self.reflex_options else { return };
         let mode = mode.min(2);
-        if mode == self.low_latency {
-            return;
+        if self.reflex_retry == Some(mode) {
+            // A failed options call must not be cached as a success, or
+            // hammer the driver every frame. A user change bypasses backoff.
+            if self.last_reflex_set.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                return;
+            }
+        } else {
+            self.reflex_retry = None;
+            if mode == self.low_latency {
+                return;
+            }
         }
         let opts = ReflexOptions {
             base: Base::new(T_REFLEX_OPTIONS, 1),
@@ -1098,8 +1130,10 @@ impl Upscaler for Dlss {
         };
         let r = unsafe { set(&opts) };
         log::info!("streamline: Reflex {} ({r})", ["off", "on", "on with boost"][mode as usize]);
-        self.low_latency = mode;
+        self.last_reflex_set = Some(Instant::now());
+        self.reflex_retry = (r != OK).then_some(mode);
         if r == OK {
+            self.low_latency = mode;
             #[cfg(windows)]
             if mode == 0 {
                 self.timer = None;

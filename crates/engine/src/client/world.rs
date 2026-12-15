@@ -1996,9 +1996,16 @@ impl ClientWorld {
                     .map(|s| s.cube.clone())
             });
             let s = &cubes[&pos];
-            (pos, around, s.version, s.hidden, glow_around(glow, pos))
+            MeshInput {
+                pos,
+                around,
+                version: s.version,
+                hidden: s.hidden,
+                glow: glow_around(glow, pos),
+                again: s.shown,
+            }
         };
-        let jobs: Vec<(IVec3, [Option<Arc<Cube>>; 27], u32, u32, Vec<(usize, [u8; 3])>)> = if start.len() < 8 * PAR_MIN || super::lod::ahead::speed() > 20.0 {
+        let jobs: Vec<MeshInput> = if start.len() < 8 * PAR_MIN || super::lod::ahead::speed() > 20.0 {
             start.iter().map(gather).collect()
         } else {
             start.par_iter().with_min_len(PAR_MIN).map(gather).collect()
@@ -2009,74 +2016,32 @@ impl ClientWorld {
         let points = if lead && !urgent { super::lod::ahead::points() } else { Default::default() };
         let _dispatch = crate::diag::part("schedule meshing: dispatch");
         let pool = if urgent { crate::meshing_urgent() } else { crate::meshing() };
-        let tiles = super::ctm::current();
-        // Publish small groups under one lock. Worker pops and rescoring
-        // take that same lock. Never wake a worker while holding it.
-        const GROUP: usize = 32;
-        let mut pending = Vec::new();
-        let publish = |pending: &mut Vec<MeshQueued>| {
-            let n = pending.len();
-            if n == 0 {
-                return;
-            }
-            MESH_QUEUE.lock().unwrap().extend(pending.drain(..));
-            for _ in 0..n {
-                pool.spawn(|| {
-                    let job = {
-                        let mut heap = MESH_QUEUE.lock().unwrap();
-                        super::terrain_gpu::rescore(&mut heap, &MESH_SCORED, |m| m.pos, |m| &mut m.score);
-                        heap.pop()
-                    };
-                    if let Some(job) = job {
-                        (job.run)();
-                    }
-                });
-            }
+        let context = MeshContext {
+            tx: if urgent { self.tx.clone() } else { self.loading.0.clone() },
+            filler: self.filler,
+            ctm: super::ctm::current(),
+            busy: if urgent { super::cube_times::MESH_URGENT } else { super::cube_times::MESH },
         };
-        for (pos, around, version, hidden, glow) in jobs {
-            let tx = if urgent { self.tx.clone() } else { self.loading.0.clone() };
-            let filler = self.filler;
-            let ctm = tiles.clone();
-            let busy = if urgent { super::cube_times::MESH_URGENT } else { super::cube_times::MESH };
-            let again = self.cubes.get(&pos).is_some_and(|s| s.shown);
-            let run = move || {
-                let _timed = mesh_probe::Timed(std::time::Instant::now(), again);
-                super::cube_times::busy(busy, || {
-                    super::cube_times::stamp(pos, super::cube_times::Stage::MeshStart);
-                    let t = std::time::Instant::now();
-                    // Faces belong to the blocks they are on: air has none, whatever is around it.
-                    let empty = around[13]
-                        .as_ref()
-                        .is_some_and(|c| c.uniform_state() == Some(crate::content::AIR));
-                    let mesh = if empty {
-                        mesher::Mesh::default()
-                    } else {
-                        mesher::build(content(), &neighborhood(&around, hidden, filler, pos, &glow), &ctm)
-                    };
-                    crate::diag::MESHED.add(1);
-                    crate::diag::MESH_NS.add(t.elapsed().as_nanos() as u64);
-                    super::cube_times::stamp(pos, super::cube_times::Stage::Meshed);
-                    let hash = if remesh_same() > 0 { mesh_hash(&mesh) } else { 0 };
-                    let _ = tx.send(MeshResult { pos, version, mesh, hash });
-                })
-            };
-            // chiacraft (near-order, LOD code review #3, `core:mesh_lead_order`): the loading
-            // queue's jobs go into one heap scored as the finish queue (`MESH_QUEUE`), and each
-            // task spawned runs the best queued when it starts, not its own: a cube ahead that
-            // became ready no longer waits behind thousands spawned before it. Off, or urgent: as
-            // before.
-            if urgent || !lead {
-                pool.spawn(run);
-            } else {
-                let seq = MESH_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let score = super::terrain_gpu::cube_score(pos, points);
-                pending.push(MeshQueued { score, seq, pos, run: Box::new(run) });
-                if pending.len() == GROUP {
-                    publish(&mut pending);
-                }
-            }
+        if urgent || !lead {
+            // Preserve the separate edit pool. Split the work there, outside
+            // the render thread, without joining the pool from this frame.
+            pool.spawn_fifo(move || jobs.into_par_iter().for_each(|job| context.run(job)));
+            return;
         }
-        publish(&mut pending);
+
+        // Publish once per batch. The frame never takes the priority heap
+        // lock, even when workers are rescoring a long queue after a turn.
+        let count = jobs.len();
+        let first = MESH_SEQ.fetch_add(count as u64, std::sync::atomic::Ordering::Relaxed);
+        MESH_INBOX.0.send(MeshBatch { jobs, context: Arc::new(context), points, first }).expect("static mesh inbox");
+        // Each batch contributes exactly count pops. They are interchangeable:
+        // a worker already running can pick a newer, closer cube immediately.
+        pool.spawn_fifo(move || {
+            (0..count).into_par_iter().with_min_len(4).for_each(|_| {
+                let job = next_mesh();
+                job.context.run(*job.input);
+            });
+        });
     }
 
     /// Finished meshes that are still current, those of a batch once it is complete: the ones
@@ -2986,17 +2951,85 @@ pub(super) mod mesh_probe {
             let (n, ns) = (take(&DONE[i]), take(&NS[i]));
             out += &format!("{name} started [{}], {n} done at {:.0} us each; ", z.join(" "), ns as f64 / n.max(1) as f64 / 1000.0);
         }
-        out + &format!("mesh heap {}", super::MESH_QUEUE.lock().unwrap().len())
+        match super::MESH_QUEUE.try_lock() {
+            Ok(heap) => out + &format!("mesh heap {}, incoming batches {}", heap.len(), super::MESH_INBOX.1.len()),
+            Err(_) => out + "mesh heap busy",
+        }
     }
 }
 
-/// chiacraft (near-order, review #3): a loading-queue mesh job waiting for a meshing task, best
-/// (lowest score, then oldest) first.
+// Snapshot everything tied to this cube and version before handing it off.
+struct MeshInput {
+    pos: IVec3,
+    around: [Option<Arc<Cube>>; 27],
+    version: u32,
+    hidden: u32,
+    glow: Vec<(usize, [u8; 3])>,
+    again: bool,
+}
+
+struct MeshContext {
+    tx: Sender<MeshResult>,
+    filler: u32,
+    ctm: Arc<super::ctm::Ctm>,
+    busy: usize,
+}
+
+impl MeshContext {
+    fn run(&self, input: MeshInput) {
+        let MeshInput { pos, around, version, hidden, glow, again } = input;
+        let _timed = mesh_probe::Timed(std::time::Instant::now(), again);
+        super::cube_times::busy(self.busy, || {
+            super::cube_times::stamp(pos, super::cube_times::Stage::MeshStart);
+            let t = std::time::Instant::now();
+            // Faces belong to the blocks they are on: air has none, whatever is around it.
+            let empty = around[13]
+                .as_ref()
+                .is_some_and(|c| c.uniform_state() == Some(crate::content::AIR));
+            let mesh = if empty {
+                mesher::Mesh::default()
+            } else {
+                mesher::build(content(), &neighborhood(&around, hidden, self.filler, pos, &glow), &self.ctm)
+            };
+            crate::diag::MESHED.add(1);
+            crate::diag::MESH_NS.add(t.elapsed().as_nanos() as u64);
+            super::cube_times::stamp(pos, super::cube_times::Stage::Meshed);
+            let hash = if remesh_same() > 0 { mesh_hash(&mesh) } else { 0 };
+            let _ = self.tx.send(MeshResult { pos, version, mesh, hash });
+        })
+    }
+}
+
+struct MeshBatch {
+    jobs: Vec<MeshInput>,
+    context: Arc<MeshContext>,
+    points: super::terrain_gpu::Stretch,
+    first: u64,
+}
+
+static MESH_INBOX: std::sync::LazyLock<(Sender<MeshBatch>, Receiver<MeshBatch>)> = std::sync::LazyLock::new(unbounded);
+
+/// Lowest distance first, oldest submission on ties. Keep the 27 neighbour
+/// references out of the heap's swaps and share one context across the batch.
 struct MeshQueued {
     score: i64,
     seq: u64,
-    pos: IVec3,
-    run: Box<dyn FnOnce() + Send>,
+    input: Box<MeshInput>,
+    context: Arc<MeshContext>,
+}
+
+fn next_mesh() -> MeshQueued {
+    let mut heap = MESH_QUEUE.lock().unwrap();
+    for MeshBatch { jobs, context, points, first } in MESH_INBOX.1.try_iter() {
+        heap.extend(jobs.into_iter().enumerate().map(|(i, input)| MeshQueued {
+            score: super::terrain_gpu::cube_score(input.pos, points),
+            seq: first + i as u64,
+            input: Box::new(input),
+            context: context.clone(),
+        }));
+    }
+    super::terrain_gpu::rescore(&mut heap, &MESH_SCORED, |m| m.input.pos, |m| &mut m.score);
+    heap.pop().expect("a mesh is published before each pop")
 }
 
 impl PartialEq for MeshQueued {
