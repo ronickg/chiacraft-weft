@@ -203,6 +203,33 @@ impl Pool {
         true
     }
 
+    /// Keep the layer order and allocate once per mesh. Time the allocator
+    /// separately from the copies so a new page is distinguishable from staging.
+    fn upload_layers<const N: usize>(&mut self, gpu: &mut dyn Backend, count: u32, layers: &[Vec<[u32; N]>]) -> Alloc
+    where
+        [u32; N]: bytemuck::Pod,
+    {
+        debug_assert_eq!(self.words as usize, N);
+        let trace = log::log_enabled!(target: "frame", log::Level::Info);
+        let start = trace.then(std::time::Instant::now);
+        let a = self.alloc(gpu, count);
+        let allocated = trace.then(std::time::Instant::now);
+        let page = self.buffer(a.page);
+        let mut at = a.offset as u64 * N as u64 * 4;
+        for layer in layers.iter().filter(|v| !v.is_empty()) {
+            let data = bytemuck::cast_slice(layer);
+            gpu.write_buffer(page, at, data);
+            at += data.len() as u64;
+        }
+        if let (Some(start), Some(allocated)) = (start, allocated)
+            && start.elapsed().as_micros() >= 1000
+        {
+            log::info!(target: "frame", "MESHWRITE1 {} page={} bytes={} alloc_us={} write_us={}",
+                self.label, a.page, count as usize * N * 4, allocated.duration_since(start).as_micros(), allocated.elapsed().as_micros());
+        }
+        a
+    }
+
     fn alloc(&mut self, gpu: &mut dyn Backend, n: u32) -> Alloc {
         let per = self.records_per_page();
         assert!(n <= per, "mesh larger than a page");
@@ -4565,13 +4592,24 @@ impl WorldRenderer {
                 }
             }
         }
-        self.upload(gpu, textures, key, &r.mesh);
+        self.upload_prepared(gpu, textures, key, &r.mesh, r.upload.as_deref());
         if r.hash != 0 {
             self.mesh_hashes.insert(key, r.hash);
         }
     }
 
     pub fn upload(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, key: MeshKey, mesh: &Mesh) {
+        self.upload_prepared(gpu, textures, key, mesh, None);
+    }
+
+    fn upload_prepared(
+        &mut self,
+        gpu: &mut dyn Backend,
+        textures: &GameTextures,
+        key: MeshKey,
+        mesh: &Mesh,
+        prepared: Option<&super::world::MeshUpload>,
+    ) {
         let part = crate::diag::part("upload: remove old");
         self.remove(key);
         drop(part);
@@ -4589,61 +4627,26 @@ impl WorldRenderer {
         }
         self.terrain_epoch += 1;
         let began = std::time::Instant::now();
-        // The textures it shows are loaded before it is drawn: a handful of distinct ones over
-        // thousands of records, neighbours mostly the same (collecting one a record and sorting
-        // them was a good part of an upload, perf review client #6).
-        let mut used: Vec<u32> = Vec::with_capacity(16);
-        let mut last = u32::MAX;
-        let ids = mesh
-            .faces
-            .iter()
-            .flatten()
-            .map(|f| f[1] & crate::gpu_layout::face::TEX_MASK)
-            .chain(
-                mesh.quads
-                    .iter()
-                    .flatten()
-                    .map(|q| q[4] & crate::gpu_layout::face::TEX_MASK),
-            );
-        for id in ids {
-            if id != last && !used.contains(&id) {
-                used.push(id);
+        // Synchronous meshes (for example leaning structures) have no worker.
+        let fallback;
+        let prepared = match prepared {
+            Some(data) => data,
+            None => {
+                fallback = super::world::MeshUpload::prepare(mesh);
+                &fallback
             }
-            last = id;
-        }
+        };
         let part = crate::diag::part("upload: textures");
-        textures.ensure_blocks(gpu, used);
+        textures.ensure_blocks(gpu, prepared.textures.iter().copied());
         drop(part);
         let part = crate::diag::part("upload: alloc and write");
-        let face_counts = mesh.faces.each_ref().map(|v| {
-            let mut n = [0u32; 6];
-            for f in v {
-                n[super::mesher::DIR_RANK[crate::gpu_layout::face_dir(f)] as usize] += 1;
-            }
-            n
-        });
+        let face_counts = prepared.counts;
         let quad_counts = mesh.quads.each_ref().map(|v| v.len() as u32);
         let total_f: u32 = face_counts.iter().flatten().sum();
         let total_q: u32 = quad_counts.iter().sum();
-        let faces = (total_f > 0).then(|| {
-            let a = self.faces.alloc(gpu, total_f);
-            // Each layer in its place, one after the other: no joined copy first (staging copies anyway).
-            let page = self.faces.buffer(a.page);
-            let mut at = a.offset as u64;
-            for layer in &mesh.faces {
-                gpu.write_buffer(page, at * 16, bytemuck::cast_slice(layer));
-                at += layer.len() as u64;
-            }
-            a
-        });
+        let faces = (total_f > 0).then(|| self.faces.upload_layers(gpu, total_f, &mesh.faces));
         let quads = (total_q > 0).then(|| {
-            let a = self.quads.alloc(gpu, total_q);
-            let page = self.quads.buffer(a.page);
-            let mut at = a.offset as u64;
-            for layer in &mesh.quads {
-                gpu.write_buffer(page, at * 32, bytemuck::cast_slice(layer));
-                at += layer.len() as u64;
-            }
+            let a = self.quads.upload_layers(gpu, total_q, &mesh.quads);
             if !mesh.quads[2].is_empty() {
                 self.sorted.insert(
                     key,

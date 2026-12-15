@@ -17,9 +17,44 @@ pub struct MeshResult {
     pub pos: IVec3,
     pub version: u32,
     pub mesh: Mesh,
+    // Empty results are common during streaming. Keep their queue entries small.
+    pub(super) upload: Option<Box<MeshUpload>>,
     /// chiacraft (NU1, 12-11, `core:remesh_same`): the mesh's hash, made on the mesh worker; 0 when the
     /// key is off (`WorldRenderer::upload_cube`).
     pub hash: u64,
+}
+
+/// Prepared from the finished mesh while its records are still hot on the
+/// worker. Only the frame thread resolves texture IDs and owns GPU pages.
+pub(super) struct MeshUpload {
+    pub textures: Vec<u32>,
+    pub counts: [[u32; 6]; 4],
+}
+
+impl MeshUpload {
+    pub fn prepare(mesh: &Mesh) -> Self {
+        let mut textures = Vec::new();
+        let mut last = u32::MAX;
+        let mut remember = |word: u32| {
+            let id = word & crate::gpu_layout::face::TEX_MASK;
+            if id != last && !textures.contains(&id) {
+                textures.push(id);
+            }
+            last = id;
+        };
+        let counts = mesh.faces.each_ref().map(|faces| {
+            let mut n = [0; 6];
+            for f in faces {
+                remember(f[1]);
+                n[mesher::DIR_RANK[crate::gpu_layout::face_dir(f)] as usize] += 1;
+            }
+            n
+        });
+        for q in mesh.quads.iter().flatten() {
+            remember(q[4]);
+        }
+        Self { textures, counts }
+    }
 }
 
 /// Streaming can evict and replace hundreds of thousands of cubes in a
@@ -2133,7 +2168,7 @@ impl ClientWorld {
         // Empty cubes have no job. An older job for the same position
         // can still be in flight when the synchronous result arrives.
         let air = self.air_ready.drain(..).map(|(pos, version)| {
-            (false, MeshResult { pos, version, mesh: Mesh::default(), hash: 0 })
+            (false, MeshResult { pos, version, mesh: Mesh::default(), upload: None, hash: 0 })
         });
         let urgent = self.rx.try_iter().map(|r| (true, r));
         let loading = &self.loading.1;
@@ -3061,11 +3096,12 @@ impl MeshContext {
             } else {
                 mesher::build(content(), &neighborhood(&around, hidden, self.filler, pos, &glow), &self.ctm)
             };
+            let upload = (!mesh.is_empty()).then(|| Box::new(MeshUpload::prepare(&mesh)));
             crate::diag::MESHED.add(1);
             crate::diag::MESH_NS.add(t.elapsed().as_nanos() as u64);
             super::cube_times::stamp(pos, super::cube_times::Stage::Meshed);
             let hash = if remesh_same() > 0 { mesh_hash(&mesh) } else { 0 };
-            let _ = self.tx.send(MeshResult { pos, version, mesh, hash });
+            let _ = self.tx.send(MeshResult { pos, version, mesh, upload, hash });
         })
     }
 }

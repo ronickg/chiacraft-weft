@@ -1663,6 +1663,28 @@ impl VulkanBackend {
         let set = unsafe { self.buffer_set(set_layout) };
         let pl = self.pipelines.get(p);
         let accel = vk::DescriptorType::ACCELERATION_STRUCTURE_KHR;
+        // Common raster/compute path. Borrow the live buffer infos until
+        // vkUpdateDescriptorSets returns. No temporary heap arrays per draw.
+        // Keep the general path for acceleration structures and large layouts.
+        if pl.buffers.len() <= 32 && !pl.buffers.iter().any(|&(_, ty)| ty == accel) {
+            let mut writes = [vk::WriteDescriptorSet::default(); 32];
+            let mut n = 0;
+            for &(binding, ty) in &pl.buffers {
+                if let Some((_, info)) = bound.iter().find(|x| x.0 == binding) {
+                    writes[n] = vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(binding)
+                        .descriptor_type(ty)
+                        .buffer_info(std::slice::from_ref(info));
+                    n += 1;
+                }
+            }
+            unsafe {
+                self.device.update_descriptor_sets(&writes[..n], &[]);
+                self.device.cmd_bind_descriptor_sets(cmd, bind_point, layout, 1, &[set], &[]);
+            }
+            return;
+        }
         let infos: Vec<_> = pl
             .buffers
             .iter()
@@ -1994,30 +2016,49 @@ impl VulkanBackend {
                 .iter()
                 .map(|c| c.0)
                 .collect();
-            let uploads = std::mem::take(&mut self.uploads);
+            let mut uploads = std::mem::take(&mut self.uploads);
             // Byte ranges copied into each buffer since the last barrier. Copies are unordered
             // without one, so a later write to the same bytes could land first and be overwritten
             // by the older data; a copy that overlaps one of these waits for them. Keyed by
             // (buffer, start) to the end; the ranges never overlap, so only the one starting
             // last before a copy's end can overlap it.
             let mut written: std::collections::BTreeMap<(u32, u64), u64> = Default::default();
-            for u in &uploads {
-                match *u {
+            // Batch consecutive, independent regions for one pair of buffers.
+            // Flush before any overlapping write, texture operation or source
+            // chunk change. Keep the range history across batches.
+            let mut regions = [vk::BufferCopy::default(); 64];
+            let mut pending = uploads.drain(..).peekable();
+            while let Some(u) = pending.next() {
+                match u {
                     Upload::Buffer { src, dst, offset, size } => {
                         let Some(Some(b)) = self.buffers.items.get(dst as usize) else { continue };
-                        let end = offset + size;
-                        if written
-                            .range(..(dst, end))
-                            .next_back()
-                            .is_some_and(|(&(d, _), &e)| d == dst && e > offset)
-                        {
-                            self.copy_barrier(cmd);
-                            written.clear();
+                        let staging = chunks[src.0 as usize];
+                        let mut n = 0;
+                        let mut next = (src.1, offset, size);
+                        loop {
+                            let (src_offset, dst_offset, size) = next;
+                            let end = dst_offset + size;
+                            if written.range(..(dst, end)).next_back()
+                                .is_some_and(|(&(d, _), &e)| d == dst && e > dst_offset)
+                            {
+                                if n > 0 {
+                                    self.device.cmd_copy_buffer(cmd, staging, b.raw, &regions[..n]);
+                                    n = 0;
+                                }
+                                self.copy_barrier(cmd);
+                                written.clear();
+                            }
+                            written.insert((dst, dst_offset), end);
+                            regions[n] = vk::BufferCopy { src_offset, dst_offset, size };
+                            n += 1;
+                            let Some(Upload::Buffer { src: from, dst: to, offset, size }) = pending.peek() else { break };
+                            if n == regions.len() || *to != dst || from.0 != src.0 {
+                                break;
+                            }
+                            next = (from.1, *offset, *size);
+                            pending.next();
                         }
-                        written.insert((dst, offset), end);
-                        let region = [vk::BufferCopy { src_offset: src.1, dst_offset: offset, size }];
-                        self.device
-                            .cmd_copy_buffer(cmd, chunks[src.0 as usize], b.raw, &region);
+                        self.device.cmd_copy_buffer(cmd, staging, b.raw, &regions[..n]);
                     }
                     Upload::Texture { src, dst, mip } => {
                         let staging = chunks[src.0 as usize];
@@ -2072,6 +2113,11 @@ impl VulkanBackend {
                         self.barrier_image(cmd, image, range, vk::ImageLayout::UNDEFINED, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
                     }
                 }
+            }
+            drop(pending);
+            // Keep ordinary streaming capacity without pinning a loading spike.
+            if uploads.capacity() <= 16384 {
+                self.uploads = uploads;
             }
             self.memory_barrier(cmd);
         }
@@ -4414,11 +4460,13 @@ impl Backend for VulkanBackend {
             d.begin_command_buffer(frame_cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
                 .ok();
         }
-        // Only split CPU recording time when frame tracing is enabled.
-        let trace = log::log_enabled!(target: "frame", log::Level::Debug);
+        // Scored flights log at info. Keep rare submit spikes attributable
+        // without enabling the much noisier per-pass debug log.
+        let trace = log::log_enabled!(target: "frame", log::Level::Info);
         let tick = || if trace { std::time::Instant::now() } else { began };
         let setup = tick();
-        let (uploaded, replayed, ended);
+        let (uploaded, replayed, ended, presenting, returned);
+        let upload_count = self.uploads.len();
         let cmd = frame_cmd;
         let presented = unsafe {
             let first_query = self.slot as u32 * MAX_MARKS;
@@ -4678,6 +4726,7 @@ impl Backend for VulkanBackend {
                         let range = if size == u64::MAX { vk::WHOLE_SIZE } else { size };
                         let info = vk::DescriptorBufferInfo { buffer: self.buffer_raw(buffer, Some(binding), current), offset, range };
                         match bound.iter_mut().find(|b| b.0 == binding) {
+                            Some(b) if b.1.buffer == info.buffer && b.1.offset == offset && b.1.range == range => continue,
                             Some(b) => b.1 = info,
                             None => bound.push((binding, info)),
                         }
@@ -4879,7 +4928,9 @@ impl Backend for VulkanBackend {
                 .wait_semaphores(&wait)
                 .swapchains(&swapchains)
                 .image_indices(&indices);
+            presenting = tick();
             let result = self.swapchain_fn.queue_present(self.queue, &present);
+            returned = tick();
             if let Some(u) = self.upscaler.as_mut() {
                 u.mark(upscale::Mark::PresentEnd);
             }
@@ -4899,12 +4950,13 @@ impl Backend for VulkanBackend {
         self.slot = (self.slot + 1) % FRAMES;
         self.save_pipeline_cache();
         self.log_submit(began, queued, submitted);
-        if trace && queued - began >= std::time::Duration::from_millis(4) {
-            let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
-            log::debug!(target: "frame",
-                "slow vk record frame {} ({} commands): setup {:.3} uploads/RT {:.3} replay {:.3} capture/end {:.3} fence {:.3} queue {:.3} ms",
-                list.frame_id, list.cmds.len(), ms(setup - began), ms(uploaded - setup), ms(replayed - uploaded),
-                ms(ended - replayed), ms(queued - ended), ms(submitted - queued));
+        if trace && began.elapsed() >= std::time::Duration::from_millis(2) {
+            log::info!(target: "frame",
+                "VKSUB1 {} cmds={} uploads={} setup_us={} upload_rt_us={} replay_us={} end_us={} fence_us={} queue_us={} markers_us={} present_us={} finish_us={}",
+                list.frame_id, list.cmds.len(), upload_count, (setup - began).as_micros(), (uploaded - setup).as_micros(),
+                (replayed - uploaded).as_micros(), (ended - replayed).as_micros(), (queued - ended).as_micros(),
+                (submitted - queued).as_micros(), (presenting - submitted).as_micros(), (returned - presenting).as_micros(),
+                returned.elapsed().as_micros());
         }
         presented
     }
