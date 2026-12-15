@@ -220,6 +220,7 @@ impl Pool {
                 return Alloc { page: pi as u32, offset: start, len: n };
             }
         }
+        let _span = crate::diag::span("mesh pool/new page");
         let buf = gpu.create_buffer(PAGE_BYTES, usage::STORAGE, self.label);
         let mut free = FreeList::default();
         if per > n {
@@ -4166,6 +4167,19 @@ impl WorldRenderer {
         }
     }
 
+    /// Leave room for the first view and its replacements as the camera turns.
+    /// Cap the hint, never the tile count. Avoid resizing live maps on later picks.
+    pub(super) fn reserve_lod(&mut self, wanted: usize) {
+        if wanted == 0 || self.lod.capacity() != 0 {
+            return;
+        }
+        let slots = (2 * wanted.min(8192)).next_power_of_two();
+        self.lod.reserve(slots);
+        if super::far_table::far_gpu_table() || super::far_table::far_gpu_table_check() {
+            self.far_table.reserve_initial(slots);
+        }
+    }
+
     /// Distant terrain tiles held and their quads.
     pub fn lod_counts(&self) -> (usize, usize) {
         (self.lod.len() + self.far_lod.len(), self.lod_quads)
@@ -5597,8 +5611,10 @@ impl WorldRenderer {
             // the whole table in a single frame after a mask invalidation.
             let start = std::time::Instant::now();
             let mut room = FAR_TABLE_PUTS;
-            for &(key, fade) in &far_walk {
-                if room == 0 {
+            // Include rejected candidates in the time limit. All have already
+            // gone through the CPU draw path, so deferred promotions keep coverage.
+            for (i, &(key, fade)) in far_walk.iter().enumerate() {
+                if room == 0 || (i % 32 == 0 && i != 0 && start.elapsed() >= std::time::Duration::from_micros(450)) {
                     break;
                 }
                 if fade < 2.0 || self.far_table.slot(key).is_some() {
@@ -5643,9 +5659,6 @@ impl WorldRenderer {
                     },
                 );
                 room -= 1;
-                if room % 32 == 0 && start.elapsed() >= std::time::Duration::from_micros(450) {
-                    break;
-                }
             }
             drop(span);
         }

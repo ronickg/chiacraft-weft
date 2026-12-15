@@ -8120,7 +8120,9 @@ impl Lod {
             }
         }
         drop(ground);
+        render.reserve_lod(self.wanted.len());
         let trees = crate::diag::part("lod grove arrivals");
+        let grove_span = crate::diag::span("lod/grove arrivals");
         let upload_start = Instant::now();
         // An eased FOV can settle a few float steps below its target at high frame rates.
         let zooming = camera.fov < normal_fov - 0.01;
@@ -8130,7 +8132,13 @@ impl Lod {
         // chiacraft (far-tree-cover, 12-07): far tiles' groves made since (`far_groves`), into their tiles.
         // Only for tiles still wanted or shown: a tile cut since gets none, and none are kept for it.
         let waiting_before = self.grove_wait.len();
-        for (key, seq, trees) in far_groves().1.try_iter() {
+        // Leave time for ground even after a burst of tree completions. Stop
+        // before receiving the next result so deferred groves stay in FIFO order.
+        let mut arrivals = far_groves().1.try_iter();
+        let mut received = 0;
+        while received == 0 || received % 16 != 0 || upload_start.elapsed() < upload_budget / 2 {
+            let Some((key, seq, trees)) = arrivals.next() else { break };
+            received += 1;
             // Completion order is independent of ground uploads. Never let a delayed
             // result for a previous job paint the slot currently occupying this key.
             if self.remake_hold.get(&key).is_some_and(|h| h.seq == seq) {
@@ -8237,8 +8245,10 @@ impl Lod {
         // needed first (shown or wanted now, then near the camera, then coarse), not in the order
         // workers finished: flying fast, tiles for places already behind came first and used the
         // frame's upload budget while holes in view waited.
+        drop(grove_span);
         drop(trees);
         let sort = crate::diag::part("lod inbox ranking");
+        let sort_span = crate::diag::span("lod/inbox ranking");
         trace::camera(glam::DVec2::new(cam.x, cam.z));
         grove_view(camera);
         if self.baking.is_none() {
@@ -8274,11 +8284,19 @@ impl Lod {
                 self.inbox = inbox;
             }
         }
+        drop(sort_span);
         drop(sort);
         let uploads = crate::diag::part("lod tile uploads");
+        let upload_span = crate::diag::span("lod/tile uploads");
+        // Always make progress. Check before the next pop, including after
+        // stale jobs, cache misses and replacements waiting on their groves.
+        let mut first = true;
         while self.baking.is_none()
+            && far_built < FAR_TILES_PER_FRAME
+            && (first || upload_start.elapsed() < upload_budget)
             && let Some(result) = self.inbox.pop()
         {
+            first = false;
             let key = match &result {
                 Ok(BuiltTile::Meshed(m)) => m.key,
                 Ok(BuiltTile::Far(key, ..) | BuiltTile::Dropped(key)) => *key,
@@ -8495,10 +8513,8 @@ impl Lod {
             }
             self.ready.insert(key, tile);
             self.standin_uploaded(key);
-            if far_built >= FAR_TILES_PER_FRAME || upload_start.elapsed() >= upload_budget {
-                break;
-            }
         }
+        drop(upload_span);
         drop(uploads);
         timing::report(self.pending.len(), self.inbox.len());
         if !self.pending.is_empty() {

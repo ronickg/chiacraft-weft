@@ -236,6 +236,17 @@ pub struct FarTable {
 }
 
 impl FarTable {
+    /// The first selection gives us a size estimate before any slots exist. Growing
+    /// these parallel arrays later can copy several MiB during a single promotion.
+    /// Reserve capacity only. Slots are still created and uploaded on demand.
+    pub(super) fn reserve_initial(&mut self, slots: usize) {
+        if self.entries.capacity() == 0 {
+            self.entries.reserve_exact(slots);
+            self.facts.reserve_exact(slots);
+            self.slot_of.reserve(slots);
+        }
+    }
+
     /// How many tiles it holds.
     pub fn len(&self) -> usize {
         self.slot_of.len()
@@ -407,7 +418,10 @@ impl FarTable {
                 gpu.destroy_buffer(b);
             }
             drop(span);
-            let cap = n.max(1024).next_power_of_two();
+            // Match the initial CPU reservation so crossing a power of two doesn't
+            // force us to re-upload every live entry. Subsequent growth is unchanged.
+            let initial = self.entries.capacity().min(16_384) as u32;
+            let cap = n.max(1024).max(initial).next_power_of_two();
             let span = crate::diag::span("far table/grow: create");
             let b = gpu.create_buffer(cap as u64 * ENTRY_BYTES, usage::STORAGE, "far table");
             drop(span);
