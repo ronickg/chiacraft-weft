@@ -126,7 +126,7 @@ pub fn biome_colour(biome: &str) -> [u8; 3] {
 /// What tops the ground (`base_api::land::top`) by name, its colour on the map (Ronald 11-22: "what
 /// is that gray area? Isn't it supposed to be green?": grassy mountains read as grey stone when the
 /// map went by the biome). Rock faces by their rocks (`rock:<set>`).
-pub const GROUND_COLOURS: [(&str, [u8; 3]); 11] = [
+pub const GROUND_COLOURS: [(&str, [u8; 3]); 12] = [
     ("grass", [0x6e, 0xa0, 0x48]),
     ("snowy_grass", [0xc8, 0xd8, 0xc0]),
     // The conifers' floor: a darker grass green (about 20 under the plains' in each channel), so the
@@ -140,6 +140,7 @@ pub const GROUND_COLOURS: [(&str, [u8; 3]); 11] = [
     ("rock:granite", [0x9a, 0x86, 0x7e]),
     ("rock:limestone", [0xb4, 0xb0, 0xa0]),
     ("rock:karst", [0xa4, 0xa4, 0x96]),
+    ("rock:basalt", [0x3a, 0x3b, 0x40]),
 ];
 /// Grass takes a tint by its biome (the woods darker, the savanna dry, the heights alpine), this
 /// share of it over `GROUND_COLOURS`' grass; a biome not listed keeps the plain grass.
@@ -307,7 +308,7 @@ mod tests {
         assert!(ground_colour("sand", "desert")[0] > 0xd0);
         // Every ground block the land tops a column with has a colour.
         for top in
-            ["grass", "snowy_grass", "podzol", "sand", "snow", "rock:strata", "rock:slate", "rock:granite", "rock:limestone", "rock:karst"]
+            ["grass", "snowy_grass", "podzol", "sand", "snow", "rock:strata", "rock:slate", "rock:granite", "rock:limestone", "rock:karst", "rock:basalt"]
         {
             assert!(GROUND_COLOURS.iter().any(|e| e.0 == top), "{top}");
         }

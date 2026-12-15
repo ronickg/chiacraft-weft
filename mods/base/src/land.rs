@@ -339,6 +339,16 @@ fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
     t = t
         .rule(lava("lava_field_aa", "blackstone").field(l::LAVA_ROUGH_FIELD, 0.0..))
         .rule(lava("lava_field_pahoehoe", "smooth_basalt"));
+    // A basalt coast's columns (`base_api::land::basalt_coast`): their tops black over the
+    // shore and the causeway's steps out of the sea (the cliff's faces are the steep faces'
+    // basalt); only low by the sea, so with the coasts off the beach keeps its sand.
+    t = t.rule(
+        BiomeRule::new("beach")
+            .named("basalt_causeway")
+            .height(SEA - l::BASALT_SHELF..=SEA + l::BASALT_STEPS)
+            .field(l::BASALT_FIELD, 0.5..)
+            .surface("smooth_basalt", "basalt", 3),
+    );
     // A salt flat's crust (`base_api::land::salt_flats`): white over sand, only at its level, so
     // with the salt flats off the desert keeps its sand.
     t = t.rule(

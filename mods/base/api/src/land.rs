@@ -37,6 +37,7 @@ pub mod erosion;
 pub mod fjords;
 pub mod tepuis;
 pub mod salt_flats;
+pub mod basalt_coast;
 pub mod geothermal;
 pub mod glaciers;
 pub mod gpu;
@@ -118,6 +119,7 @@ pub mod salt {
     pub const SALT_AREA: u64 = 0x702E;
     pub const SALT_CRACKS: u64 = 0x702F;
     pub const SALT_CRACKS_2: u64 = 0x7030;
+    pub const BASALT_COLUMNS: u64 = 0x7031;
 }
 
 /// One factor of where a feature applies: 0 at `from`, 1 at `to` (Q12 after `q12`).
@@ -913,6 +915,24 @@ pub const SALT_LEVEL: i32 = 8;
 pub const SALT_CRACK: f64 = 0.035;
 pub const SALT_CRACK_SIZE: f64 = 9.0;
 pub const SALT_FIELD: &str = "base:salt_flat";
+/// Columnar basalt coasts (`basalt_coast`; `notes/LAND_WONDERS.md`, step 8): the volcanic
+/// province's coasts (`BASALT_AREA`: a wider band of its noise than the volcanoes', from the
+/// shallows out to the sea to a little inland): a cliff `BASALT_CLIFF` blocks high where the land
+/// begins, the shallows before it filled to a shelf `BASALT_SHELF` under the sea, and over both
+/// the columns' tops, up to `BASALT_STEPS` blocks each (`basalt_coast::column`). Their faces and
+/// tops black basalt (`rock_set`, `BASALT_FIELD`).
+pub const BASALT_AREA: Area = Area {
+    all: &[
+        Ramp::Noise { salt: salt::VOLCANIC, scale: VOLCANO_PROVINCE, from: 0.2, to: 0.24 },
+        Ramp::Continent(-0.03, -0.015),
+        Ramp::Continent(0.1, 0.05),
+    ],
+    not: false,
+};
+pub const BASALT_CLIFF: i32 = 16;
+pub const BASALT_SHELF: i32 = 2;
+pub const BASALT_STEPS: i32 = 4;
+pub const BASALT_FIELD: &str = "base:basalt_coast";
 
 /// The tropical forest's water (Ronald, 11-04: "A + C's giants + some B"; Plants' sheet): still
 /// water at the sea's level, the level the rivers and the sea hold, so it stays put: the ground
@@ -1243,6 +1263,7 @@ pub fn features() -> Vec<Landform> {
                 fjords::refresh();
                 tepuis::refresh();
                 salt_flats::refresh();
+                basalt_coast::refresh();
                 customs(f, x, z)
             },
             |f, xs, zs, out| {
@@ -1252,6 +1273,7 @@ pub fn features() -> Vec<Landform> {
                 fjords::refresh();
                 tepuis::refresh();
                 salt_flats::refresh();
+                basalt_coast::refresh();
                 customs_batch(f, xs, zs, out)
             },
         )
@@ -1262,6 +1284,7 @@ pub fn features() -> Vec<Landform> {
             fjords::refresh();
             tepuis::refresh();
             salt_flats::refresh();
+            basalt_coast::refresh();
             match ask {
                 GpuAsk::Area(area) => gpu::tables(f, area, out),
                 GpuAsk::Groups(groups) => gpu::tables_groups(f, groups, out),
@@ -1348,6 +1371,7 @@ pub fn rule_fields() -> Vec<(&'static str, Expr)> {
         (CREVASSE_FIELD, Expr::fbm(salt::CREVASSES, GLACIER_CREVASSE_SCALE, 2).abs()),
         (MORAINE_FIELD, moraine_field()),
         (SALT_FIELD, SALT_AREA.mask()),
+        (BASALT_FIELD, BASALT_AREA.mask().and(Expr::continent().ramp(0.0025, -0.01))),
         (
             TEPUI_FIELD,
             TEPUI_AREA
@@ -1637,9 +1661,11 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let tepui = tepuis::add(&h);
     // The salt flats draw it all to their level (deserts: no glaciers there, nor fjords).
     let salt = salt_flats::flatten(&h, || under() + erosion + volcano + glacier + tepui);
+    // The basalt coasts stand their columns on the shore (none in the deserts' flats).
+    let basalt = basalt_coast::add(&h, || under() + erosion + volcano + glacier + tepui + salt);
     // The fjords cut through all of it to their floor under the sea (a glacier ends at them).
-    let fjord = fjords::cut(&h, || under() + erosion + volcano + glacier + tepui + salt);
-    let base = || *base.get_or_init(|| under() + erosion + volcano + glacier + tepui + salt + fjord);
+    let fjord = fjords::cut(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt);
+    let base = || *base.get_or_init(|| under() + erosion + volcano + glacier + tepui + salt + basalt + fjord);
     let land = || *land.get_or_init(|| land_on(&h, base()));
     let mesa = mesa_at(&h) + erosion;
     let canyons = if !canyons::near(&h) { 0 } else { canyons::cut(&h, base()) };
@@ -1652,7 +1678,7 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let before = || *before.get_or_init(|| land() + rivers + craters);
     let tarns = tarns::cut(f, x, z, &before, &|x, z| before_tarns(f, x * 16, z * 16) >> 4);
     let streams = stream_cut(f, x, z, || before() + tarns);
-    mesa + volcano + glacier + tepui + salt + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
+    mesa + volcano + glacier + tepui + salt + basalt + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
 }
 
 /// `customs` at each (`xs[i]`, `zs[i]`) (Q4) into `out[i]`: the engine asks a near cube column's
@@ -1670,13 +1696,14 @@ pub fn customs_batch(f: &Fields, xs: &[i32], zs: &[i32], out: &mut [i32]) {
 }
 
 /// The ground before the karst towers (which stand on it, or rise out of the water over it):
-/// with the volcanoes, the glaciers, the tepuis, the salt flats and the fjords.
+/// with the volcanoes, the glaciers, the tepuis, the salt flats, the basalt coasts and the fjords.
 fn base_ground(h: &Here) -> i32 {
     let under = base_under(h);
     let erosion = erosion::erode(h, || under);
     let flat = under + erosion;
     let raised = flat + volcanoes::add(h, || flat) + glaciers::add(h, || under, erosion) + tepuis::add(h);
     let raised = raised + salt_flats::flatten(h, || raised);
+    let raised = raised + basalt_coast::add(h, || raised);
     raised + fjords::cut(h, || raised)
 }
 
@@ -2765,6 +2792,8 @@ pub enum RockSet {
     Limestone,
     /// The karst towers: weathered limestone, rain-streaked.
     Karst,
+    /// The volcanic coasts' columns (`basalt_coast`).
+    Basalt,
 }
 
 /// The rocks of the face of column (`x`, `z`) (Q4), its ground `height` (blocks) high; `sandy`
@@ -2774,6 +2803,9 @@ pub fn rock_set(f: &Fields, x: i32, z: i32, height: i32, sandy: bool) -> RockSet
     let (t, hu) = (here.temperature(), here.humidity());
     if sandy {
         RockSet::Strata
+    } else if basalt_coast::on() && BASALT_AREA.at(&here) > 0 {
+        // The province's coasts are columnar basalt, cliff and causeway.
+        RockSet::Basalt
     } else if tepuis::on() && TEPUI_AREA.at(&here) > 0 {
         // Tepuis' walls are bedded sandstone and quartzite: the striped rock.
         RockSet::Strata
@@ -2818,6 +2850,8 @@ impl RockSet {
             RockSet::Karst if patch => "limestone",
             RockSet::Karst if low && mossy => "mossy_cobblestone",
             RockSet::Karst => "weathered_limestone",
+            RockSet::Basalt if patch => "polished_basalt",
+            RockSet::Basalt => "basalt",
             _ => "limestone",
         }
     }
@@ -2957,6 +2991,7 @@ impl Top {
             Top::Rock(RockSet::Granite) => "rock:granite",
             Top::Rock(RockSet::Limestone) => "rock:limestone",
             Top::Rock(RockSet::Karst) => "rock:karst",
+            Top::Rock(RockSet::Basalt) => "rock:basalt",
             Top::Ground(g) => g,
         }
     }
@@ -3838,6 +3873,44 @@ mod tests {
         assert!(ridges < whole, "every salt flat column a ridge ({ridges})");
         let wgsl = gpu::source();
         assert!(wgsl.contains("fn bl_salt_flat") && wgsl.contains("BLS_SALT_FLATS_ON"), "no salt flat twin on the GPU");
+    }
+
+    /// Basalt coasts stand on the volcanic province's shores: somewhere in 20 km a cliff at least
+    /// half its height over the sea, a column's step in it; no column higher than the cliff and
+    /// its steps; off takes them away. The GPU twin is in the land's shader.
+    #[test]
+    fn basalt_coasts_stand_in_columns() {
+        let f = fields(1);
+        let mut cliffs = 0;
+        for gz in -320..=320 {
+            for gx in -320..=320 {
+                let (x, z) = (gx * 32 * 16, gz * 32 * 16);
+                let h = Here::new(&f, x, z);
+                if BASALT_AREA.at(&h) < ONE {
+                    continue;
+                }
+                let ground = base_ground(&h);
+                basalt_coast::set_on(false);
+                let off = base_ground(&h);
+                basalt_coast::set_on(true);
+                let rise = ground - off;
+                let (_, step) = basalt_coast::column(f.seed, x >> 4, z >> 4);
+                assert!(rise >= step * 16, "basalt at {} {}: under its step", x >> 4, z >> 4);
+                assert!(
+                    rise <= q4((BASALT_CLIFF + BASALT_STEPS) as f64) || off < q4((SEA - BASALT_SHELF) as f64),
+                    "basalt at {} {}: rise {}",
+                    x >> 4,
+                    z >> 4,
+                    rise >> 4
+                );
+                if rise >= q4(BASALT_CLIFF as f64 / 2.0) && ground > q4(SEA as f64) {
+                    cliffs += 1;
+                }
+            }
+        }
+        assert!(cliffs >= 3, "{cliffs} basalt cliff columns in 20 km");
+        let wgsl = gpu::source();
+        assert!(wgsl.contains("fn bl_basalt") && wgsl.contains("BLS_BASALT_ON"), "no basalt coast twin on the GPU");
     }
 
     /// The volcanoes' twin on the GPU reads the same sites: their table words.

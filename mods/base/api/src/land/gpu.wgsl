@@ -865,6 +865,26 @@ fn bl_glacier(t: u32, x: i32, z: i32, under: i32, erosion: i32) -> i32 {
     return thick + moraine;
 }
 
+// ---- basalt coasts (`basalt_coast::add`) ----
+
+// What the basalt coast adds at a column whose ground is `ground`.
+fn bl_basalt(t: u32, x: i32, z: i32, ground: i32) -> i32 {
+    if (bl_seed(t, BLS_BASALT_ON) == 0u) {
+        return 0;
+    }
+    let a = bl_area_basalt(t, x, z);
+    if (a == 0) {
+        return 0;
+    }
+    let k = ramp(bl_continent(t, x, z), 0, BL_BASALT_CLIFF_TO);
+    let cliff = (k * BL_BASALT_CLIFF) >> 12u;
+    let fill = max(BL_BASALT_SHELF - ground, 0);
+    let cz = (z >> 4u) >> 1u;
+    let cx = ((x >> 4u) + (cz & 1)) >> 1u;
+    let step = i32((hash(bl_seed(t, BLS_BASALT_COLUMNS), cx, 0, cz) >> 16u) % u32(BL_BASALT_STEPS));
+    return ((cliff + fill + step * 16) * a) >> 12u;
+}
+
 // ---- salt flats (`salt_flats::flatten`) ----
 
 // What the salt flats change at a column whose ground is `ground`.
@@ -957,8 +977,9 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let glacier = bl_glacier(t, x, z, below + mesa, erosion);
     let tepui = bl_tepui(t, x, z);
     let salt = bl_salt_flat(t, x, z, flat + volcano + glacier + tepui);
-    let fjord = bl_fjord(t, x, z, flat + volcano + glacier + tepui + salt);
-    let base = flat + volcano + glacier + tepui + salt + fjord;
+    let basalt = bl_basalt(t, x, z, flat + volcano + glacier + tepui + salt);
+    let fjord = bl_fjord(t, x, z, flat + volcano + glacier + tepui + salt + basalt);
+    let base = flat + volcano + glacier + tepui + salt + basalt + fjord;
     let canyons = bl_canyon_cut(t, x, z, base);
     var karst = bl_karst_sink(t, x, z, base);
     if (bl_area_karst(t, x, z) != 0) {
@@ -976,5 +997,5 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let before = land + rivers + craters;
     let tarns = bl_tarns(t, x, z, before);
     let streams = bl_streams(t, x, z, before + tarns);
-    return mesa + erosion + volcano + glacier + tepui + salt + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
+    return mesa + erosion + volcano + glacier + tepui + salt + basalt + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
 }

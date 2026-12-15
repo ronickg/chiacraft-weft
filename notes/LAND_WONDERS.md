@@ -189,6 +189,16 @@ crust over sand. Low ridges a block high run along two 9-block noises' zero line
 net of polygons. In `base_ground`, `customs` and the GPU twin `bl_salt_flat`; setting
 `base:salt_flats`. Later: a sheet of water in the rains (the mirror), a salt block of our own.
 
+### 8. Columnar basalt coasts (built 12-15, code only, not run)
+
+The volcanic province's shores (its noise over 0.2, wider than the volcanoes' 0.28), from the
+shallows to a little inland: a cliff 16 high where the land begins (the coast cliffs' step), the
+shallows before it filled to a shelf 2 under the sea, and over both the columns' tops: two blocks
+across in rows set off by one, each up to 3 blocks over its neighbours by a hash. Steps out of
+the sea as at the Giant's Causeway, a broken black skyline on the cliff as at Staffa. Faces basalt
+(`RockSet::Basalt`), the causeway's tops smooth basalt. In `base_ground`, `customs` and the GPU
+twin `bl_basalt`; setting `base:basalt_coasts`. Later: black sand beaches, sea stacks.
+
 ## Order and checks
 
 1. Volcano height + surface + crater lava + fountain/plume, settings; check
