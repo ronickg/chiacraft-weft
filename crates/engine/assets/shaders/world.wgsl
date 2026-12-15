@@ -498,10 +498,17 @@ fn srgb_decode(s: vec3<f32>) -> vec3<f32> {
 // Nearest texels with antialiased borders (vanilla 26.1's sampleNearest): up close each texel
 // keeps its color but its edge blends over one screen pixel, so blocks look clean, not jagged.
 fn nearest_uv(size: f32, uv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
+    return filtered_uv(size, uv, du, dv, false);
+}
+
+fn filtered_uv(size: f32, uv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>, foliage: bool) -> vec2<f32> {
     let inv_s = 1.0 / size;
     let t = uv * size;
     let r = round(t);
-    let inv_pp = inverseSqrt(max(du * du + dv * dv, vec2(1e-10))) * inv_s;
+    // Below one pixel per texel, snapping pulls samples toward texel
+    // boundaries and makes leaf coverage pulse. Let the mip filter take over.
+    let pixels = inverseSqrt(max(du * du + dv * dv, vec2(1e-10))) * inv_s;
+    let inv_pp = max(vec2(select(0.0, 1.0, foliage)), pixels);
     let off = clamp((t - r) * inv_pp + 0.5, vec2(0.0), vec2(1.0));
     return (r - 0.5 + off) * inv_s;
 }
@@ -607,11 +614,26 @@ fn opaque_color_solid(in: VOut) -> vec4<f32> {
     return vec4(shade_solid(in, albedo).rgb, 1.0);
 }
 
-// Mip level from the smaller screen derivative: a plant quad seen almost edge-on would otherwise
-// pick a tiny mip whose averaged texels cover the whole quad and draw it as a solid strip.
+// Squared major radius of the UV footprint. Rotating the screen axes
+// leaves both this and the footprint area unchanged.
+fn major_squared(du: vec2<f32>, dv: vec2<f32>) -> f32 {
+    let xx = dot(du, du);
+    let yy = dot(dv, dv);
+    return 0.5 * (xx + yy + length(vec2(xx - yy, 2.0 * dot(du, dv))));
+}
+
 fn sample_cutout(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>, vegetation: bool) -> vec4<f32> {
     let size = in.size;
-    let lod = max(log2(max(min(length(du * size), length(dv * size)), 1e-6)), 0.0);
+    var footprint = min(dot(du, du), dot(dv, dv));
+    if vegetation {
+        // Pick the mip by area. Cap the width at twice the minor axis
+        // so grazing grass blades keep their cutouts. Using the shorter
+        // screen derivative instead changes brightness during a turn.
+        let area = abs(du.x * dv.y - du.y * dv.x);
+        let minor2 = area * area / max(major_squared(du, dv), 1e-20);
+        footprint = min(area, 4.0 * minor2);
+    }
+    let lod = 0.5 * log2(max(1.0, footprint * size * size));
     var a = textureSampleLevel(textures[in.layer], linear_mipped, nuv, lod);
     if in.blend > 0.0 {
         let b = textureSampleLevel(textures[in.layer2], linear_mipped, nuv, lod);
@@ -663,7 +685,7 @@ fn fs_cutout(in: VOut) -> @location(0) vec4<f32> {
 fn fs_cutout_depth(in: VOut) {
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
-    let nuv = nearest_uv(in.size, in.uv, du, dv);
+    let nuv = filtered_uv(in.size, in.uv, du, dv, (in.backed & VEGETATION_CUTOUT) != 0u);
     clip_dry_liquid(in);
     if sample_cutout(in, nuv, du, dv, (in.backed & VEGETATION_CUTOUT) != 0u).a <= 0.1 && !fill_cutout_hole(in) {
         discard;
@@ -674,7 +696,7 @@ fn fs_cutout_depth(in: VOut) {
 fn fs_cutout_shade(in: VOut) -> @location(0) vec4<f32> {
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
-    let nuv = nearest_uv(in.size, in.uv, du, dv);
+    let nuv = filtered_uv(in.size, in.uv, du, dv, (in.backed & VEGETATION_CUTOUT) != 0u);
     var albedo = sample_cutout(in, nuv, du, dv, (in.backed & VEGETATION_CUTOUT) != 0u);
     if albedo.a <= 0.1 {
         albedo = backed_hole(in, nuv);
@@ -685,7 +707,7 @@ fn fs_cutout_shade(in: VOut) -> @location(0) vec4<f32> {
 fn cutout_color(in: VOut) -> vec4<f32> {
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
-    let nuv = nearest_uv(in.size, in.uv, du, dv);
+    let nuv = filtered_uv(in.size, in.uv, du, dv, (in.backed & VEGETATION_CUTOUT) != 0u);
     var albedo = sample_cutout(in, nuv, du, dv, (in.backed & VEGETATION_CUTOUT) != 0u);
     clip_dry_liquid(in);
     // Vanilla's alpha test (GL_GREATER 0.1).
@@ -1568,7 +1590,7 @@ fn fs_forest(in: ForestOut) -> @location(0) vec4<f32> {
         discard;
     }
     let size = f32(FOREST_FRAME);
-    let footprint = max(length(du), length(dv)) * size;
+    let footprint = sqrt(major_squared(du, dv)) * size;
     // The last two atlas levels lose the transparent border. In the
     // one-texel view the coverage correction can fill the whole quad.
     // Preserve at least four texels across each individual tree view.
@@ -1576,22 +1598,22 @@ fn fs_forest(in: ForestOut) -> @location(0) vec4<f32> {
     let edge = 0.5 * exp2(ceil(level)) / size;
     var p: vec4<f32>;
     if in.frame.y == 0u || in.frame.y == FOREST_ELEVATIONS - 1u {
-        let uv = nearest_uv(size, in.polar_uv, pole_dx, pole_dy);
+        let uv = filtered_uv(size, in.polar_uv, pole_dx, pole_dy, true);
         p = forest_row(in.layer, uv, vec2(0u, in.frame.y), 0.0, level, edge);
     } else {
         let scale = vec2(1.0, in.vertical.x);
-        let uv = nearest_uv(size, (in.uv - 0.5) * scale + 0.5, du * scale, dv * scale);
+        let uv = filtered_uv(size, (in.uv - 0.5) * scale + 0.5, du * scale, dv * scale, true);
         p = forest_row(in.layer, uv, in.frame, in.weight.x, level, edge);
     }
     if in.weight.y > 0.0 {
         let next = in.frame + vec2(0u, 1u);
         var q: vec4<f32>;
         if next.y == FOREST_ELEVATIONS - 1u {
-            let uv = nearest_uv(size, in.polar_uv, pole_dx, pole_dy);
+            let uv = filtered_uv(size, in.polar_uv, pole_dx, pole_dy, true);
             q = forest_row(in.layer, uv, vec2(0u, next.y), 0.0, level, edge);
         } else {
             let scale = vec2(1.0, in.vertical.y);
-            let uv = nearest_uv(size, (in.uv - 0.5) * scale + 0.5, du * scale, dv * scale);
+            let uv = filtered_uv(size, (in.uv - 0.5) * scale + 0.5, du * scale, dv * scale, true);
             q = forest_row(in.layer, uv, next, in.weight.x, level, edge);
         }
         p = mix(p, q, in.weight.y);
@@ -1653,7 +1675,7 @@ fn fs_lod_open(v: LodOut) -> @location(0) vec4<f32> {
 // colour (`fs_lod_open`, which can't leave it out).
 fn lod_face_color(v: LodOut, in: VOut, du: vec2<f32>, dv: vec2<f32>, filled: bool) -> vec4<f32> {
     let uv = fract(in.uv);
-    let nuv = nearest_uv(in.size, uv, du, dv);
+    let nuv = filtered_uv(in.size, uv, du, dv, (v.flags & (LOD_LEAVES | LOD_PLANT)) != 0u);
     // Match cutout_color's mip choice on foliage. A grazing plant
     // otherwise becomes a solid strip as it changes representation.
     var albedo: vec4<f32>;
@@ -1704,7 +1726,7 @@ fn lod_face_color(v: LodOut, in: VOut, du: vec2<f32>, dv: vec2<f32>, filled: boo
         albedo = vec4(albedo.rgb * mix(FAR_GLASS_ROOM, 1.0, alpha), 1.0);
     }
     if (v.flags & COVER_WALL) != 0u {
-        let leaf_uv = nearest_uv(f32(v.flags >> COVER_SIZE_SHIFT), uv, du, dv);
+        let leaf_uv = filtered_uv(f32(v.flags >> COVER_SIZE_SHIFT), uv, du, dv, true);
         let plant = textureSampleGrad(textures[v.pattern & 0xffffu], linear_mipped, leaf_uv, du, dv);
         let leaf = dot(plant.rgb, vec3(0.2126, 0.7152, 0.0722));
         albedo = vec4(albedo.rgb * mix(0.75, 1.25 + 0.35 * leaf, plant.a), 1.0);
