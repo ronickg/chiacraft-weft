@@ -1446,6 +1446,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:load_ahead_ms", ck::INT, 400.0, 0.0, 1000.0, 50.0),
         // Near GPU generation. 0 = legacy, 1 = measure proposed limits only, 2 = enforce.
         number("core:stream_admission", ck::INT, 2.0, 0.0, 2.0, 1.0),
+        // Per-frame soft cap for fast-flight bursts. Zero keeps the outstanding-job limit alone.
+        number("core:stream_burst", ck::INT, 768.0, 0.0, 4096.0, 128.0),
         number("core:stream_predict", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // Optional uploads only. Critical edits, first near meshes and slot invalidations bypass these.
         number("core:stream_uploads", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
@@ -1655,7 +1657,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-ab, 12-01): a far tile shown within this long is not dropped as a spare (`trim`); 0: as before.
         number("core:lod_trim_recent_ms", ck::INT, 3000.0, 0.0, 10000.0, 500.0),
         // Those fades' dither moving each frame (`Scene::taa_frame` w), so the temporal blend
-        // averages it into a cross-fade; off, a fixed 4x4 pattern as before, live.
+        // averages it into a cross-fade; off, keep each pixel’s threshold fixed.
         number("core:lod_fade_moving", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 12-01): the fades' dither moves only where frames are gathered (TAA on, no
         // upscaler); 0: moving whenever `core:lod_fade_moving` says, as before.

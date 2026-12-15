@@ -41,6 +41,7 @@ pub static GPU_MISMATCHES: AtomicU64 = AtomicU64::new(0);
 pub static STALE_JOBS: AtomicU64 = AtomicU64::new(0);
 
 /// A cube for the GPU, with the heights of the features made on the CPU (mods' code runs here).
+// tile-key: skip (cube requests)
 pub struct Job {
     pub(super) ticket: Option<super::streaming::Ticket>,
     pub epoch: u64,
@@ -54,6 +55,7 @@ pub struct Job {
     pub edits: Arc<Vec<AreaFill>>,
     pub done: Sender<super::terrain::Made>,
 }
+// tile-key: end skip
 
 /// What `terrain.wgsl` reads for dimension `dim`, and the indices of the features made on the
 /// CPU (chiacraft, `Feature::custom`: mods' code; their heights go up with each job); `None` when
@@ -639,8 +641,10 @@ pub struct GpuTerrain {
     queue: VecDeque<Job>,
     /// chiacraft (lod-ab 11-29): the view the queue was last sorted for, and when the drops were logged.
     sorted_for: (glam::IVec2, i32),
+    // tile-key: skip (cube scheduling)
     pub(super) admission: super::streaming::Admission,
     last_drops: [u64; 4],
+    // tile-key: end skip
     dropped_logged: std::time::Instant,
     /// Distant terrain tiles asked for (`lod::Lod`).
     pub lod_tx: Sender<super::lod::LodJob>,
@@ -732,8 +736,10 @@ impl GpuTerrain {
             rx,
             queue: VecDeque::new(),
             sorted_for: (glam::IVec2::ZERO, 0),
+            // tile-key: skip (cube scheduling)
             admission: Default::default(),
             last_drops: super::terrain::drop_counts(),
+            // tile-key: end skip
             dropped_logged: std::time::Instant::now(),
             lod_tx,
             lod_shader: None,
@@ -1085,6 +1091,7 @@ impl GpuTerrain {
     }
 
     /// Cubes: what came back goes to the workers to finish, the next batch goes up.
+    // tile-key: skip (near cube dispatch and readback, separate from tiles())
     fn cubes(
         &mut self,
         gpu: &mut dyn Backend,
@@ -1403,6 +1410,7 @@ impl GpuTerrain {
         list.push(Cmd::Barrier);
         s.flight = batch;
     }
+    // tile-key: end skip
 }
 
 /// Copies a cube column's cubes out of what the GPU made, works out its starts (`features::warm`)
@@ -2047,6 +2055,7 @@ fn finish(job: Job, (blocks, biomes, cols): Unpacked) {
     crate::diag::TERRAIN_FINISH_NS.add(t.elapsed().as_nanos() as u64);
 }
 
+// tile-key: skip (near cube completions)
 fn done(c: &Content, job: Job, cube: &mut Cube) {
     crate::server::dim::prepare(c, job.dim, &job.edits, job.pos, cube);
     super::cube_times::stamp(job.pos, super::cube_times::Stage::Prelit);
@@ -2057,3 +2066,4 @@ fn done(c: &Content, job: Job, cube: &mut Cube) {
         .done
         .send((job.epoch, job.pos, std::mem::replace(cube, Cube::uniform(0, 0)), None));
 }
+// tile-key: end skip

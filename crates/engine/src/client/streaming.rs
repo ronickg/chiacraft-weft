@@ -141,14 +141,25 @@ impl Admission {
         } else {
             DVec2::ZERO
         };
+        // On fast flights a chunk boundary can enqueue over a thousand cubes
+        // at once. Split that burst only when retirements are fast and the
+        // backlog fits in the existing window. Keep the urgent reserve and
+        // let a slow or overloaded queue use the entire window to catch up.
+        let active = self.frame.mode != 0 && view.1 > 0 && super::terrain::cube_queue_near();
+        let enforce = active && self.frame.mode == 2;
+        let burst = if enforce && predict && (1..=64).contains(&self.p90) && queued <= self.limit {
+            setting("core:stream_burst", 768.0) as usize
+        } else {
+            0
+        };
         let pending = self.in_flight();
         let regular = self.limit.saturating_sub(pending).min(max);
         let reserve = (self.limit + RESERVE).saturating_sub(pending).min(max);
-        let active = self.frame.mode != 0 && view.1 > 0 && super::terrain::cube_queue_near();
+        self.pressured |= active && queued > regular;
+        let regular = if burst == 0 { regular } else { regular.min(burst) };
+        let reserve = reserve.min(regular + RESERVE);
         self.frame.queued = queued;
         self.frame.allowed = if active { regular } else { max };
-        self.pressured |= active && queued > regular;
-        let enforce = active && self.frame.mode == 2;
         Plan {
             center: view.0,
             radius: view.1,

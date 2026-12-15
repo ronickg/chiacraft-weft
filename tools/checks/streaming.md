@@ -8,10 +8,13 @@ state, power mode, render settings and worker settings for each pair.
 
 Run the usual launcher with the following arguments in addition to the save,
 packages and run directory. Each run needs a separate log. Use real-time script
-animation, even if the recorder can supply a fixed timestep.
+animation, even if the recorder can supply a fixed timestep. Use native resolution
+(3840 × 2160 on the RTX 5090). Confirm the final swapchain dimensions, IMMEDIATE
+presentation, unit render scale and zero FPS limit in the log. For a separate
+60 FPS pacing check, set core:fps_limit to 60 in a copy of the script.
 
     --script tools/checks/stream_flight.txt --animate-script --frame-trace
-    --size 1920x1080 --view 16 --hide-hud --log frame=info
+    --size 3840x2160 --view 16 --hide-hud --log frame=info
     --config core:lod_distance=512,core:shader_pack=,core:test_clouds=0,core:test_fog=0,core:rt_shadows=0,core:rt_reflections=0,core:path_traced=0,core:radiance_cascades=0,core:stream_admission=1,core:stream_uploads=0,core:stream_predict=0
 
 Use the same --config argument with only the last three settings changed.
@@ -28,6 +31,18 @@ stage detail, thread CPU, faults and the larger once-per-second LOD cone.
 | Add upload pacing | 2 | 1 | 0 |
 | Combined defaults | 2 | 1 | 1 |
 | Estimate ticket overhead | 0 | 0 | 0 |
+
+To isolate burst pacing, repeat the combined run with `core:stream_burst=0`.
+With prediction active and recent p90 retirements at most 64 ms, the default
+limits normal work to 768 cubes per frame while the backlog fits in the
+outstanding-job window. Urgent work can use the reserve. Check the sent count,
+p99 compute and frame times, late jobs and fallback coverage together.
+
+To check cache compatibility, launch each binary from an independent copy of
+the same older cache and save. Record the first terrain wait and the stale
+build, column and flag counts separately. Keep these data out of warm flight
+aggregates. Record the snow ridge around 11 seconds on a separate pass and
+inspect both sides of the transition at native pixel size.
 
 Mode 1 observes the proposed limit and tracks job lifetime without limiting
 dispatch. Mode 0 disables tickets, so issued/retired/finished and age have no

@@ -4546,17 +4546,18 @@ fn lod_face_cut(w0: u32, w2: u32, w3: u32, dir: u32, scale: f32, origin: vec4<i3
     return ((lod_mask[fades + i / 4u] >> ((i % 4u) * 8u)) & 255u) == 255u;
 }
 
-// A pixel's place in the far tiles' fades (the engine's `lod_threshold`): a 4x4 ordered dither moved
-// 7 of its 16 steps a frame (`scene.taa_frame.w`, 0 with `core:lod_fade_moving` off), so a temporal
-// blend averages a fade into a cross-fade; both sides of a fade read the same one (lod-ab N3, 11-29).
+// Fixed-point interleaved gradient noise. Keep both sides of the fade on
+// identical pixel ranks without a repeating 4x4 checkerboard. The phase
+// stays zero without temporal filtering and visits all 16 strata with it.
 fn lod_threshold(pixel: vec2<f32>) -> f32 {
-    let bayer = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
-    let step = (bayer[(u32(pixel.y) & 3u) * 4u + (u32(pixel.x) & 3u)] + 7u * u32(scene.taa_frame.w)) % 16u;
-    return (f32(step) + 0.5) / 16.0;
+    let p = vec2<u32>(pixel);
+    let gradient = (p.x * 1128388u + p.y * 97931u) & 0xffffffu;
+    let rank = (((gradient >> 8u) * 13563u) >> 16u) + 112u * u32(scene.taa_frame.w);
+    return (f32(rank & 255u) + 0.5) / 256.0;
 }
 
 // A distant tile fading in or out between detail levels (the engine's `lod_fade_visible`): the
-// pixels its fade (`vs_lod`'s `kind.z`, 0 for anything else) leaves out, an ordered dither.
+// pixels its fade (`vs_lod`'s `kind.z`, 0 for anything else) leaves out.
 fn lod_faded(in: VOut) -> bool {
     let z = in.kind.z & LOD_KIND_FADE_BITS;
     if z == 0u {

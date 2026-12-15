@@ -20,11 +20,29 @@ const MESHER: &str = env!("WEFT_LOD_MESHER");
 /// made every cached tile again, while `terrain_gpu.rs`'s CPU parts were not in it at all.
 const TILE_CODE: &str = env!("WEFT_LOD_TILE_CODE");
 
-/// chiacraft (tile-key): the code part of the key: `TILE_CODE` with `core:lod_cache_code_rules`
-/// (on), `MESHER` at 0, as before.
-fn code() -> &'static str {
-    if crate::config::try_by_name("core:lod_cache_code_rules").is_none_or(|id| crate::config::get(id) != 0.0) { TILE_CODE } else { MESHER }
+// tile-key: skip (key migration only)
+// bd43ada27 and d6b334b6b produced the same far geometry. Keep
+// the newer key for writes, and recompute the entire older signature on reads.
+// Any change to tile-producing code changes TILE_CODE and ends the migration.
+const STREAMING_KEY: &str = "6600f143bbc8aac0";
+const PRE_STREAMING_KEY: &str = "61bf6bcd8e80b510";
+const SPLIT_KEY: &str = "4f1528c59a6ced72";
+fn build_id(source: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    (VERSION, source).hash(&mut h);
+    h.finish()
 }
+
+fn code() -> &'static str {
+    if crate::config::try_by_name("core:lod_cache_code_rules").is_some_and(|id| crate::config::get(id) == 0.0) {
+        MESHER
+    } else if TILE_CODE == SPLIT_KEY {
+        STREAMING_KEY
+    } else {
+        TILE_CODE
+    }
+}
+// tile-key: end skip
 pub(super) const SLOTS: u64 = 4096;
 const MAX_FILE: usize = 128 << 10;
 const HEADER: usize = size_of::<Counts>() + 8;
@@ -33,6 +51,7 @@ pub(super) struct Entry {
     path: PathBuf,
     alternate: PathBuf,
     signature: u64,
+    previous_signature: Option<u64>,
     /// chiacraft (tile-pack, 12-09): the tile's place in the pack (`cache_pack`, with
     /// `core:lod_cache_pack`): its (dim, seed, key) hash; None: slot files, as before.
     pack: Option<(std::sync::Arc<super::cache_pack::Pack>, u64)>,
@@ -84,19 +103,21 @@ impl Entry {
         // chiacraft (far-trees-past-import, 12-10): and `past`, what our far trees over it depend on in an
         // imported world (`super::past_import_sig`: the regions on their way, those with saved columns
         // there); 0 outside one.
-        (VERSION, code(), terrain, columns, cells, imported, form, past).hash(&mut hash);
+        let current = code();
         // chiacraft (far-relief, 12-09): `core:far_span_ao`, a structure's corner shade from its spans.
         let ao = super::span_ao();
-        ao.hash(&mut hash);
         // chiacraft (far-thin, 12-10): `core:far_thin`, thin blocks' own boxes in merged cells.
         let thin = super::far_thin();
-        thin.hash(&mut hash);
         // chiacraft (lod-redesign stage 2, 12-10): `core:far_glass_see`, far glass in the see-through part.
         let glass = super::far_glass_see();
-        glass.hash(&mut hash);
         // chiacraft (lod-redesign, 12-10): `core:lod_prefilter_wet`, where the tile is prefiltered.
         let wet = super::prefilter(key.level) && super::prefilter_wet();
-        wet.hash(&mut hash);
+        let signature = |source: &str| {
+            let mut h = hash.clone();
+            (VERSION, source, terrain, columns, cells, imported, form, past).hash(&mut h);
+            (ao, thin, glass, wet).hash(&mut h);
+            h.finish()
+        };
         // chiacraft (pack-form, 12-09, `core:lod_cache_form_place`): in the pack a tile made in
         // merged cells and the same tile made a column wide have places of their own. PE: near the
         // camera on and after the 20x leg one replaced the other (stale by flags, 60-210 a 10 s
@@ -109,11 +130,7 @@ impl Entry {
             address
         };
         let pack = super::cache_pack::get(dir).map(|p| (p, place));
-        let build = {
-            let mut h = DefaultHasher::new();
-            (VERSION, code()).hash(&mut h);
-            h.finish()
-        };
+        let build = build_id(current);
         let flags = [cells, imported, form.0, form.1, form.2, form.3, form.4, form.5]
             .iter()
             .enumerate()
@@ -129,7 +146,8 @@ impl Entry {
         Self {
             path: dir.join(format!("{slot:03x}")),
             alternate: dir.join(format!("{other:03x}")),
-            signature: hash.finish(),
+            signature: signature(current),
+            previous_signature: (TILE_CODE == SPLIT_KEY && current == STREAMING_KEY).then(|| signature(PRE_STREAMING_KEY)),
             pack,
             parts: [build, terrain, columns, flags],
             early: false,
@@ -141,17 +159,25 @@ impl Entry {
         self.early = early;
     }
 
+    fn accepts(&self, signature: u64) -> bool {
+        signature == self.signature || self.previous_signature == Some(signature)
+    }
+
     pub(super) fn load(&mut self, key: TileKey) -> Option<LodMesh> {
         if let Some((pack, address)) = &self.pack {
             use super::cache_pack::Outcome;
             let (outcome, mesh) = match pack.load(*address) {
-                Some(raw) if raw.len() >= 16 + PARTS && raw[..8] == self.signature.to_le_bytes() => {
+                Some(raw) if raw.len() >= 16 + PARTS && self.accepts(u64::from_le_bytes(raw[..8].try_into().unwrap())) => {
                     let mesh = self.decode_split(key, &raw[..16], &raw[16 + PARTS..]);
                     (if mesh.is_some() { Outcome::Hit } else { Outcome::Miss }, mesh)
                 }
                 Some(raw) if raw.len() >= 16 + PARTS => {
                     let stored: [u64; 4] = std::array::from_fn(|i| u64::from_le_bytes(raw[16 + i * 8..24 + i * 8].try_into().unwrap()));
-                    let differs: [bool; 4] = std::array::from_fn(|i| stored[i] != self.parts[i]);
+                    let mut differs: [bool; 4] = std::array::from_fn(|i| stored[i] != self.parts[i]);
+                    // A compatible build with changed columns is still a column miss.
+                    if differs[0] && self.previous_signature.is_some() && stored[0] == build_id(PRE_STREAMING_KEY) {
+                        differs[0] = false;
+                    }
                     // Early: the last tile here, made from whole columns, stands in until they come.
                     if self.early && differs == [false, false, true, false] && stored[2] != empty_columns() {
                         let signature = u64::from_le_bytes(raw[..8].try_into().unwrap());
@@ -177,7 +203,7 @@ impl Entry {
             };
             first_occupied |= i == 0;
             let mut tag = [0; 8];
-            if file.read_exact(&mut tag).is_err() || tag != self.signature.to_le_bytes() {
+            if file.read_exact(&mut tag).is_err() || !self.accepts(u64::from_le_bytes(tag)) {
                 continue;
             }
             let mut data = Vec::from(tag);
@@ -203,7 +229,11 @@ impl Entry {
 
     /// A tile from its head (signature, checksum) and its compressed bytes.
     fn decode_split(&self, key: TileKey, head: &[u8], compressed: &[u8]) -> Option<LodMesh> {
-        self.decode_with(self.signature, key, head, compressed)
+        let signature = u64::from_le_bytes(head.get(..8)?.try_into().ok()?);
+        if !self.accepts(signature) {
+            return None;
+        }
+        self.decode_with(signature, key, head, compressed)
     }
 
     /// `decode_split` for a tile stored under `signature`.

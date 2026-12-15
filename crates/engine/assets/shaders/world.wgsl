@@ -1194,21 +1194,14 @@ fn shown_beside(pos: vec3<f32>) -> bool {
     return shown_by_cubes(pos, 0u) || shown_by_cubes(pos, 1u);
 }
 
-// chiacraft (lod-ab N3, 11-29): a pixel's place in the fades' 4x4 ordered dither, moved on each frame
-// (`scene.taa_frame.w`, 0 with `core:lod_fade_moving` off) by 7 of its 16 steps, so every pixel
-// goes through all of them in 16 frames and a temporal blend averages a fade into a cross-fade.
-// Both sides of a fade read the same threshold, so they still complement each other every frame.
+// Fixed-point interleaved gradient noise. Keep both sides of the fade on
+// identical pixel ranks without a repeating 4x4 checkerboard. The phase
+// stays zero without temporal filtering and visits all 16 strata with it.
 fn lod_threshold(pixel: vec2<f32>) -> f32 {
-    let bayer = array<u32, 16>(
-         0u,  8u,  2u, 10u,
-        12u,  4u, 14u,  6u,
-         3u, 11u,  1u,  9u,
-        15u,  7u, 13u,  5u
-    );
-    let x = u32(pixel.x) & 3u;
-    let y = u32(pixel.y) & 3u;
-    let step = (bayer[y * 4u + x] + 7u * u32(scene.taa_frame.w)) % 16u;
-    return (f32(step) + 0.5) / 16.0;
+    let p = vec2<u32>(pixel);
+    let gradient = (p.x * 1128388u + p.y * 97931u) & 0xffffffu;
+    let rank = (((gradient >> 8u) * 13563u) >> 16u) + 112u * u32(scene.taa_frame.w);
+    return (f32(rank & 255u) + 0.5) / 256.0;
 }
 
 // chiacraft (lod-ab N3): whether the cubes have the column at `pos` at this pixel: `shown_by_cubes`,
