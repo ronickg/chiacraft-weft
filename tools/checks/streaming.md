@@ -34,7 +34,7 @@ stage detail, thread CPU, faults and the larger once-per-second LOD cone.
 
 To isolate burst pacing, repeat the combined run with `core:stream_burst=0`.
 With prediction active and recent p90 retirements at most 64 ms, the default
-limits normal work to 768 cubes per frame while the backlog fits in the
+limits normal work to 384 cubes per frame while the backlog fits in the
 outstanding-job window. Urgent work can use the reserve. Check the sent count,
 p99 compute and frame times, late jobs and fallback coverage together.
 
@@ -109,3 +109,40 @@ lower settled detail, missing edits or new visible transitions. Look for
 fewer drops per kilometre and fewer frames over 33.33 ms while p99 approaches
 16.67 ms. Check the slowest repeat, a sustained flight at thermal equilibrium
 and a separate matching capture before claiming stable 60 FPS.
+
+## Shader and residency comparisons
+
+Start from a disposable copy of the same save without a client cache.
+Close the game cleanly, snapshot the resulting save and cache together,
+then reopen them with the same build. Compare the first far-tile settle
+time and cache counters before flight. A settle timer starts at the script
+command. It excludes earlier work during world entry.
+
+Use separate copies of that snapshot for every warmed comparison.
+For the shader pass, remove `core:shader_pack=`, add `--shader-pack chiacraft`
+and enable `core:test_clouds=1,core:test_fog=1,core:radiance_cascades=1`.
+Keep ray tracing off for this pair. Check shader compilation and the active
+pack before attributing differences. Record on separate passes. Keep all
+capture startup times, including the stationary lead-in, in a separate
+table from the seven marked legs.
+
+The report joins slow SETUP1 and RECORD1 events by submission ID. Blank
+fields indicate missing events. The labels in `record_spans_ms` describe
+nested CPU timings for command recording. Adding them would count some
+work twice. `over_60hz` counts frames longer
+than 1000/60 ms. The `*_time_pct` columns weight each probe by frame duration.
+Their denominator includes all sampled positions, including near ground.
+Each fallback probe enters the first applicable category below.
+
+* `fallback_fade` has an active column transition.
+* `fallback_outer` is beyond the current full-detail radius.
+* `fallback_edge` is in the outer 64 blocks of that radius.
+* `fallback_inner` still relies on a tile deeper inside the radius.
+  Check this against the camera view and queue ages before inferring a
+  loading fault. These horizontal probes ignore height and occlusion.
+
+`column_us` measures the whole-column upload loop within mesh time.
+On Windows, `column_cycles` counts render-thread cycles for the same
+loop during a trace. Zero can mean unavailable. Compare similar workloads
+on the same machine. The cycle count alone cannot identify a scheduler
+interruption or measure elapsed seconds.

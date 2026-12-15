@@ -2003,6 +2003,11 @@ impl Client {
             })
             .collect();
         due.sort_unstable_by_key(|d| d.0);
+        let cycles = if !due.is_empty() && crate::app::api::launch_options().contains_key("frame-trace") {
+            streaming::thread_cycles()
+        } else {
+            None
+        };
         let t = Instant::now();
         let mut columns = 0usize;
         for (_, col, whole) in due {
@@ -2031,7 +2036,14 @@ impl Client {
                 }
             }
         }
-        self.stream_uploads.mesh_us += t.elapsed().as_micros();
+        let us = t.elapsed().as_micros();
+        self.stream_uploads.mesh_us += us;
+        self.stream_uploads.column_us += us;
+        if let Some(start) = cycles
+            && let Some(end) = streaming::thread_cycles()
+        {
+            *self.stream_uploads.column_cycles.get_or_insert(0) += end.saturating_sub(start);
+        }
         self.col_stats
             .frame(columns, t.elapsed(), self.col_wait.len());
         self.col_stats.log();

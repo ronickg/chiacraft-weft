@@ -178,7 +178,7 @@ impl Admission {
         settle: &SettleStats,
         meshes: usize,
         columns: usize,
-        [near, fallback, bare]: [usize; 3],
+        CoverTrace { near, fallback, bare, fading, outside, handover, inner, ring_blocks }: CoverTrace,
         [far_us, far_writes, far_bytes, far_flags]: [u64; 4],
         [promote_us, promote_ready, promote_done, records_us]: [u64; 4],
     ) {
@@ -190,9 +190,11 @@ impl Admission {
         let gone = super::terrain::CUBES_MADE_GONE.load(Relaxed);
         let retired = self.feedback.retired.load(Relaxed);
         let finished = self.feedback.finished.load(Relaxed);
+        let column_cycles = uploads.column_cycles.unwrap_or(0);
+        let column_us = uploads.column_us;
         let p90 = if self.p90 == u64::MAX { 513 } else { self.p90 };
         log::info!(target: "frame",
-            "STREAM1 {id} predict={predict} paced={paced} near={near} fallback={fallback} bare={bare} drop_queue={drop_queue} drop_unpack={drop_unpack} drop_finish={drop_finish} early={early} made={made} gone={gone} mode={} limit={} allowed={} queued={} sent={} reserved={} late_rank={} slot_busy={} issued={} retired={} finished={} age90_ms={p90} mesh_queue={meshes} column_queue={columns} tint_read_us={} tint_write_us={} tint_bytes={} tint_skip={} tint_stale={} tint_pending={} mesh_bytes={} mesh_us={} prepare_us={} mesh_limited={} tint_clear_columns={} tint_clear_writes={} settle_us={} settle_slice_us={} settle_cubes={} settle_pending={} near_us={} collect_us={} near_upload_us={} near_count={} remesh_count={} mesh_waiting={} far_us={far_us} far_writes={far_writes} far_bytes={far_bytes} far_flags={far_flags} promote_us={promote_us} promote_ready={promote_ready} promote_done={promote_done} records_us={records_us}",
+            "STREAM1 {id} predict={predict} paced={paced} near={near} fallback={fallback} bare={bare} drop_queue={drop_queue} drop_unpack={drop_unpack} drop_finish={drop_finish} early={early} made={made} gone={gone} mode={} limit={} allowed={} queued={} sent={} reserved={} late_rank={} slot_busy={} issued={} retired={} finished={} age90_ms={p90} mesh_queue={meshes} column_queue={columns} tint_read_us={} tint_write_us={} tint_bytes={} tint_skip={} tint_stale={} tint_pending={} mesh_bytes={} mesh_us={} prepare_us={} mesh_limited={} tint_clear_columns={} tint_clear_writes={} settle_us={} settle_slice_us={} settle_cubes={} settle_pending={} near_us={} collect_us={} near_upload_us={} near_count={} remesh_count={} mesh_waiting={} far_us={far_us} far_writes={far_writes} far_bytes={far_bytes} far_flags={far_flags} promote_us={promote_us} promote_ready={promote_ready} promote_done={promote_done} records_us={records_us} ring_blocks={ring_blocks} fallback_fade={fading} fallback_outer={outside} fallback_edge={handover} fallback_inner={inner} column_us={column_us} column_cycles={column_cycles}",
             f.mode, self.limit, f.allowed, f.queued, f.sent, f.reserved, f.late, f.slot_busy as u8,
             self.issued, retired, finished, uploads.read_us, uploads.write_ns / 1000, uploads.bytes, uploads.skipped,
             uploads.stale, uploads.pending, uploads.mesh_bytes, uploads.mesh_us, uploads.prepare_us, uploads.limited as u8,
@@ -246,8 +248,44 @@ pub(super) struct SettleStats {
     pub pending: usize,
 }
 
+/// Each far-covered probe belongs to exactly one category. The moving
+/// handover band is expected to contain mixed detail, even on a cache hit.
+#[derive(Default)]
+pub(super) struct CoverTrace {
+    pub near: usize,
+    pub fallback: usize,
+    pub bare: usize,
+    pub fading: usize,
+    pub outside: usize,
+    pub handover: usize,
+    pub inner: usize,
+    pub ring_blocks: u32,
+}
+
+/// Diagnostic only. Compare with elapsed time to spot long waits or
+/// descheduling. Cycles are not a clock and must not be converted to seconds.
+#[cfg(windows)]
+pub(super) fn thread_cycles() -> Option<u64> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut std::ffi::c_void;
+        fn QueryThreadCycleTime(thread: *mut std::ffi::c_void, cycles: *mut u64) -> i32;
+    }
+    let mut cycles = 0;
+    // SAFETY: the current-thread pseudo-handle is valid during this call,
+    // and the output points to a live, writable u64.
+    (unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) } != 0).then_some(cycles)
+}
+
+#[cfg(not(windows))]
+pub(super) fn thread_cycles() -> Option<u64> {
+    None
+}
+
 #[derive(Default)]
 pub(super) struct Uploads {
+    pub column_us: u128,
+    pub column_cycles: Option<u64>,
     pub read_us: u128,
     pub write_ns: u128,
     pub clear_columns: usize,

@@ -14,7 +14,8 @@ COUNTERS = "drop_queue drop_unpack drop_finish early made gone issued retired fi
 
 
 def read(path):
-    cpu, gpu, stream, slots = {}, {}, {}, {}
+    cpu, gpu, stream, slots, setup = {}, {}, {}, {}, {}
+    record_spans = {}
     active = None
     legs = {}
     passed = False
@@ -49,7 +50,11 @@ def read(path):
                     if source in gpu:
                         raise ValueError(f"duplicate GPU frame {source}")
                     gpu[source] = dict(zip(GPU, map(float, row[8:16]), strict=True))
-            for tag, store in (("STREAM1 ", stream), ("SLOT1 ", slots)):
+            if "RECORD1 " in line:
+                # Keep the nested spans intact. Labels can contain commas.
+                number, _, *detail = line.split("RECORD1 ", 1)[1].split(maxsplit=2)
+                record_spans[int(number)] = detail[0].strip() if detail else ""
+            for tag, store in (("STREAM1 ", stream), ("SLOT1 ", slots), ("SETUP1 ", setup)):
                 if tag not in line:
                     continue
                 number, *fields = line.split(tag, 1)[1].split()
@@ -75,6 +80,9 @@ def read(path):
             if any(not math.isfinite(v) or v < 0 for v in (*cpu[i].values(), *gpu[i].values())) or cpu[i]["frame"] == 0:
                 raise ValueError(f"invalid timings at {i}")
             row = dict(run=str(path), leg=name, id=i, **cpu[i], **gpu[i], **stream[i], **slots.get(i, {}))
+            # SETUP1 is emitted only for slow setup. Keep missing values blank.
+            row.update({"setup_" + k: v for k, v in setup.get(i, {}).items()})
+            row["record_spans_ms"] = record_spans.get(i, "")
             row["cpu_ms"] = sum(cpu[i][k] for k in CPU[1:])
             row["gpu_ms"] = sum(gpu[i].values())
             for k in COUNTERS:
@@ -113,6 +121,18 @@ def summarize(rows, blocks):
                   sampled_frames=sum(r["near"] + r["bare"] + r["fallback"] > 0 for r in rows),
                   bare_frames=sum(r["bare"] > 0 for r in rows),
                   fallback_pct=100 * total("fallback") / coverage, bare_pct=100 * total("bare") / coverage)
+    result["over_60hz"] = sum(r["frame"] > 1000 / 60 for r in rows)
+    result["p999_ms"] = sorted(r["frame"] for r in rows)[math.ceil(len(rows) * .999) - 1]
+    result["worst_id"] = max(rows, key=lambda r: r["frame"])["id"]
+    if "fallback_inner" in rows[0]:
+        parts = ("fallback_fade", "fallback_outer", "fallback_edge", "fallback_inner")
+        if any(sum(r[k] for k in parts) != r["fallback"] for r in rows):
+            raise ValueError("inconsistent terrain fallback counters")
+        weighted = sum(r["frame"] * (r["near"] + r["fallback"] + r["bare"]) for r in rows)
+        for k in (*parts, "fallback", "bare"):
+            result[k + "_time_pct"] = 100 * sum(r["frame"] * r[k] for r in rows) / weighted
+    for k in ("records_us", "promote_us", "column_us", "fence_us", "setup_marker_us"):
+        result[k + "_max"] = max((r[k] for r in rows if k in r), default=None)
     for k in COUNTERS + "sent reserved slot_busy tint_bytes tint_skip tint_stale mesh_bytes mesh_limited".split():
         result[k] = total(k)
     return result

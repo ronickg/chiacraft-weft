@@ -10815,11 +10815,15 @@ impl Lod {
         log::debug!(target: "load", "lod levels ahead at {:.0} {:.0}: {}", cam.x, cam.y, bands.join(" | "));
     }
 
+    // Keep frame counters and the periodic ahead diagnosis on the same boundary.
+    const TRACE_HANDOVER: f64 = 64.0;
+
     /// Cheap, fixed-size sampling for frame traces, including stationary turns.
     /// Probe the view rather than velocity. This measures residency, not visible pixels.
-    pub(super) fn trace_cover(&self, camera: &super::world_render::Camera, view: i32) -> [usize; 3] {
+    pub(super) fn trace_cover(&self, camera: &super::world_render::Camera, view: i32) -> super::streaming::CoverTrace {
         use glam::DVec2;
-        let mut counts = [0; 3];
+        let ring = self.ring.map_or((view * 16 - 8).max(0) as f64, |(r, _)| f64::from(r.max(0.0)));
+        let mut counts = super::streaming::CoverTrace { ring_blocks: ring.round() as u32, ..Default::default() };
         if self.mask.is_empty() || view <= 0 {
             return counts;
         }
@@ -10832,13 +10836,29 @@ impl Lod {
                 let p = cam + ray * f64::from(step * 16);
                 let col = (p / 16.0).floor().as_ivec2();
                 if self.column_ground_shown(col) {
-                    counts[0] += 1;
+                    counts.near += 1;
                 } else {
                     let covered = (0..=self.max_level).any(|level| {
                         let n = (CELLS << level) as f64;
                         self.frontier.contains(&TileKey { level, x: (p.x / n).floor() as i32, z: (p.y / n).floor() as i32 })
                     });
-                    counts[if covered { 1 } else { 2 }] += 1;
+                    if !covered {
+                        counts.bare += 1;
+                        continue;
+                    }
+                    counts.fallback += 1;
+                    let w = self.half * 2 + 1;
+                    let index = (col.y.rem_euclid(w) * w + col.x.rem_euclid(w)) as usize;
+                    let distance = f64::from(step * 16);
+                    if (col - self.center).abs().max_element() <= self.half && self.fading.contains_key(&index) {
+                        counts.fading += 1;
+                    } else if distance > ring {
+                        counts.outside += 1;
+                    } else if distance >= ring - Self::TRACE_HANDOVER {
+                        counts.handover += 1;
+                    } else {
+                        counts.inner += 1;
+                    }
                 }
             }
         }
@@ -10878,10 +10898,9 @@ impl Lod {
             TileKey { level, x: (p.x / n).floor() as i32, z: (p.y / n).floor() as i32 }
         };
         // chiacraft (far-send probe, 12-08): a near column not shown yet is `far` when a far tile
-        // draws its ground meanwhile, `cube` (bare) when nothing does. In the last `HANDOVER` blocks
+        // draws its ground meanwhile, `cube` (bare) when nothing does. In the last `TRACE_HANDOVER` blocks
         // of the ring a far-covered one is not a miss: the load edge, where far tiles hand over
         // (tfall8's 86 b/s seconds all stopped at 248 = the ring's last sample).
-        const HANDOVER: f64 = 64.0;
         let covered = |p: glam::DVec2| (0..=MAX_LEVEL).any(|l| self.frontier.contains(&key(p, l)));
         // What fails at `p`, `d` blocks from the camera; None when loaded or past the far tiles.
         let fails = |p: glam::DVec2, d: f64| -> Option<&'static str> {
@@ -10892,7 +10911,7 @@ impl Lod {
                 }
                 return match covered(p) {
                     false => Some("cube"),
-                    true if d < ring - HANDOVER => Some("far"),
+                    true if d < ring - Self::TRACE_HANDOVER => Some("far"),
                     true => None,
                 };
             }
@@ -10957,7 +10976,7 @@ impl Lod {
                 }
                 if !self.column_ground_shown(col) {
                     if covered(mid) {
-                        if near < ring - HANDOVER {
+                        if near < ring - Self::TRACE_HANDOVER {
                             note(near, "far");
                         }
                     } else {
