@@ -996,6 +996,8 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     let floor = covered && kind_raw >= LOD_FACE_FLOOR;
     let kind = select(kind_raw, LOD_FACE_FILLED_LEAVES, table_leaves);
     let plant = partial && covered && kind == LOD_FACE_PLANT;
+    let plant_flags = (w2 >> LOD_FACE_HALF_SHIFT) & LOD_FACE_EDGE_MASK;
+    let plant_table = (plant_flags & 16u) != 0u;
     // chiacraft: a merged far cell of leaves (whole, not a box part) is leaves, not a grass wall:
     // as one, its light bits were read as a pattern and its gaps filled with the bare tint, pale
     // and flat (lu25 hills, Manager 11-28).
@@ -1027,16 +1029,29 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     let u = select(corner.x, corner.z, dir < 2u);
     if plant {
         // The packed X/Z edge pairs are the endpoints of the plane.
-        let edge = vec4<f32>(vec4<u32>(w3, w3 >> 5u, w3 >> 10u, w3 >> 15u) & vec4(LOD_FACE_EDGE_MASK)) / 16.0;
+        let packed = vec4<u32>(w3, w3 >> 5u, w3 >> 10u, w3 >> 15u) & vec4(LOD_FACE_EDGE_MASK);
+        let edge = select(vec4<f32>(packed) / 16.0, vec4(0.0, 1.0, 0.0, 1.0), plant_table);
         // Plant AO stores the packed cell width (0xff on older tiles).
         let width = select(f32(ao_byte), 1.0, ao_byte == 255u);
-        // A tile stores one of the near plant's two crossed planes.
-        // Vary the diagonal by world cell so a whole field cannot go
-        // edge-on at once. Keep the cell extent and vertical UVs intact.
-        let cell = (origin.xz + g.cam_cube.xz) * 16 + vec2<i32>(lod_pos(w0, w2).xz * scale);
+        // Match blocks::cross, including the near mesh's sixteenth-block
+        // rounding (0.15 .. 0.85). Coarser samples keep one stable diagonal.
+        let base = lod_pos(w0, w2).xz;
+        let cell = (origin.xz + g.cam_cube.xz) * 16 + vec2<i32>(base * scale);
         let key = bitcast<u32>(cell.x) * 0x9e3779b9u ^ bitcast<u32>(cell.y) * 0x85ebca6bu;
-        let z = select(u, 1.0 - u, ((key ^ (key >> 16u)) & 1u) != 0u);
-        shape = vec3(mix(edge.x, edge.y, u) * width, shape.y, mix(edge.z, edge.w, z) * width);
+        let reversed = select(((key ^ (key >> 16u)) & 1u) != 0u, dir == 1u, width == 1.0);
+        let center = (edge.xz + edge.yw) * (0.5 * width);
+        let axis = (edge.yw - edge.xz) * width * vec2(1.0, select(1.0, -1.0, reversed));
+        // The terrain pipeline culls back faces. Pick the visible winding
+        // for each plane using its centre, identical for all four vertices.
+        let to_eye = g.cam_frac.xz - vec2<f32>(origin.xz) * 16.0 - (base + center) * scale;
+        let facing = dot(vec2(-axis.y, axis.x), to_eye) >= 0.0;
+        // East and west have opposite corner orders. Start both planes
+        // at their first endpoint before choosing the winding.
+        let along = select(corner.z, 1.0 - corner.z, dir == 1u);
+        let side = select(0.5 - along, along - 0.5, facing);
+        let point = center + axis * (side * 0.75);
+        let height = f32((w2 >> (LOD_FACE_HALF_SHIFT + 5u)) & LOD_FACE_EDGE_MASK) / 16.0;
+        shape = vec3(point.x, height * corner.y, point.y);
     }
     // chiacraft (lod-morph): fading over its parent, the ground slides to it (`lod_morph`).
     shape.y += lod_morph(data, w0, w2, shape);
@@ -1084,13 +1099,29 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
         let rgb = w1 >> FACE_BIOME_SHIFT;
         tint_bits = LOD_TINT_565 | (rgb & 0xffffu);
         if plant {
-            // plant_record stores the tinted mean for the pack's solid
-            // tufts. This pass samples the actual texture, so recover the
-            // tint first. Limit amplification of quantized dark channels.
-            let mean = unpack_rgb(tex_info[tex_id * 4u + 3u]);
-            let gain = lod_tint_of(tint_bits);
-            let tint = min(gain / max(mean, vec3(1.0 / 31.0)), vec3(1.0));
-            out.corner_tint = vec4(select(gain, tint, mean > vec3(0.0)), 1.0);
+            let plant_kind = plant_flags & TINT_MASK;
+            var tint = vec3(1.0);
+            if plant_kind != 0u {
+                if plant_table {
+                    let biome = (w3 >> 10u) & 1023u;
+                    tint = unpack_rgb(biomes[biome * g.extra.z + plant_kind - 1u]);
+                } else {
+                    // A partial sample uses the endpoint bits for geometry.
+                    // Remove the texture mean already in its tuft colour.
+                    let mean = unpack_rgb(tex_info[tex_id * 4u + 3u]);
+                    let gain = lod_tint_of(tint_bits);
+                    let recovered = min(gain / max(mean, vec3(1.0 / 31.0)), vec3(1.0));
+                    tint = select(gain, recovered, mean > vec3(0.0));
+                }
+                let end = f32(g.extra.y & 65535u);
+                let dist = length(pos.xz);
+                if end > 0.0 && dist < end + 32.0 {
+                    let block = o.xz * 16 + vec2<i32>(round(local.xz));
+                    let near = blended_corner(plant_kind, block.x, block.y, tint);
+                    tint = mix(near, tint, smoothstep(end, end + 32.0, dist));
+                }
+            }
+            out.corner_tint = vec4(tint, 1.0);
         }
         // chiacraft (lod-ab step 2b, `core:lod_leaf_table`): a far leaf box carries its biome and
         // tint kind instead (`lod_leaf_table`), tinted from the live table as the cubes are.

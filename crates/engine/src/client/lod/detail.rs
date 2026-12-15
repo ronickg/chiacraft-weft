@@ -220,10 +220,9 @@ impl<'a> Detail<'a> {
 }
 
 /// chiacraft (far-cover, 12-04): a far cell's plant `state` (if it is one: cutout, not solid) as
-/// one record of its colour, west (dir 0) over the whole cell at `cell` (tile-local), `y` the
-/// block over the ground: all the pack's far cover needs (`vs_lod` lays its own square on the
-/// ground from it; the plant's own planes never showed past the tufts). Returns the plant's top
-/// (`y` for none).
+/// a west record for the pack's tuft and, at block resolution, an east record for the
+/// other diagonal of a crossed model. The plain renderer draws both planes. Returns the
+/// plant's top (`y` for none).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn plant_record(
     c: &crate::content::Content,
@@ -261,15 +260,28 @@ pub(super) fn plant_record(
     let mut q = quad(0, origin.x, y, origin.y, (1, 1, 1), pic.tex, 0, biome, cell_width as u32, light, 1);
     // The model's height in sixteenths (the pack stands an upright tuft this tall: `vs_lod`).
     let top = drawn.boxes.iter().map(|b| b.max[1]).fold(0.0f32, f32::max);
-    let top = if top <= 1.0 { top * 16.0 } else { top };
+    // ModelBox coordinates are in blocks. Keep the height of tall models
+    // instead of interpreting 2 blocks as 2 sixteenths.
+    let top = (top * 16.0).round().clamp(4.0, 31.0) as u32;
     // (far-tree-cover, 12-09) Its x and z edges: the whole cell, or a coarse cell's sample's share of it
     // around the sample's block (`far_plant_samples`), where its plane or tuft stands.
-    q = lod_plant_box(q, [xs[0], 0, zs[0]], [xs[1], (top.round() as u32).clamp(4, 16), zs[1]]);
+    // A plant starts at y, leaving the five low height bits for tint kind
+    // and a live-biome flag. A full cell needs no z endpoints. Reuse those
+    // ten bits for the biome as on leaves. The pack detects a full cell by
+    // x span alone, and keeps its RGB565 tuft colour and height.
+    let live = xs == [0, 16] && zs == [0, 16] && biome < 1024;
+    let z = if live { [biome & 31, biome >> 5] } else { zs };
+    let flags = (u32::from(pic.tint) & 15) | (u32::from(live) << 4);
+    q = lod_plant_box(q, [xs[0], flags, z[0]], [xs[1], top, z[1]]);
     // Its texture's mean in its tint (`Cover`'s plant colour) where known: the tint alone left a
     // grass tuft whose texture holds its colour white (hv68: far tufts pink-beige, luma 191).
     let tinted = [16, 8, 0].map(|n| ((rgb >> n) & 255) as f32 / 255.0);
     lod_set_gain(&mut q, lod_color_gain(color.map_or(tinted, |v| v.to_array())));
     q[0] |= lod_face::PLANT << lod_face::TINT_SHIFT;
     out.push(q);
-    y + 1
+    if cell_width == 1 && bx.flat && drawn.boxes.iter().any(|b| b.flat && b.tilt.degrees != bx.tilt.degrees) {
+        q[0] |= 1 << lod_face::DIR_SHIFT;
+        out.push(q);
+    }
+    y + top.div_ceil(16) as i32
 }
