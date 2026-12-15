@@ -1477,7 +1477,15 @@ fn lamp_mist(rel: vec3<f32>) -> vec3<f32> {
 }
 
 fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32, lamps_mask: LampMask) -> vec3<f32> {
-    let shadow = sun_shadow(in, shadow_normal(n));
+    // The sky model clamps direct light to zero below 15/255. A dry
+    // land LOD has no normal-mapped material or blade normal. Crowns
+    // still need visibility for light transmitted through the leaves.
+    let unlit_side = DRY && in.kind.y == 1u && in.kind.w == 0u && in.kind.x != TINT_WATER
+        && !LEAF_CUBE && land_from_sky() && look_debug() == 0u && dot(n, light_dir()) <= 0.0;
+    var shadow = 0.0;
+    if !unlit_side {
+        shadow = sun_shadow(in, shadow_normal(n));
+    }
     var levels = vec4(in.light.x, in.light.yzw * lamps_mask.placed);
     var bounce = vec3(0.0);
     let rc = scene.radiance_cascades;
@@ -5474,7 +5482,7 @@ fn far_land_pre(in: VOut, albedo_in: vec4<f32>, avg: vec4<f32>, leaf_cell: bool,
     // walls they got no sun at midday and a far snow range read stone-grey under thin white lines
     // (Far view, 11-05; the smooth tiles' facets had leaned toward the sun). Nearer, the 2-4 block
     // steps are steps and keep their shade: leaned there too, the land within 500 lost its relief.
-    return shade_soft_lit(lit_in, albedo, far_soft(in) * smoothstep(450.0, 800.0, in.dist), shade_mat(lit_in, albedo.rgb)).rgb;
+    return shade_soft_lit(lit_in, albedo, far_soft(in) * smoothstep(450.0, 800.0, in.dist), mat_none()).rgb;
 }
 
 // The crown light's share in a merged leaf cell's mix (`vs_lod`'s w 6): half, or 0.3 / 0.7 with

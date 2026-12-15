@@ -2752,23 +2752,40 @@ fn screen_contact(rel: vec3<f32>, frag: vec2<f32>) -> f32 {
     // it widened toward the eye. Bliss's 0.0001 / linZ(read) in its depth (linZ = 2z / (z + F), its
     // near 0.05, F its far x 4) is 0.001 z (z + F) blocks deep, in ours 0.00005 + 0.001 F x read.
     let wide = 0.001 * 4.0 * max(scene.params.y, 16.0);
+    // Each depth depends on the previous sample only for its hit test.
+    // Issue four independent loads before testing any of them. Keep the
+    // sequential additions so a texel boundary rounds the same way.
     var near_z = p.z;
-    var far_z = p.z;
-    for (var i = 0; i < rolled(16); i++) {
-        if p.x < 0.0 || p.y < 0.0 || p.x >= dims.x || p.y >= dims.y || p.z <= 0.0 {
+    let edge = vec2<i32>(dims) - vec2(1);
+    for (var i = 0; i < rolled(16); i += 4) {
+        if any(p.xy < vec2(0.0)) || any(p.xy >= dims) || p.z <= 0.0 {
             break;
         }
-        let stored = textureLoad(depth_tex, vec2<i32>(p.xy), 0).r;
-        if stored > p.z && stored >= min(near_z, far_z) && stored <= max(near_z, far_z) {
-            let ray_lin = 0.05 / max(p.z, 1e-9);
-            let stored_lin = 0.05 / max(stored, 1e-9);
-            if abs(ray_lin - stored_lin) / ray_lin < 0.035 {
+        let b1 = p + d;
+        let b2 = b1 + d;
+        let b3 = b2 + d;
+        let stored = vec4(
+            textureLoad(depth_tex, vec2<i32>(p.xy), 0).r,
+            textureLoad(depth_tex, clamp(vec2<i32>(b1.xy), vec2(0), edge), 0).r,
+            textureLoad(depth_tex, clamp(vec2<i32>(b2.xy), vec2(0), edge), 0).r,
+            textureLoad(depth_tex, clamp(vec2<i32>(b3.xy), vec2(0), edge), 0).r);
+        let z = vec4(p.z, b1.z, b2.z, b3.z);
+        let wider = z + vec4(0.00005) + wide * stored;
+        // far_z is z itself. A sample in front of it can only hit
+        // between z and the widened depth from the preceding tap.
+        let hit = (stored > z) & (stored <= vec4(near_z, wider.xyz));
+        if any(hit) {
+            let x = vec4(p.x, b1.x, b2.x, b3.x);
+            let y = vec4(p.y, b1.y, b2.y, b3.y);
+            let live = (x >= vec4(0.0)) & (x < vec4(dims.x)) & (y >= vec4(0.0)) & (y < vec4(dims.y)) & (z > vec4(0.0));
+            let ray_lin = vec4(0.05) / max(z, vec4(1e-9));
+            let stored_lin = vec4(0.05) / max(stored, vec4(1e-9));
+            if any(hit & live & (abs(ray_lin - stored_lin) / ray_lin < vec4(0.035))) {
                 return 0.0;
             }
         }
-        near_z = far_z + 0.00005 + wide * stored;
-        far_z += d.z;
-        p += d;
+        near_z = wider.w;
+        p = b3 + d;
     }
     return 1.0;
 }
@@ -3544,6 +3561,12 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
     }
     var n = (1.0 - bc_erosion(p, c1, frac)) * sqrt(1.0 - cov);
     if lod > 0u {
+        // Fine erosion only increases the fourth power subtracted from
+        // coverage. A sample already eroded away cannot become visible.
+        let n2 = n * n;
+        if n >= 0.0 && n2 * n2 * 0.5 >= cov {
+            return 0.0;
+        }
         let c2 = select(vec2(9.6, 7.7), vec2(7.2, 5.8), layer == 0u);
         let q = p + vec3(71.0, 0.0, 37.0);
         n += abs(bc_erosion(q, c2, frac) - (1.0 - clamp((hi - w.y) / 100.0, 0.0, 1.0))) * 0.75 * (1.0 - cov);
@@ -3565,6 +3588,10 @@ fn bc_alto(w: vec3<f32>) -> f32 {
         large = 1.0 - bc_bf(w.xz + m, 4557.0);
     }
     large = max(large + bc_cover(2u) - 0.7, 0.0);
+    // The medium octave only subtracts from the high cloud.
+    if large == 0.0 {
+        return 0.0;
+    }
     var medium = 0.0;
     if tex {
         medium = 1.0 - bn_tex((w.xz - m) / 7500.0 + vec2(-large, 1.0 - large) / 5.0).b;
@@ -3889,6 +3916,9 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
         let up = bc_cumulus(1u, start + eye + vec3(0.0, max(BC_L1 + 70.0 * dither - start.y, 0.0), 0.0), 0u);
         occlusion = mix(1.0, (1.0 - bc_density(1u)) * 0.8 + 0.2, (1.0 - exp2(-5.0 * up * up)) * distant);
     }
+    // The three self-shadow taps share one jitter for this whole ray.
+    let taps = vec3(6.0, 23.0, 55.0) + dither * vec3(3.0, 9.0, 24.0);
+    let sky_extinction = 2.6 + 1.45 * bc_rain();
     var pos = start;
     for (var i = 0; i < rolled(steps); i++) {
         if (i > 0 && length(pos - cam) > far) || (pos.y >= hi && step.y > 0.0) || (pos.y <= lo && step.y < 0.0) {
@@ -3906,7 +3936,7 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
                 // weight at three for a uniformly filled layer.
                 var od = 0.0;
                 for (var j = 0; j < rolled(3); j++) {
-                    let distance = vec3(6.0, 23.0, 55.0)[j] + dither * vec3(3.0, 9.0, 24.0)[j];
+                    let distance = taps[j];
                     od += bc_cumulus(layer, w + l * distance, 0u) * dens * vec3(0.55, 0.95, 1.5)[j];
                 }
                 // Sky visibility is independent of the sun direction.
@@ -3916,7 +3946,7 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
                 // In rain, distinguish thick overhead columns from open
                 // fringes even when the direct beam is fully occluded.
                 let roof_depth = dens * (0.75 * roof + 0.25 * cumulus);
-                let sky_visibility = exp(-(2.6 + 1.45 * bc_rain()) * roof_depth);
+                let sky_visibility = exp(-sky_extinction * roof_depth);
                 if upper_live {
                     od += upper_density * 2.0 * bc_cumulus(1u, w + projected * max(BC_L1 + 70.0 * dither - w.y, 0.0), 0u);
                 }
@@ -5129,7 +5159,11 @@ fn bliss_min_light() -> f32 {
 const SEA_LEVEL: f32 = 63.0;
 
 fn hash3(p: vec3<i32>) -> f32 {
-    var h = bitcast<u32>(p.x) * 73856093u ^ bitcast<u32>(p.y) * 19349663u ^ bitcast<u32>(p.z) * 83492791u;
+    return noise_hash(bitcast<u32>(p.x) * 73856093u ^ bitcast<u32>(p.y) * 19349663u ^ bitcast<u32>(p.z) * 83492791u);
+}
+
+fn noise_hash(seed: u32) -> f32 {
+    var h = seed;
     h = (h ^ (h >> 16u)) * 0x45d9f3bu;
     h = (h ^ (h >> 16u)) * 0x45d9f3bu;
     h = h ^ (h >> 16u);
@@ -5141,8 +5175,16 @@ fn noise3(p: vec3<f32>) -> f32 {
     let i = vec3<i32>(floor(p));
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
-    let a = mix(mix(hash3(i), hash3(i + vec3(1, 0, 0)), u.x), mix(hash3(i + vec3(0, 1, 0)), hash3(i + vec3(1, 1, 0)), u.x), u.y);
-    let b = mix(mix(hash3(i + vec3(0, 0, 1)), hash3(i + vec3(1, 0, 1)), u.x), mix(hash3(i + vec3(0, 1, 1)), hash3(i + vec3(1, 1, 1)), u.x), u.y);
+    // Adjacent lattice coordinates differ by exactly one prime in
+    // wrapping u32 arithmetic, including at negative world coordinates.
+    let prime = vec3(73856093u, 19349663u, 83492791u);
+    let lo = bitcast<vec3<u32>>(i) * prime;
+    let hi = lo + prime;
+    let xy = vec4(lo.x, hi.x, lo.x, hi.x) ^ vec4(lo.yy, hi.yy);
+    let a = mix(mix(noise_hash(xy.x ^ lo.z), noise_hash(xy.y ^ lo.z), u.x),
+                mix(noise_hash(xy.z ^ lo.z), noise_hash(xy.w ^ lo.z), u.x), u.y);
+    let b = mix(mix(noise_hash(xy.x ^ hi.z), noise_hash(xy.y ^ hi.z), u.x),
+                mix(noise_hash(xy.z ^ hi.z), noise_hash(xy.w ^ hi.z), u.x), u.y);
     return mix(a, b, u.z);
 }
 
@@ -6179,6 +6221,12 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
     let skip = look_opt(OPT_FOG_SKIP, 1.0) > 0.75;
     let cloud_ray = look_opt(OPT_FOG_CLOUD_RAY, 1.0) > 0.75 && from_sky;
     let cray = bc_ray(dir);
+    // Below the upper deck, the projected layers share a centre. Check
+    // the smallest map once for this ray. Keep the analytic low layer
+    // above its projection plane, even when flying inside the clouds.
+    let mapped = cloud_ray && cray.live && cray.on && cost == 0u && upper_shadow
+        && eye.y + max(0.0, dir.y * span) < BC_L1 + 29.9
+        && all(abs(cray.b0 * span) < vec2(0.4999 - cray.margin));
     for (var i = 0u; i < rolled_u(steps); i++) {
         // Jitter the sample within fixed logarithmic intervals. Their
         // lengths sum to span for every pixel and every jitter sequence.
@@ -6259,7 +6307,18 @@ fn fog_march_parts(dir: vec3<f32>, span: f32, jitter: f32, sun: vec3<f32>, sky_f
         // (fog-cloud-shadow 12-05; `base:look_fog_cost` 10 asks it as before). The same picture.
         if !direct_live || cost == 2u || (land <= 0.0 && cost != 10u) {
         } else if from_sky {
-            if cloud_ray {
+            if mapped {
+                var low = 0.0;
+                if at.y <= BC_L0 + 30.0 {
+                    low = textureSampleLevel(textures[cray.tex], linear_clamp, vec2(0.5) + cray.b0 * t, 0.0).r;
+                } else if at.y < BC_L0 + BC_WIDTH {
+                    low = bc_cumulus(0u, dir * t + atmosphere_eye(), 0u) * bc_density(0u);
+                }
+                let high = textureSampleLevel(textures[cray.tex], linear_clamp, vec2(0.5) + cray.b1 * t, 0.0).b;
+                let alto = textureSampleLevel(textures[cray.tex], linear_clamp, vec2(0.5) + cray.b2 * t, 0.0).a;
+                let s = clamp(low + high + alto * cray.alto_k, 0.0, 1.0);
+                lit *= select(mix(1.0, exp(s * s * -100.0), cray.shadow_fade), 1.0 - cray.shadow_fade, low + high >= 0.42);
+            } else if cloud_ray {
                 lit *= bc_shadow_ray(cray, t, upper_shadow);
             } else {
                 lit *= bc_shadow_of(dir * t, true);
