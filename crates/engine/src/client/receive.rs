@@ -59,8 +59,23 @@ impl Client {
         if self.joined && self.far_fill.is_none() && !self.far_fill_logged {
             self.far_fill = Some(t);
         }
+        // chiacraft (rf1, 12-11, `core:lod_column_intake`): whole messages to the intake thread, which makes
+        // the store; the frame takes in what it made (a store copy and each slice's bookkeeping) for at most
+        // the budget. The key is read once a session (`Lod::column_intake`, LOD review F2).
+        if self.lod.column_intake() {
+            while self.lod_inbox.front().is_some_and(|m| m.4 == 0) {
+                let (dim, all, part, cols, _, came, _) = self.lod_inbox.pop_front().expect("front");
+                self.lod.intake_send(dim, all, part, cols, came);
+            }
+            let (n, firsts) = self.lod.intake_take(budget);
+            if !self.joined && crate::chiacraft::join_timeline::active() {
+                self.join_lod_columns.0 += n;
+                self.join_lod_columns.1 += firsts;
+            }
+        }
         while t.elapsed() < budget {
-            let Some((dim, all, part, cols, done)) = self.lod_inbox.front_mut() else { break };
+            let queued = self.lod_inbox.len();
+            let Some((dim, all, part, cols, done, came, began)) = self.lod_inbox.front_mut() else { break };
             let block = |c: &crate::server::lod_tops::LodColumn| crate::server::lod_store::block_of(c.x, c.z);
             // Ordered by the store's blocks first (the server sends whole lists so already), so
             // each slice fills whole blocks: one rebuild each.
@@ -78,6 +93,8 @@ impl Client {
                 end += 1;
             }
             let (first, dim, all, part) = (*done == 0, *dim, *all, *part);
+            let began = *began.get_or_insert_with(Instant::now);
+            let came = *came;
             let slice = &cols[*done..end];
             let n = slice.len();
             let step = Instant::now();
@@ -101,6 +118,29 @@ impl Client {
             }
             *done = end;
             if end >= cols.len() {
+                // chiacraft (region-landing, 12-12): a message of a whole list in (a region a message), with
+                // how long it sat in the inbox and how long its slices took, against the list's start.
+                if let Some(since) = self.lod.import_list_since(dim)
+                    && let Some(c) = cols.first()
+                {
+                    let r = glam::IVec2::new(c.x, c.z).div_euclid(glam::IVec2::splat(crate::server::lod_tops::REGION_BLOCKS));
+                    let at = glam::IVec2::new(self.player.pos.x.floor() as i32, self.player.pos.z.floor() as i32)
+                        .div_euclid(glam::IVec2::splat(crate::server::lod_tops::REGION_BLOCKS));
+                    let d = r - at;
+                    log::debug!(
+                        target: "load",
+                        "lod region in {} {}: ring {}, +{:.0} ms after the list, came +{:.0}, sat {:.0} ms in the inbox, slices {:.0} ms, {} columns; {} messages behind it",
+                        r.x,
+                        r.y,
+                        d.x.abs().max(d.y.abs()),
+                        since.elapsed().as_secs_f64() * 1000.0,
+                        came.saturating_duration_since(since).as_secs_f64() * 1000.0,
+                        began.saturating_duration_since(came).as_secs_f64() * 1000.0,
+                        began.elapsed().as_secs_f64() * 1000.0,
+                        cols.len(),
+                        queued - 1
+                    );
+                }
                 // chiacraft (import-hold, 12-09): its regions are in only now, with every slice taken.
                 self.lod.import_columns_in(dim, cols);
                 self.lod_inbox.pop_front();
@@ -116,7 +156,7 @@ impl Client {
                 self.join_lod_columns.1 += first as usize;
             }
         }
-        self.lod_spent_ms = if self.lod_inbox.is_empty() { 0.0 } else { t.elapsed().as_secs_f32() * 1000.0 };
+        self.lod_spent_ms = if self.lod_inbox.is_empty() && !self.lod.intake_busy() { 0.0 } else { t.elapsed().as_secs_f32() * 1000.0 };
         if !self.joined && crate::chiacraft::join_timeline::active() {
             self.join_lod_columns.2 += t.elapsed().as_secs_f64();
         }
@@ -124,6 +164,7 @@ impl Client {
         // far tile the view wants made (`lod::settled`).
         if let Some(entered) = self.far_fill
             && self.lod_inbox.is_empty()
+            && !self.lod.intake_busy()
             && crate::client::lod::settled()
         {
             log::info!(target: "join", "far view complete {:.2} s after the entry", entered.elapsed().as_secs_f64());
@@ -453,7 +494,10 @@ impl Client {
             ToClient::Tints { tints } => self.world.set_tints(tints),
             // The weather's id comes in `Clock` (`weather_override`); this says where it falls
             // (chiacraft: a mod's rain by biome).
-            ToClient::Weather { id: _, only } => self.world.rain_in = only,
+            ToClient::Weather { id: _, only, front } => {
+                self.world.rain_in = only;
+                self.front = front;
+            }
 
             ToClient::EntitySwing { id, off } => {
                 let arriving = self.arriving_tick();
@@ -470,12 +514,8 @@ impl Client {
             // chiacraft (join-speed, 12-03): kept in order and taken in a few at a time
             // (`take_lod_columns`): a big world's join sent every saved far column at once (92
             // million on the imported world), all taken in one frame, 8.6 s before the entry (lc9).
-            ToClient::LodColumns { dim, all, part, cols } => self.lod_inbox.push_back((dim, all, part, cols, 0)),
-            // chiacraft, test only: an imported world's far grid; upstream's distant terrain
-            // doesn't read it (yet, `notes/ENGINE_CHANGES.md`).
-            // chiacraft (lod-ab fb1): its grid isn't read (yet), but a far grid at all says the
-            // dimension's world is an imported one (`lod::imported`).
-            ToClient::LodFar { dim, grid } => self.lod.set_imported(dim, !grid.is_empty()),
+            ToClient::LodColumns { dim, all, part, cols } => self.lod_inbox.push_back((dim, all, part, cols, 0, Instant::now(), None)),
+            ToClient::LodFar { dim, grid } => self.lod.set_imported(dim, grid),
             // chiacraft (import-hold, 12-08): taken at once; the columns' own regions are marked in as
             // they are taken from `lod_inbox`.
             ToClient::LodRegions { dim, pending, done } => self.lod.set_regions(dim, &pending, &done),
@@ -730,7 +770,8 @@ impl Client {
         // chiacraft (lod-flight, `core:end_batch_budget`): cubes earlier batches left to make
         // ready go first, then new batches carry theirs over too.
         let carry = end_batch_budget();
-        if carry {
+        // Drain outstanding work even if the player just disabled the budget.
+        if self.world.has_pending_batch() {
             let _p = crate::diag::part("end batch: settle");
             self.world
                 .settle(self.budget.saturating_sub(start.elapsed()).max(SETTLE_MIN));
@@ -822,8 +863,7 @@ impl Client {
 }
 
 /// chiacraft (lod-flight, 12-07): a loading batch's cubes are made ready a budget at a time
-/// (`ClientWorld::settle`), not all in the frame the batch ends (`core:end_batch_budget`, off
-/// until measured), live.
+/// (`ClientWorld::settle`), not all in the frame the batch ends (`core:end_batch_budget`), live.
 fn end_batch_budget() -> bool {
     crate::config::by_name("core:end_batch_budget").is_some_and(|id| crate::config::get(id) != 0.0)
 }

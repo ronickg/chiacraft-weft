@@ -48,5 +48,53 @@ Several packs can be on at once, and they stack. Drag a pack by its handle: over
 
 Packs are folders only, zip files aren't read.
 
+## Material overlays
+
+To add LabPBR maps to a specific block texture pack without copying its artwork, add
+`material_overlay = mcvanilla` to the overlay's `pack.cfg`. Use the folder name of
+the target pack. Put the overlay above that pack in **Selected**. For example,
+`native16/base/textures/block/planks_oak_n.png` then adds normals, occlusion and
+height to `mcvanilla/base/textures/block/planks_oak.png`.
+
+Each of `_n.png`, `_s.png` and `_sss.png` uses the highest matching overlay
+that provides it, falling back to the colour's own pack. An unrelated pack
+replacing the colour also stops the overlay applying. Dedicated `_e.png` masks
+stay with the colour and take precedence over specular alpha.
+
+For a local comparison, use a fresh import of Minecraft 1.21.1 named `mcvanilla`.
+If an older vanilla import only has `stonebrick.png`, copy that file beside itself
+as `stonebrick_top.png`, `stonebrick_bottom.png` and `stonebrick_side_1.png` through
+`stonebrick_side_4.png` for any missing faces. The importer now fills these automatically.
+Use an empty destination for a fresh import because the importer replaces its output directory.
+
+Run `python3 tools/materials/native16.py <run-dir>/resourcepacks` with Pillow installed.
+Keep the same shader, parallax setting, camera and time across the three captures.
+
+- **Flat** — disable the overlay and add `auto_relief = false` to the colour pack's
+  `pack.cfg`. This leaves any authored maps intact.
+- **Automatic** — remove that line to restore the colour-based fallback.
+- **Authored** — enable `native16` above `mcvanilla`. Only the tiles with maps change.
+
+Reload packs with F3+T after editing files. Keep the original Minecraft art local.
+
 ## Shader packs
 A shader pack is a different thing: it replaces the engine's own shaders (blocks, mobs, particles, the interface) rather than assets. It lives in `shaderpacks/`, is picked in **Settings > Shader Packs** and only one can be on at a time. Everything about it is in the [shaders guide](shaders.md#shader-packs).
+
+### Native 16 in ChiaCraft
+
+Select the ChiaCraft shader pack and High or Ultra parallax. Keep material normals
+and specular enabled. The sun and nearby lamps use the eye ray's height hit to
+shade recesses. Local lights require lamp shadows. The bevel is a shading effect
+on exposed full blocks and does not alter collision or the block silhouette.
+
+For the standard rain look, leave Remix rain and the alternate rain darkening
+off. Height in normal alpha controls where water pools. Porosity in specular blue
+controls darkening and how long surfaces look damp. Native 16 adds specular-only
+maps for soil and grass, so the dirt colours don't become pits. A slope sheds
+standing water and sky light estimates shelter. This is a local approximation
+using the weather system's moisture and puddle history, without per-block fluid
+simulation. Near detail blends back to the ordinary rain appearance by 24 blocks.
+
+References for the technique include [Tatarchuk on filtered parallax visibility](https://www.realtimerendering.com/advances/s2006/Tatarchuk-POM.pdf),
+[Lagarde on wet materials](https://seblagarde.wordpress.com/2013/04/14/water-drop-3b-physically-based-wet-surfaces/)
+and the [LabPBR channel definitions](https://shaderlabs.org/wiki/LabPBR_Material_Standard).

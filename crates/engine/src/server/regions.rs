@@ -35,8 +35,11 @@ pub struct DimSet {
     pub weather: Option<u16>,
     /// When a timed override ends.
     pub weather_until: u64,
-    /// The biomes a mod rains in (chiacraft, `set_rain`): from then on the weather is the mod's
-    /// (forced, `mod_weather`), falling only there, not the moving weather field's.
+    /// A seasonal storm holds its bearing even as the surface wind veers.
+    front: Option<crate::weather::FrontTrack>,
+    /// A temporary front requested by an operator.
+    pub(super) preview_front: Option<crate::weather::FrontTrack>,
+    /// Biomes eligible for precipitation while a seasonal front passes.
     pub rain_in: Option<Arc<Vec<u32>>>,
     /// The weather the mod set with `rain_in`.
     pub mod_weather: u16,
@@ -88,6 +91,8 @@ impl DimSet {
             day_moved: false,
             weather: None,
             weather_until: 0,
+            front: None,
+            preview_front: None,
             rain_in: None,
             mod_weather: 0,
             manual_until: 0,
@@ -515,6 +520,22 @@ impl DimSet {
 
     pub(super) fn weather_field(&self, c: &Content, tick: u64) -> crate::weather::WeatherField {
         crate::weather::WeatherField::new(c, self.id, self.seed, tick as f64, self.weather)
+            .with_front(self.current_front(), tick as f64)
+    }
+
+    fn current_front(&self) -> Option<crate::weather::FrontTrack> {
+        if self.time < self.manual_until {
+            return self.preview_front;
+        }
+        self.front.filter(|_| self.weather == Some(self.mod_weather))
+    }
+
+    pub(super) fn weather_message(&self) -> crate::net::ToClient {
+        crate::net::ToClient::Weather {
+            id: self.weather_wire(),
+            only: self.rain_here().map(|o| o.to_vec()),
+            front: self.current_front(),
+        }
     }
 
     pub fn weather_wire(&self) -> u32 {
@@ -553,6 +574,13 @@ impl DimSet {
         if self.rain_in.as_deref() == Some(&biomes) && self.mod_weather == weather {
             return;
         }
+        if weather == 0 || !crate::content::content().game.weathers.get(weather as usize).is_some_and(|w| w.falls()) {
+            self.front = None;
+        } else if self.front.is_none() {
+            // Surface wind is clockwise from north. Hold the storm track
+            // through changes to the list of eligible biomes.
+            self.front = Some(crate::weather::Front::seasonal(self.seed, self.id, self.air.1));
+        }
         self.rain_in = Some(Arc::new(biomes));
         self.mod_weather = weather;
         if self.time >= self.manual_until {
@@ -584,6 +612,7 @@ impl DimSet {
     /// `/weather`: everywhere for `ticks`, whatever a mod says, then the mod's again; `None`
     /// (the moving field) is the mod's at once when a mod says.
     pub fn set_manual_weather(&mut self, weather: Option<u16>, ticks: u64) {
+        self.preview_front = None;
         if weather.is_none() && self.rain_in.is_some() {
             self.manual_until = 0;
             return self.set_weather(Some(self.mod_weather), u64::MAX);
@@ -612,6 +641,8 @@ impl DimSet {
     /// (`set_rain`) the mod's, back to it when a `/weather` command's time is up.
     pub fn tick_weather(&mut self, c: &Content, time: u64) {
         if self.weather.is_some() && time >= self.weather_until {
+            self.preview_front = None;
+            self.manual_until = 0;
             match self.rain_in {
                 Some(_) => self.set_weather(Some(self.mod_weather), u64::MAX),
                 None => self.set_weather(None, 0),

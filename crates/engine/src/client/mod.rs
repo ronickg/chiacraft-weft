@@ -22,12 +22,14 @@ pub mod models;
 pub mod modui;
 pub mod particles;
 pub mod phase_b;
+mod radiance;
 mod receive;
 pub mod screen_shade;
 pub mod sky;
 pub mod sky_map;
 pub mod soft_clouds;
 pub mod stack_look;
+mod streaming;
 mod structure_effects;
 pub mod terrain;
 pub mod terrain_gpu;
@@ -936,6 +938,23 @@ const UPLOAD_MAX: f64 = 0.012;
 /// frame that the near uploads can't take. With more than `UPLOAD_BACKLOG` near meshes waiting those may
 /// take `UPLOAD_MAX`, leaving the far tiles nothing: one upload a frame (the far loop checks after one),
 /// just when the cube front lags at 20x and the far tiles cover the holes.
+/// chiacraft (NU1, 12-11): `core:near_stage_first` (off until proven), read live: the staging slot is
+/// made ready before the near uploads, so their writes are staged once (`upload_meshes`).
+fn near_stage_first() -> bool {
+    crate::config::try_by_name("core:near_stage_first").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (NU1): `core:near_remesh_budget` (off until proven), read live: near re-meshes of cubes
+/// already drawn go to the front of the budgeted uploads (`upload_meshes`).
+fn near_remesh_budget() -> bool {
+    crate::config::try_by_name("core:near_remesh_budget").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (NU1): `core:near_probe` (off), read live: a "near uploads" line for each near part past 5 ms.
+fn near_probe() -> bool {
+    crate::config::try_by_name("core:near_probe").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
 fn lod_upload_floor() -> std::time::Duration {
     let ms = crate::config::by_name("core:lod_upload_floor_ms").map_or(1.0, crate::config::get);
     std::time::Duration::from_secs_f64(ms.max(0.0) / 1000.0)
@@ -957,8 +976,6 @@ pub struct Client {
     pub entity_render: EntityRenderer,
     pub player: LocalPlayer,
     pub joined: bool,
-    /// Every block's textures were loaded once after joining (`preload_block_textures`).
-    blocks_preloaded: bool,
     /// The world is available before the player can act. Kept through the welcome
     /// so the app can hand off the loading screen on that frame.
     pub(crate) preparing_since: Option<Instant>,
@@ -975,7 +992,10 @@ pub struct Client {
     far_fill_logged: bool,
     /// chiacraft (join-speed): saved far columns received and not yet taken (`take_lod_columns`):
     /// dimension, all, part, the columns, how many of them taken.
-    pub(crate) lod_inbox: std::collections::VecDeque<(u32, bool, bool, Vec<crate::server::lod_tops::LodColumn>, usize)>,
+    /// chiacraft (region-landing, 12-12): with each message when it came and when its first slice was
+    /// taken, for the `lod region in` debug line.
+    #[allow(clippy::type_complexity)]
+    pub(crate) lod_inbox: std::collections::VecDeque<(u32, bool, bool, Vec<crate::server::lod_tops::LodColumn>, usize, Instant, Option<Instant>)>,
     ready_sent: bool,
     /// chiacraft (ci-entry-1202): the entry progress last told the server, and when.
     entry_told: (u32, Option<Instant>),
@@ -1034,6 +1054,8 @@ pub struct Client {
     shadow_far_map: Option<weft_render::TextureId>,
     /// The ground's height about the camera for packs (`core:ground_map`, chiacraft's mist).
     ground_map: ground_map::GroundMap,
+    storms: ground_map::StormMap,
+    radiance: radiance::Cascades,
     /// Mods' data textures for the pack (`Scene::pack_data`).
     data_textures: data_textures::DataTextures,
     shadow_far: (glam::Mat4, bool),
@@ -1100,6 +1122,7 @@ pub struct Client {
     /// Makes the world in view from the seed (`terrain`); the server's cubes go through it.
     pub terrain: terrain::TerrainHandle,
     pub gpu_terrain: terrain_gpu::GpuTerrain,
+    stream_uploads: streaming::Uploads,
     /// Distant terrain beyond the view.
     pub(crate) lod: lod::Lod,
     seed: u64,
@@ -1244,15 +1267,21 @@ pub struct Client {
     pub dead: bool,
     /// A server override and the weather at the camera.
     weather_override: Option<u16>,
+    front: Option<crate::weather::FrontTrack>,
     pub weather_id: u16,
     /// The fog (0..1) and the wind (m/s, x and z, where it blows to) where the player is, eased
     /// over a few seconds (`ToClient::Air`).
     fog: f32,
     wind: Vec2,
+    /// Accumulated displacement keeps weather noise continuous as gusts turn.
+    weather_drift: glam::DVec2,
     /// Snow lying where the player is (0..1), and how much of what falls there is snow and how
     /// much dust blows, all eased (`air_flags`).
     snow_cover: f32,
     snowing: f32,
+    /// Fraction of local precipitation that is snow, independent of
+    /// how hard it falls. Used for sound, leaf drips and wet surfaces.
+    snow_fraction: f32,
     dust: f32,
     /// How strong an aurora is where the player is (a mod's air, `air_flags::AURORA_SHIFT`).
     aurora: f32,
@@ -1273,6 +1302,8 @@ pub struct Client {
     bliss_noise: (bool, f32),
     /// How wet the ground is where the player is, 0..1 (`weather_effects`, `Scene::canopy.y`).
     wet: f32,
+    /// Suspended droplets disperse much faster than standing water dries.
+    spray: f32,
     /// How far puddles have grown where the player is, 0..1 (`weather_effects`, `Scene::canopy.z`):
     /// over minutes of rain, drying slower than the ground after.
     puddles: f32,
@@ -1289,10 +1320,13 @@ pub struct Client {
     /// How far the weather's sky has come in where the player is, 0..1 (`weather_effects`): it
     /// gathers over `GLOOM_SECS` before anything falls.
     gloom: f32,
+    /// Last wet sky, retained while the rain clears. A clear preset has no
+    /// precipitation strength to fade from.
+    wet_sky: weft_abi::WeatherLook,
     pub environment: environment::Environment,
     frame_dt: f32,
     lightning: lightning::LightningEffects,
-    /// Lightning strikes seen so far: mods hear a new one as thunder.
+    /// Lightning strikes reported to mods. Sound is emitted by the discharge itself.
     lightnings: u32,
     /// The last strike for packs (`Scene::lightning`, chiacraft; set by upstream's strikes,
     /// `ToClient::Lightning`): seconds since it began (real time, so tests'
@@ -1568,7 +1602,6 @@ impl Client {
                 on_rope: false,
             },
             joined: false,
-            blocks_preloaded: false,
             preparing_since: None,
             join_marks: [false; 4],
             join_lod_columns: (0, 0, 0.0),
@@ -1607,6 +1640,8 @@ impl Client {
             shadow_tint: None,
             shadow_far_map: None,
             ground_map: Default::default(),
+            storms: Default::default(),
+            radiance: Default::default(),
             data_textures: Default::default(),
             shadow_far: (glam::Mat4::IDENTITY, false),
             shadow_far_bufs: Vec::new(),
@@ -1644,6 +1679,7 @@ impl Client {
             terrain: terrain::spawn(gpu_tx, gpu_on.clone()),
             lod: lod::Lod::new(gpu_terrain.lod_tx.clone(), cache_dir.join("lod"), gpu_terrain.lod_shader),
             gpu_terrain,
+            stream_uploads: Default::default(),
             seed: 0,
             terrain_resets: 0,
             terrain_view: (IVec3::MAX, 0),
@@ -1724,8 +1760,10 @@ impl Client {
             local_host: false,
             fog: 0.0,
             wind: Vec2::ZERO,
+            weather_drift: glam::DVec2::ZERO,
             snow_cover: 0.0,
             snowing: 0.0,
+            snow_fraction: 0.0,
             dust: 0.0,
             aurora: 0.0,
             canopy: 0.0,
@@ -1734,14 +1772,17 @@ impl Client {
             cave: 0.0,
             bliss_noise: (false, 0.0),
             wet: 0.0,
+            spray: 0.0,
             puddles: 0.0,
             snow_line: SNOW_LINE_NONE,
             sky_event: (0, 0.0, 0.0),
             sky_landing: None,
             weather_override: None,
+            front: None,
             weather_id: 0,
             look: Default::default(),
             gloom: 0.0,
+            wet_sky: Default::default(),
             environment: Default::default(),
             lightning: lightning::LightningEffects::default(),
             lightnings: 0,
@@ -1919,7 +1960,7 @@ impl Client {
     /// first, at most `core:ho_column_cap` columns and `core:ho_column_frame_ms` a frame (0: all). So a tree's ground, trunk and
     /// crown cubes appear in one frame, not one by one as the budget let them (family (f), near
     /// build-up). Off: what waits goes back to the budgeted queue.
-    fn column_uploads(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, center: IVec3) {
+    fn column_uploads(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, center: IVec3, byte_cap: usize) {
         if self.col_wait.is_empty() {
             self.col_stats.log();
             return;
@@ -1966,7 +2007,15 @@ impl Client {
             if cap > 0 && columns >= cap || !budget.is_zero() && columns > 0 && t.elapsed() >= budget {
                 break;
             }
+            // Keep each handoff atomic. Permit the first whole column even
+            // if it exceeds the byte cap, otherwise it can block forever.
+            let bytes = self.col_wait.get(&col).map_or(0, |(_, rs)| rs.iter().map(streaming::mesh_bytes).sum::<usize>());
+            if columns > 0 && self.stream_uploads.mesh_bytes + bytes > byte_cap {
+                self.stream_uploads.limited = true;
+                break;
+            }
             let Some((since, rs)) = self.col_wait.remove(&col) else { continue };
+            self.stream_uploads.mesh_bytes += bytes;
             if rs.is_empty() {
                 continue;
             }
@@ -1975,11 +2024,12 @@ impl Client {
                 .note(now.duration_since(since), whole, rs.len());
             for r in rs {
                 if self.world.current(&r) && !self.world.shown(r.pos) {
-                    self.render.upload(gpu, textures, (0, r.pos), &r.mesh);
+                    self.render.upload_cube(gpu, textures, &r);
                     self.world.mark_shown(r.pos);
                 }
             }
         }
+        self.stream_uploads.mesh_us += t.elapsed().as_micros();
         self.col_stats
             .frame(columns, t.elapsed(), self.col_wait.len());
         self.col_stats.log();
@@ -1990,12 +2040,30 @@ impl Client {
         self.grabbed_body = None;
         self.grab_turn = Vec2::ZERO;
         self.world.clear();
+        self.radiance.invalidate();
         self.wires.clear();
         self.meshes.clear();
         self.col_wait.clear();
         self.landings.clear();
         self.weather_override = None;
+        self.front = None;
+        self.weather_drift = glam::DVec2::ZERO;
+        self.spray = 0.0;
+        self.wet = 0.0;
+        self.puddles = 0.0;
+        self.snowing = 0.0;
+        self.snow_fraction = 0.0;
+        self.snow_line = SNOW_LINE_NONE;
+        self.snow_cover = 0.0;
+        self.fog = 0.0;
+        self.dust = 0.0;
+        self.wind = Vec2::ZERO;
+        self.world.rain_in = None;
         self.lightning.clear();
+        self.lightning_seen = (1.0e4, 0.0, 0.0);
+        self.gloom = 0.0;
+        self.look = Default::default();
+        self.wet_sky = Default::default();
         self.sounds.clear();
         self.soundscape = acoustics::Soundscape::default();
         self.world.dim = dim;
@@ -3261,10 +3329,11 @@ impl Client {
     /// budgeted uploads overrunning to 30 ms; perf review #9). About 0.2 ms a texture, decoded in
     /// parallel. A pack's own looks still load when first drawn.
     fn preload_block_textures(&mut self, gpu: &mut dyn Backend, textures: &GameTextures) {
-        if self.blocks_preloaded || !self.joined {
+        // A pack reload replaces the texture table even during join. The distant
+        // terrain builder waits on this table's preload, so use the same flag here.
+        if !self.joined || textures.preloaded() {
             return;
         }
-        self.blocks_preloaded = true;
         let t = Instant::now();
         // All of them, not only the blocks': items, entities, particles, the GUI and connected
         // tiles otherwise loaded inside a mesh upload when first shown (about 80 at a join).
@@ -3272,7 +3341,19 @@ impl Client {
         log::info!(target: "load", "textures preloaded: {n} in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
     }
 
+    pub(crate) fn trace_streaming(&self, id: u64) {
+        let cover = self.lod.trace_cover(&self.render_camera(), self.view_radius);
+        self.gpu_terrain.admission.trace(id, &self.stream_uploads, self.meshes.len(), self.col_wait.len(), cover);
+    }
+
     fn upload_meshes(&mut self, gpu: &mut dyn Backend, textures: &GameTextures) {
+        self.stream_uploads = Default::default();
+        let paced = streaming::setting("core:stream_uploads", 1.0) != 0.0;
+        let mesh_cap = if paced {
+            streaming::setting("core:stream_mesh_kib", 2048.0) as usize * 1024
+        } else {
+            usize::MAX
+        };
         let p = crate::diag::part("textures and tint tiles");
         self.preload_block_textures(gpu, textures);
         cube_times::tick();
@@ -3287,12 +3368,23 @@ impl Client {
         }
         drop(p);
         let p = crate::diag::part("tints");
-        for (col, tints) in self
-            .world
-            .take_tints(glam::IVec2::new(center.x, center.z), reach)
-        {
-            self.render.upload_tints(gpu, col, &tints);
-        }
+        let tints_start = Instant::now();
+        let renderer = &mut self.render;
+        self.world.take_tints(
+            glam::IVec2::new(center.x, center.z),
+            reach,
+            paced,
+            &mut self.stream_uploads,
+            |update, stats| match update {
+                world::TintUpdate::Clear(cols) => renderer.clear_tints(gpu, cols, stats),
+                world::TintUpdate::Blend(col, tints) => {
+                    let bytes = renderer.upload_tints(gpu, col, tints, paced);
+                    stats.bytes += bytes;
+                    stats.skipped += usize::from(bytes == 0);
+                }
+            },
+        );
+        self.stream_uploads.read_us = tints_start.elapsed().as_micros().saturating_sub(self.stream_uploads.write_ns / 1000);
         drop(p);
         let p = crate::diag::part("view and glow");
         if self.has_world() && self.terrain_view != (center, self.view_radius) {
@@ -3323,11 +3415,50 @@ impl Client {
         drop(p);
         // Edits and what is around the player go right away.
         let p = crate::diag::part("uploads near (no budget)");
-        let (now, later) = self.world.take_meshes(center);
+        let began = Instant::now();
+        let (mut now, later) = self.world.take_meshes(center);
+        let took = began.elapsed();
+        let batched = self.world.took_batched;
+        // chiacraft (NU1, 12-11, `core:near_remesh_budget`): a cube near the player already drawn keeps
+        // its old mesh until its new one is uploaded, so its re-mesh can wait for the budget, at the
+        // front of the queue (the next frame's first, unless far more wait). Batches (edits, shown
+        // whole) and first meshes (a hole until uploaded) still go now.
+        let mut ahead = Vec::new();
+        if near_remesh_budget() && now.len() > batched {
+            let ring = now.split_off(batched);
+            for r in ring {
+                if self.world.shown(r.pos) {
+                    ahead.push(r);
+                } else {
+                    now.push(r);
+                }
+            }
+        }
+        // chiacraft (NU1, `core:near_stage_first`): the slot's staging made ready first, as the budgeted
+        // uploads below do. Before it, each write is copied into a Vec of its own (the Vulkan
+        // backend's `early` list) and staged again at the wait: two copies and a fresh allocation per
+        // layer. The wait itself only moves up from "prepare uploads" in the same frame.
+        if !now.is_empty() && near_stage_first() {
+            let _p = crate::diag::part("prepare uploads (near)");
+            let start = Instant::now();
+            gpu.prepare_uploads();
+            self.stream_uploads.prepare_us += start.elapsed().as_micros();
+        }
+        let probe = near_probe();
+        let (n, mut faces, mut quads, mut fresh) = (now.len(), 0usize, 0usize, 0usize);
+        let uploading = Instant::now();
         for result in now {
-            self.render
-                .upload(gpu, textures, (0, result.pos), &result.mesh);
+            if probe {
+                faces += result.mesh.faces.iter().map(Vec::len).sum::<usize>();
+                quads += result.mesh.quads.iter().map(Vec::len).sum::<usize>();
+                fresh += usize::from(!self.world.shown(result.pos));
+            }
+            self.render.upload_cube(gpu, textures, &result);
             self.world.mark_shown(result.pos);
+        }
+        let (uploaded, sent) = (uploading.elapsed(), ahead.len());
+        for r in ahead.into_iter().rev() {
+            self.meshes.push_front(r);
         }
         if world::ho_column() {
             // chiacraft (lod-redesign part G): a cube's first mesh waits with its column's.
@@ -3346,9 +3477,21 @@ impl Client {
         } else {
             self.meshes.extend(later);
         }
+        // chiacraft (NU1, `core:near_probe`): a near part past 5 ms says what it held.
+        let ms = began.elapsed().as_secs_f32() * 1000.0;
+        if probe && ms > 5.0 {
+            log::debug!(
+                target: "frame",
+                "near uploads {ms:.1} ms: {n} meshes now ({} from batches, {fresh} first meshes), {faces} faces and {quads} quads ({:.1} MB), take {:.1} ms, upload {:.1} ms, {sent} re-meshes sent to the budget",
+                batched.min(n),
+                (faces * 16 + quads * 32) as f64 / 1048576.0,
+                took.as_secs_f32() * 1000.0,
+                uploaded.as_secs_f32() * 1000.0,
+            );
+        }
         drop(p);
         let p = crate::diag::part("uploads by column");
-        self.column_uploads(gpu, textures, center);
+        self.column_uploads(gpu, textures, center, mesh_cap);
         drop(p);
         let p = crate::diag::part("pit log");
         // chiacraft (lod-ab, 12-01, `core:pit_log`): the sky rectangles at view 32. Every 6th frame,
@@ -3435,6 +3578,7 @@ impl Client {
             let _p = crate::diag::part("prepare uploads");
             let t = Instant::now();
             gpu.prepare_uploads();
+            self.stream_uploads.prepare_us += t.elapsed().as_micros();
             // chiacraft (lod-ab): a long wait for the GPU, with the GPU parts of the last frame it
             // finished (`GPU_PARTS` order) and their total, on the frame channel.
             let ms = t.elapsed().as_secs_f32() * 1000.0;
@@ -3453,13 +3597,30 @@ impl Client {
                 .sort_by_cached_key(|r| terrain_gpu::cube_score(r.pos, points));
         }
         let start = Instant::now();
-        while start.elapsed() < self.upload_budget {
+        // Columns and optional remeshes share this frame's allocation. Make
+        // progress in both queues even when one whole column used the budget.
+        let mut remaining = self.upload_budget;
+        if paced {
+            let used = self.stream_uploads.mesh_us + self.stream_uploads.read_us + self.stream_uploads.write_ns / 1000;
+            remaining = remaining.saturating_sub(std::time::Duration::from_micros(used as u64));
+        }
+        let mut uploaded_one = false;
+        while start.elapsed() < remaining || (!uploaded_one && start.elapsed() < self.upload_budget) {
             let Some(r) = self.meshes.pop_front() else { break };
             if self.world.current(&r) {
-                self.render.upload(gpu, textures, (0, r.pos), &r.mesh);
+                let bytes = streaming::mesh_bytes(&r);
+                if uploaded_one && self.stream_uploads.mesh_bytes + bytes > mesh_cap {
+                    self.meshes.push_front(r);
+                    self.stream_uploads.limited = true;
+                    break;
+                }
+                self.stream_uploads.mesh_bytes += bytes;
+                self.render.upload_cube(gpu, textures, &r);
                 self.world.mark_shown(r.pos);
+                uploaded_one = true;
             }
         }
+        self.stream_uploads.mesh_us += start.elapsed().as_micros();
         self.spent += start.elapsed().as_secs_f64();
         for (&id, entity) in &mut self.entities {
             let Some(space) = entity.structure.as_mut() else { continue };
@@ -4520,6 +4681,8 @@ impl Client {
             }
         }
         self.ground_map.destroy(gpu);
+        self.storms.destroy(gpu);
+        self.radiance.destroy(gpu);
         self.shadow_mid.destroy(gpu);
         self.data_textures.destroy(gpu);
         self.shadow_far_drawn = None;
@@ -4549,12 +4712,19 @@ impl Client {
 
     /// Blend the weather at the camera and play its ambient sound.
     fn weather_effects(&mut self, dt: f32) {
-        self.weather_id = self.weather_at(self.camera().pos);
-        let weather = &content().game.weathers[self.weather_id as usize];
+        let camera = self.camera().pos;
+        let field = self.weather_field(self.ticks() as f64);
+        let at = camera.floor().as_ivec3();
+        let front = field.front.map(|f| f.sample(glam::DVec2::new(camera.x, camera.z)));
+        let here = self.world.rains_at(at);
+        let local = field.at_pos(camera);
+        self.weather_id = if here { local } else { 0 };
+        // The shelf cloud can arrive while the ground is still dry.
+        let preset = if front.is_some() { field.forced.unwrap_or(0) } else { local };
+        let weather = &content().game.weathers[preset as usize];
         // Where the player stands: the weather only in some biomes, when a mod says where
         // (chiacraft); clear elsewhere. Asked at nine places round the player a stretch apart,
         // so across a border into rain the sky and the rain come in over a few chunks.
-        let at = self.player.pos.floor().as_ivec3();
         let mut wet = 0;
         for dx in -1..=1 {
             for dz in -1..=1 {
@@ -4576,16 +4746,35 @@ impl Client {
         // chiacraft: under `--mc-121` (the vanilla comparison) and the Minecraft look too, as vanilla's
         // rain level (0.01 a tick).
         let quick = crate::app::api::launch_options().contains_key("test") || crate::app::api::mc_121_look();
-        let gather = if quick { 5.0 } else { GLOOM_SECS };
-        self.gloom += (share - self.gloom).clamp(-dt / gather, dt / gather);
-        let none = weft_abi::WeatherLook::default();
-        let to = weather.look;
-        let sky = |clear: f32, rain: f32| clear + (rain - clear) * self.gloom;
-        let falls_to = if weather.falls() { to.falls * share * smoothstep(0.55, 0.9, self.gloom) } else { 0.0 };
+        // A travelling front already has broad spatial ramps. A second
+        // 90-second fade would leave rain behind a moving camera.
+        let (gather, fall_time) = if quick {
+            (5.0, 5.0)
+        } else if front.is_some() {
+            (4.0, 2.0)
+        } else {
+            (GLOOM_SECS, FALLS_SECS)
+        };
+        // rains_at is biome eligibility, including when the sky is clear.
+        // A dry day must not pre-charge the next rain front.
+        let raining = weather.falls() && weather.look.falls > 0.0;
+        if raining {
+            self.wet_sky = weather.look;
+        }
+        let target = if raining { share * front.as_ref().map_or(1.0, |f| f.deck) } else { 0.0 };
+        self.gloom += (target - self.gloom).clamp(-dt / gather, dt / gather);
+        let none = if raining { weft_abi::WeatherLook::default() } else { weather.look };
+        let to = self.wet_sky;
+        let sky = |clear: f32, rain: f32| clear + (rain - clear) * smoothstep(0.0, 1.0, self.gloom);
+        let falls_to = match front.as_ref() {
+            Some(f) if here && raining && local != 0 => to.falls * f.rain,
+            Some(_) => 0.0,
+            None => to.falls * target * smoothstep(0.55, 0.9, self.gloom),
+        };
         let step = dt / 5.0;
         let go = |v: &mut f32, t: f32, step: f32| *v += (t - *v).clamp(-step, step);
         let l = &mut self.look;
-        go(&mut l.falls, falls_to, dt / if quick { 5.0 } else { FALLS_SECS });
+        go(&mut l.falls, falls_to, dt / fall_time);
         go(&mut l.sky_gray, sky(none.sky_gray, to.sky_gray), step);
         go(&mut l.sky_cover, sky(none.sky_cover, to.sky_cover), step);
         go(&mut l.fog_gray, sky(none.fog_gray, to.fog_gray), step);
@@ -4595,12 +4784,21 @@ impl Client {
         self.lightning_seen.0 = (self.lightning_seen.0 + dt).min(1.0e4);
         // The air where the player is: fog rolls in over a few seconds (the weather itself changes
         // it slowly), the wind turns in seconds.
-        let (fog, speed, cover, flags) = self.world.air_at(self.player.pos.floor().as_ivec3());
-        self.fog += (fog - self.fog).clamp(-dt / 8.0, dt / 8.0);
+        let (fog, speed, cover, flags) = self.world.air_at(at);
+        // A weak front used to vanish in a fraction of the full eight
+        // seconds. Ease the last part too, with a finite tail for CALM.
+        let air = |v: f32, target: f32, seconds: f32| {
+            let limit = dt / seconds;
+            let delta = target - v;
+            let k = if quick { 1.0 } else { 1.0 - (-dt / 2.5).exp() };
+            if delta.abs() < 0.0005 { target } else { v + (delta * k).clamp(-limit, limit) }
+        };
+        self.fog = air(self.fog, fog, 8.0);
         self.snow_cover += (cover - self.snow_cover).clamp(-dt / 20.0, dt / 20.0);
         let on = |f: u32| if flags & f != 0 { 1.0 } else { 0.0 };
-        self.snowing += (on(weft_abi::air_flags::SNOWING) - self.snowing).clamp(-dt / 5.0, dt / 5.0);
-        self.dust += (on(weft_abi::air_flags::DUST) - self.dust).clamp(-dt / 5.0, dt / 5.0);
+        let snow = on(weft_abi::air_flags::SNOWING) * front.as_ref().map_or(1.0, |_| self.rain());
+        self.snowing = air(self.snowing, snow, 5.0);
+        self.dust = air(self.dust, on(weft_abi::air_flags::DUST), 5.0);
         let aurora = ((flags >> weft_abi::air_flags::AURORA_SHIFT) & 255) as f32 / 255.0;
         self.aurora += (aurora - self.aurora).clamp(-dt / 20.0, dt / 20.0);
         let canopy = ((flags >> weft_abi::air_flags::CANOPY_SHIFT) & 255) as f32 / 255.0;
@@ -4618,7 +4816,22 @@ impl Client {
         // The ground wets as the rain comes (in about twenty seconds) and dries after it at the
         // pace the air there gives (a mod's `DRYING_SHIFT`; 0, about two minutes): it stayed wet
         // only as long as the rain fell, gone 25 s after (Tester 2's after-rain shots, 11-05).
-        let falling = if self.snowing > 0.5 { 0.0 } else { self.look.falls };
+        let line = (flags >> weft_abi::air_flags::SNOWLINE_SHIFT) & 63;
+        let line = if line == 0 { SNOW_LINE_NONE } else { (line - 1) as f32 * 4.0 };
+        self.snow_line += (line - self.snow_line).clamp(-dt * 40.0, dt * 40.0);
+        // A snow column stays snow. On rain columns the pack picks a
+        // uniform per-column threshold within six blocks of the eased
+        // snow line. Use its expected share at the eye for local effects.
+        // Keep ground.y as the biome signal: distant surfaces evaluate
+        // their own height and should not follow the camera uphill.
+        let by_height = crate::packs::snow_line_sea_level().map_or(0.0, |sea| {
+            ((camera.y as f32 - sea - self.snow_line) / 12.0 + 0.5).clamp(0.0, 1.0)
+        });
+        self.snow_fraction = on(weft_abi::air_flags::SNOWING).max(by_height);
+        let falling = self.rain() * (1.0 - self.snow_fraction);
+        let disperse = 1.0 + self.wind.length().min(16.0) * 0.08;
+        let change = if falling > self.spray { dt / 6.0 } else { dt * disperse / 85.0 };
+        go(&mut self.spray, falling, change);
         if falling > self.wet {
             self.wet = (self.wet + dt / 20.0).min(falling);
         } else {
@@ -4636,12 +4849,11 @@ impl Client {
             let secs = if drying == 0 { 120.0 } else { 3600.0 * (30.0f32 / 3600.0).powf((drying - 1) as f32 / 254.0) };
             self.puddles = (self.puddles - dt / (secs * 3.0)).max(0.0);
         }
-        let line = (flags >> weft_abi::air_flags::SNOWLINE_SHIFT) & 63;
-        let line = if line == 0 { SNOW_LINE_NONE } else { (line - 1) as f32 * 4.0 };
-        self.snow_line += (line - self.snow_line).clamp(-dt * 40.0, dt * 40.0);
         let heading = self.world.air.1.to_radians();
-        let wind = Vec2::new(heading.sin(), -heading.cos()) * speed;
+        let gust = front.as_ref().map_or(Vec2::ZERO, |f| f.gust * share);
+        let wind = Vec2::new(heading.sin(), -heading.cos()) * speed + gust;
         self.wind += (wind - self.wind) * (1.0 - (-dt / 4.0).exp());
+        self.weather_drift += self.wind.as_dvec2() * f64::from(dt);
         if let Some(sound) = weather
             .sound
             .filter(|_| self.look.falls > 0.5 && !self.enclosed())
@@ -4663,11 +4875,11 @@ impl Client {
 
     /// The weather where the player is, as drawn (`ClientState::rain` and on, for mods' sound).
     pub fn weather_now(&self) -> (f32, f32, [f32; 2], f32, u32) {
-        (self.rain(), self.thunder(), self.wind.to_array(), self.snowing, self.lightnings)
+        (self.rain(), self.thunder(), self.wind.to_array(), self.snow_fraction, self.lightnings)
     }
 
-    /// How much falls where the player is, 0..1, as drawn: the weather's look (chiacraft's
-    /// `scene.fog_color.w` for packs, mods' rain sound).
+    /// Precipitation at the camera, 0..1, used by rain audio, nearby drops
+    /// and the pack's `scene.weather_flow.z`. The sky can darken first.
     fn rain(&self) -> f32 {
         self.look.falls.clamp(0.0, 1.0)
     }
@@ -4676,9 +4888,7 @@ impl Client {
     /// `scene.fog_color.w`: its sky's gray, its clouds, the far rain's mist): ahead of what falls,
     /// so the sky darkens before the drops (`weather_effects`), never behind it.
     fn sky_rain(&self) -> f32 {
-        let weather = &content().game.weathers[self.weather_id as usize];
-        let full = if weather.falls() { weather.look.falls } else { 0.0 };
-        (self.gloom * full).max(self.look.falls).clamp(0.0, 1.0)
+        (smoothstep(0.0, 1.0, self.gloom) * self.wet_sky.falls).max(self.look.falls).clamp(0.0, 1.0)
     }
 
     /// How stormy it is, 0..1: thunder's clouds go 0.95 dark (`scene.weather.w` for packs).
@@ -4687,10 +4897,13 @@ impl Client {
     }
 
     fn weather_field(&self, ticks: f64) -> crate::weather::WeatherField {
-        crate::weather::WeatherField::new(content(), self.world.dim, self.seed, ticks, self.weather_override)
+        crate::weather::WeatherField::new(content(), self.world.dim, self.seed, ticks, self.weather_override).with_front(self.front, ticks)
     }
 
     pub(crate) fn weather_at(&self, pos: DVec3) -> u16 {
+        if !self.world.rains_at(pos.floor().as_ivec3()) {
+            return 0;
+        }
         self.weather_field(self.ticks() as f64).at_pos(pos)
     }
 
@@ -4770,6 +4983,8 @@ impl Client {
         let ticks = (self.smooth_time() % (1 << 20) as f64) as f32;
         let hand = self.hand_light(cam);
         let flames = self.render.flames_near(cam.pos);
+        let rain = self.rain();
+        let blocked = if rain > 0.0 { flames.mist_occlusion(&self.world, cam.pos) } else { 0 };
         let cloud_detail = content()
             .game
             .catalog
@@ -4798,16 +5013,25 @@ impl Client {
             sun: self.sun(),
             cloud: Default::default(),
             atmosphere_extent: [0; 4],
-            cloud_lod: [cloud_lod, cloud_lod * 1.35, 0.0, 0.0],
+            cloud_lod: [
+                cloud_lod,
+                cloud_lod * 1.35,
+                (cam.pos.x.div_euclid(8192.0) * 8192.0) as f32,
+                (cam.pos.z.div_euclid(8192.0) * 8192.0) as f32,
+            ],
             cloud_cache: [0; 4],
             atmosphere_cache: [0; 4],
             rain_cover: [0.0; 4],
             ground_map: self.ground_map.scene,
+            radiance_cascades: self.radiance.scene,
+            storm_map: self.storms.scene,
+            storm_bounds: self.storms.charged,
+            weather_flow: [self.weather_drift.x as f32, self.weather_drift.y as f32, rain, self.spray],
             pack_data: self.data_textures.scene,
             shadow_mid_view_proj: self.shadow_mid.scene_light(),
             shadow_mid: self.shadow_mid.scene_info(),
-            flame_info: [flames.0 as f32, 0.0, 0.0, 0.0],
-            flames: flames.1,
+            flame_info: [flames.flickering as f32, flames.steady as f32, flames.steady_mask as f32, blocked as f32],
+            flames: flames.rows,
             lightning_start,
             lightning_end,
             weather: [self.wind.x, self.wind.y, self.fog.max(evening_mist_floor(self.sun())), self.thunder()],
@@ -4962,7 +5186,9 @@ impl Client {
         if !d.sky_light {
             return [0.0, 1.0, 0.0, 0.0];
         }
-        let time = self.world.time as f64;
+        // Clock packets normally arrive once a second. Use the same interpolated
+        // time as the sky so long shadows do not jump on each packet.
+        let time = self.smooth_time();
         // The sun's own path (chiacraft, sun shadows: leaned south as the sky draws it), dimmed by
         // the environment's sunlight as upstream's.
         let v = match self.sun_body() {
@@ -5066,7 +5292,7 @@ impl Client {
             return [0.0, -1.0, 0.0, 0.0];
         }
         let v = match self.moon_body() {
-            Some(s) => sky::frame_of(s, sky::turn_of(s, d, self.world.time as f64)).x_axis,
+            Some(s) => sky::frame_of(s, sky::turn_of(s, d, self.smooth_time())).x_axis,
             None => {
                 let s = self.sun();
                 -Vec3::new(s[0], s[1], s[2])
@@ -5079,7 +5305,7 @@ impl Client {
 
     /// The plane the moon turns in (`settled`).
     fn moon_plane(&self) -> glam::Mat3 {
-        self.moon_body().map_or(SUN_LEAN, |s| sky::frame_of(s, 0.0))
+        self.moon_body().map_or_else(|| self.sun_plane(), |s| sky::frame_of(s, 0.0))
     }
 
     /// The plane the sun turns in (its x and y axes; `settled`).
@@ -5205,15 +5431,15 @@ impl Client {
         // `moon_opposite_sun`, chiacraft's Bliss parity).
         let sun = self.sun();
         let moon = self.moon();
-        let dir = if sun[1] > -0.06 {
-            settled(Vec3::new(sun[0], sun[1], sun[2]), self.sun_plane())
+        let (light, plane) = if sun[1] > -0.06 {
+            (Vec3::new(sun[0], sun[1], sun[2]), self.sun_plane())
         } else if crate::packs::moon_opposite_sun() {
-            settled(-Vec3::new(sun[0], sun[1], sun[2]), self.sun_plane())
+            (-Vec3::new(sun[0], sun[1], sun[2]), self.sun_plane())
         } else {
-            settled(Vec3::new(moon[0], moon[1], moon[2]), self.moon_plane())
+            (Vec3::new(moon[0], moon[1], moon[2]), self.moon_plane())
         };
         // So low the shadows would run off the map (the pack fades them out above this).
-        if dir.y < 0.02 {
+        if light.y < 0.02 {
             return;
         }
         let map = |gpu: &mut dyn Backend, label: &str| {
@@ -5263,7 +5489,9 @@ impl Client {
             self.forget_far_map();
         }
         let cam = self.render_camera();
-        self.shadow = (light_box(dir, cam.pos, near_shadow_reach().0, SHADOW_DEPTH, size), true);
+        // The near map is drawn every frame. Only the cached maps need angular steps.
+        self.shadow = (light_box(light.normalize(), cam.pos, near_shadow_reach().0, SHADOW_DEPTH, size), true);
+        let dir = settled(light, plane);
         // The far map about a place in the world, not the camera: built about the camera, its box
         // moved by a fraction of a texel every frame the player moved, and it was drawn again each
         // frame (Research round 16, #8: +4,500 draw records a frame walking, about 0.6 ms on the
@@ -5305,6 +5533,17 @@ impl Client {
     fn plan_far_shadows(&mut self, gpu: &mut dyn Backend, anchored: glam::Mat4, anchor: glam::DVec3) -> (glam::Mat4, glam::DVec3) {
         let Some(front) = self.shadow_far_map else { return (anchored, anchor) };
         let front_index = self.shadow_far_index;
+        // Never keep sampling a stale cascade through a teleport or a jump
+        // in the solar clock. A new job clears the partial back map at part 0.
+        let discontinuity = self.shadow_far_front.is_some_and(|(held, at)| {
+            let direction = |m: glam::Mat4| m.row(2).truncate().normalize_or_zero();
+            (anchor - at).length() > f64::from(self.shadow_far_reach) * 0.5
+                || direction(held).dot(direction(anchored)) < 0.999
+        });
+        if discontinuity {
+            self.shadow_far_pending = None;
+            self.shadow_far_drawn = None;
+        }
         if self.shadow_far_pending.is_none() {
             self.shadow_far_age = self.shadow_far_age.saturating_add(1);
             let drawn = (anchored.to_cols_array(), self.render.terrain_epoch);
@@ -5334,8 +5573,22 @@ impl Client {
                 );
                 self.shadow_far_redraws = ([0; 2], Some(now));
             }
-            // Whole the first time (the world has no map to sample meanwhile).
-            let parts = if self.shadow_far_front.is_none() { 1 } else { ((cost / FAR_PART_SECS).ceil() as u32).clamp(1, FAR_PARTS_MAX) };
+            // Recording a large cascade can take 1 ms on the CPU while its
+            // rasterization takes 12 ms. Use the most recent completed GPU
+            // frame (milliseconds, no readback stall or probes required) to
+            // spread that burst. Keep the count fixed until the map swaps.
+            let parts = if self.shadow_far_front.is_none() || discontinuity {
+                1
+            } else {
+                let cpu_parts = (cost / FAR_PART_SECS).ceil() as u32;
+                let gpu_parts = if self.shadow_far_reach > FAR_REACH {
+                    let ms = gpu.gpu_times().iter().sum::<f32>();
+                    if ms >= 16.0 { 4 } else if ms >= 8.0 { 3 } else { 2 }
+                } else {
+                    1
+                };
+                cpu_parts.max(gpu_parts).min(FAR_PARTS_MAX)
+            };
             self.shadow_far_pending = Some(FarPending { anchored, anchor, part: 0, parts, cost: 0.0 });
         }
         let p = *self.shadow_far_pending.as_ref().expect("planned above");
@@ -5569,6 +5822,16 @@ impl Client {
         // The ground's height for the pack (chiacraft's mist banks), before the scene reads it.
         self.ground_map
             .frame(gpu, crate::settings::ground_map(), cam.pos, &self.world);
+        let field = self.weather_field(self.ticks() as f64);
+        let storm_on = crate::packs::in_use() && !crate::app::api::plain() && self.has_world();
+        let sun = self.sun();
+        self.storms.frame(gpu, storm_on, cam.pos, &self.world, &self.lod, field, sun, self.frame_dt);
+        let probes = self.render.uses_radiance
+            && self.has_world()
+            && shadow_setting("core:radiance_cascades", 0.0) > 0.5
+            && !(pt && shadow_setting("core:path_traced", 0.0) > 0.5);
+        let reach = if probes { shadow_setting("core:radiance_distance", 17.0) as i32 } else { 0 };
+        self.radiance.frame(gpu, reach, cam.pos, &self.world, &self.sky.assets);
         self.data_textures.frame(gpu);
         let mut scene = self.scene(&cam, frame);
         (scene.taa, scene.taa_prev, scene.taa_prev_inv) = self.taa_frame(&cam, frame);
@@ -5587,6 +5850,8 @@ impl Client {
         let hand = scene.hand_light;
         let calm = scene.weather[2] <= 0.0
             && scene.lightning[2] < 0.05
+            // A distant bolt can illuminate terrain while the listener is still dry.
+            && scene.lightning_start[0][3] <= 0.0
             && hand[0].max(hand[1]).max(hand[2]) <= 0.0
             && (scene.params[0] - 0.6 * scene.params[1]).abs() <= 0.5;
         // And dry (`gpu_layout::DRY_OFF`): no rain, the ground dry, no puddles, no snow lying here.
@@ -5661,11 +5926,12 @@ impl Client {
         // Not in the plain look (`api::plain`): vanilla has no mist; it is the shader pack's.
         self.sky.froxels_possible = self.fog >= 0.005 && self.eye_liquid().is_none() && !crate::app::api::plain();
         let ticks = self.smooth_time();
-        let weather_ticks = ticks - self.world.time as f64 + self.world.ticks as f64;
+        let weather_ticks = self.ticks() as f64 + self.accum.clamp(0.0, STEP) * self.tick_rate;
         // chiacraft: the sky draws the dimension's cloud picture (our soft clouds and the pack's
         // boxes read it) unless `--weather-clouds` asks for upstream's volumetric weather clouds
         // (the clouds A/B, notes/ENGINE_CHANGES.md 10b). Weather itself still uses the field.
-        let mut weather = self.weather_field(weather_ticks);
+        let precipitation = self.weather_field(weather_ticks);
+        let mut weather = precipitation;
         if !crate::app::api::launch_options().contains_key("weather-clouds") {
             weather.clouds = None;
         }
@@ -5723,6 +5989,7 @@ impl Client {
         // as the GPU gets it.
         self.sky.frame_look.keep(&scene);
         gpu.mapped(scene_buf)[..size_of::<Scene>()].copy_from_slice(bytemuck::bytes_of(&scene));
+        crate::diag::probe(&mut late, "late_sky");
         self.render
             .draw_translucent(&mut late, &cam, atmosphere.as_ref());
         let tick = self.anim_tick();
@@ -5794,7 +6061,7 @@ impl Client {
         over.clear();
         self.particles.draw(list, &mut over, scene_buf);
         self.weather_render
-            .draw(gpu, &mut over, frame, &cam, scene_buf, &self.world, weather, weather_ticks, self.frame_dt);
+            .draw(gpu, &mut over, frame, &cam, scene_buf, &self.world, precipitation, weather_ticks, self.frame_dt, self.rain());
         drop(s);
         self.sky.draw_overlay(&mut hand_late, scene_buf);
         // Drawn by the app once the solid world's depth was taken for the next frame's occlusion
@@ -5919,15 +6186,7 @@ fn evening_mist_floor(sun: [f32; 4]) -> f32 {
 /// The values of the settings the shader pack reads (`Scene::options`).
 fn pack_options() -> crate::gpu_layout::PackOptions {
     let mut out = crate::gpu_layout::PackOptions::default();
-    for (i, name) in crate::packs::pack_options()
-        .iter()
-        .enumerate()
-        .take(crate::packs::MAX_OPTIONS)
-    {
-        if let Some(id) = crate::config::by_name(name) {
-            out.0[i / 4][i % 4] = crate::config::get(id) as f32;
-        }
-    }
+    crate::packs::for_each_option(|i, value| out.0[i / 4][i % 4] = value as f32);
     // chiacraft: the options the world's pipelines in use were baked with (`gpu_layout::Bake`) as
     // they were baked until the ones baked anew are in, so the other passes switch with the world.
     for (i, v) in crate::gpu_layout::bake_in_use()
@@ -5944,16 +6203,18 @@ fn pack_options() -> crate::gpu_layout::PackOptions {
 /// The sun's path leaned south when the sky has no sun to follow (`Client::sun`).
 const SUN_LEAN: glam::Mat3 = glam::Mat3::from_cols(Vec3::X, Vec3::new(0.0, 0.944, 0.33), Vec3::new(0.0, -0.33, 0.944));
 
-/// The light's direction in steps of 1/2000 of its turn (0.18°, a step every 0.6 s of a 20-minute
-/// day) along its path (`plane`, the sun's x and y axes): between steps the shadow maps' light
-/// stays put, so a map can be kept (`render_shadows`). A step moves the shadow of a 20-block tree
-/// by about 0.06 blocks.
+/// Quantize the cached maps along the orbit. Near the horizon the length of
+/// a shadow changes by roughly height * angle_step / sin(elevation)^2.
+/// Subdivide the usual step there so tree shadows move in smaller increments.
 fn settled(dir: Vec3, plane: glam::Mat3) -> Vec3 {
-    let step = std::f32::consts::TAU / 2000.0;
+    let divisions = if dir.y < 0.20 { 16_000.0 } else { 2_000.0 };
+    let step = std::f32::consts::TAU / divisions;
     let l = plane.transpose() * dir;
     let a = (l.y.atan2(l.x) / step).round() * step;
-    let r = glam::Vec2::new(l.x, l.y).length();
-    (plane * Vec3::new(a.cos() * r, a.sin() * r, l.z)).normalize()
+    // Both bodies orbit in the plane's XY circle. Reconstruct from the
+    // stepped angle alone. Roundoff in l.z and the projected radius would
+    // otherwise invalidate the exact matrix cache even within one step.
+    (plane * Vec3::new(a.cos(), a.sin(), 0.0)).normalize()
 }
 
 /// From camera-relative positions to an orthographic box along the light `dir` (toward it), `reach`

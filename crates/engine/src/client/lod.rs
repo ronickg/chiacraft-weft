@@ -22,6 +22,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use weft_abi::{BlockModel, FACE_DIRS, entry_kind as ek};
 
 use crate::background;
+use crate::chiacraft::mc_import::FarTerrain;
 use crate::config;
 use crate::content::{Content, StateInfo, content};
 use crate::gpu_layout::terrain::lod as lod_gpu;
@@ -31,12 +32,21 @@ use crate::server::lod_tops::{LodColumn, Span, shows};
 mod cache;
 mod cache_pack;
 mod cover;
+mod intake;
 mod detail;
 mod forest;
 mod merge;
+// tile-key: skip (the cover recorder: no tile is shaped here; outside `lod/` so the tile key's file list stays)
+#[path = "lod_replay.rs"]
+pub mod replay;
+// tile-key: end skip
 
 /// Columns that differ from the terrain, as the server said.
 type Columns = FxHashMap<IVec2, Arc<LodColumn>>;
+
+/// Decode once on the tile workers. A large world's grid can exceed 100 MB unpacked.
+type ImportGrid = std::sync::LazyLock<Option<FarTerrain>, Box<dyn FnOnce() -> Option<FarTerrain> + Send>>;
+
 // A failed warm-cache probe goes back through normal coarse-first generation.
 enum BuiltTile {
     Meshed(Arc<LodMesh>),
@@ -44,7 +54,9 @@ enum BuiltTile {
     Dropped(TileKey),
     /// chiacraft: with its samples' CPU-made heights; (far-tree-cover, 12-07) whether its groves
     /// come from the CPU (`far_groves`), after it.
-    Far(TileKey, Vec<i32>, bool),
+    /// A GPU-made tile: its ground's description, whether its groves come from the CPU (`far_groves`), and its
+    /// grove job's number (`GROVE_SEQ`; 0: none known).
+    Far(TileKey, Vec<i32>, bool, u64),
 }
 
 type TileResult = Result<BuiltTile, TileKey>;
@@ -101,6 +113,20 @@ const GRID: usize = (CELLS + 2) as usize;
 const WORDS: usize = lod_gpu::WORDS as usize;
 pub const LOD_WORDS_PER_TILE: usize = SAMPLES * WORDS;
 const MAX_LEVEL: u32 = i32::BITS - 2 - CELLS.ilog2();
+
+// tile-key: skip (root layout only, no change to tile contents)
+const PANORAMA_ROOT: i32 = 8192;
+
+/// Keep the same independent 8192-block roots from 512 through 2048 cubes.
+/// A missing child otherwise holds a whole 32 km quadrant at 1024-block cells.
+/// Beyond the menu range, grow roots again so even a manual reach spans
+/// at most four root widths per radius. Both pick threads must agree.
+fn root_level(reach: i32) -> u32 {
+    let width = (reach.max(1) as u32).next_power_of_two();
+    let root = width.min(PANORAMA_ROOT as u32).max(width / 4);
+    root.ilog2().saturating_sub(CELLS.ilog2()).clamp(1, MAX_LEVEL)
+}
+// tile-key: end skip
 
 /// chiacraft (saved-guess, 12-07): the cube columns of guesses the terrain thread dropped
 /// (`terrain` `In::Saved`), for `Lod::check_dropped_cover`.
@@ -175,7 +201,7 @@ const SOIL_MASK: u32 = 0x7FFF;
 /// chiacraft (lod-redesign, 12-10): `core:lod_prefilter_wet`, a prefiltered cell (level 2 up) whose
 /// middle column lies under the sea keeps its own ground, not its highest corner's: a shore corner
 /// lifted it to dry land over water the finer tiles draw (Horizon gap: the seed-1 bay's far plants
-/// on undrawn ground, maybe the laptop's horizon strips). Off until tested; in the far cache's key.
+/// on undrawn ground, maybe the laptop's horizon strips). On by default since 12-12 (Ronald); in the far cache's key.
 pub(crate) fn prefilter_wet() -> bool {
     config::try_by_name("core:lod_prefilter_wet").is_some_and(|id| config::get(id) != 0.0)
 }
@@ -433,6 +459,12 @@ fn fade_len() -> Duration {
 
 /// chiacraft (lod-coarsen, 12-07): the smoothed frame time in µs for `fade_len`'s frame floor
 /// (each frame capped at 100 ms: one hitch doesn't stretch every fade).
+/// chiacraft (ancestor drop, two-class cap, 12-11): shown splits the cap merged (`select_by_distance`):
+/// since the last `lod held` line, and since the last `lod cap` line (each second).
+static SHOWN_HELD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SHOWN_HELD_SECOND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// chiacraft (two-class cap): new (not shown) splits the cap held, since the last `lod cap` line.
+static NEW_HELD_SECOND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FRAME_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// chiacraft (lod-coarsen, 12-07): `core:lod_coarsen_fade`.
@@ -532,6 +564,12 @@ impl TileKey {
         TileKey { level: self.level + 1, x: self.x.div_euclid(2), z: self.z.div_euclid(2) }
     }
 
+    /// Its ancestor at `level` (itself at its own level or above).
+    fn ancestor_at(self, level: u32) -> TileKey {
+        let up = level.saturating_sub(self.level) as i32;
+        TileKey { level: self.level.max(level), x: self.x >> up, z: self.z >> up }
+    }
+
     fn children(self) -> [TileKey; 4] {
         std::array::from_fn(|i| TileKey { level: self.level - 1, x: self.x * 2 + (i as i32 & 1), z: self.z * 2 + (i as i32 >> 1) })
     }
@@ -588,7 +626,13 @@ pub mod ahead {
             } else if dt > 0.0 {
                 // About a quarter second of smoothing at 60-240 fps.
                 let k = (dt / 0.25).min(1.0);
-                s.velocity = s.velocity.lerp(step / dt, k);
+                // Don't keep prioritizing terrain behind a braking or reversing player.
+                let v = step / dt;
+                let horizontal = DVec2::new(v.x, v.z);
+                let old = DVec2::new(s.velocity.x, s.velocity.z);
+                let reset = super::super::streaming::setting("core:stream_predict", 1.0) != 0.0
+                    && old.length_squared() > 16.0 && (horizontal.length_squared() < 1.0 || horizontal.dot(old) < 0.0);
+                s.velocity = if reset { DVec3::ZERO } else { s.velocity.lerp(v, k) };
             }
         }
         s.at = Some((now, cam));
@@ -664,6 +708,14 @@ pub(super) mod backpressure {
         get("core:lod_cover_first", 1.0) != 0.0
     }
 
+    /// chiacraft (lod-error-order, 12-11): `core:lod_error_order` (on). Holes on screen first, then by the
+    /// error of what is drawn there now, biggest first (`Lod::error_ranked`); no fine quota. tfallTP1d1: at a
+    /// stop after a /tp the queue sat at 252 of 256 (239 waiting for the GPU), the quota let about one L0 a
+    /// frame through ("fine held 112763" in 10 s) and the 248-490 b ring stood under L5-L7 boxes 6-8 s.
+    pub fn error_order() -> bool {
+        get("core:lod_error_order", 1.0) != 0.0
+    }
+
     pub fn cull_speed() -> f64 {
         get("core:lod_cull_moving", 20.0)
     }
@@ -728,6 +780,27 @@ fn memory_soft() -> bool {
     !cfg!(test) && config::try_by_name("core:lod_memory_soft").is_some_and(|id| config::get(id) != 0.0)
 }
 
+/// chiacraft (ancestor drop, 12-10): `core:lod_drop_covered` (off until proven). A split tile in the
+/// pick's tree whose children have all been shown, not fading, for `DROP_HOLD` leaves `wanted` (its mesh
+/// becomes a spare); the roots and their children (`DROP_KEEP` levels) stay. A split is charged its parent
+/// too while that still covers. tlACMac held 87% of the far memory as picked tiles at share 0.60: every
+/// ancestor of every leaf was resident, uncharged by the cap. Off under test.
+fn drop_covered() -> bool {
+    !cfg!(test) && config::try_by_name("core:lod_drop_covered").is_some_and(|id| config::get(id) != 0.0)
+}
+/// chiacraft (standin-local, 12-10): `core:lod_standin_local` (on by default since 12-12, DF pair). A root (the top level) the
+/// tree needs that isn't ready puts stand-ins (the shown tiles' ancestors) only over its own quad, not the
+/// whole view's, and memsoft never frees a root. One root missing, a new one entering range in flight for
+/// 163 ms or one freed for room, held 200-300 stand-ins view-wide, and its arrival rebuilt the whole shown set
+/// in one frame (tlDTac 539.805 s: 1426 -> 1214 shown, the cap unchanged; the slabs started there). Off under test.
+fn standin_local() -> bool {
+    !cfg!(test) && config::try_by_name("core:lod_standin_local").is_some_and(|id| config::get(id) != 0.0)
+}
+/// chiacraft (ancestor drop): how long a split tile's children must all be shown before it is let go.
+const DROP_HOLD: Duration = Duration::from_secs(2);
+/// chiacraft (ancestor drop): the levels from the top whose tiles stay wanted though covered.
+const DROP_KEEP: u32 = 2;
+
 /// chiacraft (split order, 12-10): `core:lod_split_near_edge` (on), the distance pick
 /// (`select_by_distance`) splits tiles nearest first by their near edge, not their centre. Off under test.
 fn split_near_edge() -> bool {
@@ -759,6 +832,205 @@ const SOFT_CLIMB_MARGIN: f64 = 0.05;
 fn hole_probe() -> bool {
     crate::config::try_by_name("core:lod_hole_probe").is_some_and(|id| crate::config::get(id) != 0.0)
 }
+
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+/// chiacraft (rs1 cover, 12-11, the fold): how long room-making keeps a ready ancestor a shown tile it freed
+/// left in its place (`Lod::cover_held`), at most.
+const COVER_HOLD: Duration = Duration::from_secs(10);
+/// chiacraft (tp-ghost probe, 12-12, `core:hole_log`): a camera step longer than this in one frame is a teleport...
+const TP_STEP: f64 = 512.0;
+/// ...and `Lod::tp_probe` writes a line every frame for this long after it.
+const TP_PROBE: Duration = Duration::from_millis(500);
+/// ...then one a second until this long after it (tpG1 tp2: a coarse shell stood over finished cubes 7 s on).
+const TP_PROBE_LONG: Duration = Duration::from_secs(8);
+/// chiacraft (near lane, 12-12, `core:lod_near_lane`, off): `IN_FLIGHT`'s last `NEAR_LANE` slots are kept for
+/// tiles within `NEAR_LANE_REACH` of the camera (nearest edge), which are asked before the rest and started
+/// first (`jobs::Lane`). tfCEb1 tpopen: the 256 slots were filled at +0.5 s by farther tiles (the 4-thread
+/// start pool flat out, 252 in flight), so the children the L6 box under the camera needed, wanted from +1.5 s
+/// (rank ~84), were asked only at +3.2 s and the box stood 4.9 s (Glitch finder: pink crown box f3-f301). Far
+/// tiles keep `IN_FLIGHT - NEAR_LANE`; near ones may take the whole cap, never past it.
+const NEAR_LANE: usize = 32;
+const NEAR_LANE_REACH: f64 = 256.0;
+fn near_lane() -> bool {
+    config::try_by_name("core:lod_near_lane").is_some_and(|id| config::get(id) != 0.0)
+}
+/// A parent on the camera path can replace its coarse cover only when all required
+/// children have coverage. In tfLR1 the last missing L6 sibling was 2727 blocks away.
+/// Only promote existing requests, never add to the wanted tree or cross a root.
+fn camera_sibling(key: TileKey, camera: TileKey, max_level: u32) -> bool {
+    key.level < max_level && key.parent() == camera.ancestor_at(key.level + 1)
+}
+
+/// chiacraft (soft tp, 12-12, `core:lod_soft_tp`, off): for `SOFT_TP_FAST` after a teleport memsoft checks
+/// every `SOFT_TP_EVERY`, not once a second. tfCEb1: its check at the teleport saw the old spot's tiles
+/// (98% used, 98% picked) and the next came 1 s later (8% picked, 69% spare -> up a step), so the share
+/// stood at 0.70 and 51 splits were held by the cap till +1.5 s, the box under the camera among them.
+const SOFT_TP_FAST: Duration = Duration::from_secs(2);
+const SOFT_TP_EVERY: Duration = Duration::from_millis(200);
+fn soft_tp() -> bool {
+    config::try_by_name("core:lod_soft_tp").is_some_and(|id| config::get(id) != 0.0)
+}
+// tile-key: end skip
+
+/// chiacraft (TP1, 12-11): `core:lod_remake_swap` (on), a shown far tile made again swaps when its groves are in.
+fn remake_swap() -> bool {
+    crate::config::try_by_name("core:lod_remake_swap").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (TP1, 12-11): `core:lod_keep_recent` (off since tfallTP1sA/sB), `keep_partial` holds groups drawn within `KEEP_RECENT`.
+fn keep_recent() -> bool {
+    crate::config::try_by_name("core:lod_keep_recent").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+const KEEP_RECENT: Duration = Duration::from_secs(2);
+
+/// chiacraft (masked parent, 12-11): `core:lod_masked_parent` (off, and off when unregistered): a parent not drawn
+/// last frame whose children cover only part of it keeps its drawn descendants and draws only the quadrants none of
+/// its children draws (`cover`, `MaskedParent`). Off: it took every drawn tile under it (tfEOc1c: a new L7 took 410
+/// drawn L0s at the corner opening).
+fn masked_parent() -> bool {
+    crate::config::try_by_name("core:lod_masked_parent").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (masked parent): parents masked in a cover pass (`cover`), and quadrants a masked parent draws over a child
+/// drawn in part (its tiles kept over the parent there), for the `lod masked` line.
+static MASKED_MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static MASKED_PARTIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A tile's area in level-0 tiles.
+fn tile_area(key: TileKey) -> u64 {
+    1u64 << (key.level * 2)
+}
+
+/// chiacraft (masked parent, `core:lod_masked_parent`): a parent drawn beside the shown set, never in it (`frontier`
+/// keeps no tile with its descendant: the fades are grouped by that), over the quadrants its children leave.
+#[derive(Clone, Copy, Debug)]
+struct MaskedParent {
+    /// The quadrants (bit x + 2 z) its children's tiles draw, left out of it.
+    kids: u8,
+    /// Quadrants its children only now took: still drawn till `held_until`, while those children fade in.
+    held: u8,
+    held_until: Instant,
+    /// When it was first drawn (its fade in, as a first-shown tile's).
+    shown: Instant,
+    /// When the cover stopped masking it, and whether it is in the shown set now (drawn whole: kept solid
+    /// over its fade there), else it fades out as the tiles of a coarsening fade do.
+    leaving: Option<(Instant, bool)>,
+}
+
+/// chiacraft (masked parent): which parents are masked over which quadrants (order aside), for the shadow cascade.
+fn masked_sig(list: &[(TileKey, u8, f32)]) -> (usize, u64) {
+    let sum = list.iter().fold(0u64, |s, &(key, quads, _)| {
+        let mut h = DefaultHasher::new();
+        (key, quads).hash(&mut h);
+        s.wrapping_add(h.finish())
+    });
+    (list.len(), sum)
+}
+
+impl MaskedParent {
+    /// The quadrants it draws at `now`.
+    fn quads(&self, now: Instant) -> u8 {
+        let held = if now < self.held_until { self.held } else { 0 };
+        (!self.kids | held) & 15
+    }
+}
+
+/// chiacraft (hysteresis cap, 12-11): a split above a shown tile takes the far-tile cap in order as if this many
+/// times nearer (`select_by_distance`, under `core:lod_drop_covered`).
+const SHOWN_DISCOUNT: f64 = 2.0;
+
+/// chiacraft (cap edge, 12-12): a split the last pick did not make takes the far-tile cap only up to this share of
+/// it (`select_dist`, without `core:lod_drop_covered`); one it made keeps the whole cap. The tile sizes the cap
+/// counts move by thousands of quads a frame as tiles land, and with no band the edge split flipped every pick
+/// (tfGCe1 at face 374: tree 4501 <-> 4504 at 17.62M of 17.62M, ~300 picks and 43,631 flaps in the run, ~6200 tiles
+/// a 10 s let go for room and asked again). 3% is ~530k quads at face 374, far over a frame's wobble.
+const CAP_BAND: f64 = 0.97;
+
+/// chiacraft (TP1, 12-11): groups `cover` kept only because they were drawn within `KEEP_RECENT` (not last frame),
+/// summed over picks since the last `lod held tiles` line.
+static RECENT_HOLDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (merge hold, 12-11): `core:lod_merge_hold` (off since tlMHac), a tile the pick merged to (a leaf now, its finer
+/// tiles shown last frame) that isn't made yet keeps last frame's tiles under it till it is (`Lod::cover`).
+fn merge_hold() -> bool {
+    crate::config::try_by_name("core:lod_merge_hold").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (merge hold, 12-11): tiles `cover` kept as last drawn under a coarser tile not made yet, and the
+/// most at once, since the last `lod remake swap` line.
+static MERGE_HOLDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static MERGE_HOLD_TILES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// chiacraft (merge hold, 12-11): this pick's quads `cover` kept as last drawn (reset before each pick's cover).
+static MERGE_HOLD_QUADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// chiacraft (merge hold, 12-11): this pick's tiles `cover` kept as last drawn (reset with `MERGE_HOLD_QUADS`).
+static MERGE_HOLD_PICK_TILES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// chiacraft (merge hold, 12-11, Manager after tlMHac's slabs): over a stretch, the coarsest tile the hold stood in
+/// for, the coarsest tile it kept, and the nearest held tile's near edge (b) (`u64::MAX` none).
+static MERGE_HOLD_KEY_LEVEL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static MERGE_HOLD_KEPT_LEVEL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static MERGE_HOLD_NEAREST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+/// chiacraft (merge hold fix, 12-11): since the last `lod remake swap` line, last-drawn tiles kept coarser than the
+/// rule wants at their distance (a cold fill's stand-ins; counted), and holds refused past the time cap.
+static MERGE_HOLD_COARSE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static MERGE_HOLD_CAPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (merge hold fix, 12-11, tlMHac): the longest a tile may be held (`MERGE_HOLD_MAX`), and less as the
+/// camera moves: no longer than it takes to travel `MERGE_HOLD_TRAVEL` blocks, `MERGE_HOLD_MIN` at least.
+const MERGE_HOLD_MAX: Duration = Duration::from_millis(1500);
+const MERGE_HOLD_TRAVEL: f64 = 64.0;
+const MERGE_HOLD_MIN: Duration = Duration::from_millis(150);
+
+fn merge_hold_cap(speed: f64) -> Duration {
+    if speed <= 1.0 {
+        return MERGE_HOLD_MAX;
+    }
+    Duration::from_secs_f64(MERGE_HOLD_TRAVEL / speed).clamp(MERGE_HOLD_MIN, MERGE_HOLD_MAX)
+}
+
+/// chiacraft (pick cost, 12-11): `core:lod_pick_lean` (off since tlPC1/8ac): a tile made only covers again on the last pick's tree
+/// (`Lod::arrived`); the whole pick runs again at most every `pick_refresh` for arrivals alone. Off: every tile
+/// made picked the whole tree again (tlHYac at rest, the camera still: a pick nearly every frame, 1.5-1.7 ms).
+fn pick_lean() -> bool {
+    crate::config::try_by_name("core:lod_pick_lean").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (pick cost, P2, 12-11): `core:lod_pick_step` (2, as before): blocks the camera moves before the
+/// tree is picked again (an L0 tile is 32 b; at 3x, 2 b was a pick every 60 ms).
+fn pick_step() -> f64 {
+    crate::config::try_by_name("core:lod_pick_step").map_or(2.0, crate::config::get).max(0.5)
+}
+
+/// chiacraft (free cover, 12-11): `core:lod_free_cover` (on): `gap_free`'s margin for the camera's move since the
+/// last pick grows with its speed and the tiles' asked-to-shown time, so a tile freed off screen can't come into
+/// view before it would be made again. Off: 64 b at any speed.
+fn free_cover() -> bool {
+    crate::config::try_by_name("core:lod_free_cover").is_none_or(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (free cover, 12-11): frees refused since the last `lod memory soft` line: shown tiles with no made
+/// ancestor to stand in, and tiles off screen by the 64 b margin but not by the speed's.
+static FREE_NO_COVER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FREE_LAG_KEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// chiacraft (pick thread, 12-11): `core:lod_pick_thread` (off): the far tree chosen and ordered on a thread of its
+/// own (`pick_thread`). Off: on the frame thread, as before.
+fn pick_thread_on() -> bool {
+    crate::config::try_by_name("core:lod_pick_thread").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (pick cost): `core:lod_pick_refresh_ms` (250), the longest a tree may trail tiles made under
+/// `core:lod_pick_lean`; 0: a tile made picks the whole tree at once as before, the pick's leaner parts kept
+/// (tlPC1ac: the 250 ms trail made near tiles' asked-to-shown p50 26 -> 44 ms at 3x and 10x coverage worse,
+/// since the cap's fit and the tiles' heights read tiles made).
+fn pick_refresh() -> Duration {
+    Duration::from_millis(crate::config::try_by_name("core:lod_pick_refresh_ms").map_or(250.0, crate::config::get) as u64)
+}
+
+/// chiacraft (rf1 hole fix, 12-11): groups `cover` drew by their parent (or a coarser tile) instead of keeping
+/// their drawn children, because a missing child was held for its imported region (`import_held`), summed for
+/// the import hold line.
+static HELD_FALLBACKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// chiacraft (reachflap, 12-09): `core:lod_keep_partial`, `Lod::cover` keeps a drawn group's children
 /// while a new child is made (on).
@@ -972,7 +1244,8 @@ pub mod flight {
 
 // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 pub(super) mod trace {
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Instant;
 
     use glam::DVec2;
@@ -1029,6 +1302,106 @@ pub(super) mod trace {
         let d = key.distance(*s.cam.lock().unwrap()).0;
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         log::info!("lodtrace {what} L{} {},{} d{d:.0} +{ms:.0}ms n{n}", key.level, key.x, key.z);
+    }
+
+    /// One marker per traced request, including requests outside the per-tile log radius.
+    /// The frame and the job share this marker until pop. A late worker from a previous
+    /// world cannot update a new request with the same key. No allocation without tracing.
+    pub type Slots = FxHashMap<TileKey, Arc<AtomicUsize>>;
+
+    pub struct Slot(Option<Arc<AtomicUsize>>);
+
+    pub enum Phase {
+        StartQueue,
+        Columns,
+        Cache,
+        Custom,
+        GpuQueue,
+        Readback,
+        MeshQueue,
+        Mesh,
+        Inbox,
+        Cancelled,
+    }
+
+    impl Slot {
+        pub fn begin(slots: &mut Slots, key: TileKey) -> Self {
+            Self(on().then(|| {
+                let phase = Arc::new(AtomicUsize::new(Phase::StartQueue as usize));
+                slots.insert(key, phase.clone());
+                phase
+            }))
+        }
+
+        pub fn set(&self, phase: Phase) {
+            if let Some(slot) = &self.0 {
+                slot.store(phase as usize, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// chiacraft (near lane, 12-12): what holds the request's slots, every 250 ms while any are taken
+    /// (tfCEb1: 252 in flight +0.5 to +3.2 s, none within the 600-block trace): the tiles in flight by
+    /// level, distance and phase. Near counts use the current camera even with the lane off.
+    /// Ages are since the request, including time in all earlier phases.
+    pub fn slots<'a>(pending: impl Iterator<Item = &'a TileKey>, asked_at: &FxHashMap<TileKey, Instant>, cam: DVec2, slots: &Slots) {
+        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+        if state().is_none() {
+            return;
+        }
+        {
+            let mut last = LAST.lock().unwrap();
+            if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(250)) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        const BANDS: [f64; 6] = [0.0, 256.0, 600.0, 1200.0, 2400.0, f64::MAX];
+        const PHASES: [&str; Phase::Cancelled as usize + 1] = [
+            "start-queue", "columns", "edits-cache", "custom", "gpu-queue", "readback", "mesh-queue", "mesh", "inbox", "cancelled",
+        ];
+        // Remakes reinserted into the inbox without a worker have no tracked request.
+        let mut counts = [(0usize, 0usize, 0u128); PHASES.len() + 1];
+        let mut levels = [0u32; 10];
+        let mut bands = [(0u32, 0u128); 5];
+        let mut n = 0;
+        for k in pending {
+            n += 1;
+            levels[(k.level as usize).min(9)] += 1;
+            let d = k.distance(cam).0;
+            let b = BANDS.windows(2).position(|w| d >= w[0] && d < w[1]).unwrap_or(4);
+            let ms = asked_at.get(k).map_or(0, |t| t.elapsed().as_millis());
+            let phase = slots.get(k).map_or(PHASES.len(), |slot| slot.load(Ordering::Relaxed));
+            let (total, close, oldest) = &mut counts[phase];
+            *total += 1;
+            *close += usize::from(d <= super::NEAR_LANE_REACH);
+            *oldest = (*oldest).max(ms);
+            bands[b].0 += 1;
+            bands[b].1 = bands[b].1.max(ms);
+        }
+        if n == 0 {
+            return;
+        }
+        let lv: Vec<String> =
+            levels.iter().enumerate().filter(|(_, c)| **c > 0).map(|(l, c)| format!("L{l}:{c}")).collect();
+        let names = ["0-256", "256-600", "600-1200", "1200-2400", "2400+"];
+        let bd: Vec<String> = bands
+            .iter()
+            .zip(names)
+            .filter(|((c, _), _)| *c > 0)
+            .map(|((c, ms), name)| format!("{name} {c} (oldest {ms} ms)"))
+            .collect();
+        let phases = counts
+            .iter()
+            .zip(PHASES.into_iter().chain(["untracked"]))
+            .filter(|((total, _, _), _)| *total > 0)
+            .map(|((total, close, oldest), label)| format!("{label} {total} ({close} near, oldest request {oldest} ms)"))
+            .collect::<Vec<_>>();
+        let near = counts.iter().map(|c| c.1).sum::<usize>();
+        log::info!(
+            "lodtrace slots: {n} in flight, {near} within {} blocks; by level [{}]; by distance [{}]; by stage [{}]",
+            super::NEAR_LANE_REACH, lv.join(" "), bd.join(", "), phases.join(", ")
+        );
     }
 }
 // tile-key: end skip
@@ -1194,6 +1567,15 @@ pub(super) mod timing {
             busy[0],
             busy[1],
         );
+        // The legacy percentages use the background pool size, even when the dedicated
+        // pools run the jobs. Pullers can cross pools, so report worker time per second.
+        if super::trace::on() {
+            log::debug!(
+                target: "load",
+                "far tile worker seconds per second: starts {:.2}, meshes {:.2} (background percentages above use {threads:.0} threads)",
+                busy[0] * threads / 100.0, busy[1] * threads / 100.0
+            );
+        }
         for (k, done) in s.done.iter_mut().enumerate() {
             if done.is_empty() {
                 continue;
@@ -1226,6 +1608,8 @@ pub struct LodJob {
     cache: cache::Entry,
     /// What the server said of columns, taken over the terrain's where the tile samples them.
     columns: Columns,
+    // Sample index, imported height and influence on the generated ground.
+    edge: Vec<(usize, i16, u16)>,
     edits: Vec<crate::server::area::AreaFill>,
     /// chiacraft: its CPU-made features' heights (`terrain_gpu::tile_custom`).
     pub(super) custom: Vec<i32>,
@@ -1239,6 +1623,35 @@ pub struct LodJob {
     /// chiacraft (far-trees-past-import, 12-10): where our far trees may stand in an imported world
     /// (`Lod::import_sites`).
     sites: Option<Arc<ImportSites>>,
+    /// chiacraft (lod-error-order, 12-11): its place in `Lod::error_ranked`'s order when it was asked, for the
+    /// GPU queue (`queue_key`); None with `core:lod_error_order` off.
+    order: Option<JobOrder>,
+    lane: jobs::Lane,
+    // tile-key: skip (request diagnostics only)
+    pub(super) slot: trace::Slot,
+    // tile-key: end skip
+}
+
+/// chiacraft (lod-error-order, 12-11, Manager: one order end to end): (class: 0 a hole on screen, 1 under a
+/// box on screen, 2 off screen; the error of what is drawn over it; the ask's sequence number). tfEOc0c and
+/// tfEOc1r: the GPU made ~300 land tiles a second either way and re-sorted its queue nearest-first, so the
+/// request order only chose what went in, and the lower-left corner strip stood ~6 s with the order on or off.
+#[derive(Clone, Copy)]
+pub(super) struct JobOrder {
+    class: u8,
+    error: f32,
+    seq: u64,
+}
+
+/// chiacraft (lod-error-order, 12-11): a tile to ask, in `Lod::request`'s order: (rank in `wanted`, key, asked as
+/// cover, its (class, error) in `Lod::error_ranked`'s order when that ranked it).
+type AskOrder = (usize, TileKey, bool, Option<(u8, f32)>);
+
+impl JobOrder {
+    /// Class first, then the biggest error (positive, a hole's infinite: its bits grow with it), then asked first.
+    fn key(self) -> (u8, u32, i64) {
+        (self.class, u32::MAX - self.error.to_bits(), self.seq as i64)
+    }
 }
 
 /// chiacraft (lod-ab fast flight, 11-29): the tiles wanted now, for the workers to pass over
@@ -1256,6 +1669,9 @@ impl LodJob {
     pub(super) fn still_wanted(&self) -> bool {
         let wanted = self.alive.read().contains(&self.key);
         if !wanted {
+            // tile-key: skip (request diagnostics only)
+            self.slot.set(trace::Phase::Cancelled);
+            // tile-key: end skip
             let _ = self.done.send(Ok(BuiltTile::Dropped(self.key)));
         }
         wanted
@@ -1274,9 +1690,22 @@ impl LodJob {
     pub(super) fn has_land(&self) -> bool {
         self.terrain.land.is_some()
     }
+
+    /// chiacraft (lod-error-order, 12-11): the GPU queue's order after the terrain: request()'s (class, then
+    /// the biggest error, then asked first) with `core:lod_error_order` on; nearest the stretch to where the
+    /// camera will be (`ahead_score`) otherwise, as before.
+    pub(super) fn queue_key(&self, stretch: (glam::DVec2, glam::DVec2)) -> (u8, u32, i64) {
+        match self.order {
+            Some(o) => o.key(),
+            None => (0, 0, ahead_score(self.key, stretch)),
+        }
+    }
 }
 
 struct TileTerrain {
+    // tile-key: skip (worker cache handle)
+    far_inputs: Option<cache::FarInputs>,
+    // tile-key: end skip
     forest: forest::Forest,
     cover: Option<cover::Cover>,
     description: Vec<i32>,
@@ -1293,6 +1722,33 @@ struct TileTerrain {
     /// chiacraft: what share of its block each state fills and which are leaves or trunks
     /// (`merge::Parts`).
     fill: merge::Parts,
+    /// chiacraft (rf1, 12-11, `core:lod_desc_early`): each biome's floor (`Cover::biome_floors`), made on a
+    /// thread of its own at set-up so the first far dispatch never makes it on the frame (tfallCAPn1
+    /// 187.4 s: a 66 ms `record`, the hooks over every biome's 4096 samples).
+    floors: std::sync::OnceLock<Vec<Option<(glam::Vec3, f32)>>>,
+    /// chiacraft (LOD review F1, 12-11): the floors' job, `FLOORS_*`: the first far dispatch waits only while it
+    /// runs. It waited while the floors were not made, but the job started only at set-up with both keys on: a
+    /// `core:far_forest_floor` switched on later (or a failed spawn, or a panicking hook) left it waiting for
+    /// good, and no far land was made till a rejoin.
+    floors_job: std::sync::atomic::AtomicU8,
+    dim: u32,
+}
+
+/// chiacraft (F1): `TileTerrain::floors_job`: not started, running, ended (made, or failed: made on the frame).
+const FLOORS_NONE: u8 = 0;
+const FLOORS_RUNNING: u8 = 1;
+const FLOORS_ENDED: u8 = 2;
+
+/// chiacraft (F1): runs `make` as the floors' job, marking it ended however it ends (a panic included).
+fn run_floors_job(job: &std::sync::atomic::AtomicU8, make: impl FnOnce()) {
+    struct Ended<'a>(&'a std::sync::atomic::AtomicU8);
+    impl Drop for Ended<'_> {
+        fn drop(&mut self) {
+            self.0.store(FLOORS_ENDED, std::sync::atomic::Ordering::Release);
+        }
+    }
+    let _ended = Ended(job);
+    make();
 }
 
 impl TileTerrain {
@@ -1394,7 +1850,55 @@ impl TileTerrain {
             .max()
             .unwrap_or(1);
         let fill = merge::Parts::new(c);
-        Some((Self { forest, cover, description, custom, land, faces, ctm, signature: hash.finish(), stone, detail_margin, fill }, atlases))
+        Some((
+            Self {
+                far_inputs: None,
+                forest, cover, description, custom, land, faces, ctm, signature: hash.finish(),
+                stone, detail_margin, fill, floors: std::sync::OnceLock::new(),
+                floors_job: std::sync::atomic::AtomicU8::new(FLOORS_NONE), dim,
+            },
+            atlases,
+        ))
+    }
+
+    /// chiacraft (rf1, `core:lod_desc_early`): the floors still being made on their thread, so the far
+    /// description (`far_description`) would make them on the frame.
+    /// Only while their job runs (F1): a job not started or ended leaves them to the frame.
+    fn floors_pending(&self) -> bool {
+        far_forest_floor_on()
+            && self.cover.is_some()
+            && self.floors.get().is_none()
+            && self.floors_job.load(std::sync::atomic::Ordering::Acquire) == FLOORS_RUNNING
+    }
+
+    /// chiacraft (rf1, `core:lod_desc_early`): the floors made on a thread of their own, once: at set-up, or (F1)
+    /// on the first frame both keys are on and the floors are not made, if they were switched on later.
+    fn make_floors_early(terrain: &Arc<TileTerrain>) {
+        use std::sync::atomic::Ordering;
+        if !desc_early() || !far_forest_floor_on() || terrain.cover.is_none() || terrain.floors.get().is_some() {
+            return;
+        }
+        if terrain
+            .floors_job
+            .compare_exchange(FLOORS_NONE, FLOORS_RUNNING, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let job = terrain.clone();
+        let spawned = std::thread::Builder::new().name("far floors".into()).spawn(move || {
+            let terrain = &job;
+            run_floors_job(&terrain.floors_job, || {
+                let t0 = Instant::now();
+                let floors = terrain.cover.as_ref().map(|hooks| hooks.biome_floors(content(), terrain.dim)).unwrap_or_default();
+                let _ = terrain.floors.set(floors);
+                log::info!(target: "load", "far description: biome floors made on their thread in {:.0} ms", t0.elapsed().as_secs_f64() * 1e3);
+            });
+        });
+        if let Err(e) = spawned {
+            terrain.floors_job.store(FLOORS_ENDED, Ordering::Release);
+            log::warn!("far description: no thread for the biome floors ({e}); made on the first far dispatch");
+        }
     }
 
     fn far_description(&self, c: &Content, dim: u32, textures: &super::textures::GameTextures, forest_tex: &[u32]) -> Vec<i32> {
@@ -1413,7 +1917,8 @@ impl TileTerrain {
         // its leaves' colours, for the coarse tiles' canopy (`terrain.wgsl` `far_corner`).
         let cover = if far_tree_cover_on() { self.forest.cover(c) } else { Vec::new() };
         let floors = match (&self.cover, far_forest_floor_on()) {
-            (Some(hooks), true) => hooks.biome_floors(c, dim),
+            // chiacraft (rf1): made at set-up on their own thread when `core:lod_desc_early` is on.
+            (Some(hooks), true) => self.floors.get().cloned().unwrap_or_else(|| hooks.biome_floors(c, dim)),
             _ => Vec::new(),
         };
         let states = states.chain(cover.iter().filter_map(|t| t.leaves));
@@ -1566,8 +2071,20 @@ pub(super) mod jobs {
         Start,
     }
 
+    /// A request carries its place through both queues. A cache hit or dropped job
+    /// never reaches the finish queue, so marks keyed only by location could leak
+    /// priority to another request at that location.
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    pub(super) enum Lane {
+        Preview,
+        Cover,
+        Near,
+        Normal,
+    }
+
     struct Job {
         key: TileKey,
+        lane: Lane,
         seq: u64,
         run: Box<dyn FnOnce() + Send>,
     }
@@ -1600,7 +2117,7 @@ pub(super) mod jobs {
     }
 
     /// Queues `f` for `key` and starts one puller on `pool`, which runs the best job queued then.
-    pub fn spawn(kind: Kind, key: TileKey, pool: &'static rayon::ThreadPool, f: impl FnOnce() + Send + 'static) {
+    pub(super) fn spawn(kind: Kind, key: TileKey, lane: Lane, pool: &'static rayon::ThreadPool, f: impl FnOnce() + Send + 'static) {
         if !on() {
             pool.spawn(f);
             return;
@@ -1608,7 +2125,7 @@ pub(super) mod jobs {
         {
             let mut q = Q.lock().unwrap_or_else(|e| e.into_inner());
             q.seq += 1;
-            let job = Job { key, seq: q.seq, run: Box::new(f) };
+            let job = Job { key, lane, seq: q.seq, run: Box::new(f) };
             match kind {
                 Kind::Finish => q.finish.push(job),
                 Kind::Start => q.start.push(job),
@@ -1629,8 +2146,22 @@ pub(super) mod jobs {
         }
     }
 
-    /// In view first, then nearest the lead point; with no view yet, the oldest.
+    /// Finish work wins over starts. The first imported view has a bounded
+    /// preview pass. After it, missing cover precedes nearby detail as usual.
     fn best(jobs: &mut Vec<Job>, view: Option<View>) -> Option<Job> {
+        let at = view.map_or(DVec2::ZERO, |v| DVec2::new(v.pos.x, v.pos.z));
+        if let Some((i, _)) = jobs
+            .iter()
+            .enumerate()
+            .filter(|(_, j)| j.lane != Lane::Normal)
+            .min_by_key(|(_, j)| {
+                // Preview requests are already ordered by the group they complete.
+                let distance = if j.lane == Lane::Preview { 0.0 } else { j.key.distance(at).0 };
+                (j.lane, distance.to_bits(), j.seq)
+            })
+        {
+            return Some(jobs.swap_remove(i));
+        }
         let score = |j: &Job| match view {
             Some(v) => {
                 let o = j.key.origin().as_dvec2();
@@ -1781,14 +2312,35 @@ fn tile_probe(job: &LodJob, words: &[u32]) {
 
 /// What came back for `job`, meshed on a worker.
 pub fn made(job: LodJob, mut words: Vec<u32>) {
+    // tile-key: skip (request diagnostics only)
+    job.slot.set(trace::Phase::MeshQueue);
+    // tile-key: end skip
     trace::step(job.key, "gpu-made", 0, false);
     timing::stamp(job.key, timing::Stage::Read);
     let key = job.key;
-    jobs::spawn(jobs::Kind::Finish, key, made_pool(), move || {
+    jobs::spawn(jobs::Kind::Finish, key, job.lane, made_pool(), move || {
         let busy = timing::start();
+        // tile-key: skip (request diagnostics only)
+        job.slot.set(trace::Phase::Mesh);
+        // tile-key: end skip
         timing::stamp(job.key, timing::Stage::MeshStart);
         if !job.still_wanted() {
             return;
+        }
+        // Preserve the generated material and local relief while joining
+        // the export. Only missing samples without live edits enter this list.
+        for &(k, anchor, weight) in &job.edge {
+            let w = k * WORDS;
+            let natural = words[w] as i16 as i32;
+            let y = natural + ((anchor as i32 - natural) as f32 * (weight as f32 / 65535.0)).round() as i32;
+            if y != natural {
+                words[w] = (words[w] & 0xffff_0000) | (y as u16 as u32);
+                // Drop a buried liquid or a cave opening at the old elevation.
+                if words[w + 2] >> 16 == 0 || words[w + 2] as i16 as i32 <= y {
+                    words[w + 2] = 0;
+                }
+                words[w + 3] &= !0xffff;
+            }
         }
         if !job.columns.is_empty() || !job.edits.is_empty() {
             let (s, o) = (1 << job.key.level, job.key.origin());
@@ -1856,6 +2408,9 @@ pub fn made(job: LodJob, mut words: Vec<u32>) {
         let mesh = Arc::new(LodMesh { key: job.key, quads, counts, y });
         trace::step(job.key, "meshed", 0, false);
         timing::stamp(job.key, timing::Stage::Meshed);
+        // tile-key: skip (request diagnostics only)
+        job.slot.set(trace::Phase::Inbox);
+        // tile-key: end skip
         let _ = job.done.send(Ok(BuiltTile::Meshed(mesh.clone())));
         job.cache.store(&mesh);
         timing::busy(true, busy);
@@ -2032,6 +2587,60 @@ fn sample_y(words: &[u32], gx: f32, gz: f32) -> i32 {
     (x(j0) * (1.0 - fz) + x(j0 + 1) * fz).round() as i32
 }
 
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+/// chiacraft (lod-mesh reuse, 12-11, `core:alloc_reuse`, read live): the far mesher's face lists kept on
+/// each far mesh thread for its next tile, not freed and made again. RF9/RF10's churn probe: `lod::mesh <-
+/// made` freed ~2.4 GB a 10 s of 128 B+ pieces in the 20x leg, with 0.9-1.7 GB of 256 KB+ and 512 KB+
+/// frees and the reallocs of a list growing: `faces` grown by push from empty, and each of `merged`'s two
+/// passes (`merged_along`) a new list as long as its input, the input freed. With the key on, the three
+/// come from here and go back here (at most `KEEP` a thread, each bounded by `reuse::Bound`), so a tile's
+/// face lists cost nothing once a thread has meshed a few. The same faces in the same order: the picture
+/// and the tile key are unchanged (the reuse lines sit in skip blocks beside the lines they stand for).
+mod mesh_reuse {
+    use super::Face;
+    use std::cell::RefCell;
+
+    /// Face lists kept a thread (`faces` and the two merge passes' lists: one tile needs three at once).
+    const KEEP: usize = 3;
+
+    thread_local! {
+        static KEPT: RefCell<(Vec<Vec<Face>>, crate::reuse::Bound)> = RefCell::new((Vec::new(), crate::reuse::Bound::default()));
+    }
+
+    pub fn on() -> bool {
+        crate::reuse::on()
+    }
+
+    /// An empty face list with room for at least `n`: a kept one, the largest, if any.
+    pub fn take(n: usize) -> Vec<Face> {
+        let mut v = KEPT.with(|k| k.borrow_mut().0.pop()).unwrap_or_default();
+        v.reserve(n);
+        v
+    }
+
+    /// `v` kept for the next `take` (emptied; shrunk back past its usual use); past `KEEP`, freed.
+    pub fn give(v: Vec<Face>) {
+        let used = v.len();
+        give_used(v, used);
+    }
+
+    /// `give` for a list already drained: `used` is how many it held (the bound's measure of its use).
+    pub fn give_used(mut v: Vec<Face>, used: usize) {
+        v.clear();
+        KEPT.with(|k| {
+            let mut k = k.borrow_mut();
+            let (kept, bound) = &mut *k;
+            bound.settle(&mut v, used);
+            if kept.len() < KEEP {
+                kept.push(v);
+                kept.sort_by_key(Vec::capacity);
+            }
+        });
+    }
+}
+
+// tile-key: end skip
+
 /// The tile's top faces and the walls down to lower neighbors: the top block for its own
 /// height, then the block under it for the rest, lit as the column the cell is sampled at; then
 /// what stands on the ground (`add_structures`). Sorted by part and direction (`Counts`).
@@ -2178,6 +2787,11 @@ fn mesh(
     }
     let ground_light = |i: i32, j: i32, y, light| shade_sky(light_of(i, j, y, light), forest.shadow[(i + 1) as usize][(j + 1) as usize]);
     let mut faces = Vec::new();
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+    if mesh_reuse::on() {
+        faces = mesh_reuse::take(0);
+    }
+// tile-key: end skip
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
     let mut plant_mesh = Vec::new();
     // chiacraft (far-cover, 12-04): a far tile's plants, whether or not a feature gives the land
@@ -2320,6 +2934,7 @@ fn mesh(
                     let top = detail::plant_record(
                         c,
                         IVec2::new(i, j),
+                        s / scale,
                         y,
                         state,
                         biome,
@@ -2430,9 +3045,11 @@ fn mesh(
             (lo, hi) = (lo.min(y), hi.max(y + 1));
             if let Some((floor, roof)) = cave_gap(words, i, j) {
                 for (dir, by) in [(3, floor - 1), (2, roof)] {
-                    if dir == 3 && !cave_has_floor(words, i, j) {
-                        continue;
-                    }
+                    // A coarse search can stop at the adjacent lip while the
+                    // cave continues below. Close that sampled interval in
+                    // shadow so a view under the roof cannot see the sky.
+                    let truncated_floor = dir == 3 && !cave_has_floor(words, i, j);
+                    let loss = if truncated_floor { CAVE_LIGHT_REACH } else { CAVE_LIGHT_REACH.min(open_reach(i, j)) };
                     let (tex, tint) = face_of(terrain.stone, dir as usize);
                     faces.push(Face {
                         blend: 0,
@@ -2443,7 +3060,7 @@ fn mesh(
                         tint,
                         biome,
                         ao: 0xFF,
-                        light: shade_sky(light, CAVE_LIGHT_REACH.min(open_reach(i, j))),
+                        light: shade_sky(light, loss),
                         part: ALWAYS,
                         cover: None,
                     });
@@ -2587,7 +3204,9 @@ fn mesh(
                             start = end;
                         }
                     };
-                    let under_floor = if cave_has_floor(words, i, j) { i16::MIN as i32 } else { floor };
+                    // Continue the sides below the floor, including a sampled
+                    // floor next to a deeper opening. Keep open shafts open.
+                    let under_floor = if gap.is_some() || cave_has_floor(words, i, j) { i16::MIN as i32 } else { floor };
                     for (a, b, shadow, side) in std::iter::once(sky).chain(below_roof) {
                         for (solid_lo, solid_hi) in [(under_floor, floor), (roof, y + 1)] {
                             let (lo, hi) = (a.max(solid_lo), b.min(solid_hi));
@@ -2605,6 +3224,20 @@ fn mesh(
                     continue;
                 }
                 let mut skirt = ny.min(y - 1) - s - 2;
+                // A coarse edge can interpolate its neighbour up a steep slope,
+                // above the finer tile that actually meets it. Reach down to the
+                // low samples in the two-column border, including the ends of
+                // the step. Interior walls and roofed openings stay unchanged.
+                if edge && s > 1 {
+                    for across in 1..=BORDER {
+                        for along in -1..=1 {
+                            let x = i + di * across + dj * along;
+                            let z = j + dj * across + di * along;
+                            let raw = words[sample_offset(x, z)] as i16 as i32;
+                            skirt = skirt.min(raw - s - 2);
+                        }
+                    }
+                }
                 // Under a sea the wall goes on down to where the ground really is, the tile's
                 // deepest for all (their rows stay alike): seen from the cubes' water at the edge
                 // of the view, a look goes under the floor laid higher.
@@ -2808,6 +3441,11 @@ fn mesh(
     src[quad_src::PLANTS] = counts[PLANTS][0];
     src[quad_src::FOREST] = counts[FOREST][0];
     quad_src::put(key, src);
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+    if mesh_reuse::on() {
+        mesh_reuse::give(faces);
+    }
+// tile-key: end skip
     (parts.concat(), counts, (lo, hi))
 }
 
@@ -2963,6 +3601,21 @@ fn merged_along(mut faces: Vec<Face>, along: impl Fn(&Face) -> Option<usize>) ->
         (f.dir, f.part, pos, f.size, f.tex, f.tint, f.biome, f.ao, f.light, f.cover, f.blend, a.map_or(0, |a| f.at[a]))
     };
     faces.sort_unstable_by_key(key);
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+    // `core:alloc_reuse`: the output list from the thread's kept ones and the input given back, the same
+    // faces pushed as the loop below (`merge_push`).
+    if mesh_reuse::on() {
+        let used = faces.len();
+        let mut out = mesh_reuse::take(used);
+        for f in faces.drain(..) {
+            merge_push(&mut out, f, &along);
+        }
+        // The review's R1 (12-11): given back with the length it held, not the drained 0, so the bound's
+        // average is the lists' real use and they aren't shrunk and grown again tile after tile.
+        mesh_reuse::give_used(faces, used);
+        return out;
+    }
+// tile-key: end skip
     let mut out: Vec<Face> = Vec::with_capacity(faces.len());
     for f in faces {
         if let Some(last) = out.last_mut()
@@ -2983,11 +3636,36 @@ fn merged_along(mut faces: Vec<Face>, along: impl Fn(&Face) -> Option<usize>) ->
     out
 }
 
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+/// chiacraft (lod-mesh reuse): one face into `out` as `merged_along`'s loop takes it: into the last one
+/// when alike and touching along the axis, else pushed (`core:alloc_reuse`'s path).
+fn merge_push(out: &mut Vec<Face>, f: Face, along: &impl Fn(&Face) -> Option<usize>) {
+    if let Some(last) = out.last_mut()
+        && let Some(a) = along(&f)
+    {
+        let (mut a_pos, mut f_pos) = (last.at, f.at);
+        (a_pos[a], f_pos[a]) = (0, 0);
+        let mut a_size = last.size;
+        a_size[a] = f.size[a];
+        let alike = Face { at: f_pos, ..f } == Face { at: a_pos, size: a_size, ..*last };
+        if alike && last.at[a] + last.size[a] == f.at[a] && (f.part == SURFACE || stretches(f.dir, f.ao, a)) {
+            last.size[a] += f.size[a];
+            return;
+        }
+    }
+    out.push(f);
+}
+// tile-key: end skip
+
 /// chiacraft (farcost C1, 12-04): `records` (a tile's added cells or structures) with a block
 /// part's faces alike along a row drawn as one (`lod_box_run`): the same record but one cell
 /// further on, the first ending at its cell's edge and the next starting at its own, shaded so it
 /// stretches. A far plant is left as it is. Each run stays where its first record was, the rest in
 /// their order.
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+// chiacraft (lod-mesh churn, 12-11): its own frame in the churn probe's sites (inlined, its frees read as `lod::mesh`).
+#[inline(never)]
+// tile-key: end skip
 fn box_runs(records: &[[u32; 4]]) -> Vec<[u32; 4]> {
     use crate::gpu_layout::{lod_box_run, lod_face as l};
     let boxed = |r: &[u32; 4]| {
@@ -3068,6 +3746,10 @@ fn box_runs(records: &[[u32; 4]]) -> Vec<[u32; 4]> {
 /// second pass across the rows would take into the one before: the same record but one further on
 /// across (z for tops and bottoms, y for walls). Voxy merges a face layer in both directions this
 /// way (`ScanMesher2D`); counted before it is built.
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+// chiacraft (lod-mesh churn, 12-11): its own frame in the churn probe's sites (inlined, its frees read as `lod::mesh`).
+#[inline(never)]
+// tile-key: end skip
 fn box_columns(runs: &[[u32; 4]]) -> u32 {
     use crate::gpu_layout::lod_face as l;
     let boxed = |r: &[u32; 4]| r[0] >> l::PARTIAL_SHIFT & 1 != 0;
@@ -3199,6 +3881,10 @@ fn ao_span_solid(i: i32, j: i32, dir: usize, top: i32, bot: i32, solid: impl Fn(
 }
 
 /// `lo..=hi` with the ranges in `cover` taken out.
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+// chiacraft (lod-mesh churn, 12-11): its own frame in the churn probe's sites (inlined, its frees read as `lod::mesh`).
+#[inline(never)]
+// tile-key: end skip
 fn exposed(lo: i32, hi: i32, cover: &[Span]) -> Vec<(i32, i32)> {
     let mut segs = vec![(lo, hi)];
     for span in cover {
@@ -3223,6 +3909,10 @@ fn exposed(lo: i32, hi: i32, cover: &[Span]) -> Vec<(i32, i32)> {
 
 /// A model's boxes in sixteenths, or one box around them when there are many. Tilt is dropped:
 /// the distant shape is the box as it was placed.
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+// chiacraft (lod-mesh churn, 12-11): its own frame in the churn probe's sites (inlined, its frees read as `lod::mesh`).
+#[inline(never)]
+// tile-key: end skip
 fn model_boxes(st: &StateInfo) -> Vec<([u32; 3], [u32; 3], [u32; 6])> {
     let mut raw: Vec<([u32; 3], [u32; 3], [u32; 6])> = st
         .boxes
@@ -3266,6 +3956,10 @@ fn far_thin() -> bool {
 }
 
 /// chiacraft (far-thin): a thin model's boxes (see `far_thin`), None for any other block.
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+// chiacraft (lod-mesh churn, 12-11): its own frame in the churn probe's sites (inlined, its frees read as `lod::mesh`).
+#[inline(never)]
+// tile-key: end skip
 fn thin_boxes(st: &StateInfo) -> Option<Vec<([u32; 3], [u32; 3], [u32; 6])>> {
     if st.model != BlockModel::Boxes || !far_thin() {
         return None;
@@ -3285,6 +3979,142 @@ fn thin_boxes(st: &StateInfo) -> Option<Vec<([u32; 3], [u32; 3], [u32; 6])>> {
     (area > 0 && area * 2 < 256 && !boxes.is_empty()).then_some(boxes)
 }
 
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+/// chiacraft (rf14b, 12-11, `core:alloc_reuse`): `add_cells`' helpers without a list a call. RF14probe
+/// (tfallRF14probe, 5090 x20 leg): after the mesher's face lists were kept, ~2.4 GB of 128 B+ frees a leg
+/// stayed in `add_cells`, `model_boxes`' fresh list for every face of every box-model cell (its `own`
+/// texture) and `thin_boxes`' for every span, with `exposed`'s per span face. On: a block state's boxes are
+/// made once a tile and shared, and the exposed runs go into kept lists; the same boxes and runs in the
+/// same order, so the same quads. Off: the functions, as before.
+mod cells_reuse {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use rustc_hash::FxHashMap;
+
+    use super::{Span, StateInfo};
+
+    pub(super) type ModelBox = ([u32; 3], [u32; 3], [u32; 6]);
+
+    /// A list as the functions gave it: their own `Vec`, one shared for the tile, or a kept one that goes
+    /// back to `Kept` when dropped. Iterates its items by value, as the `Vec` did.
+    pub(super) enum List<'k, T: Copy> {
+        Owned(std::vec::IntoIter<T>),
+        Shared(Rc<[T]>, usize),
+        Kept(Vec<T>, usize, &'k RefCell<Vec<Vec<T>>>),
+    }
+
+    impl<T: Copy> List<'_, T> {
+        pub(super) fn first(&self) -> Option<&T> {
+            match self {
+                List::Owned(it) => it.as_slice().first(),
+                List::Shared(items, at) => items.get(*at),
+                List::Kept(items, at, _) => items.get(*at),
+            }
+        }
+    }
+
+    impl<T: Copy> Iterator for List<'_, T> {
+        type Item = T;
+        fn next(&mut self) -> Option<T> {
+            match self {
+                List::Owned(it) => it.next(),
+                List::Shared(items, at) => {
+                    let item = items.get(*at).copied();
+                    *at += 1;
+                    item
+                }
+                List::Kept(items, at, _) => {
+                    let item = items.get(*at).copied();
+                    *at += 1;
+                    item
+                }
+            }
+        }
+    }
+
+    impl<T: Copy> Drop for List<'_, T> {
+        fn drop(&mut self) {
+            if let List::Kept(items, _, pool) = self {
+                let mut items = std::mem::take(items);
+                items.clear();
+                pool.borrow_mut().push(items);
+            }
+        }
+    }
+
+    /// One tile's: the boxes of the block states met so far (by the state's address, which holds while the
+    /// tile's `Content` is borrowed) and the kept run lists.
+    pub(super) struct Kept {
+        on: bool,
+        boxes: RefCell<FxHashMap<usize, Rc<[ModelBox]>>>,
+        thin: RefCell<FxHashMap<usize, Option<Rc<[ModelBox]>>>>,
+        runs: RefCell<Vec<Vec<(i32, i32)>>>,
+    }
+
+    impl Kept {
+        pub(super) fn new(on: bool) -> Kept {
+            Kept { on, boxes: RefCell::default(), thin: RefCell::default(), runs: RefCell::default() }
+        }
+
+        pub(super) fn model_boxes(&self, st: &StateInfo) -> List<'_, ModelBox> {
+            if !self.on {
+                return List::Owned(super::model_boxes(st).into_iter());
+            }
+            let at = st as *const StateInfo as usize;
+            let items = self.boxes.borrow_mut().entry(at).or_insert_with(|| super::model_boxes(st).into()).clone();
+            List::Shared(items, 0)
+        }
+
+        pub(super) fn thin_boxes(&self, st: &StateInfo) -> Option<List<'_, ModelBox>> {
+            if !self.on {
+                return super::thin_boxes(st).map(|boxes| List::Owned(boxes.into_iter()));
+            }
+            let at = st as *const StateInfo as usize;
+            let items = self.thin.borrow_mut().entry(at).or_insert_with(|| super::thin_boxes(st).map(Into::into)).clone();
+            items.map(|items| List::Shared(items, 0))
+        }
+
+        pub(super) fn exposed(&self, lo: i32, hi: i32, cover: &[Span]) -> List<'_, (i32, i32)> {
+            if !self.on {
+                return List::Owned(super::exposed(lo, hi, cover).into_iter());
+            }
+            let (mut segs, mut next) = {
+                let mut pool = self.runs.borrow_mut();
+                (pool.pop().unwrap_or_default(), pool.pop().unwrap_or_default())
+            };
+            exposed_into(lo, hi, cover, &mut segs, &mut next);
+            next.clear();
+            self.runs.borrow_mut().push(next);
+            List::Kept(segs, 0, &self.runs)
+        }
+    }
+
+    /// `exposed` into `segs` (`next` its working list): the same runs in the same order.
+    pub(super) fn exposed_into(lo: i32, hi: i32, cover: &[Span], segs: &mut Vec<(i32, i32)>, next: &mut Vec<(i32, i32)>) {
+        segs.clear();
+        segs.push((lo, hi));
+        for span in cover {
+            let (a, b) = (span.bottom, span.top);
+            next.clear();
+            for &(s, e) in segs.iter() {
+                if b < s || a > e {
+                    next.push((s, e));
+                } else {
+                    if s < a {
+                        next.push((s, a - 1));
+                    }
+                    if e > b {
+                        next.push((b + 1, e));
+                    }
+                }
+            }
+            std::mem::swap(segs, next);
+        }
+    }
+}
+// tile-key: end skip
+
 /// chiacraft (far-thin): `from`..`to` sixteenths of a cell `units` wide, in whole units, at least
 /// one (a pane's 2/16 in a 4-block cell is one block, in a 32-unit cell four).
 fn thin_span(from: u32, to: u32, units: i32) -> (i32, i32) {
@@ -3296,6 +4126,10 @@ fn thin_span(from: u32, to: u32, units: i32) -> (i32, i32) {
 /// Saved spans in this tile, one box per run of block, at the column itself. The ground is left
 /// where the tile has it, so a roof is not smoothed into the neighbors.
 #[allow(clippy::too_many_arguments)]
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+// chiacraft (lod-mesh churn, 12-11): its own frame in the churn probe's sites (inlined, its frees read as `lod::mesh`).
+#[inline(never)]
+// tile-key: end skip
 fn add_structures(
     out: &mut Vec<[u32; 4]>,
     glass: &mut Vec<[u32; 4]>,
@@ -3616,6 +4450,10 @@ pub(crate) fn cull_filled() -> bool {
 /// over the cell's ground, faces hidden by the cells beside it. Every block a full box (far off a
 /// model's shape is under a pixel), leaves filled as on coarse tiles.
 #[allow(clippy::too_many_arguments)]
+// tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+// chiacraft (lod-mesh churn, 12-11): its own frame in the churn probe's sites (inlined, its frees read as `lod::mesh`).
+#[inline(never)]
+// tile-key: end skip
 fn add_cells(
     out: &mut Vec<[u32; 4]>,
     lo: &mut i32,
@@ -3633,6 +4471,14 @@ fn add_cells(
     let origin = key.origin();
     let leaves = c.components.id("leaves");
     let table = leaf_table();
+    // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+    // chiacraft (rf14b, 12-11, `core:alloc_reuse`): these shadow the helpers for this tile (`cells_reuse`):
+    // a state's boxes made once a tile, the exposed runs in kept lists; off, the functions as before.
+    let kept = cells_reuse::Kept::new(crate::reuse::on());
+    let model_boxes = |st: &StateInfo| kept.model_boxes(st);
+    let thin_boxes = |st: &StateInfo| kept.thin_boxes(st);
+    let exposed = |lo: i32, hi: i32, cover: &[Span]| kept.exposed(lo, hi, cover);
+    // tile-key: end skip
     // A cell's face is hidden by an opaque one or by the same block (a canopy is one mass).
     let hides = |block: u32, by: &Span| by.block == block || super::mesher::face_hidden(c, ctm, block, by.block);
     // A box model's own face texture, as the one-column draw takes it (leaves' tinted one).
@@ -3885,6 +4731,38 @@ fn canopy_level() -> u32 {
     config::try_by_name("core:lod_canopy_level").map_or(2, |id| config::get(id).max(0.0) as u32)
 }
 
+/// chiacraft (rf1 D, 12-11): `core:lod_list_remake_hold` (off until proven): a tile a whole list's slices
+/// mark stale is held, its old mesh shown, and made again once (`Lod::release_list_holds`).
+fn list_remake_hold() -> bool {
+    config::try_by_name("core:lod_list_remake_hold").is_some_and(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (rf1 D): a held tile, once the list passed it, goes after this long with no new hit...
+const LIST_QUIET: Duration = Duration::from_millis(300);
+/// ...or this long after its first hit, whichever comes first.
+const LIST_CAP: Duration = Duration::from_secs(2);
+/// A held tile goes this long after its first hit even if the list has not passed it (a region named
+/// and never sent): its old mesh is not kept for good.
+const LIST_LONG: Duration = Duration::from_secs(30);
+
+/// chiacraft (rf1, 12-11): `core:lod_column_intake` (off until proven): the saved far columns made into
+/// the store on a thread of their own (`intake`), the frame only taking its work in.
+pub fn column_intake() -> bool {
+    config::try_by_name("core:lod_column_intake").is_some_and(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (rf1, 12-11): `core:lod_merge_versions` (off until proven): merged cells go stale by their
+/// store blocks' change versions (`merge::changed_after`), with no per-cell marks on the frame.
+fn merge_versions() -> bool {
+    config::try_by_name("core:lod_merge_versions").is_some_and(|id| config::get(id) != 0.0)
+}
+
+/// chiacraft (rf1, 12-11): `core:lod_desc_early` (off until proven): each biome's floor for the far
+/// description made at set-up on a thread of its own, the first far dispatch waiting for it.
+fn desc_early() -> bool {
+    config::try_by_name("core:lod_desc_early").is_some_and(|id| config::get(id) != 0.0)
+}
+
 fn far_forest_floor_on() -> bool {
     config::try_by_name("core:far_forest_floor").is_none_or(|id| config::get(id) != 0.0)
 }
@@ -3966,6 +4844,27 @@ const IMPORT_REGION_BLOCKS: i32 = crate::server::lod_tops::REGION_BLOCKS;
 
 /// chiacraft (import-hold, 12-08): what `Lod::request` held for imported regions since the server
 /// began a whole list (`Lod::set_regions`), logged when the last region is in.
+/// chiacraft (column settle, 12-11): `core:lod_column_settle_ms` (0 = off, the default) and
+/// `core:lod_column_settle_cap_ms` (4000): a made tile marked stale only by newly saved columns is asked
+/// again once no column under it changed for the settle time, or at the cap from its first mark. Its old
+/// copy stays meanwhile. tfallTP1sA/sB: an L6 (2048 b) was made 7-11 times in 6-9 s as columns landed
+/// under it, each copy waiting for its groves hidden (with swap off its L7 parent took 259 tiles 8.4 s).
+fn column_settle() -> Option<(Duration, Duration)> {
+    let ms = config::try_by_name("core:lod_column_settle_ms").map_or(0.0, config::get).max(0.0) as u64;
+    (ms > 0).then(|| {
+        let cap = config::try_by_name("core:lod_column_settle_cap_ms").map_or(4000.0, config::get).max(0.0) as u64;
+        (Duration::from_millis(ms), Duration::from_millis(cap.max(ms)))
+    })
+}
+
+/// chiacraft (column settle): a tile's column marks since it was last asked.
+struct ColumnMark {
+    first: Instant,
+    last: Instant,
+    marks: u32,
+    waited: bool,
+}
+
 #[derive(Default)]
 struct ImportHoldProbe {
     since: Option<Instant>,
@@ -3974,6 +4873,20 @@ struct ImportHoldProbe {
     released: u64,
     timed_out: u64,
     longest_ms: u64,
+    /// chiacraft (rf1 hole fix): tiles over a pending region made at once because nothing was drawn
+    /// where they go (formula stand-ins, `standins`).
+    holes_made: u64,
+}
+
+/// chiacraft (rf1 hole fix, 12-11): a far tile made from the formula over an imported region still on its
+/// way (`Lod::standins`): when it was asked, first shown, its regions all landed (its swap asked).
+#[derive(Clone, Copy)]
+struct StandIn {
+    asked: Instant,
+    shown: Option<Instant>,
+    landed: Option<Instant>,
+    /// Asked again after its regions landed: the next upload is its real land.
+    swap_asked: bool,
 }
 
 /// chiacraft (forest-floor): the CPU-made levels whose tops take the floor's colour.
@@ -3993,7 +4906,7 @@ const GROVE_SLOW: Duration = Duration::from_millis(1500);
 /// (`FarLod::set_trees`). Threads of their own, so they never take a worker from the tiles' ground:
 /// a quarter of the cores, 1 to 4 (ftc14: on one thread a tile's groves came 5-22 s late, a mod's
 /// per-site thinning hook costs milliseconds a grove).
-type GroveJob = (Arc<TileTerrain>, TileKey, Alive, Option<Arc<ImportSites>>);
+type GroveJob = (Arc<TileTerrain>, TileKey, Alive, Option<Arc<ImportSites>>, u64);
 /// chiacraft (far-tree-cover, 12-07): the groves' jobs, taken nearest the camera first and those in
 /// view before those behind it (`grove_rank`), not in the order sent (ftc21far1: after a teleport the
 /// threads made the last place's tiles, still wanted for `ALIVE_GRACE`, while the new view's waited).
@@ -4002,7 +4915,7 @@ struct GroveQueue {
     jobs: parking_lot::Mutex<Vec<GroveJob>>,
     more: parking_lot::Condvar,
 }
-type Groves = (GroveQueue, Receiver<(TileKey, Vec<[u32; 4]>)>);
+type Groves = (GroveQueue, Receiver<(TileKey, u64, Vec<[u32; 4]>)>);
 
 /// Where the camera is and looks, for `grove_rank`: x, z, forward x, z (flat), half the horizontal FOV.
 static GROVE_VIEW: parking_lot::Mutex<(f64, f64, f64, f64, f64)> = parking_lot::Mutex::new((0.0, 0.0, 0.0, -1.0, std::f64::consts::PI));
@@ -4044,7 +4957,7 @@ fn far_groves() -> &'static Groves {
             let _ = std::thread::Builder::new().name(format!("far groves {i}")).spawn(move || {
                 let queue = &far_groves().0;
                 loop {
-                    let ((terrain, key, alive, sites), behind) = {
+                    let ((terrain, key, alive, sites, seq), behind) = {
                         let mut jobs = queue.jobs.lock();
                         while jobs.is_empty() {
                             queue.more.wait(&mut jobs);
@@ -4056,7 +4969,7 @@ fn far_groves() -> &'static Groves {
                         (jobs.swap_remove(best), jobs.len())
                     };
                     let cut = !alive.read().contains(&key);
-                    let queued = grove_job_taken(key, cut);
+                    let queued = grove_job_taken(key, seq, cut);
                     if cut {
                         continue;
                     }
@@ -4065,7 +4978,16 @@ fn far_groves() -> &'static Groves {
                     if waited >= GROVE_SLOW {
                         log::info!("far trees: tile {key:?} groves waited {} ms in the queue ({behind} behind it)", waited.as_millis());
                     }
-                    let trees = terrain.forest.far_records(content(), key, sites.as_deref());
+                    let make = || terrain.forest.far_records(content(), key, sites.as_deref());
+                    let trees = match &terrain.far_inputs {
+                        Some(cache) if !imported(terrain.dim) && sites.is_none() => cache.groves(key, false, make),
+                        Some(cache) if imported(terrain.dim) && far_trees_past_import()
+                            && sites.as_ref().is_some_and(|s| s.procedural(key, terrain.forest.crown_reach())) =>
+                        {
+                            cache.groves(key, true, make)
+                        }
+                        _ => make(),
+                    };
                     let took = t.elapsed();
                     if took >= Duration::from_millis(250) {
                         let g = forest::last_grove_cost();
@@ -4082,8 +5004,8 @@ fn far_groves() -> &'static Groves {
                         );
                     }
                     far_trees_timed(trees.len(), took);
-                    grove_jobs().lock().remove(&key);
-                    if out.send((key, trees)).is_err() {
+                    grove_entry_done(&mut grove_jobs().lock(), key, seq);
+                    if out.send((key, seq, trees)).is_err() {
                         return;
                     }
                 }
@@ -4097,38 +5019,61 @@ fn far_groves() -> &'static Groves {
 /// chiacraft (far-tree-cover, 12-07): far tiles' grove jobs by tile, queued (`false`) or taken by a
 /// thread (`true`), since when; a job dropped for a tile cut meanwhile leaves none (ftc21far1: tiles
 /// whose groves took 32 ms on average still waited past the cap; the cap line says where its job is).
-fn grove_jobs() -> &'static parking_lot::Mutex<FxHashMap<TileKey, (Instant, bool)>> {
-    static JOBS: std::sync::OnceLock<parking_lot::Mutex<FxHashMap<TileKey, (Instant, bool)>>> = std::sync::OnceLock::new();
+/// chiacraft (grove seq, 12-11): with the job's number (`GROVE_SEQ`), so a thread finishing or dropping an older job
+/// for a tile made again never takes the newer job's entry (CS0/CS1: L6 (3,1), made again 6 times, logged "no grove job"
+/// at each).
+type GroveJobs = FxHashMap<TileKey, (Instant, bool, u64)>;
+
+fn grove_jobs() -> &'static parking_lot::Mutex<GroveJobs> {
+    static JOBS: std::sync::OnceLock<parking_lot::Mutex<GroveJobs>> = std::sync::OnceLock::new();
     JOBS.get_or_init(Default::default)
 }
 
-fn send_groves(terrain: Arc<TileTerrain>, key: TileKey, alive: Alive, sites: Option<Arc<ImportSites>>) {
-    {
-        let mut jobs = grove_jobs().lock();
-        if jobs.len() >= 8192 {
-            jobs.clear();
-        }
-        jobs.insert(key, (Instant::now(), false));
+/// chiacraft (grove seq): each GPU-made tile's grove job a number, its ground's too (`BuiltTile::Far`), rising.
+static GROVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Job `seq` for tile `key` queued: it takes the tile's entry (one job a tile, as in the queue).
+fn grove_entry_queued(jobs: &mut GroveJobs, key: TileKey, seq: u64, now: Instant) {
+    if jobs.len() >= 8192 {
+        jobs.clear();
     }
+    jobs.insert(key, (now, false, seq));
+}
+
+/// Job `seq` taken by a thread (`cut`: dropped, its tile no longer wanted): when it was queued, if the entry is still
+/// its own; a newer job's entry is left as it is.
+fn grove_entry_taken(jobs: &mut GroveJobs, key: TileKey, seq: u64, cut: bool) -> Option<Instant> {
+    let j = jobs.get_mut(&key).filter(|j| j.2 == seq)?;
+    let queued = j.0;
+    if cut {
+        jobs.remove(&key);
+    } else {
+        j.1 = true;
+    }
+    Some(queued)
+}
+
+/// Job `seq` done: its entry goes, a newer job's stays.
+fn grove_entry_done(jobs: &mut GroveJobs, key: TileKey, seq: u64) {
+    if jobs.get(&key).is_some_and(|j| j.2 == seq) {
+        jobs.remove(&key);
+    }
+}
+
+fn send_groves(terrain: Arc<TileTerrain>, key: TileKey, seq: u64, alive: Alive, sites: Option<Arc<ImportSites>>) {
+    grove_entry_queued(&mut grove_jobs().lock(), key, seq, Instant::now());
     let queue = &far_groves().0;
     let mut jobs = queue.jobs.lock();
     // One per tile: a newer one (its ground made again) takes the older's place.
     jobs.retain(|j| j.1 != key);
-    jobs.push((terrain, key, alive, sites));
+    jobs.push((terrain, key, alive, sites, seq));
     drop(jobs);
     queue.more.notify_one();
 }
 
-/// A thread takes tile `key`'s job (`cut`: dropped, its tile no longer wanted): when it was queued.
-fn grove_job_taken(key: TileKey, cut: bool) -> Instant {
-    let mut jobs = grove_jobs().lock();
-    let queued = jobs.get(&key).map_or_else(Instant::now, |j| j.0);
-    if cut {
-        jobs.remove(&key);
-    } else if let Some(j) = jobs.get_mut(&key) {
-        j.1 = true;
-    }
-    queued
+/// A thread takes tile `key`'s job `seq` (`cut`: dropped, its tile no longer wanted): when it was queued.
+fn grove_job_taken(key: TileKey, seq: u64, cut: bool) -> Instant {
+    grove_entry_taken(&mut grove_jobs().lock(), key, seq, cut).unwrap_or_else(Instant::now)
 }
 
 /// chiacraft (far-tree-cover, 12-07): what the far tiles' CPU-made groves cost (`Forest::far_records`),
@@ -4199,6 +5144,294 @@ fn in_planes(min: glam::Vec3, max: glam::Vec3, planes: &[glam::Vec4; 4]) -> bool
         .all(|plane| plane.dot(center.extend(1.0)) + plane.truncate().abs().dot(half) >= 0.0)
 }
 
+/// chiacraft (pick thread, 12-11): what the request order (`order_tiles`) reads of the view, on either thread.
+struct OrderCtx {
+    p: DVec2,
+    pos: DVec3,
+    stretch: (DVec2, DVec2),
+    seen: FxHashSet<TileKey>,
+    planes: [glam::Vec4; 4],
+    all: bool,
+    heights: (f64, f64),
+    near_first: bool,
+    max_level: u32,
+    lean: bool,
+}
+
+impl OrderCtx {
+    fn new(view: LodView, heights: (f64, f64), max_level: u32, lean: bool) -> Self {
+        let p = DVec2::new(view.pos.x, view.pos.z);
+        // chiacraft (N1): nearest the stretch to where the camera will be (`ahead`).
+        let (_, lead) = ahead::points();
+        OrderCtx {
+            p,
+            pos: view.pos,
+            stretch: (p, lead),
+            // chiacraft (N4): tiles over what the screen shows first, among the rest (`feedback`).
+            seen: feedback::tiles(max_level),
+            planes: super::world_render::projection_planes(view.projection),
+            all: all_around(),
+            heights,
+            near_first: near_first(),
+            max_level,
+            lean,
+        }
+    }
+}
+
+/// The order tiles are asked in (`Lod::wanted`): from `order` (the tree's tiles), with `missed` the tiles the
+/// disk cache missed, `ask` whether `request` may ask a tile (not made, or made again), `cached` whether the disk
+/// cache holds its heights. (pick thread, 12-11: a free function, so the pick thread orders alike.)
+fn order_tiles(
+    mut order: Vec<TileKey>,
+    needed: &FxHashSet<TileKey>,
+    missed: impl Fn(&TileKey) -> bool,
+    ctx: &OrderCtx,
+    ask: impl Fn(&TileKey) -> bool,
+    cached: impl Fn(&TileKey) -> bool,
+) -> Vec<TileKey> {
+    let mut fallback = FxHashSet::default();
+    for mut key in needed.iter().copied().filter(|k| missed(k)) {
+        loop {
+            if !fallback.insert(key) || key.level == ctx.max_level {
+                break;
+            }
+            key = key.parent();
+        }
+    }
+    let (p, stretch, near_first, heights) = (ctx.p, ctx.stretch, ctx.near_first, ctx.heights);
+    // chiacraft (view-all, 12-06): with detail all around (`core:lod_all_around`), the frustum orders the
+    // asking: tiles in view (by the conservative height envelope) before those behind or beside.
+    let behind = |key: &TileKey| -> u64 {
+        if !ctx.all {
+            return 0;
+        }
+        let o = key.origin();
+        let size = key.size() as f64;
+        let min = (DVec3::new(o.x as f64, heights.0, o.y as f64) - ctx.pos).as_vec3();
+        let max = (DVec3::new(o.x as f64 + size, heights.1, o.y as f64 + size) - ctx.pos).as_vec3();
+        u64::from(!in_planes(min, max, &ctx.planes))
+    };
+    // chiacraft (pick cost, P3, `core:lod_pick_lean`): only the tiles `request` may ask (not made, or made
+    // again) are put in order, first; the made ones follow as they come (none of the readers of `wanted` but
+    // `request` reads its order, and `request` skips them).
+    let mut made_rest = Vec::new();
+    if ctx.lean {
+        let (asked, made): (Vec<TileKey>, Vec<TileKey>) = order.into_iter().partition(|k| ask(k));
+        order = asked;
+        made_rest = made;
+    }
+    let seen = &ctx.seen;
+    order.sort_by_cached_key(|key| {
+        let unseen = (!seen.is_empty() && !seen.contains(key)) as u64;
+        let behind = behind(key);
+        let distance = if near_first { ahead_distance(*key, stretch) } else { key.distance(p).0 }.to_bits();
+        let cached_leaf =
+            cached(key) && needed.contains(key) && (key.level == 0 || !key.children().iter().any(|k| needed.contains(k)));
+        let coarse = ctx.max_level - key.level;
+        // chiacraft (lod-ab pop-in, 11-29): the rest nearest first, coarse first only where tiles
+        // are as near (the ones the camera stands in: the root covers before its children). Coarse
+        // first over the whole view kept the finest tiles beside the player waiting behind every
+        // coarse tile out to the horizon: after a fast flight's stop, giant steps and a sky hole
+        // next to the player for seconds (pqdevA). Distant Horizons and Voxy queue by distance.
+        if fallback.contains(key) {
+            (0, 0, coarse as u64, distance)
+        } else if cached_leaf {
+            (1, 0, key.level as u64, distance)
+        } else if near_first {
+            (2 + behind, unseen, distance, coarse as u64)
+        } else {
+            (2 + behind, unseen, coarse as u64, distance)
+        }
+    });
+    order.extend(made_rest);
+    order
+}
+
+/// chiacraft (pick thread, 12-11): a tile's quads for the cap (`Lod::pick_quads`): made, its real count
+/// (`core:lod_pick_real_cost`); a far GPU tile, its fixed size; else what it had when last made, else its
+/// level's mean, else a guess. The same on the frame thread and the pick thread.
+#[derive(Clone, Copy)]
+struct QuadsRule {
+    mean: [usize; MAX_LEVEL as usize + 1],
+    real: bool,
+    far_gpu: bool,
+    far_quads: usize,
+}
+
+impl QuadsRule {
+    fn quads(&self, k: &TileKey, ready: impl FnOnce() -> Option<usize>, made: impl FnOnce() -> Option<u32>) -> usize {
+        if self.real {
+            if let Some(q) = ready() {
+                return q;
+            }
+            if self.far_gpu && k.level >= FAR_LEVEL {
+                return self.far_quads;
+            }
+        }
+        let mean = self.mean[k.level as usize];
+        made().map_or_else(|| if mean > 0 { mean } else { guess_quads(k.level) }, |q| q as usize)
+    }
+}
+
+/// chiacraft (pick thread, 12-11): what `select_by_distance` reads besides the tiles' heights and quads, so the
+/// same choice runs on the frame thread (`Lod`'s maps) or the pick thread (its mirror).
+struct SelectCtx<'a> {
+    max_level: u32,
+    memory_min_level: u32,
+    still: bool,
+    split_now: &'a FxHashSet<TileKey>,
+    shown_above: &'a FxHashSet<TileKey>,
+    /// The let-go splits the charge reads (`Lod::damped_drop_gone` under `core:drop_damp`).
+    drop_gone: &'a FxHashSet<TileKey>,
+    drop: bool,
+    cap: usize,
+    /// chiacraft (cap edge, 12-12): the last pick's tree; a split with a child in it was made (`CAP_BAND`).
+    last: &'a FxHashSet<TileKey>,
+}
+
+/// chiacraft (pick thread, 12-11): `Lod::select_by_distance`'s choice, from `span_of` (a tile's made or cached
+/// height range) and `quads_of` (its quads for the cap), on either thread.
+fn select_dist(
+    view: LodView,
+    heights: (f64, f64),
+    rule: (f64, f64, f64),
+    ctx: &SelectCtx,
+    span_of: impl Fn(TileKey) -> Option<(f64, f64)>,
+    quads_of: impl Fn(&TileKey) -> usize + Copy,
+) -> FxHashSet<TileKey> {
+    let top = CELLS << ctx.max_level;
+    let p = DVec2::new(view.pos.x, view.pos.z);
+    let reach = view.reach as f64;
+    let (lo, hi) = (((p - reach) / top as f64).floor().as_ivec2(), ((p + reach) / top as f64).floor().as_ivec2());
+    let in_range = |key: TileKey| {
+        let (near, far) = key.distance(p);
+        near <= reach && far >= view.hide as f64
+    };
+    // chiacraft (split order, 12-10, `core:lod_split_near_edge`): `edge` the flat distance to the
+    // tile's near edge instead of its centre, for the order splits take the cap in (`wants_split`'s
+    // level keeps the centre).
+    // chiacraft (pick cost, P5): the tile's height range looked up once for both distances (`distances`).
+    let span = |key: TileKey| -> (f64, f64) { span_of(key).unwrap_or(heights) };
+    // Flat distance (to the centre, or with `edge` to the near edge) and the height range: the 3D distance.
+    let distance_to = |key: TileKey, edge: bool, (low, high): (f64, f64)| {
+        let size = key.size() as f64;
+        let flat = if edge { key.distance(p).0 } else { (key.origin().as_dvec2() + size * 0.5).distance(p) };
+        let dy = (low - view.pos.y).max(view.pos.y - high).max(0.0);
+        (flat * flat + dy * dy).sqrt()
+    };
+    let near_edge = split_near_edge();
+    let split_now = ctx.split_now;
+    let drop = ctx.drop;
+    let shown_above = ctx.shown_above;
+    let total_cap = ctx.cap;
+    // Nearest first (a min-heap on distance), so a cap reached refuses the farthest splits.
+    let mut queue = BinaryHeap::new();
+    let mut tree = FxHashSet::default();
+    let wants_split = |key: TileKey, d: f64| {
+        if key.level == 0 || key.level <= ctx.memory_min_level {
+            return false;
+        }
+        // The block ring (`core:lod_block_ring`, `view * 16 + 88` at most presets) stays a floor: level 0
+        // in it, as the screen-area rule gave it, where DH's first band ends sooner (Ultra's 600 > HIGH's 563).
+        let in_ring = (key.distance(p).0 as i32) < view.ring;
+        let wanted = if in_ring { 0 } else { dist_level(d, rule) };
+        // A stationary camera should see the same bamboo and fine crowns on a
+        // reopen and a return flight. Use the geometric midpoint of the first
+        // hysteresis band instead of inheriting the approach's level. Keep the
+        // outer bands and the moving camera stable under the existing cap.
+        if ctx.still && key.level == 1 && wanted == 1 {
+            let (unit, base, _) = rule;
+            return d < unit * base * base.sqrt();
+        }
+        key.level > wanted || (key.level == wanted && split_now.contains(&key))
+    };
+    let push = |key: TileKey, tree: &mut FxHashSet<TileKey>, queue: &mut BinaryHeap<_>| {
+        tree.insert(key);
+        let y = span(key);
+        let d = distance_to(key, false, y);
+        if wants_split(key, d) {
+            // Nearest first by the near edge (with the key): a large tile reaching to just ahead
+            // takes the cap before smaller ones whose centres are nearer (tlTIPfc's return leg:
+            // two L7 tiles with centres 3000-3500 b away and near edges a few hundred b ahead were
+            // held under the cap, flat slabs over the middle distance).
+            let order = if near_edge { distance_to(key, true, y) } else { d };
+            // A shown split as if `SHOWN_DISCOUNT` times nearer (hysteresis cap); off, as it is.
+            let order = if drop && shown_above.contains(&key) { order / SHOWN_DISCOUNT } else { order };
+            queue.push((std::cmp::Reverse(order.to_bits()), key));
+        }
+    };
+    for z in lo.y..=hi.y {
+        for x in lo.x..=hi.x {
+            let key = TileKey { level: ctx.max_level, x, z };
+            if in_range(key) {
+                push(key, &mut tree, &mut queue);
+            }
+        }
+    }
+    let mut quads: usize = tree.iter().map(quads_of).sum();
+    let mut held = 0;
+    // chiacraft (ancestor drop, `core:lod_drop_covered`): a split is charged its children, less the parent
+    // only where the last pick let the parent go (`drop_gone`: below the kept levels, not a stand-in, all
+    // four children shown for `DROP_HOLD`): till then it covers and stays resident. Off: children less
+    // parent, the leaves alone.
+    let (mut shown_held, mut new_held) = (0u64, 0u64);
+    // A shown split refused: no new split behind it takes room (the edge never swaps a shown split for a new one).
+    let mut shown_refused = false;
+    // chiacraft (cap edge, 12-12): without the drop key, once a split is refused no farther split takes room (the
+    // far edge coarsens as one band from the outside in), and a split the last pick did not make fits only under
+    // `CAP_BAND` of the cap. Before, a refused split let smaller farther ones in after it, and which one was refused
+    // changed pick to pick as tile sizes moved (`CAP_BAND`).
+    let new_cap = (total_cap as f64 * CAP_BAND) as usize;
+    while let Some((_, key)) = queue.pop() {
+        let children = key.children().map(|child| in_range(child).then_some(child));
+        let sum = children.iter().flatten().map(quads_of).sum::<usize>();
+        let goes = !drop || ctx.drop_gone.contains(&key);
+        let added = if goes { sum.saturating_sub(quads_of(&key)) } else { sum };
+        let shown = drop && shown_above.contains(&key);
+        let next = quads.saturating_add(added);
+        if !drop && (next > total_cap || next > new_cap && !children.iter().flatten().any(|c| ctx.last.contains(c))) {
+            // No later candidate can be admitted on this path. Count the rest
+            // without popping the heap and estimating every child's mesh.
+            let remaining = queue.len() + 1;
+            held += remaining;
+            new_held += remaining as u64;
+            break;
+        }
+        if drop && (next > total_cap || shown_refused && !shown) {
+            // A new split held changes nothing on screen; a shown one held merges (the farthest first).
+            if shown {
+                shown_held += 1;
+                shown_refused = true;
+            } else {
+                new_held += 1;
+            }
+            held += 1;
+            continue;
+        }
+        quads = next;
+        for child in children.into_iter().flatten() {
+            push(child, &mut tree, &mut queue);
+        }
+    }
+    SHOWN_HELD.fetch_add(shown_held, std::sync::atomic::Ordering::Relaxed);
+    SHOWN_HELD_SECOND.fetch_add(shown_held, std::sync::atomic::Ordering::Relaxed);
+    NEW_HELD_SECOND.fetch_add(new_held, std::sync::atomic::Ordering::Relaxed);
+    if flap_log() {
+        let _log = crate::diag::part("lod log lines");
+        log::info!(
+            "lod by distance: tree {}, ~{:.2}M quads (cap {:.2}M, {held} splits held, {shown_held} of them shown), unit {} base {}",
+            tree.len(),
+            quads as f64 / 1e6,
+            total_cap as f64 / 1e6,
+            rule.0,
+            rule.1
+        );
+    }
+    flight::path_share(0.0, 0.0);
+    tree
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct LodView {
     pos: DVec3,
@@ -4213,6 +5446,16 @@ struct LodView {
 
 // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
 impl LodView {
+    /// chiacraft (pick cost, P2, `core:lod_pick_step`): `similar`, with the camera's step for a new pick in blocks.
+    fn similar_step(self, other: Self, step: f64) -> bool {
+        self.hide == other.hide
+            && self.ring == other.ring
+            && self.reach == other.reach
+            && self.pos.distance_squared(other.pos) < step * step
+            && (self.tiles_per_screen - other.tiles_per_screen).abs() <= self.tiles_per_screen * 0.02
+            && self.projection.abs_diff_eq(other.projection, 0.02)
+    }
+
     fn similar(self, other: Self) -> bool {
         self.hide == other.hide
             && self.ring == other.ring
@@ -4378,6 +5621,7 @@ pub(crate) fn import_regions(dim: u32) -> Option<std::sync::Arc<FxHashSet<IVec2>
 pub(crate) struct ImportSites {
     /// The client's saved columns of this dimension (`Lod::columns`).
     columns: Arc<SavedColumns>,
+    grid: Option<Arc<ImportGrid>>,
     /// Index regions listed and not in yet (`Lod::import_pending`): their columns are on their way.
     pending: FxHashSet<IVec2>,
 }
@@ -4398,6 +5642,25 @@ pub(crate) enum Site {
 }
 
 impl ImportSites {
+    // Only cache procedural groves entirely beyond the imported footprint.
+    // A saved or pending column anywhere under a crown can suppress a tree.
+    fn procedural(&self, key: TileKey, pad: i32) -> bool {
+        let lo = key.origin() - pad;
+        let side = key.size() + 2 * pad;
+        let hi = lo + side;
+        self.pending.is_empty()
+            && !self.grid.as_deref().and_then(|g| g.as_ref()).is_some_and(|g| g.overlaps(lo, hi))
+            && !self.columns.any_in(lo.x, lo.y, side, side)
+    }
+
+    /// Offset the roots of generated templates by the same amount as their ground.
+    fn root_shift(&self, p: IVec2, height: i32) -> i32 {
+        let Some((anchor, weight)) = self.grid.as_deref().and_then(|g| g.as_ref()).and_then(|g| g.edge_height(p)) else {
+            return 0;
+        };
+        ((anchor as i32 - height) as f32 * (weight as f32 / 65535.0)).round() as i32
+    }
+
     pub(crate) fn site(&self, p: IVec2) -> Site {
         if !self.pending.is_empty()
             && self
@@ -4405,7 +5668,9 @@ impl ImportSites {
                 .contains(&p.div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS)))
         {
             Site::Pending
-        } else if self.columns.contains(p.x, p.y) {
+        } else if self.columns.contains(p.x, p.y)
+            || self.grid.as_deref().and_then(|g| g.as_ref()).is_some_and(|g| g.cell(p.x, p.y).is_some())
+        {
             Site::Imported
         } else {
             Site::Ours
@@ -4422,9 +5687,11 @@ impl ImportSites {
 
     /// For the far tile cache's key (`cache::Entry::new`): over tile `key` and a pad round it (crowns
     /// across its edge), which regions are on their way and which hold saved columns there.
-    pub(crate) fn sig(&self, key: TileKey) -> u64 {
+    /// Return whether this footprint still intersects a pending region alongside its hash.
+    pub(crate) fn sig(&self, key: TileKey) -> (u64, bool) {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut pending = false;
         let pad = key.size().max(256);
         let (lo, hi) = (key.origin() - pad, key.origin() + key.size() - 1 + pad);
         let (a, b) = (lo.div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS)), hi.div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS)));
@@ -4435,21 +5702,23 @@ impl ImportSites {
                 let any = self
                     .columns
                     .any_in(r0.x, r0.y, r1.x - r0.x + 1, r1.y - r0.y + 1);
-                (self.pending.contains(&r), any).hash(&mut h);
+                let waiting = self.pending.contains(&r);
+                pending |= waiting;
+                (waiting, any).hash(&mut h);
             }
         }
-        h.finish() | 1
+        (h.finish() | 1, pending)
     }
 }
 
 /// chiacraft (far-trees-past-import): for the far tile cache's key, what our far trees over tile `key`
 /// of dimension `dim` depend on: 0 outside an imported world or with the key off, else whether the
 /// server's list has come (`sites`) and `ImportSites::sig`.
-pub(crate) fn past_import_sig(dim: u32, key: TileKey, sites: Option<&ImportSites>) -> u64 {
+pub(crate) fn past_import_sig(dim: u32, key: TileKey, sites: Option<&ImportSites>) -> (u64, bool) {
     if !imported(dim) || !far_trees_past_import() {
-        return 0;
+        return (0, false);
     }
-    sites.map_or(2, |s| s.sig(key))
+    sites.map_or((2, true), |s| s.sig(key))
 }
 
 /// Whether dimension `dim`'s world is an imported one (`IMPORTED_DIMS`).
@@ -4481,12 +5750,16 @@ pub struct Lod {
     /// its edges came and went frame by frame, so the workers dropped jobs still wanted and they
     /// were asked again without end (ffb, 11-29: 96,000 a 10 s, the start never settled).
     alive_seen: FxHashMap<TileKey, Instant>,
+    // Reuse the change lists between picks. Only the frame thread mutates alive_seen.
+    alive_added: Vec<TileKey>,
+    alive_expired: Vec<TileKey>,
     dropped: u64,
     /// chiacraft (job-backpressure, 12-06, the flight measure): when each tile in flight was asked;
     /// tiles made that came back (meshed or far) and of them those no longer wanted when they came
     /// (not alive, not shown: the camera had moved past, the work wasted); the asked-to-shown times
     /// (ms) of fine tiles (L0, L1) shown near the camera since the last flight sample.
     asked_at: FxHashMap<TileKey, Instant>,
+    slot_trace: trace::Slots,
     made_back: u64,
     made_unwanted: u64,
     fine_shown_ms: Vec<f32>,
@@ -4497,6 +5770,11 @@ pub struct Lod {
     arrive_ms: f64,
     heights_at: (f64, f64),
     held: [u64; 4],
+    /// chiacraft (lod-error-order, 12-11): `error_ranked` calls, tiles ranked, ns spent and the longest call's ns
+    /// since the last churn line.
+    order_probe: [u64; 4],
+    /// chiacraft (lod-error-order, 12-11): asks so far, the GPU queue's last tie-break (`JobOrder`).
+    ask_seq: u64,
     held_fast: bool,
     /// chiacraft (import-hold, 12-08): an imported world's saved index regions the server said are
     /// on their way (`ToClient::LodRegions`) and not in yet, of dimension `import_pending_dim`; the
@@ -4508,9 +5786,22 @@ pub struct Lod {
     /// (`import_sites`), with what it was made from; dropped before the columns change, so the store
     /// isn't copied for it (`Arc::make_mut`).
     import_sites: Option<(ImportSitesFrom, Arc<ImportSites>)>,
+    import_grid: Option<(u32, Arc<ImportGrid>)>,
     import_held: FxHashMap<TileKey, Instant>,
     import_wake: Option<Instant>,
     import_probe: ImportHoldProbe,
+    /// chiacraft (column settle, `column_settle`): made tiles stale by saved columns only, the wake for
+    /// the first to settle, and tiles waited / asked settled / asked at the cap / longest wait ms.
+    column_stale: FxHashMap<TileKey, ColumnMark>,
+    column_wake: Option<Instant>,
+    settle_probe: [u64; 4],
+    /// chiacraft (rf1 hole fix, 12-11): formula stand-ins over pending imported regions, swapped once
+    /// the moment their regions land, and how long each showed (`standin_shown_ms`, `standin_swap_ms`:
+    /// landed to its replacement shown) for the `lod import stand-ins` line.
+    standins: FxHashMap<TileKey, StandIn>,
+    standin_shown_ms: Vec<u32>,
+    standin_swap_ms: Vec<u32>,
+    standins_gone: usize,
     /// chiacraft (lod-ab diagnostic): picks made and tiles new to the alive set since the last churn log.
     picks: u64,
     alive_new: u64,
@@ -4528,6 +5819,9 @@ pub struct Lod {
     /// chiacraft (cover-batch, 12-10, `core:cover_texels_batch`): since when the terrain has waited
     /// for the join's texture preload (`GameTextures::preloaded`), at most `PRELOAD_WAIT`.
     shapes_held: Option<Instant>,
+    /// chiacraft (rf1, `core:lod_desc_early`): frames the first far dispatch waited for the biome floors
+    /// (with tiles to make), till it is logged once.
+    desc_waited: Option<u32>,
     baking: Option<Receiver<forest::Atlases>>,
     /// chiacraft (lod-ab, 11-28): the biome colours the forest atlases were last baked with, a
     /// bake again under way when they changed (the seasons' leaves, `set_biome_tints`), and its
@@ -4538,11 +5832,18 @@ pub struct Lod {
     rebaking: Option<(Receiver<forest::Atlases>, Instant)>,
     refill: std::collections::VecDeque<(usize, Vec<Vec<u8>>)>,
     /// Drawn height bounds guide priorities, never conservative visibility bounds.
-    ready: FxHashMap<TileKey, ReadyTile>,
+    ready: ReadyMap,
     /// chiacraft (far-tree-cover, 12-07): far tiles uploaded whose CPU groves haven't come yet, and
     /// since when: they don't replace a tile already covering their place till then (`showable`),
     /// at most `GROVE_WAIT`.
     grove_wait: FxHashMap<TileKey, Instant>,
+    /// chiacraft (TP1, 12-11): shown far tiles made again, held till ground and groves are in (`RemakeHold`); those
+    /// sent back to the inbox after `GROVE_WAIT` (uploaded as before); held, swapped, timed out, dropped (gone or a
+    /// failed swap), the longest wait (ms) since the last `lod held tiles` line.
+    remake_hold: FxHashMap<TileKey, RemakeHold>,
+    remake_expired: FxHashSet<TileKey>,
+    remake_counts: [u64; 4],
+    remake_max_ms: u128,
     /// chiacraft (far-tree-cover, 12-07): far tiles uploaded before their groves, and since when
     /// each has been drawn without them (`frontier`): the bare time, logged (`groves_bare_log`).
     groves_missing: FxHashSet<TileKey>,
@@ -4552,6 +5853,11 @@ pub struct Lod {
     bare_after_cap: u32,
     /// Far tiles whose groves came before their ground was uploaded (`grove_wait` skips them).
     groves_early: FxHashSet<TileKey>,
+    /// chiacraft (grove seq, 12-11): groves that came in for a made tile being made again (asked, its ground not back),
+    /// with their job's number, kept for that ground (`BuiltTile::Far`'s number): beside `groves_early`, which notes
+    /// only tiles not made. And how many grounds took theirs, for the `lod remake swap` line.
+    groves_next: FxHashMap<TileKey, (u64, Vec<[u32; 4]>)>,
+    groves_next_used: u64,
     /// Far tiles shown at the cap without their groves, since when (logged when they come).
     groves_capped: FxHashMap<TileKey, Instant>,
     /// chiacraft (ringbudget, 12-03): each tile's quads as last meshed, uploaded or not, so the
@@ -4585,6 +5891,17 @@ pub struct Lod {
     pending: FxHashSet<TileKey>,
     /// Tiles wanted, nearest first (the coarser first among tiles as near; chiacraft, lod-ab 11-29), and the view that selected them.
     wanted: Vec<TileKey>,
+    /// chiacraft (pick cost, P4, `core:lod_pick_lean`): `wanted` as a set, built once per pick and kept with it
+    /// (`outside_quads`, `merge_track` made it again each, three times a pick).
+    wanted_set: FxHashSet<TileKey>,
+    /// chiacraft (TP1 diagnostic, 12-11): the pick's tree while `change_frontier` runs, and a copy while
+    /// tiles a pick cut are tracked (`tp_held`: when each left; `tp_logged`: the last `lod held tiles` line).
+    cut_tree: FxHashSet<TileKey>,
+    tp_tree: FxHashSet<TileKey>,
+    tp_held: FxHashMap<TileKey, Instant>,
+    tp_logged: Option<Instant>,
+    /// chiacraft (two-class cap): the last `lod cap` line.
+    cap_logged: Option<Instant>,
     wanted_at: Option<LodView>,
     /// chiacraft (view-all, 12-06): the view being picked stands where the last one stood (within 2
     /// blocks): a turn in place, whose splits `select_in` keeps.
@@ -4593,6 +5910,8 @@ pub struct Lod {
     /// whether the pick since is the still one (`STILL_PICK`, no split hysteresis).
     moved_at: Instant,
     still_pick: bool,
+    /// True once a stationary selection has actually been applied, including worker picks.
+    still_applied: bool,
     // Ordinary-view tiles protected from eviction, and where they were last seen.
     remembered: FxHashMap<TileKey, DVec3>,
     /// chiacraft (lod-ab): spare tiles `make_room` let go, for the churn log.
@@ -4607,6 +5926,38 @@ pub struct Lod {
     zoom_only: FxHashSet<TileKey>,
     zooming: bool,
     dirty: bool,
+    /// chiacraft (pick cost, 12-11, `core:lod_pick_lean`): a tile was made (not a root): `cover` runs again on the
+    /// last pick's tree (`last_needed`), the whole pick only once `pick_refresh` has passed since the last one.
+    arrived: bool,
+    last_needed: FxHashSet<TileKey>,
+    last_full_pick: Option<Instant>,
+    owed_refresh: bool,
+    /// chiacraft (pick thread, 12-11, `core:lod_pick_thread`): the thread, while on; the changes its mirror hasn't
+    /// had (last-made quads, the cache's misses, the cached heights read again; `ready`'s are in `ReadyMap`); the
+    /// frame count and the epoch (bumped where a result in flight no longer fits: reset, cut, release, settings);
+    /// what it did since the last `lod pick thread` line (`thread_probe`: asks, results used, too old, the last
+    /// tree covered again for want of one, picks here; ages in frames, thread ms).
+    pick_thread: Option<pick_thread::PickThread>,
+    made_changed: Vec<TileKey>,
+    made_full: bool,
+    miss_changed: Vec<(TileKey, bool)>,
+    miss_cleared: bool,
+    heights_dirty: bool,
+    pick_frame: u64,
+    pick_epoch: u64,
+    thread_probe: [u64; 5],
+    thread_ages: Vec<u32>,
+    thread_ms: Vec<f32>,
+    /// chiacraft (pick cost, P0): picks by cause since the last `lod pick why` line (moved, other `dirty`,
+    /// arrivals that picked the whole tree, arrivals that only covered again, released), and every frame's lod
+    /// pick ms (0 without one).
+    pick_why: [u32; 5],
+    pick_ms: Vec<f32>,
+    pick_why_logged: Option<Instant>,
+    /// chiacraft (pick cost, P0): tiles within 512 b of the camera made, with when they were asked, till shown;
+    /// asked-to-shown ms of those shown since the last `lod pick why` line.
+    near_wait: FxHashMap<TileKey, Instant>,
+    near_shown_ms: Vec<f32>,
     max_level: u32,
     /// A bit per cube column around the camera's (`MASK_MARGIN` past the view, addressed
     /// modulo the window's width so it does not move with the camera): its cubes show its
@@ -4619,6 +5970,19 @@ pub struct Lod {
     /// chiacraft (lod-ab 11-29): whether the cubes show the ground in the disc `hide` leaves to them
     /// (`update_mask`). After a fast flight they don't, and the tiles there come back meanwhile.
     hide_covered: bool,
+    /// chiacraft (tp-ghost probe, 12-12, `core:hole_log`): the camera last frame, and when a teleport (a step over
+    /// `TP_STEP`) last landed, for `tp_probe`'s lines over the `TP_PROBE` after it.
+    tp_cam: Option<DVec3>,
+    tp_at: Option<Instant>,
+    /// chiacraft (soft tp, 12-12, `core:lod_soft_tp`): the camera last frame, and till when memsoft checks fast
+    /// after a teleport (`SOFT_TP_FAST`).
+    soft_tp_cam: Option<DVec3>,
+    soft_fast_until: Option<Instant>,
+    /// The cube columns taken this frame (`update_mask`), by the level of the far tile shown over each (the
+    /// last: none), and how many of them start a fade.
+    tp_taken: ([u32; 10], u32),
+    /// The whole seconds after the teleport `tp_probe` last wrote a line at (past `TP_PROBE`).
+    tp_sec: u64,
     /// chiacraft (lod-redesign, 12-09, part R, `core:ho_ring`): where the cubes end now (`lod_fade`),
     /// blocks across from the camera, and when it was last moved (`ring_radius`).
     ring: Option<(f32, Instant)>,
@@ -4661,7 +6025,7 @@ pub struct Lod {
     /// chiacraft (lod-ab N3, 11-29): columns whose ground the cubes just took (their mask slot) and
     /// since when: far tiles there thin out over `fade_len` in a dither the cubes' pixels complement,
     /// a byte each after the layers (`fade_words`; 255 done).
-    fading: FxHashMap<usize, Instant>,
+    fading: FxHashMap<usize, (Instant, Duration)>,
     /// chiacraft (lod-ab diagnostic, lu25: merge-on remade tiles without end at one pose): why
     /// tiles are asked for, logged every 10 s (`CHURN` names), and every key ever asked for.
     churn: [u32; 10],
@@ -4686,6 +6050,23 @@ pub struct Lod {
     /// chiacraft: `columns` merged per level (`merge`, `core:lod_merge`), and how many times
     /// they changed, so a tile made from older ones keeps nothing stale.
     merged: Arc<merge::Merged>,
+    /// chiacraft (rf1, `core:lod_column_intake`): the thread that makes the saved columns' store (`intake`).
+    intake: Option<intake::Intake>,
+    /// chiacraft (region-landing, 12-12): each message sent to the intake thread, in order: when it came to the
+    /// client, when it went to the thread, and the messages still in the thread then (the `lod region in` line).
+    intake_sent: std::collections::VecDeque<(Instant, Instant, usize)>,
+    /// chiacraft (LOD review F2, 12-11): `core:lod_column_intake` as this session first read it, kept till it
+    /// ends (`Lod::column_intake`). Toggled mid-session, off to on started the thread on an empty store that
+    /// took its first message as a reset; on to off left the thread's messages never taken, their regions
+    /// never in and `list_open` set. A change now takes effect at the next join.
+    intake_on: Option<bool>,
+    /// chiacraft (rf1 D, `core:lod_list_remake_hold`): tiles a whole list's slices hit, held (first and last
+    /// hit) till `release_list_holds`; whether a whole list is being taken, and the furthest column row it
+    /// reached; each tile's remakes by a list (`list_done`'s line).
+    list_holds: FxHashMap<TileKey, (Instant, Instant)>,
+    list_open: bool,
+    list_front: Option<i32>,
+    list_remakes: FxHashMap<TileKey, u32>,
     /// chiacraft (lod-ab step 2): `core:lod_merge` and `core:lod_crowns` as tiles were last made.
     mesh_form: Option<(bool, bool, bool, bool, bool, bool, bool, bool, u32, usize, u8, (u32, bool))>,
     columns_version: u64,
@@ -4734,8 +6115,120 @@ pub struct Lod {
     hidden: bool,
     /// chiacraft (lod-ab, 12-01, `core:lod_flap_log`): when each tile last left the shown set.
     left_at: FxHashMap<TileKey, Instant>,
+    /// chiacraft (merge hold, 12-11): every ancestor of a tile shown last frame, built before each pick's
+    /// `cover` under `core:lod_merge_hold` (empty otherwise).
+    frontier_above: FxHashSet<TileKey>,
+    /// chiacraft (merge hold fix, 12-11): since when each tile has been held, and those held in this cover pass
+    /// (a tile not held in a pass is forgotten: it or its children showed); the cap for this pass (`merge_hold_cap`).
+    hold_times: std::sync::Mutex<(FxHashMap<TileKey, Instant>, FxHashSet<TileKey>)>,
+    hold_cap: Duration,
+    /// chiacraft (masked parent, `core:lod_masked_parent`): parents drawn over part of themselves, beside
+    /// `frontier` (`MaskedParent`); and those `cover` masked in this pass, with their children's quadrants.
+    masked: FxHashMap<TileKey, MaskedParent>,
+    mask_pass: std::sync::Mutex<FxHashMap<TileKey, u8>>,
+    /// The area (in level-0 tiles) masked parents draw in this cover pass, so a parent above tells a child's
+    /// quadrant drawn whole by tiles and masked parents from one drawn in part.
+    mask_area: std::sync::atomic::AtomicU64,
+    /// The draw list holds a masked parent whose quadrants or fade change with time (remade each frame).
+    masked_moving: bool,
+    /// The `lod masked` line: when last written, and parents handed to the shown set or faded out since.
+    masked_log: (Option<Instant>, u64, u64),
+    /// The masked parent on whatever the key says (unit tests: the config isn't registered there).
+    masked_force: bool,
+    /// chiacraft (pick cost, P5): `frontier_above` was built for the pick running now (`select_by_distance`
+    /// reads it instead of building the same set).
+    frontier_above_fresh: bool,
+    /// chiacraft (merge hold, 12-11): MB kept over the pick by the hold, each pick with any, and how long each
+    /// stretch of picks with a hold lasted (ms), since the last `lod remake swap` line; the stretch going on.
+    merge_mb: Vec<f32>,
+    merge_spans: Vec<u64>,
+    merge_since: Option<Instant>,
+    /// chiacraft (merge hold, 12-11): the stretch going on: most tiles and MB kept at once, and its picks
+    /// (logged when it ends: `lod merge hold: let go`).
+    merge_stretch: (u64, f32, u32),
+    /// chiacraft (ancestor drop, `core:lod_drop_covered`): since when each split tile of the tree has had
+    /// all its children shown and none fading (`DROP_HOLD`).
+    covered_since: FxHashMap<TileKey, Instant>,
+    /// chiacraft (ancestor drop): the last pick's split tiles let go of (in the tree, not in `wanted`), those
+    /// kept as cover, and those kept for their level (`DROP_KEEP`).
+    drop_gone: FxHashSet<TileKey>,
+    /// chiacraft (cap1, 12-11, `core:drop_damp`): the `drop_gone` of the pick before the last (`damped_drop_gone`).
+    drop_gone_prev: FxHashSet<TileKey>,
+    /// chiacraft (rs1, 12-11, `core:refused_keeps_parent`): tiles whose upload was refused, and when: their
+    /// ancestors are not let go for `REFUSED_HOLD` (`drop_split`); with `core:hole_log`, whether their area
+    /// stayed drawn (`cover_probe`).
+    refused_at: FxHashMap<TileKey, Instant>,
+    /// chiacraft (rs1 cover, 12-11, `core:hole_log`): shown tiles freed off screen for room, and when, for the
+    /// cover probe: one found on screen with its area undrawn is a hole the room-making left.
+    freed_shown: FxHashMap<TileKey, Instant>,
+    /// chiacraft (rs1 cover, 12-11, the fold): ready ancestors a shown tile freed for room left in its place
+    /// (`memory_soft_fail`), when, and the freed tiles relying on each. Neither room-making nor the trim frees
+    /// one till each of its tiles is ready again or no longer wanted, or `COVER_HOLD` passes
+    /// (`prune_cover_held`, after each pick); cleared with the far land. tlRC (laptop x10, `relied` within one
+    /// pass): 24 freed-off-screen holes to 0, memory peak not higher.
+    cover_held: FxHashMap<TileKey, (Instant, Vec<TileKey>)>,
+    /// chiacraft (rs1 cover, 12-11, `core:hole_log`): every tile room-making freed in the last 5 s, and when, for
+    /// the dropped-cut probe (`dropped_probe`; tlRCon f790: a sky box at a "dropped" cut 0.6 s after a room pass).
+    room_freed_at: FxHashMap<TileKey, Instant>,
+    /// `dropped_probe`'s lines this second, and when the second began.
+    dropped_lines: (u32, Option<Instant>),
+    drop_covering: FxHashSet<TileKey>,
+    drop_kept: FxHashSet<TileKey>,
+    /// chiacraft (ancestor drop): tiles let go of since, to count those asked for again.
+    drop_ever: FxHashSet<TileKey>,
+    /// chiacraft (ancestor drop): a tile the pick wants as a leaf again while its children still show
+    /// (a merge): since when, till it is shown; then how long the children were held (ms).
+    merge_wait: FxHashMap<TileKey, Instant>,
+    merge_held_ms: Vec<u32>,
+    /// chiacraft (ancestor drop): the far memory share held by merge-waiting children outside the pick, a
+    /// sample a pick while any wait (`lod held`).
+    merge_outside: Vec<f32>,
+    /// chiacraft (ancestor drop): merge waits begun, tiles asked again after a drop, shown tiles a removal
+    /// was refused for (the ancestor gap), large one-pick cuts of the shown set, and their near-band tiles.
+    drop_counts: [u64; 6],
+    /// chiacraft (cut split, 12-11, Manager): one-pick cuts by kind since the last `lod held` line: fallback cuts
+    /// (the coarser tile split in the pick's tree: its children didn't cover) and their near-band tiles; rule merges
+    /// (not split: the distance rule merged them), their tiles and the nearest and farthest block taken.
+    cut_kinds: [u64; 4],
+    rule_range: (f64, f64),
+    /// chiacraft (ancestor drop): the pick's own estimate for the climb: outside the pick (stand-ins and
+    /// fades not wanted) and the unmade part of the tree, as shares (`pick_cap`, `select_by_distance`).
+    pick_outside: f64,
+    pick_unmade: f64,
+    held_logged: Option<Instant>,
+    /// chiacraft (lod-replay, 12-11, PR #6): `WEFT_LOD_RECORD`'s recorder of each pick's cover inputs (`replay`).
+    recorder: Option<Box<replay::Recorder>>,
+    /// chiacraft (lod-replay): the switches `cover` reads, taken once a pass (the replay sets the recorded ones).
+    cover_flags: CoverFlags,
+    /// chiacraft (lod-replay): the time a cover pass measures its holds' ages from (`keep_recent`, `merge_hold`),
+    /// one instant a pass so a replay can give the same ages.
+    cover_now: Instant,
+}
+
+/// chiacraft (lod-replay, 12-11): the config switches `Lod::cover` reads, as they were for a pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CoverFlags {
+    keep_partial: bool,
+    keep_recent: bool,
+    merge_hold: bool,
+    masked_parent: bool,
+}
+
+impl CoverFlags {
+    fn now() -> Self {
+        Self { keep_partial: keep_partial(), keep_recent: keep_recent(), merge_hold: merge_hold(), masked_parent: masked_parent() }
+    }
 }
 // tile-key: end skip
+
+/// chiacraft (TP1, 12-11): a shown far tile made again, held till its ground and its groves are both in
+/// (`remake_swap`): the new tile's ground (`custom`, with its `ReadyTile`) and the groves, whichever came first.
+/// No GPU slot is taken till the swap; the old slot stays the shown tile.
+struct RemakeHold {
+    custom: Option<(Vec<i32>, ReadyTile)>,
+    groves: Option<Vec<[u32; 4]>>,
+    since: Instant,
+}
 
 #[derive(Clone, Copy, Default)]
 struct ReadyTile {
@@ -4745,10 +6238,84 @@ struct ReadyTile {
     far: bool,
 }
 
+/// chiacraft (pick thread, 12-11, `core:lod_pick_thread`): the made far tiles, each insert and remove noted
+/// while `track` is on, so the pick thread's mirror (`pick_thread::Mirror`) gets every change. Reads go
+/// through `Deref`; there is no `DerefMut`, so a new way to change the map has to come through here. A tile's
+/// `y` and `quads` never change once made (`iter_mut_meta` is for `last_used`).
+#[derive(Default)]
+struct ReadyMap {
+    map: FxHashMap<TileKey, ReadyTile>,
+    changed: Vec<TileKey>,
+    cleared: bool,
+    track: bool,
+}
+
+impl std::ops::Deref for ReadyMap {
+    type Target = FxHashMap<TileKey, ReadyTile>;
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
+
+impl<'a> IntoIterator for &'a ReadyMap {
+    type Item = (&'a TileKey, &'a ReadyTile);
+    type IntoIter = std::collections::hash_map::Iter<'a, TileKey, ReadyTile>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.map.iter()
+    }
+}
+
+impl ReadyMap {
+    fn note(&mut self, key: TileKey) {
+        if self.track {
+            self.changed.push(key);
+        }
+    }
+    fn note_clear(&mut self) {
+        if self.track {
+            self.cleared = true;
+            self.changed.clear();
+        }
+    }
+    fn insert(&mut self, key: TileKey, tile: ReadyTile) -> Option<ReadyTile> {
+        self.note(key);
+        self.map.insert(key, tile)
+    }
+    fn remove(&mut self, key: &TileKey) -> Option<ReadyTile> {
+        let old = self.map.remove(key);
+        if old.is_some() {
+            self.note(*key);
+        }
+        old
+    }
+    #[cfg(test)]
+    fn clear(&mut self) {
+        self.note_clear();
+        self.map.clear();
+    }
+    fn drain(&mut self) -> std::collections::hash_map::Drain<'_, TileKey, ReadyTile> {
+        self.note_clear();
+        self.map.drain()
+    }
+    #[cfg(test)]
+    fn extend(&mut self, tiles: impl IntoIterator<Item = (TileKey, ReadyTile)>) {
+        for (key, tile) in tiles {
+            self.insert(key, tile);
+        }
+    }
+    /// Every tile, to change `last_used` (never `y` or `quads`, which the mirror keeps).
+    fn iter_mut_meta(&mut self) -> std::collections::hash_map::IterMut<'_, TileKey, ReadyTile> {
+        self.map.iter_mut()
+    }
+}
+
 struct Fade {
     fine: Vec<TileKey>,
     refining: bool,
     start: Instant,
+    // Snapshot the frame-time floor once. A slower frame must never move
+    // an existing transition backwards or resurrect a finished one.
+    duration: Duration,
     /// chiacraft (lod-morph): the fine tiles' height grids (`morph_grid`), those that have one.
     morph: Vec<(TileKey, Arc<[i32]>)>,
 }
@@ -4796,6 +6363,153 @@ impl Drop for Lod {
 }
 
 // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+/// chiacraft (lc1, 12-11, `core:pick_flip_probe`): the picks of the last 10 s against each other, for
+/// the laptop's standing churn (LC1: 4-6k tiles trimmed and asked again every 10 s, the wanted set the
+/// same size). Per pick: whether the wanted set changed, tiles in and out, and tiles back that the pick
+/// before had let go (an A-B-A flip); the cap and the quads outside the pick at their least and most.
+#[derive(Default)]
+struct PickFlips {
+    last: FxHashSet<TileKey>,
+    before: FxHashSet<TileKey>,
+    since: Option<Instant>,
+    picks: usize,
+    still: usize,
+    changed: usize,
+    still_changed: usize,
+    added: usize,
+    removed: usize,
+    back: usize,
+    distinct_back: FxHashSet<TileKey>,
+    cap: (usize, usize),
+    outside: (usize, usize),
+    /// Tiles in, then out: how many were (ready, shown, with cached heights, their parent ready, their
+    /// parent with cached heights) at the pick: names which of the pick's ready-dependent inputs moves.
+    tags: [[usize; 5]; 2],
+}
+
+/// `pick_flips`' tag bits: the tile ready, shown, with cached heights; its parent ready, with cached heights.
+const FLIP_TAGS: [&str; 5] = ["ready", "shown", "cached heights", "parent ready", "parent cached heights"];
+
+static PICK_FLIPS: std::sync::Mutex<Option<PickFlips>> = std::sync::Mutex::new(None);
+
+fn pick_flips(wanted: &[TileKey], still: bool, cap: usize, outside: usize, tag: impl Fn(TileKey) -> u8) {
+    let mut guard = PICK_FLIPS.lock().unwrap_or_else(|e| e.into_inner());
+    let f = guard.get_or_insert_with(|| PickFlips { cap: (usize::MAX, 0), outside: (usize::MAX, 0), ..Default::default() });
+    let now: FxHashSet<TileKey> = wanted.iter().copied().collect();
+    f.picks += 1;
+    f.still += usize::from(still);
+    let added = now.difference(&f.last).count();
+    let removed = f.last.difference(&now).count();
+    if added + removed > 0 && f.picks > 1 {
+        f.changed += 1;
+        f.still_changed += usize::from(still);
+        f.added += added;
+        f.removed += removed;
+        for (side, keys) in [(0, now.difference(&f.last)), (1, f.last.difference(&now))] {
+            for &k in keys {
+                let t = tag(k);
+                for (b, n) in f.tags[side].iter_mut().enumerate() {
+                    *n += usize::from(t >> b & 1 == 1);
+                }
+            }
+        }
+        for &k in now.difference(&f.last) {
+            if f.before.contains(&k) {
+                f.back += 1;
+                f.distinct_back.insert(k);
+            }
+        }
+    }
+    f.cap = (f.cap.0.min(cap), f.cap.1.max(cap));
+    f.outside = (f.outside.0.min(outside), f.outside.1.max(outside));
+    f.before = std::mem::replace(&mut f.last, now);
+    let since = *f.since.get_or_insert_with(Instant::now);
+    if since.elapsed() >= Duration::from_secs(10) {
+        let m = |q: usize| q as f64 / 1e6;
+        log::info!(
+            "lod pick flips: {} picks ({} still) in {:.1} s, {} changed the wanted set ({} still), {} tiles in and {} out, {} back that the pick before let go ({} distinct); cap {:.2}-{:.2}M quads, outside the pick {:.2}-{:.2}M",
+            f.picks,
+            f.still,
+            since.elapsed().as_secs_f64(),
+            f.changed,
+            f.still_changed,
+            f.added,
+            f.removed,
+            f.back,
+            f.distinct_back.len(),
+            m(f.cap.0),
+            m(f.cap.1),
+            m(f.outside.0),
+            m(f.outside.1),
+        );
+        let tags = |side: usize| {
+            FLIP_TAGS.iter().zip(f.tags[side]).map(|(name, n)| format!("{n} {name}")).collect::<Vec<_>>().join(", ")
+        };
+        log::info!("lod pick flips: tiles in were {}; tiles out were {}", tags(0), tags(1));
+        let (last, before) = (std::mem::take(&mut f.last), std::mem::take(&mut f.before));
+        *f = PickFlips { last, before, cap: (usize::MAX, 0), outside: (usize::MAX, 0), since: Some(Instant::now()), ..Default::default() };
+    }
+}
+
+/// chiacraft (rs1, 12-11, `core:refused_keeps_parent`): how long a refused upload keeps its ancestors.
+const REFUSED_HOLD: Duration = Duration::from_secs(10);
+
+/// chiacraft (rf13, 12-11): a fade's fine tiles in order, each with its morph grid (none yet: to make).
+type MorphSlots = Vec<(TileKey, Option<Arc<[i32]>>)>;
+
+/// chiacraft (rf13, 12-11): a `core:` switch that is off until set (`flag` is on when not registered).
+fn opt_in(name: &str) -> bool {
+    crate::config::try_by_name(name).is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+/// chiacraft (rf13, 12-11): one frontier change's morph grids, for the line past 5 ms: grids made and
+/// kept, their summed time (serial: as one thread would take; per grid, the cost `core:morph_fast`
+/// cuts), the made-after wall time (`core:morph_par`), and the largest group.
+#[derive(Default)]
+struct MorphStats {
+    made: usize,
+    kept: usize,
+    serial: std::time::Duration,
+    wall_new: std::time::Duration,
+    par: bool,
+    groups: usize,
+    largest: Option<(TileKey, bool, usize)>,
+}
+
+impl MorphStats {
+    fn note_group(&mut self, parent: TileKey, refining: bool, fine: usize) {
+        self.groups += 1;
+        if self.largest.is_none_or(|l| fine > l.2) {
+            self.largest = Some((parent, refining, fine));
+        }
+    }
+
+    fn log(&self) {
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+        let wall = if opt_in("core:morph_fast") || opt_in("core:morph_par") { self.wall_new } else { self.serial };
+        if self.made == 0 || ms(wall).max(ms(self.serial)) < 5.0 {
+            return;
+        }
+        let (lk, lr, ln) = self.largest.map_or((None, false, 0), |(k, r, n)| (Some(k), r, n));
+        log::debug!(
+            target: "load",
+            "lod morph: {} grids made, {} kept, in {} groups; serial {:.2} ms ({:.1} us a grid), wall {:.2} ms{}; largest group {:?} {} over {} fine (fast {}, par {})",
+            self.made,
+            self.kept,
+            self.groups,
+            ms(self.serial),
+            ms(self.serial) * 1000.0 / self.made as f64,
+            ms(wall),
+            if self.par { " on the pool" } else { "" },
+            lk,
+            if lr { "refining" } else { "coarsening" },
+            ln,
+            opt_in("core:morph_fast"),
+            opt_in("core:morph_par"),
+        );
+    }
+}
+
 impl Lod {
     /// chiacraft (first-compile-5): the distant tiles' shader once the GPU terrain is up after
     /// the join (`GpuTerrain::ready_now`): taken up at the next `update` as a world change is, the
@@ -4818,23 +6532,36 @@ impl Lod {
             picks_made: 0,
             alive: Alive::default(),
             alive_seen: FxHashMap::default(),
+            alive_added: Vec::new(),
+            alive_expired: Vec::new(),
             picks: 0,
             alive_new: 0,
             dropped: 0,
             asked_at: FxHashMap::default(),
+            slot_trace: trace::Slots::default(),
             made_back: 0,
             made_unwanted: 0,
             fine_shown_ms: Vec::new(),
             arrive_ms: 500.0,
             heights_at: (-64.0, 320.0),
             held: [0; 4],
+            order_probe: [0; 4],
+            ask_seq: 0,
             held_fast: false,
             import_pending: FxHashSet::default(),
             import_pending_dim: u32::MAX,
             import_sites: None,
+            import_grid: None,
             import_held: FxHashMap::default(),
             import_wake: None,
             import_probe: ImportHoldProbe::default(),
+            column_stale: FxHashMap::default(),
+            column_wake: None,
+            settle_probe: [0; 4],
+            standins: FxHashMap::default(),
+            standin_shown_ms: Vec::new(),
+            standin_swap_ms: Vec::new(),
+            standins_gone: 0,
             dim: u32::MAX,
             seed: 0,
             textures_seen: 0,
@@ -4843,19 +6570,26 @@ impl Lod {
             terrain: None,
             shaping: None,
             shapes_held: None,
+            desc_waited: None,
             baking: None,
             forest_tints: None,
             rebake_moved: 0,
             rebaking: None,
             refill: std::collections::VecDeque::new(),
-            ready: FxHashMap::default(),
+            ready: ReadyMap::default(),
             grove_wait: FxHashMap::default(),
+            remake_hold: FxHashMap::default(),
+            remake_expired: FxHashSet::default(),
+            remake_counts: [0; 4],
+            remake_max_ms: 0,
             groves_missing: FxHashSet::default(),
             bare_since: FxHashMap::default(),
             bare_ms: Vec::new(),
             uploaded_without: 0,
             bare_after_cap: 0,
             groves_early: FxHashSet::default(),
+            groves_next: FxHashMap::default(),
+            groves_next_used: 0,
             groves_capped: FxHashMap::default(),
             cached_heights: cache::Heights::default(),
             cache_misses: FxHashSet::default(),
@@ -4872,12 +6606,19 @@ impl Lod {
             generation: 0,
             pending: FxHashSet::default(),
             wanted: Vec::new(),
+            wanted_set: FxHashSet::default(),
+            cut_tree: FxHashSet::default(),
+            cap_logged: None,
+            tp_tree: FxHashSet::default(),
+            tp_held: FxHashMap::default(),
+            tp_logged: None,
             made_quads: FxHashMap::default(),
             made_sums: [(0, 0); MAX_LEVEL as usize + 1],
             wanted_at: None,
             turn_hold: false,
             moved_at: Instant::now(),
             still_pick: false,
+            still_applied: false,
             remembered: FxHashMap::default(),
             room_freed: 0,
             standin: FxHashSet::default(),
@@ -4885,6 +6626,26 @@ impl Lod {
             zoom_only: FxHashSet::default(),
             zooming: false,
             dirty: false,
+            arrived: false,
+            last_needed: FxHashSet::default(),
+            pick_thread: None,
+            made_changed: Vec::new(),
+            made_full: false,
+            miss_changed: Vec::new(),
+            miss_cleared: false,
+            heights_dirty: false,
+            pick_frame: 0,
+            pick_epoch: 0,
+            thread_probe: [0; 5],
+            thread_ages: Vec::new(),
+            thread_ms: Vec::new(),
+            last_full_pick: None,
+            owed_refresh: false,
+            pick_why: [0; 5],
+            pick_ms: Vec::new(),
+            pick_why_logged: None,
+            near_wait: FxHashMap::default(),
+            near_shown_ms: Vec::new(),
             max_level: 1,
             mask: Vec::new(),
             half: 0,
@@ -4892,6 +6653,12 @@ impl Lod {
             mask_changed: false,
             mask_logged: None,
             hide_covered: true,
+            tp_cam: None,
+            tp_at: None,
+            soft_tp_cam: None,
+            soft_fast_until: None,
+            tp_taken: ([0; 10], 0),
+            tp_sec: 0,
             ring: None,
             ring_logged: (0, None),
             covered_reach: 0,
@@ -4923,6 +6690,13 @@ impl Lod {
             columns_seen: false,
             import_wait: None,
             merged: Arc::default(),
+            intake: None,
+            intake_sent: std::collections::VecDeque::new(),
+            intake_on: None,
+            list_holds: FxHashMap::default(),
+            list_open: false,
+            list_front: None,
+            list_remakes: FxHashMap::default(),
             mesh_form: None,
             near: (IVec2::ZERO, 0),
             made_cells: FxHashMap::default(),
@@ -4949,6 +6723,43 @@ impl Lod {
             drop_logged: None,
             hidden: false,
             left_at: FxHashMap::default(),
+            frontier_above: FxHashSet::default(),
+            hold_times: std::sync::Mutex::new((FxHashMap::default(), FxHashSet::default())),
+            hold_cap: MERGE_HOLD_MAX,
+            masked: FxHashMap::default(),
+            mask_pass: std::sync::Mutex::new(FxHashMap::default()),
+            mask_area: std::sync::atomic::AtomicU64::new(0),
+            masked_moving: false,
+            masked_log: (None, 0, 0),
+            masked_force: false,
+            frontier_above_fresh: false,
+            merge_mb: Vec::new(),
+            merge_spans: Vec::new(),
+            merge_since: None,
+            merge_stretch: (0, 0.0, 0),
+            covered_since: FxHashMap::default(),
+            drop_gone: FxHashSet::default(),
+            drop_gone_prev: FxHashSet::default(),
+            refused_at: FxHashMap::default(),
+            freed_shown: FxHashMap::default(),
+            cover_held: FxHashMap::default(),
+            room_freed_at: FxHashMap::default(),
+            dropped_lines: (0, None),
+            drop_covering: FxHashSet::default(),
+            drop_kept: FxHashSet::default(),
+            drop_ever: FxHashSet::default(),
+            merge_wait: FxHashMap::default(),
+            merge_held_ms: Vec::new(),
+            merge_outside: Vec::new(),
+            drop_counts: [0; 6],
+            cut_kinds: [0; 4],
+            rule_range: (f64::MAX, 0.0),
+            pick_outside: 0.0,
+            pick_unmade: 0.0,
+            held_logged: None,
+            recorder: replay::Recorder::open(),
+            cover_flags: CoverFlags::now(),
+            cover_now: Instant::now(),
         }
     }
 
@@ -4956,7 +6767,19 @@ impl Lod {
     /// a whole list (chiacraft, lod-ab 11-28), every tile already made again by its first.
     /// chiacraft (lod-ab fb1): dimension `dim` is (or isn't) an imported world (`IMPORTED_DIMS`); on
     /// a change every tile is made again, as its far forest differs.
-    pub fn set_imported(&mut self, dim: u32, on: bool) {
+    pub fn set_imported(&mut self, dim: u32, grid: Vec<u8>) {
+        self.import_sites = None;
+        let on = !grid.is_empty();
+        self.import_grid = on.then(|| {
+            let decode = move || {
+                let far = FarTerrain::read(content(), &grid);
+                if far.is_none() {
+                    log::warn!("lod: invalid or oversized imported grid for dimension {dim}");
+                }
+                far
+            };
+            (dim, Arc::new(ImportGrid::new(Box::new(decode))))
+        });
         if dim >= 64 {
             return;
         }
@@ -4969,7 +6792,7 @@ impl Lod {
         // chiacraft (cube-ground, 12-08): known only after the imported bit is set, so the terrain
         // thread never sees "known, not imported" in an imported world (`core:import_wait_ms`).
         IMPORT_KNOWN.fetch_or(bit, std::sync::atomic::Ordering::Relaxed);
-        if new == old {
+        if new == old && !on {
             return;
         }
         self.import_wait = (on && !(self.columns_dim == dim && self.columns_seen)).then(|| (dim, Instant::now()));
@@ -4983,9 +6806,14 @@ impl Lod {
         );
         self.stale.extend(self.ready.keys().copied());
         self.stale.extend(self.pending.iter().copied());
+        self.column_stale.clear();
         if !self.stale.is_empty() {
             self.dirty = true;
         }
+    }
+
+    fn grid_for(&self, dim: u32) -> Option<Arc<ImportGrid>> {
+        self.import_grid.as_ref().filter(|(d, _)| *d == dim).map(|(_, grid)| grid.clone())
     }
 
     /// chiacraft (far-trees-past-import, 12-10): the far tree jobs' view of the import
@@ -5007,6 +6835,7 @@ impl Lod {
         }
         let sites = Arc::new(ImportSites {
             columns: self.columns.clone(),
+            grid: self.grid_for(self.dim),
             pending: if pending { self.import_pending.clone() } else { FxHashSet::default() },
         });
         self.import_sites = Some((from, sites.clone()));
@@ -5036,6 +6865,7 @@ impl Lod {
             if grown && dim == self.dim && imported(dim) && far_trees_past_import() {
                 self.stale.extend(self.ready.keys().copied());
                 self.stale.extend(self.pending.iter().copied());
+                self.column_stale.clear();
                 if !self.stale.is_empty() {
                     self.dirty = true;
                 }
@@ -5044,6 +6874,7 @@ impl Lod {
         if !pending.is_empty() {
             if dim != self.import_pending_dim {
                 self.import_pending.clear();
+                self.standins.clear();
                 self.import_pending_dim = dim;
             }
             if self.import_pending.is_empty() {
@@ -5058,6 +6889,41 @@ impl Lod {
                 self.import_region_in(IVec2::new(x, z));
             }
         }
+    }
+
+    /// chiacraft (region-landing, 12-12): a message's last slice taken from the intake thread (`core:lod_column_intake`,
+    /// on by default, so `Client::take_lod_columns`' own line never showed: tfRL1 had none): its first region, its
+    /// ring round the camera, and against the list's start when it came, went to the thread and was taken in.
+    fn region_in_probe(&mut self, dim: u32, regions: &[IVec2], columns: usize) {
+        let Some((came, sent, ahead)) = self.intake_sent.pop_front() else { return };
+        let (Some(since), Some(&r)) = (self.import_list_since(dim), regions.first()) else { return };
+        let at = self.wanted_at.map_or(IVec2::ZERO, |v| {
+            IVec2::new(v.pos.x.floor() as i32, v.pos.z.floor() as i32).div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS))
+        });
+        let d = r - at;
+        let ms = |a: Instant, b: Instant| b.saturating_duration_since(a).as_secs_f64() * 1000.0;
+        log::debug!(
+            target: "load",
+            "lod region in {} {}: ring {}, +{:.0} ms after the list, came +{:.0}, to the thread +{:.0}, on the thread and waiting {:.0} ms ({ahead} messages ahead of it there), {} columns in its last slice, {} regions; {} messages behind it",
+            r.x,
+            r.y,
+            d.x.abs().max(d.y.abs()),
+            ms(since, Instant::now()),
+            ms(since, came),
+            ms(since, sent),
+            ms(sent, Instant::now()),
+            columns,
+            regions.len(),
+            self.intake_sent.len()
+        );
+    }
+
+    /// chiacraft (region-landing, 12-12): when the whole list now on its way to dimension `dim` was named
+    /// (`set_regions`), while some of its regions are still to come.
+    pub fn import_list_since(&self, dim: u32) -> Option<Instant> {
+        (dim == self.import_pending_dim && !self.import_pending.is_empty())
+            .then_some(self.import_probe.since)
+            .flatten()
     }
 
     /// chiacraft (import-hold): region `r` is in; the probe logged when the last one is.
@@ -5076,26 +6942,54 @@ impl Lod {
                 let (a, b) = (key.origin() - pad, key.origin() + key.size() - 1 + pad);
                 a.x <= hi.x && b.x >= lo.x && a.y <= hi.y && b.y >= lo.y
             };
-            let near: Vec<TileKey> = self
-                .ready
-                .keys()
-                .chain(self.pending.iter())
-                .copied()
-                .filter(meets)
-                .collect();
-            self.stale.extend(near);
+            let near: Vec<TileKey> = self.ready.keys().chain(self.pending.iter()).copied().filter(meets).collect();
+            for k in &near {
+                self.column_stale.remove(k);
+            }
+            // chiacraft (rf1 D, `core:lod_list_remake_hold`): in a whole list, held with the rest and made
+            // again once (each region in marked them again: a tile near many, once a region).
+            if list_remake_hold() && self.list_open {
+                for key in near {
+                    self.list_hold(key);
+                }
+            } else {
+                self.stale.extend(near);
+            }
+        }
+        // chiacraft (rf1 hole fix, 12-11): a formula stand-in whose regions have all landed is made again now,
+        // once, not held by D to the list's end (RF1on2's 5.3 s stand-in).
+        let landed: Vec<TileKey> = self
+            .standins
+            .iter()
+            .filter(|(_, s)| s.landed.is_none())
+            .map(|(&k, _)| k)
+            .filter(|&k| !self.import_region_pending(k))
+            .collect();
+        let now = Instant::now();
+        for key in landed {
+            if let Some(s) = self.standins.get_mut(&key) {
+                s.landed = Some(now);
+            }
+            self.list_holds.remove(&key);
+            if self.ready.contains_key(&key) || self.pending.contains(&key) {
+                self.churn[3] += u32::from(self.stale.insert(key));
+            } else {
+                self.standins.remove(&key);
+            }
         }
         if self.import_pending.is_empty() {
             let p = &self.import_probe;
             log::info!(
-                "lod: import hold: {} regions in after {:.1} s; {} tiles held for them, {} asked when theirs came, {} past the limit ({} ms), longest {} ms",
+                "lod: import hold: {} regions in after {:.1} s; {} tiles held for them, {} asked when theirs came, {} past the limit ({} ms), longest {} ms; {} made at once with nothing drawn there (formula stand-ins, swapped as their regions landed), {} group-frames drawn by a coarser tile for a held child",
                 p.regions,
                 p.since.map_or(0.0, |t| t.elapsed().as_secs_f64()),
                 p.held,
                 p.released,
                 p.timed_out,
                 import_hold_ms(),
-                p.longest_ms
+                p.longest_ms,
+                p.holes_made,
+                HELD_FALLBACKS.swap(0, std::sync::atomic::Ordering::Relaxed)
             );
             self.import_held.clear();
             self.import_wake = None;
@@ -5107,21 +7001,150 @@ impl Lod {
     /// with its first slice and a tile asked then had formula land over the rest (tfallL0's posts,
     /// "0 tiles held").
     pub fn import_columns_in(&mut self, dim: u32, cols: &[crate::server::lod_tops::LodColumn]) {
-        if dim != self.import_pending_dim || self.import_pending.is_empty() {
-            return;
+        if dim == self.import_pending_dim && !self.import_pending.is_empty() {
+            let mut last = None;
+            for col in cols {
+                let r = IVec2::new(col.x, col.z).div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS));
+                if last != Some(r) {
+                    last = Some(r);
+                    self.import_region_in(r);
+                }
+            }
         }
-        let mut last = None;
-        for col in cols {
-            let r = IVec2::new(col.x, col.z).div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS));
-            if last != Some(r) {
-                last = Some(r);
+        self.list_maybe_done(dim);
+    }
+
+    /// chiacraft (rf1 D): a message of saved columns taken whole: the whole list is done when no region
+    /// of it is still on its way (a message a region: `list_done` after each let every hold go per region).
+    fn list_maybe_done(&mut self, dim: u32) {
+        if dim != self.import_pending_dim || self.import_pending.is_empty() {
+            self.list_done();
+        }
+    }
+
+    /// chiacraft (rf1, `core:lod_column_intake`): `import_columns_in` with the regions worked out on the
+    /// intake thread.
+    fn import_regions_in(&mut self, dim: u32, regions: &[IVec2]) {
+        if dim == self.import_pending_dim && !self.import_pending.is_empty() {
+            for &r in regions {
                 self.import_region_in(r);
             }
         }
+        self.list_maybe_done(dim);
     }
 
     /// chiacraft (import-hold): whether tile `key`'s columns (with its sampling border) reach into
     /// an imported region still on its way.
+    /// chiacraft (rf1 hole fix, 12-11): whether last frame's picture has land over tile `key`'s place: the
+    /// tile, a coarser tile over it, or shown tiles under it (two levels down) covering it all. The import
+    /// hold waits only where this is so: never with the sky showing through.
+    fn drawn_over(&self, key: TileKey) -> bool {
+        fn below(shown: &FxHashSet<TileKey>, k: TileKey, depth: u32) -> bool {
+            k.level > 0 && depth > 0 && k.children().iter().all(|&c| shown.contains(&c) || below(shown, c, depth - 1))
+        }
+        if self.frontier.contains(&key) {
+            return true;
+        }
+        let mut up = key;
+        while up.level < MAX_LEVEL {
+            up = up.parent();
+            if self.frontier.contains(&up) {
+                return true;
+            }
+        }
+        below(&self.frontier, key, 2)
+    }
+
+    /// While a nearby root is absent, its immediate child can fill the gap
+    /// sooner. Only prioritize tiles already requested for this view.
+    fn missing_near_cover(&self, key: TileKey, at: DVec2) -> bool {
+        key.level > 0
+            && (key.level == self.max_level || key.level + 1 == self.max_level)
+            && key.distance(at).0 <= NEAR_LANE_REACH
+            && !self.ready.contains_key(&key)
+            && (key.level == self.max_level || !self.ready.contains_key(&key.parent()))
+            && !self.drawn_over(key)
+    }
+
+    /// chiacraft (rf1 hole fix): whether tile `key`, or one under it, waits for its imported region
+    /// (`import_held`): not being made, so a group missing it must not be kept drawn without it (`cover`).
+    fn held_under(&self, key: TileKey) -> bool {
+        if self.import_held.is_empty() {
+            return false;
+        }
+        self.import_held.contains_key(&key)
+            || self.import_held.keys().any(|&h| {
+                if h.level >= key.level {
+                    return false;
+                }
+                let mut up = h;
+                while up.level < key.level {
+                    up = up.parent();
+                }
+                up == key
+            })
+    }
+
+    /// chiacraft (rf1 hole fix): tile `key` uploaded: a formula stand-in's first showing, or its real land
+    /// after its regions landed (how long the stand-in showed and how long after its regions it was
+    /// swapped go to the `lod import stand-ins` line, written once none is left).
+    fn standin_uploaded(&mut self, key: TileKey) {
+        let Some(s) = self.standins.get_mut(&key) else { return };
+        if !s.swap_asked {
+            s.shown.get_or_insert_with(Instant::now);
+            return;
+        }
+        let s = self.standins.remove(&key).expect("present");
+        let now = Instant::now();
+        let ms = |d: Duration| d.as_millis().min(u32::MAX as u128) as u32;
+        self.standin_shown_ms.push(ms(now - s.shown.unwrap_or(s.asked)));
+        self.standin_swap_ms.push(ms(now - s.landed.unwrap_or(now)));
+        if self.standins.is_empty() {
+            self.standins_log();
+        }
+    }
+
+    /// chiacraft (rf1 hole fix): once every region is in, a stand-in whose regions landed 10 s ago and whose
+    /// real land never came (it left the view, or was dropped) is no longer followed; the line is written
+    /// when none is left.
+    fn standins_tick(&mut self) {
+        if self.standins.is_empty() || !self.import_pending.is_empty() {
+            return;
+        }
+        let before = self.standins.len();
+        self.standins
+            .retain(|_, s| s.landed.is_none_or(|t| t.elapsed() < Duration::from_secs(10)));
+        self.standins_gone += before - self.standins.len();
+        if self.standins.is_empty() {
+            self.standins_log();
+        }
+    }
+
+    /// chiacraft (rf1 hole fix): the formula stand-ins since the last line: how many, how long they showed
+    /// (median, p90, longest) and how long after their regions landed their real land showed.
+    fn standins_log(&mut self) {
+        let (mut shown, mut swap) = (std::mem::take(&mut self.standin_shown_ms), std::mem::take(&mut self.standin_swap_ms));
+        let gone = std::mem::take(&mut self.standins_gone);
+        if shown.is_empty() {
+            if gone > 0 {
+                log::info!("lod import stand-ins: {gone} formula stand-ins left the view before their real land came");
+            }
+            return;
+        }
+        shown.sort_unstable();
+        swap.sort_unstable();
+        let q = |v: &[u32], f: f64| v[((v.len() - 1) as f64 * f).round() as usize];
+        log::info!(
+            "lod import stand-ins: {} far tiles shown from the formula over regions on their way: shown median {} ms, p90 {} ms, longest {} ms; real land shown after its regions landed: median {} ms, longest {} ms; {gone} left the view before it came",
+            shown.len(),
+            q(&shown, 0.5),
+            q(&shown, 0.9),
+            q(&shown, 1.0),
+            q(&swap, 0.5),
+            q(&swap, 1.0)
+        );
+    }
+
     fn import_region_pending(&self, key: TileKey) -> bool {
         let margin = sample_margin(key.level, self.terrain.as_deref().map_or(1, |t| t.detail_margin)).max((BORDER + 1) << key.level);
         let lo = (key.origin() - margin).div_euclid(IVec2::splat(IMPORT_REGION_BLOCKS));
@@ -5130,35 +7153,182 @@ impl Lod {
     }
 
     pub fn set_columns(&mut self, dim: u32, all: bool, part: bool, cols: &[LodColumn]) {
-        // chiacraft (far-trees-past-import): made again from the new columns (`import_sites`).
-        self.import_sites = None;
-        if all || dim != self.columns_dim {
+        if self.columns_reset(dim, all) {
             // chiacraft (lod-ab, step 2): paged to a swap file past `core:lod_memory` MB.
             self.columns = Arc::new(saved_memory().map_or_else(SavedColumns::default, SavedColumns::paged));
-            self.columns_dim = dim;
-            self.columns_seen = false;
-            self.merged.clear();
-            self.columns_version += 1;
-            // One still being made has the columns from before this, so it is made again too.
-            self.stale.extend(self.ready.keys().copied());
-            self.stale.extend(self.pending.iter().copied());
         }
+        // chiacraft (rf1, `core:lod_merge_versions`): the blocks made again stamped with a version past every
+        // job's, so their merged cells go stale by it (`merge::changed_after`), none marked here.
+        let versions = merge_versions();
+        // A change left unmarked is seen by the cells' versions from now on.
+        self.merged.set_versions(versions);
+        let stamp = versions.then(|| {
+            self.columns_version += 1;
+            self.columns_version
+        });
+        let changed = Arc::make_mut(&mut self.columns).set_at(
+            cols.iter()
+                .map(|col| (IVec2::new(col.x, col.z), (col.top != u32::MAX).then_some(col))),
+            stamp,
+        );
+        self.columns_taken(dim, all, part, !cols.is_empty(), &changed, versions);
+    }
+
+    /// chiacraft (rf1): a whole list, or another dimension, begins the saved columns again: true if so
+    /// (the caller puts the new store in place).
+    fn columns_reset(&mut self, dim: u32, all: bool) -> bool {
+        // chiacraft (far-trees-past-import): made again from the new columns (`import_sites`).
+        self.import_sites = None;
+        if !(all || dim != self.columns_dim) {
+            return false;
+        }
+        self.columns_dim = dim;
+        self.columns_seen = false;
+        self.merged.clear();
+        self.columns_version += 1;
+        self.column_stale.clear();
+        // chiacraft (rf1 D, `core:lod_list_remake_hold`): a whole list begins: its tiles held (`list_hold`),
+        // made again once the list has passed them, never from the nearly empty new store.
+        if all && list_remake_hold() {
+            self.list_open = true;
+            self.list_front = None;
+            let keys: Vec<TileKey> = self.ready.keys().chain(self.pending.iter()).copied().collect();
+            for key in keys {
+                self.list_hold(key);
+            }
+            return true;
+        }
+        // One still being made has the columns from before this, so it is made again too.
+        self.stale.extend(self.ready.keys().copied());
+        self.stale.extend(self.pending.iter().copied());
+        true
+    }
+
+    /// chiacraft (rf1 D, 12-11, `core:lod_list_remake_hold`): tile `key` hit by a slice of a whole list:
+    /// held, its old mesh shown, till `release_list_holds` lets it go (tfallTP1f1: L7 0 1 made again 133
+    /// times over one list's 17 s, a make each slice, "stale by columns 442").
+    fn list_hold(&mut self, key: TileKey) {
+        let now = Instant::now();
+        self.list_holds
+            .entry(key)
+            .and_modify(|(_, last)| *last = now)
+            .or_insert((now, now));
+    }
+
+    /// chiacraft (rf1 D): whether the whole list being taken has passed tile `key`'s columns (with its
+    /// sampling border). The server sends a whole list a region a message, nearest the players first
+    /// (`regions_near`), and names them first (`ToClient::LodRegions`): passed once no region the tile
+    /// reaches is still on its way (`import_region_pending`). With no such word, by store block rows
+    /// (a message's columns come in rows): every row before the one taken now is in.
+    fn list_passed(&self, key: TileKey) -> bool {
+        if self.import_pending_dim == self.columns_dim {
+            // Its far trees reach further (`import_region_in`'s pad, `far-trees-past-import`): a tile let go
+            // before the regions in that pad were in was held and made again as each came (tfallRF1on1: L6 3 1
+            // made 13 times over the list). Let go the first time once its own regions are in (its real land
+            // early, not the first mesh held for the whole pad); made again after that, once the pad's are.
+            if self.list_remakes.contains_key(&key) && imported(self.dim) && far_trees_past_import() {
+                let pad = key.size().max(256);
+                let r = IVec2::splat(IMPORT_REGION_BLOCKS);
+                let (lo, hi) = ((key.origin() - pad).div_euclid(r), (key.origin() + (key.size() - 1 + pad)).div_euclid(r));
+                if (lo.y..=hi.y).any(|z| (lo.x..=hi.x).any(|x| self.import_pending.contains(&IVec2::new(x, z)))) {
+                    return false;
+                }
+            }
+            return !self.import_region_pending(key);
+        }
+        let side = crate::server::lod_store::BLOCK_SIDE;
+        let margin = sample_margin(key.level, self.terrain.as_deref().map_or(1, |t| t.detail_margin));
+        let z1 = key.origin().y + key.size() + margin;
+        self.list_front
+            .is_some_and(|f| z1.div_euclid(side) < f.div_euclid(side))
+    }
+
+    /// chiacraft (rf1 D, `core:lod_list_remake_hold`): held tiles made again (marked stale, once) when the
+    /// list is done, or, once the list has passed their columns (`list_passed`), after `LIST_QUIET` with no
+    /// new hit or `LIST_CAP` after the first. Each frame, before the pick asks.
+    fn release_list_holds(&mut self) {
+        self.standins_tick();
+        if self.list_holds.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let open = self.list_open;
+        let go: Vec<TileKey> = self
+            .list_holds
+            .iter()
+            .filter(|&(&k, &(first, last))| {
+                !open
+                    || now - first >= LIST_LONG
+                    || self.list_passed(k) && (now - last >= LIST_QUIET || now - first >= LIST_CAP)
+            })
+            .map(|(&k, _)| k)
+            .collect();
+        for key in go {
+            self.list_holds.remove(&key);
+            if self.ready.contains_key(&key) || self.pending.contains(&key) {
+                self.list_mark(key);
+            }
+        }
+        if !self.stale.is_empty() {
+            self.dirty = true;
+        }
+    }
+
+    /// chiacraft (rf1 D): tile `key` marked stale by a whole list's columns, counted per tile for the
+    /// `lod list remakes` line (both ways, the key on or off).
+    fn list_mark(&mut self, key: TileKey) {
+        if self.stale.insert(key) {
+            self.churn[3] += 1;
+            *self.list_remakes.entry(key).or_default() += 1;
+        }
+    }
+
+    /// chiacraft (rf1 D): a message of saved columns taken whole: a list open ends (its holds all go next
+    /// frame) and its remakes per tile are logged.
+    fn list_done(&mut self) {
+        if !self.list_open && self.list_remakes.is_empty() {
+            return;
+        }
+        self.list_open = false;
+        self.list_front = None;
+        if self.list_remakes.is_empty() {
+            return;
+        }
+        let remakes = std::mem::take(&mut self.list_remakes);
+        let total: u32 = remakes.values().sum();
+        let (most, n) = remakes
+            .iter()
+            .max_by_key(|&(k, &n)| (n, k.level))
+            .map(|(&k, &n)| (k, n))
+            .expect("not empty");
+        log::info!(
+            "lod list remakes: {} tiles made again {total} times over the list, most {n} for one tile (L{} {} {}), {} held now ({})",
+            remakes.len(),
+            most.level,
+            most.x,
+            most.z,
+            self.list_holds.len(),
+            if list_remake_hold() { "held" } else { "not held" }
+        );
+    }
+
+    /// chiacraft (rf1): after a slice's columns went into the store, `changed` those that changed: the
+    /// cells over them (by marks, or by the blocks' versions with `versions`) and the tiles over them.
+    fn columns_taken(&mut self, dim: u32, all: bool, part: bool, any: bool, changed: &[IVec2], versions: bool) {
         let all = all || part && dim == self.columns_dim;
-        if !cols.is_empty() {
+        if any {
             self.columns_seen = true;
             if let Some((_, since)) = self.import_wait.take_if(|(d, _)| *d == dim) {
                 log::info!("lod: dimension {dim}'s saved columns came after {:.1} s: far land shown", since.elapsed().as_secs_f64());
                 self.dirty = true;
             }
         }
-        let changed = Arc::make_mut(&mut self.columns).set(
-            cols.iter()
-                .map(|col| (IVec2::new(col.x, col.z), (col.top != u32::MAX).then_some(col))),
-        );
-        for p in changed {
+        let settle = column_settle().is_some();
+        let now = Instant::now();
+        for &p in changed {
             let (x, z) = (p.x, p.y);
             self.columns_version += 1;
-            if !all {
+            if !all && !versions {
                 self.merged.forget(x, z, self.columns_version, MAX_LEVEL);
             }
             if all || self.ready.is_empty() && self.pending.is_empty() {
@@ -5173,6 +7343,9 @@ impl Lod {
                         let key = TileKey { level, x, z };
                         if self.ready.contains_key(&key) || self.pending.contains(&key) {
                             self.churn[3] += u32::from(self.stale.insert(key));
+                            if settle {
+                                self.column_mark(key, now);
+                            }
                         }
                     }
                 }
@@ -5183,6 +7356,93 @@ impl Lod {
         }
     }
 
+    /// chiacraft (column settle, `column_settle`): a tile marked stale by saved columns: when it was first and
+    /// last marked since it was last asked. One being made is marked too: its job has the old columns, and asked
+    /// again the moment it landed it was L6 (3,1)'s loop (tfallTP1sA/sB); once in, it waits like any made tile.
+    fn column_mark(&mut self, key: TileKey, now: Instant) {
+        if !self.ready.contains_key(&key) && !self.pending.contains(&key) {
+            return;
+        }
+        let m = self
+            .column_stale
+            .entry(key)
+            .or_insert(ColumnMark { first: now, last: now, marks: 0, waited: false });
+        m.last = now;
+        m.marks += 1;
+    }
+
+    /// chiacraft (F2): whether saved columns go through the intake thread this session: the key as first read,
+    /// kept till the session ends.
+    pub fn column_intake(&mut self) -> bool {
+        self.intake_latched(column_intake)
+    }
+
+    fn intake_latched(&mut self, read: impl FnOnce() -> bool) -> bool {
+        *self.intake_on.get_or_insert_with(read)
+    }
+
+    /// chiacraft (rf1, 12-11, `core:lod_column_intake`): a message of saved columns for the intake thread
+    /// (`intake`), which makes the store; `intake_take` brings its work in.
+    pub fn intake_send(&mut self, dim: u32, all: bool, part: bool, cols: Vec<LodColumn>, came: Instant) {
+        if self.intake.is_none() {
+            self.intake = intake::Intake::new(IMPORT_REGION_BLOCKS, saved_memory());
+        }
+        match &mut self.intake {
+            Some(i) => {
+                self.intake_sent.push_back((came, Instant::now(), self.intake_sent.len()));
+                i.send(intake::Message { dim, all, part, cols });
+            }
+            // No thread: on the frame, as before (a whole message at once).
+            None => {
+                self.set_columns(dim, all, part, &cols);
+                self.import_columns_in(dim, &cols);
+            }
+        }
+    }
+
+    /// chiacraft (rf1, `core:lod_column_intake`): messages still being taken in on the intake thread.
+    pub fn intake_busy(&self) -> bool {
+        self.intake.as_ref().is_some_and(intake::Intake::busy)
+    }
+
+    /// chiacraft (rf1, `core:lod_column_intake`): what the intake thread made, taken for at most `budget`:
+    /// its store copy swapped in, the blocks it made stamped, the bookkeeping of each slice in order.
+    /// The columns and first slices taken.
+    pub fn intake_take(&mut self, budget: Duration) -> (usize, usize) {
+        let t = Instant::now();
+        let (mut columns, mut firsts) = (0, 0);
+        while t.elapsed() < budget {
+            let Some(done) = self.intake.as_mut().and_then(intake::Intake::take) else { break };
+            let versions = merge_versions();
+            self.merged.set_versions(versions);
+            for slice in &done.slices {
+                // The thread began its store again on this slice; so does the bookkeeping.
+                self.columns_reset(slice.dim, slice.first && (slice.all || slice.reset));
+                let (all, part) = if slice.first { (slice.all, slice.part) } else { (false, true) };
+                self.columns_taken(slice.dim, all, part, slice.columns > 0, &slice.changed, versions);
+                if (!slice.first || slice.part && !slice.all)
+                    && let Some((lo, hi)) = slice.area
+                {
+                    self.columns_area_changed(lo, hi);
+                }
+                columns += slice.columns;
+                firsts += usize::from(slice.first);
+            }
+            // Stamped before any job has this copy: a job's columns version is past every block in it.
+            self.columns_version += 1;
+            let blocks: Vec<IVec2> = done.slices.iter().flat_map(|s| s.blocks.iter().copied()).collect();
+            done.store.stamp(&blocks, self.columns_version);
+            self.columns = done.store;
+            for slice in done.slices {
+                if let Some(regions) = slice.regions {
+                    self.region_in_probe(slice.dim, &regions, slice.columns);
+                    self.import_regions_in(slice.dim, &regions);
+                }
+            }
+        }
+        (columns, firsts)
+    }
+
     /// chiacraft (join-speed, 12-03): a later slice of a whole list of saved columns
     /// (`Client::take_lod_columns`) was added after other frames: the merged cells are made again
     /// and the tiles over its area (`lo..=hi`, block columns) that were made or asked since are
@@ -5191,8 +7451,13 @@ impl Lod {
     /// cleared at each slice freed ~1 GB at view 64 (an 842 ms frame in flight).
     pub fn columns_area_changed(&mut self, lo: IVec2, hi: IVec2) {
         self.columns_version += 1;
-        self.merged
-            .forget_area(lo, hi, self.columns_version, MAX_LEVEL);
+        // chiacraft (rf1, `core:lod_merge_versions`): the blocks carry their change (`set_columns`'s stamp).
+        if merge_versions() {
+            self.merged.set_versions(true);
+        } else {
+            self.merged
+                .forget_area(lo, hi, self.columns_version, MAX_LEVEL);
+        }
         if self.ready.is_empty() && self.pending.is_empty() {
             return;
         }
@@ -5211,8 +7476,24 @@ impl Lod {
             .filter(|k| hit(k))
             .copied()
             .collect();
+        // chiacraft (rf1 D, `core:lod_list_remake_hold`): held, not marked: made again once, after the list
+        // passed them (`release_list_holds`). Off: marked each slice, as before.
+        let hold = list_remake_hold();
+        let settle = column_settle().is_some();
+        let now = Instant::now();
+        if hold {
+            self.list_open = true;
+            self.list_front = Some(self.list_front.map_or(hi.y, |f| f.max(hi.y)));
+        }
         for key in keys {
-            self.churn[3] += u32::from(self.stale.insert(key));
+            if hold {
+                self.list_hold(key);
+            } else {
+                self.list_mark(key);
+                if settle {
+                    self.column_mark(key, now);
+                }
+            }
         }
         if !self.stale.is_empty() {
             self.dirty = true;
@@ -5258,6 +7539,10 @@ impl Lod {
                         .iter()
                         .any(|edit| tile_meets_edit(key, edit, detail_margin))
             });
+        let affected: Vec<TileKey> = affected.collect();
+        for k in &affected {
+            self.column_stale.remove(k);
+        }
         let before = self.stale.len();
         self.stale.extend(affected);
         self.churn[9] += (self.stale.len() - before) as u32;
@@ -5317,12 +7602,24 @@ impl Lod {
         }
         let pos = glam::DVec2::new(view.pos.x, view.pos.z);
         ordinary.sort_unstable_by_key(|(key, _)| (key.distance(pos).0.to_bits(), std::cmp::Reverse(key.level), *key));
+        // Saving while the lens is still held must keep its hints too.
+        let lens = self.zoom_only.iter().filter_map(|&key| {
+            let t = self.ready.get(&key)?;
+            (!t.far && !self.remembered.contains_key(&key)).then_some((key, t.y))
+        });
         let previous = self
             .cached_heights
             .iter()
-            .filter(|(key, _)| !self.remembered.contains_key(key) || !self.ready.contains_key(key))
+            .filter(|(key, _)| !(self.remembered.contains_key(key) || self.zoom_only.contains(key)) || !self.ready.contains_key(key))
             .map(|(&key, &y)| (key, y));
-        cache::write_heights(&self.cache_dir, self.dim, self.seed, terrain.signature, ordinary.into_iter().chain(previous));
+        cache::write_heights(&self.cache_dir, self.dim, self.seed, terrain.signature, ordinary.into_iter().chain(lens).chain(previous));
+    }
+
+    pub(super) fn weather_sample(&self, dim: u32, cell: IVec2) -> Option<(u16, i16)> {
+        if self.columns_dim != dim {
+            return None;
+        }
+        self.columns.weather_sample(cell)
     }
 
     pub fn columns_len(&self) -> usize {
@@ -5417,6 +7714,22 @@ impl Lod {
     ) {
         let cam = camera.pos;
         ahead::update(cam);
+        // chiacraft (soft tp, 12-12): a teleport starts memsoft's fast checks.
+        if soft_tp() {
+            if self.soft_tp_cam.is_some_and(|p| (cam - p).length() > TP_STEP) {
+                self.soft_fast_until = Some(Instant::now() + SOFT_TP_FAST);
+            }
+            self.soft_tp_cam = Some(cam);
+        }
+        // chiacraft (tp-ghost probe, 12-12, `core:hole_log`): a teleport starts `tp_probe`'s lines.
+        if super::world::ClientWorld::hole_log() {
+            if self.tp_cam.is_some_and(|p| (cam - p).length() > TP_STEP) {
+                self.tp_at = Some(Instant::now());
+                self.tp_sec = 0;
+                log::info!("lod tp probe: teleport to {:.0} {:.0} {:.0}", cam.x, cam.y, cam.z);
+            }
+            self.tp_cam = Some(cam);
+        }
         let c = content();
         let dim = world.dim;
         let reach = Self::distance();
@@ -5447,7 +7760,10 @@ impl Lod {
         if (reach != 0 && world_changed) || (reach == 0 && self.terrain.is_some()) {
             self.save_view();
             self.cached_heights.clear();
+            self.heights_dirty = true;
             self.cache_misses.clear();
+            self.miss_cleared = true;
+            self.miss_changed.clear();
             self.memory_min_level = 0;
             self.memory_retry = None;
             self.memory_recover = None;
@@ -5456,16 +7772,28 @@ impl Lod {
             self.soft_calm = None;
             self.soft_wait = SOFT_CLIMB;
             self.soft_lifted = None;
+            self.cover_held.clear();
+            self.refused_at.clear();
+            self.freed_shown.clear();
+            self.room_freed_at.clear();
             for (key, _) in self.ready.drain() {
                 render.remove_lod(key);
             }
+            self.pick_epoch += 1;
+            self.last_needed.clear();
+            self.band.clear();
+            self.band_rule = None;
             render.far_lod.invalidate_description(gpu);
             self.pending.clear();
             self.asked_at.clear();
+            self.slot_trace.clear();
             self.done = unbounded();
             self.inbox.clear();
             self.stale.clear();
+            self.column_stale.clear();
+            self.column_wake = None;
             self.wanted.clear();
+            self.wanted_set.clear();
             self.alive_seen.clear();
             self.asked.clear();
             self.made_cells.clear();
@@ -5479,10 +7807,12 @@ impl Lod {
             self.zooming = false;
             self.ground = None;
             self.mask.clear();
+            self.masked.clear();
             render.lod_draw.clear();
+            render.lod_masked.clear();
             render.lod_shadow_tiles.clear();
             render.invalidate_lod_sun();
-            render.set_forest(gpu, Vec::new());
+            render.clear_forest(gpu);
         }
         render.far_lod.collect(gpu);
         if reach == 0 {
@@ -5537,21 +7867,41 @@ impl Lod {
                 (self.terrain, self.baking) = self
                     .shader
                     .and_then(|s| TileTerrain::new(c, dim, seed, s, textures, tints, shapes))
-                    .map(|(terrain, rx)| (Arc::new(terrain), rx))
+                    .map(|(mut terrain, rx)| {
+                        // Custom GPU heights use only procedural inputs. Groves
+                        // additionally check the import footprint on the worker.
+                        if cache_pack::on() {
+                            terrain.far_inputs = Some(cache::FarInputs::new(
+                                &self.cache_dir, dim, seed, terrain.signature, &terrain.custom,
+                            ));
+                        }
+                        (Arc::new(terrain), rx)
+                    })
                     .unzip();
                 if let Some(terrain) = &self.terrain {
+                    TileTerrain::make_floors_early(terrain);
+                    self.desc_waited = desc_early().then_some(0);
                     let t0 = std::time::Instant::now();
                     self.cached_heights = cache::read_heights(&self.cache_dir, dim, seed, terrain.signature);
+                    self.heights_dirty = true;
                     log::debug!(target: "load", "distant terrain: cached heights read in {:.0} ms", t0.elapsed().as_secs_f64() * 1e3);
                 }
             }
         }
-        if let Some(images) = self.baking.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            render.set_forest(gpu, images);
+        if let Some(rx) = &self.baking
+            && render.upload_forest(gpu, rx.try_recv().ok())
+        {
             self.baking = None;
         }
         self.forest_colors(gpu, render, world, c);
+        // chiacraft (rf1, `core:lod_merge_versions`): what the merged cells' jobs go by.
+        self.merged.set_versions(merge_versions());
+        // chiacraft (rf1 D): tiles a whole list held, made again once it passed them.
+        self.release_list_holds();
         if self.terrain.is_none() {
+            // A reload can discard a settled view. The normal readiness update
+            // below won't run until the replacement terrain exists.
+            LOD_SETTLED.store(false, std::sync::atomic::Ordering::Relaxed);
             world.take_changed_columns();
             return;
         }
@@ -5618,6 +7968,7 @@ impl Lod {
             self.merged.clear();
             self.stale.extend(self.ready.keys().copied());
             self.stale.extend(self.pending.iter().copied());
+            self.column_stale.clear();
             if !self.stale.is_empty() {
                 self.dirty = true;
             }
@@ -5657,6 +8008,7 @@ impl Lod {
                 }
                 if self.ready.contains_key(&key) || self.pending.contains(&key) {
                     self.churn[4] += u32::from(self.stale.insert(key));
+                    self.column_stale.remove(&key);
                     self.dirty = true;
                 }
             }
@@ -5691,6 +8043,19 @@ impl Lod {
                 .max(0)
         };
         render.lod_shadow_hole = hide;
+        if let Some(at) = self.tp_at {
+            let (t, sec) = (at.elapsed(), at.elapsed().as_secs());
+            if t < TP_PROBE {
+                self.tp_probe(at, cam, hide, view, world);
+            } else if t < TP_PROBE_LONG {
+                if sec > self.tp_sec {
+                    self.tp_sec = sec;
+                    self.tp_probe(at, cam, hide, view, world);
+                }
+            } else {
+                self.tp_at = None;
+            }
+        }
         let upload_start = Instant::now();
         // An eased FOV can settle a few float steps below its target at high frame rates.
         let zooming = camera.fov < normal_fov - 0.01;
@@ -5699,10 +8064,44 @@ impl Lod {
         let mut far_built = 0;
         // chiacraft (far-tree-cover, 12-07): far tiles' groves made since (`far_groves`), into their tiles.
         // Only for tiles still wanted or shown: a tile cut since gets none, and none are kept for it.
-        for (key, trees) in far_groves().1.try_iter() {
+        let waiting_before = self.grove_wait.len();
+        for (key, seq, trees) in far_groves().1.try_iter() {
             // Groves often beat their tile's ground through the upload queue: noted, so its upload
             // doesn't wait for groves already in (ftc13: most of the 52 "the cap" lines).
             self.groves_missing.remove(&key);
+            // chiacraft (TP1 remake swap, 12-11): groves for a shown tile being made again (asked and not back, or
+            // its ground held): kept for the new tile, never written into the slot shown now; with its ground in,
+            // both swap in now. Not while the slot shown still waits for its own groves (`grove_wait`): those are
+            // its groves. Taken from it (tfallTP1f1: tiles shown in grove wait and asked again by the whole list's
+            // column slices), it stayed a flat canopy-coloured slab and out of the shown set's cover for 10.6 s.
+            if remake_swap()
+                && self.ready.contains_key(&key)
+                && !self.grove_wait.contains_key(&key)
+                && (self.remake_hold.contains_key(&key) || self.frontier.contains(&key) && self.pending.contains(&key))
+            {
+                let hold = self
+                    .remake_hold
+                    .entry(key)
+                    .or_insert_with(|| RemakeHold { custom: None, groves: None, since: Instant::now() });
+                match hold.custom.take() {
+                    Some((custom, tile)) => {
+                        let since = hold.since;
+                        self.remake_hold.remove(&key);
+                        self.remake_swap_now(gpu, render, key, custom, tile, trees, since);
+                    }
+                    None => hold.groves = Some(trees),
+                }
+                continue;
+            }
+            // chiacraft (grove seq, 12-11): a made tile being made again (asked, its ground not back): its new ground's
+            // groves, often in first (~30 ms against the upload queue), are kept for that ground (`groves_next`, by job
+            // number) as well as going into the slot shown, as before.
+            if self.ready.contains_key(&key) && self.pending.contains(&key) {
+                if self.groves_next.len() >= 1024 {
+                    self.groves_next.clear();
+                }
+                self.groves_next.insert(key, (seq, trees.clone()));
+            }
             if let Some(since) = self.bare_since.remove(&key) {
                 let ms = since.elapsed().as_millis() as u32;
                 // After the cap a tile stood in for it (a swap held 10 s); otherwise none did (first sight).
@@ -5736,6 +8135,36 @@ impl Lod {
                 render.set_far_trees(gpu, key, trees);
             }
         }
+        // chiacraft (TP1 remake swap, 12-11): holds whose tile went are dropped; groves held for a remake that came
+        // back as something else (cells, dropped, stale) go to the tile shown, as before; ground held past
+        // `GROVE_WAIT` goes back to the inbox and is uploaded as before (waiting for its groves hidden).
+        if !self.remake_hold.is_empty() {
+            let keys: Vec<TileKey> = self.remake_hold.keys().copied().collect();
+            for key in keys {
+                let Some(hold) = self.remake_hold.get(&key) else { continue };
+                let (ground, late) = (hold.custom.is_some(), hold.since.elapsed() >= GROVE_WAIT);
+                if !self.ready.contains_key(&key) {
+                    self.remake_hold.remove(&key);
+                    self.remake_counts[3] += 1;
+                } else if !ground
+                    && !self.pending.contains(&key)
+                    && let Some(hold) = self.remake_hold.remove(&key)
+                    && let Some(groves) = hold.groves
+                {
+                    self.grove_wait.remove(&key);
+                    render.set_far_trees(gpu, key, groves);
+                } else if ground
+                    && late
+                    && let Some(hold) = self.remake_hold.remove(&key)
+                    && let Some((custom, _)) = hold.custom
+                {
+                    self.remake_counts[2] += 1;
+                    self.remake_expired.insert(key);
+                    self.pending.insert(key);
+                    self.inbox.push(Ok(BuiltTile::Far(key, custom, true, 0)));
+                }
+            }
+        }
         if !self.grove_wait.is_empty() {
             let ready = &self.ready;
             let capped = &mut self.groves_capped;
@@ -5746,8 +8175,8 @@ impl Lod {
                 let late = since.elapsed() >= GROVE_WAIT;
                 if late {
                     let job = match grove_jobs().lock().get(key) {
-                        Some((at, false)) => format!("its job queued {} ms ago", at.elapsed().as_millis()),
-                        Some((at, true)) => format!("its job being made, queued {} ms ago", at.elapsed().as_millis()),
+                        Some((at, false, _)) => format!("its job queued {} ms ago", at.elapsed().as_millis()),
+                        Some((at, true, _)) => format!("its job being made, queued {} ms ago", at.elapsed().as_millis()),
                         None => "no job in the queue".into(),
                     };
                     log::info!("far trees: tile {key:?} shown without its groves after {} ms (the cap; {job})", GROVE_WAIT.as_millis());
@@ -5758,6 +8187,10 @@ impl Lod {
                 !late
             });
         }
+        // showable() can now replace an ancestor with its children. This drain and
+        // the timeout above only remove waits. Re-cover once for the whole batch,
+        // even when the last ground upload finished while the camera was still.
+        self.arrived |= self.grove_wait.len() < waiting_before;
         if !self.groves_missing.is_empty() {
             let now = Instant::now();
             let (ready, frontier, since) = (&self.ready, &self.frontier, &mut self.bare_since);
@@ -5786,11 +8219,13 @@ impl Lod {
             let resort = !flag("core:inbox_sort_once") || self.inbox.len() != before || self.inbox_sorted != Some(sorted_for);
             if self.inbox.len() > 1 && resort {
                 self.inbox_sorted = Some(sorted_for);
+                let mut inbox = std::mem::take(&mut self.inbox);
                 let wanted = self.alive.read();
                 let frontier = &self.frontier;
                 let p = glam::DVec2::new(cam.x, cam.z);
                 let near_first = near_first();
                 let stretch = (p, ahead::points().1);
+                let cover_first = near_lane() && backpressure::error_order();
                 let rank = |r: &TileResult| {
                     let key = match r {
                         Ok(BuiltTile::Meshed(m)) => m.key,
@@ -5802,9 +8237,11 @@ impl Lod {
                     // Sorted descending: popped from the end, the most needed last. Near first, the
                     // coarser first only among tiles as near (as `pick` asks them).
                     let (a, b) = if near_first { (near as i64, -(key.level as i64)) } else { (-(key.level as i64), near as i64) };
-                    (std::cmp::Reverse((!shown, a, b)), key)
+                    let cover = cover_first && shown && self.missing_near_cover(key, p);
+                    (std::cmp::Reverse((!shown, !cover, a, b)), key)
                 };
-                self.inbox.sort_by_cached_key(|r| rank(r));
+                inbox.sort_by_cached_key(rank);
+                self.inbox = inbox;
             }
         }
         while self.baking.is_none()
@@ -5817,7 +8254,16 @@ impl Lod {
             };
             self.pending.remove(&key);
             let asked_at = self.asked_at.remove(&key);
+            if !self.slot_trace.is_empty() {
+                self.slot_trace.remove(&key);
+            }
             if matches!(result, Ok(BuiltTile::Meshed(_) | BuiltTile::Far(..))) {
+                if let Some(t) = asked_at
+                    && key.distance(glam::DVec2::new(cam.x, cam.z)).0 < 512.0
+                    && self.near_wait.len() < 1 << 14
+                {
+                    self.near_wait.insert(key, t);
+                }
                 self.made_back += 1;
                 if let Some(t) = asked_at {
                     self.arrive_ms += (t.elapsed().as_secs_f64() * 1000.0 - self.arrive_ms) * 0.05;
@@ -5826,7 +8272,17 @@ impl Lod {
                     self.made_unwanted += 1;
                 }
             }
-            self.dirty = true;
+            // chiacraft (pick cost, `core:lod_pick_lean`): a finer tile made covers again on the last tree; a root
+            // (stand-ins hang on them), a failure or a drop picks the whole tree as before.
+            if pick_lean()
+                && !pick_refresh().is_zero()
+                && key.level < self.max_level
+                && matches!(result, Ok(BuiltTile::Meshed(_) | BuiltTile::Far(..)))
+            {
+                self.arrived = true;
+            } else {
+                self.dirty = true;
+            }
             trace::step(key, "popped", self.inbox.len(), false);
             timing::stamp(key, timing::Stage::Popped);
             if !zooming && self.zoom_only.contains(&key) {
@@ -5845,6 +8301,9 @@ impl Lod {
                 Ok(BuiltTile::Meshed(m)) => {
                     let q = m.quads.len() as u32;
                     let e = &mut self.made_sums[key.level as usize];
+                    if self.ready.track {
+                        self.made_changed.push(key);
+                    }
                     match self.made_quads.insert(key, q) {
                         Some(old) => e.0 = e.0 + q as usize - old as usize,
                         None => *e = (e.0 + q as usize, e.1 + 1),
@@ -5881,27 +8340,89 @@ impl Lod {
                     }
                     ReadyTile { y: m.y, quads: m.quads.len(), last_used: self.generation, far: false }
                 }
-                Ok(BuiltTile::Far(key, custom, trees)) => {
+                Ok(BuiltTile::Far(key, custom, trees, seq)) => {
+                    // chiacraft (TP1 remake swap, 12-11, tfallTP1d1 197.2 s): a shown tile made again isn't uploaded
+                    // without its groves: uploaded, it waited for them hidden (`showable`), and its group fell back to
+                    // a coarser tile, 64-534 shown tiles at once. The shown slot stays till both are in (`RemakeHold`).
+                    let expired = self.remake_expired.remove(&key);
+                    // Only over a slot with its groves in: one still waiting has nothing to keep.
+                    if trees
+                        && !expired
+                        && remake_swap()
+                        && grove_wait_on()
+                        && self.ready.contains_key(&key)
+                        && self.frontier.contains(&key)
+                        && !self.grove_wait.contains_key(&key)
+                    {
+                        let y = land.unwrap_or(0);
+                        let quads = super::world_render::far_lod::TILE_WORDS.div_ceil(4) as usize;
+                        let tile = ReadyTile { y: (y.saturating_sub(128), y.saturating_add(128)), quads, last_used: self.generation, far: true };
+                        let hold = self
+                            .remake_hold
+                            .entry(key)
+                            .or_insert_with(|| RemakeHold { custom: None, groves: None, since: Instant::now() });
+                        if let Some(groves) = hold.groves.take() {
+                            let since = hold.since;
+                            self.remake_hold.remove(&key);
+                            far_built += 1;
+                            self.remake_swap_now(gpu, render, key, custom, tile, groves, since);
+                        } else {
+                            hold.custom = Some((custom, tile));
+                            self.remake_counts[0] += 1;
+                            // Its job dropped while it was cut a moment (`grove_job_taken`): again now.
+                            if !grove_jobs().lock().contains_key(&key) && self.terrain.is_some() {
+                                let sites = self.import_sites();
+                                if let Some(terrain) = &self.terrain {
+                                    log::info!("far trees: tile {key:?} held for its groves with no grove job: sent again");
+                                    let seq = if seq == 0 { GROVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) } else { seq };
+                                    send_groves(terrain.clone(), key, seq, self.alive.clone(), sites);
+                                }
+                            }
+                        }
+                        timing::forget(key);
+                        continue;
+                    }
                     far_built += 1;
-                    if trees && !self.groves_early.contains(&key) {
+                    // chiacraft (grove seq, 12-11): a tile made again whose own groves (this ground's job) came in before
+                    // it: uploaded with them (`groves_next`). They went into the slot shown, and the new slot waited
+                    // hidden for groves already made, its job gone, sent again (CS0/CS1: L6 (3,1) 6 times each).
+                    let next = if trees && seq != 0 {
+                        self.groves_next
+                            .remove(&key)
+                            .filter(|g| g.0 == seq)
+                            .map(|g| g.1)
+                    } else {
+                        None
+                    };
+                    let with_groves = next.is_some();
+                    if with_groves {
+                        self.groves_next_used += 1;
+                        self.grove_wait.remove(&key);
+                    }
+                    if trees && !with_groves && !self.groves_early.contains(&key) {
                         if self.groves_missing.len() >= 4096 {
                             self.groves_missing.clear();
                         }
                         self.groves_missing.insert(key);
                         self.uploaded_without += 1;
                     }
-                    if trees && grove_wait_on() && !self.groves_early.remove(&key) {
+                    if trees && !with_groves && grove_wait_on() && !self.groves_early.remove(&key) {
                         self.grove_wait.insert(key, Instant::now());
                         // Its job dropped while it was cut a moment (`grove_job_taken`): again now.
                         if !grove_jobs().lock().contains_key(&key) && self.terrain.is_some() {
                             let sites = self.import_sites();
                             if let Some(terrain) = &self.terrain {
                                 log::info!("far trees: tile {key:?} uploaded with no grove job: sent again");
-                                send_groves(terrain.clone(), key, self.alive.clone(), sites);
+                                let seq = if seq == 0 { GROVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) } else { seq };
+                                send_groves(terrain.clone(), key, seq, self.alive.clone(), sites);
                             }
                         }
                     }
-                    if !render.upload_far_lod(gpu, key, custom, trees) {
+                    let uploaded = match next {
+                        Some(groves) => render.upload_far_lod_with_trees(gpu, key, custom, groves),
+                        None => render.upload_far_lod(gpu, key, custom, trees),
+                    };
+                    if !uploaded {
                         if memory_soft() {
                             self.memory_soft_fail(key, 0, true, render);
                         } else if self.free_standins(Some(key), render, |r| r.lod_budget_used() <= ROOM_SHARE) == 0 {
@@ -5922,11 +8443,16 @@ impl Lod {
                 Err(_) => {
                     timing::forget(key);
                     self.cache_misses.insert(key);
+                    if self.ready.track {
+                        self.miss_changed.push((key, true));
+                    }
                     self.churn[8] += 1;
                     continue;
                 }
             };
-            self.cache_misses.remove(&key);
+            if self.cache_misses.remove(&key) && self.ready.track {
+                self.miss_changed.push((key, false));
+            }
             trace::step(key, "uploaded", 0, true);
             timing::shown(key, matches!(tile, ReadyTile { far: true, .. }));
             if key.level <= 1
@@ -5940,11 +8466,15 @@ impl Lod {
                 self.cut(5, key, Instant::now());
             }
             self.ready.insert(key, tile);
+            self.standin_uploaded(key);
             if far_built >= FAR_TILES_PER_FRAME || upload_start.elapsed() >= upload_budget {
                 break;
             }
         }
         timing::report(self.pending.len(), self.inbox.len());
+        if !self.pending.is_empty() {
+            trace::slots(self.pending.iter(), &self.asked_at, glam::DVec2::new(cam.x, cam.z), &self.slot_trace);
+        }
         // chiacraft (lod-ab, 12-02): the tiles a screen holds by the window's pixels, not the world's
         // (smaller under render scale or an upscaler): a low render scale blurs, it doesn't coarsen
         // the far terrain (`screen`).
@@ -5976,7 +8506,10 @@ impl Lod {
         if (self.select_share < SELECT_SHARE || self.soft_freed[3] > 0)
             && self
                 .soft_checked
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+                .is_none_or(|t| {
+                    let fast = self.soft_fast_until.is_some_and(|u| Instant::now() < u);
+                    t.elapsed() >= if fast { SOFT_TP_EVERY } else { Duration::from_secs(1) }
+                })
         {
             let used = render.lod_budget_used();
             let now = Instant::now();
@@ -6016,11 +8549,46 @@ impl Lod {
             // chiacraft (memsoft headroom climb, 12-10): the share comes back a step only when what is
             // held without spares, plus the step and a margin, stays under `ROOM_SHARE`.
             let kept = (held[0] + held[1] + held[2] + held[3]) / 100.0;
-            let fits = kept + SOFT_SHARE_STEP + SOFT_CLIMB_MARGIN <= ROOM_SHARE;
+            // chiacraft (ancestor drop, 12-10, Horizon gap): with the cap honest, the step is tested on the
+            // pick's own estimate, not on ready memory (which reads low right after a jump): the share after
+            // the step, what is held outside the pick, and the margin times the tree's unmade part.
+            let (fits, climb) = if drop_covered() {
+                let terms = [
+                    self.select_share + SOFT_SHARE_STEP,
+                    self.pick_outside,
+                    SOFT_CLIMB_MARGIN * self.pick_unmade,
+                ];
+                let sum: f64 = terms.iter().sum();
+                // The term that blocks: the larger of the two over the step, or the step itself.
+                let blocker = if terms[1] >= terms[2] && terms[1] > 0.0 {
+                    "outside the pick"
+                } else if terms[2] > 0.0 {
+                    "the unmade margin"
+                } else {
+                    "the step"
+                };
+                (
+                    sum <= ROOM_SHARE,
+                    format!(
+                        "; climb {:.3} + outside {:.3} + margin {:.3} = {:.3} {} {:.2}{}",
+                        terms[0],
+                        terms[1],
+                        terms[2],
+                        sum,
+                        if sum <= ROOM_SHARE { "<=" } else { ">" },
+                        ROOM_SHARE,
+                        if sum <= ROOM_SHARE { String::new() } else { format!(" (blocked by {blocker})") }
+                    ),
+                )
+            } else {
+                (kept + SOFT_SHARE_STEP + SOFT_CLIMB_MARGIN <= ROOM_SHARE, String::new())
+            };
             let calm = self.soft_calm.is_none_or(|t| now - t >= self.soft_wait);
             let lift = self.select_share < SELECT_SHARE && fits && calm;
+            // chiacraft (rs1 cover, the fold): what `cover_held` keeps from room-making and the trim.
+            let held_quads: usize = self.cover_held.keys().filter_map(|k| self.ready.get(k)).map(|t| t.quads).sum();
             log::info!(
-                "lod memory soft: used {:.0}%, pick share {:.2}{}, next step after {} s calm; this second {} uploads refused, freed {} spares, {} stand-ins and {} shown tiles off screen; held {:.0}% picked, {:.0}% fading, {:.0}% stand-ins, {:.0}% shown not picked, {:.0}% spare",
+                "lod memory soft: used {:.0}%, pick share {:.2}{}, next step after {} s calm; this second {} uploads refused, freed {} spares, {} stand-ins and {} shown tiles off screen; held {:.0}% picked, {:.0}% fading, {:.0}% stand-ins, {:.0}% shown not picked, {:.0}% spare{}; frees refused: {} shown tiles with no cover, {} kept by the speed's margin ({:.0} b now); covers held {} ({:.2}M quads, {:.1}% of the budget)",
                 used * 100.0,
                 self.select_share,
                 if lift { " -> up a step" } else { "" },
@@ -6033,7 +8601,14 @@ impl Lod {
                 held[1],
                 held[2],
                 held[3],
-                held[4]
+                held[4],
+                climb,
+                FREE_NO_COVER.swap(0, std::sync::atomic::Ordering::Relaxed),
+                FREE_LAG_KEPT.swap(0, std::sync::atomic::Ordering::Relaxed),
+                if free_cover() { (64.0 + ahead::velocity().length() * (self.arrive_ms / 1000.0)).clamp(64.0, 512.0) } else { 64.0 },
+                self.cover_held.len(),
+                held_quads as f64 / 1e6,
+                100.0 * held_quads as f64 / super::world_render::lod_budget_quads().max(1) as f64
             );
             if lift {
                 self.select_share = (self.select_share + SOFT_SHARE_STEP).min(SELECT_SHARE);
@@ -6088,14 +8663,22 @@ impl Lod {
         // by `core:lod_split_keep` (up to 12.5% over the tile budget) kept whatever the way in had
         // split, so more than one set was stable. Once the view has stood `STILL_PICK`, picked again
         // without the hold; its first move brings the hold back.
-        if self.wanted_at.is_some_and(|v| selection.similar(v)) {
+        if self.wanted_at.is_some_and(|v| selection.similar(v) || (by_distance() && all_around() && selection.same_place(v))) {
             if !self.still_pick && self.moved_at.elapsed() >= STILL_PICK {
+                // Invalidate worker results that still use the moving split band.
+                if by_distance() {
+                    self.pick_epoch += 1;
+                }
                 self.still_pick = true;
                 self.dirty = true;
             }
         } else {
             self.moved_at = Instant::now();
+            if self.still_pick && by_distance() {
+                self.pick_epoch += 1;
+            }
             self.still_pick = false;
+            self.still_applied = false;
         }
         // chiacraft (lod-backpressure): tiles held for speed are asked once the camera slows (a stop
         // need not bring a new pick before the queue drains).
@@ -6108,10 +8691,16 @@ impl Lod {
             self.import_wake = None;
             self.dirty = true;
         }
+        // chiacraft (column settle): a tile waiting for its columns to settle is asked when they have.
+        if self.column_wake.is_some_and(|at| at <= Instant::now()) {
+            self.column_wake = None;
+            self.dirty = true;
+        }
         // chiacraft (lodturn, 12-07): all around the camera (`core:lod_all_around`) the pick has no direction: a turn
         // in place (same spot, lens, reach) keeps it and only takes the new view for the requests' order, instead of
         // picking, covering and trimming every far tile again each frame a turn lasts (`core:lod_turn_free`).
         let turned = !self.dirty
+            && !self.arrived
             && !released
             && turn_free()
             && all_around()
@@ -6121,22 +8710,68 @@ impl Lod {
         if turned {
             self.wanted_at = Some(selection);
         }
-        let changed = !turned
-            && (self.dirty
-                || released
-                || self
-                    .wanted_at
-                    .is_none_or(|previous| !selection.similar(previous)));
+        let step = pick_step();
+        let moved = self
+            .wanted_at
+            .is_none_or(|previous| !selection.similar_step(previous, step));
+        // chiacraft (pick cost, `core:lod_pick_lean`): a tree trailing tiles made (covered again only) is picked
+        // again once `pick_refresh` has passed.
+        let owed = pick_lean()
+            && self.last_full_pick.is_some_and(|t| t.elapsed() >= pick_refresh())
+            && self.owed_refresh;
+        // chiacraft (pick thread, `core:lod_pick_thread`): a result in hand is taken in on this frame.
+        self.pick_thread_sync();
+        self.pick_frame += 1;
+        let thread_done = self.pick_thread.as_ref().and_then(|t| t.take());
+        let wants = self.dirty || self.arrived || owed || released || moved;
+        let changed = !turned && wants || thread_done.is_some();
         let now = Instant::now();
         // chiacraft (lod-coarsen, 12-07): the frame time `fade_len`'s frame floor reads.
         if let Some(last) = self.last_update {
-            let dt = (now - last).as_micros().min(100_000) as u64;
+            let elapsed = now - last;
+            let dt = elapsed.as_micros().min(100_000) as u64;
             let old = FRAME_US.load(std::sync::atomic::Ordering::Relaxed);
+            // A single missed frame must not skip half a handover. Advance both
+            // sides together by at most two normal frames, allowing sustained low
+            // frame rates to adapt. Keep the zero-minimum time-only mode intact.
+            let step = Duration::from_micros(old.saturating_mul(2).max(33_334));
+            if elapsed > step && config::try_by_name("core:lod_fade_min_frames").is_none_or(|id| config::get(id) > 0.0) {
+                for fade in self.transitions.values_mut() {
+                    if last.saturating_duration_since(fade.start) < fade.duration {
+                        fade.start += elapsed - step;
+                    }
+                }
+                for start in self.first_shown.values_mut() {
+                    *start += elapsed - step;
+                }
+            }
             FRAME_US.store(if old == 0 { dt } else { (old * 7 + dt) / 8 }, std::sync::atomic::Ordering::Relaxed);
         }
         self.last_update = Some(now);
+        let mut frame_pick_ms = 0.0f32;
         if changed {
+            // chiacraft (pick cost): only tiles made since the last pick, which is recent: cover again on its tree.
+            let cover_only = pick_lean()
+                && !self.dirty
+                && !released
+                && !moved
+                && !owed
+                && self.last_full_pick.is_some()
+                && !self.last_needed.is_empty();
+            let why = if released {
+                4
+            } else if moved {
+                0
+            } else if self.dirty {
+                1
+            } else if cover_only {
+                3
+            } else {
+                2
+            };
+            self.pick_why[why] += 1;
             self.dirty = false;
+            self.arrived = false;
             // After a cut to the opposite view, its resident detail can show in the first frame.
             let cut = self.wanted_at.is_some_and(|v| {
                 v.projection
@@ -6175,10 +8810,96 @@ impl Lod {
             }
             // chiacraft (farrec, 12-07): the frame thread's share of a far re-pick and its frontier, in
             // `update split` (`--log frame=debug`).
+            // chiacraft (merge hold, 12-11; pick cost P5): where last frame's tiles stand, for `cover`'s hold and the
+            // cap's shown splits (`select_by_distance`), built once. The pick's top level first, as `pick` sets it.
+            let above_part = crate::diag::part("lod frontier: above");
+            self.frontier_above.clear();
+            let lean = pick_lean();
+            if merge_hold() || lean && drop_covered() {
+                if !cover_only {
+                    self.max_level = root_level(selection.reach);
+                }
+                for &k in &self.frontier {
+                    let mut up = k;
+                    while up.level < self.max_level {
+                        up = up.parent();
+                        if !self.frontier_above.insert(up) {
+                            break;
+                        }
+                    }
+                }
+            }
+            self.frontier_above_fresh = lean && drop_covered();
+            drop(above_part);
             let part = crate::diag::part("lod pick");
-            let mut needed = self.pick(selection, heights, normal);
-            // chiacraft (farbook): the inbox is re-sorted after a pick (core:inbox_sort_once).
-            self.picks_made += 1;
+            let pick_start = Instant::now();
+            // chiacraft (pick thread): the thread chooses for the plain all-around view; a release, a cut, a new lens or
+            // reach, zoom and import holds pick here. A result too old for the view now is dropped.
+            let thread_ok = self.pick_thread.is_some()
+                && normal.is_none()
+                && all_around()
+                && by_distance()
+                && !released
+                && !cut
+                && !other
+                && !self.import_wait.is_some_and(|(d, _)| d == self.dim);
+            if self.pick_thread.is_some() && (released || cut || other) {
+                self.pick_epoch += 1;
+            }
+            let done = match thread_done {
+                Some(done) if thread_ok && self.pick_fits(&done, selection) => Some(done),
+                Some(_) => {
+                    self.thread_probe[2] += 1;
+                    None
+                }
+                None => None,
+            };
+            let mut needed = if let Some(done) = done {
+                // Moved, or tiles came, since it was asked: ask for the view now, and use this one meanwhile.
+                if wants && !turned {
+                    self.ask_pick(selection, heights);
+                }
+                self.thread_probe[1] += 1;
+                if self.thread_ages.len() < 1 << 16 {
+                    self.thread_ages.push(self.pick_frame.saturating_sub(done.frame) as u32);
+                    self.thread_ms.push(done.ms);
+                }
+                let needed = self.pick_from(selection, heights, None, Some((done.needed, done.order)));
+                self.picks_made += 1;
+                self.last_needed.clone_from(&needed);
+                self.last_full_pick = Some(now);
+                self.owed_refresh = false;
+                needed
+            } else if cover_only {
+                if thread_ok {
+                    self.ask_pick(selection, heights);
+                }
+                self.owed_refresh = true;
+                self.last_needed.clone()
+            } else if thread_ok && !self.last_needed.is_empty() {
+                // Till the thread's tree comes, the last one covers again (the tiles made since show): never a frame
+                // with no tiles chosen.
+                self.ask_pick(selection, heights);
+                self.thread_probe[3] += 1;
+                self.last_needed.clone()
+            } else {
+                if self.pick_thread.is_some() {
+                    self.thread_probe[4] += 1;
+                }
+                let needed = self.pick(selection, heights, normal);
+                // chiacraft (farbook): the inbox is re-sorted after a pick (core:inbox_sort_once).
+                self.picks_made += 1;
+                if pick_lean() || self.pick_thread.is_some() {
+                    self.last_needed.clone_from(&needed);
+                    self.last_full_pick = Some(now);
+                    self.owed_refresh = false;
+                } else {
+                    self.last_needed.clear();
+                }
+                needed
+            };
+            self.frontier_above_fresh = false;
+            frame_pick_ms = pick_start.elapsed().as_secs_f32() * 1000.0;
             drop(part);
             let part = crate::diag::part("lod frontier");
             if released {
@@ -6187,8 +8908,59 @@ impl Lod {
             }
             let mut next = Vec::new();
             let sub = crate::diag::part("lod frontier: cover");
+            MERGE_HOLD_QUADS.store(0, std::sync::atomic::Ordering::Relaxed);
+            MERGE_HOLD_PICK_TILES.store(0, std::sync::atomic::Ordering::Relaxed);
+            self.hold_cap = merge_hold_cap(ahead::speed());
+            self.mask_pass.get_mut().unwrap().clear();
+            self.cover_flags = CoverFlags::now();
+            self.cover_now = Instant::now();
+            if let Some(mut r) = self.recorder.take() {
+                r.begin(self, selection, &needed);
+                self.recorder = Some(r);
+            }
             for &root in needed.iter().filter(|k| k.level == self.max_level) {
                 self.cover(root, &needed, &mut next);
+            }
+            let mask_pass = std::mem::take(self.mask_pass.get_mut().unwrap());
+            if let Some(mut r) = self.recorder.take() {
+                r.end(self, selection, &next, &mask_pass);
+                self.recorder = Some(r);
+            }
+            // chiacraft (merge hold fix): a tile not held in this pass is forgotten (it or its children showed).
+            {
+                let times = self.hold_times.get_mut().unwrap();
+                let held = std::mem::take(&mut times.1);
+                times.0.retain(|k, _| held.contains(k));
+            }
+            // chiacraft (merge hold): what the hold kept over the pick this time, in MB, and its stretches.
+            let held_quads = MERGE_HOLD_QUADS.load(std::sync::atomic::Ordering::Relaxed);
+            if held_quads > 0 {
+                let per_quad = super::world_render::lod_face_bytes() as f64
+                    / super::world_render::lod_budget_quads().max(1) as f64;
+                let mb = (held_quads as f64 * per_quad / 1048576.0) as f32;
+                if self.merge_mb.len() < 100_000 {
+                    self.merge_mb.push(mb);
+                }
+                self.merge_since.get_or_insert(now);
+                let tiles = MERGE_HOLD_PICK_TILES.load(std::sync::atomic::Ordering::Relaxed);
+                let st = &mut self.merge_stretch;
+                *st = (st.0.max(tiles), st.1.max(mb), st.2 + 1);
+            } else if let Some(since) = self.merge_since.take() {
+                let ms = (now - since).as_millis() as u64;
+                self.merge_spans.push(ms);
+                // chiacraft (merge hold, 12-11, Manager after tlMHac): one line per stretch let go of, so a
+                // hitch can be tied to (or cleared of) the release; short stretches only counted in the 10 s line.
+                let (tiles, mb, picks) = std::mem::take(&mut self.merge_stretch);
+                let relaxed = std::sync::atomic::Ordering::Relaxed;
+                let key_level = MERGE_HOLD_KEY_LEVEL.swap(0, relaxed);
+                let kept_level = MERGE_HOLD_KEPT_LEVEL.swap(0, relaxed);
+                let nearest = MERGE_HOLD_NEAREST.swap(u64::MAX, relaxed);
+                if ms >= 250 {
+                    log::info!(
+                        "lod merge hold: let go after {ms} ms, {picks} picks, most at once {tiles} tiles, {mb:.1} MB; held for up to L{key_level}, kept tiles up to L{kept_level}, nearest held tile {} b",
+                        if nearest == u64::MAX { -1 } else { nearest as i64 }
+                    );
+                }
             }
             drop(sub);
             let sub = crate::diag::part("lod frontier: change");
@@ -6199,31 +8971,78 @@ impl Lod {
                     self.first_shown.clear();
                 }
             }
-            if animate && !(cut && cut_keep()) {
+            // Release discarded the lens-only meshes and reset the frontier above.
+            // These replacements already covered the view. Fading them in as first
+            // arrivals would expose the sky across the entire frame.
+            if released {
+                self.first_shown.clear();
+            }
+            if animate && !released && !(cut && cut_keep()) {
+                // chiacraft (TP1 diagnostic, 12-11): the pick's tree, lent to the pick-cut line and kept for the
+                // held tiles' line while any are tracked (`tp_log`), then taken back.
+                self.cut_tree = std::mem::take(&mut needed);
                 self.change_frontier(next.into_iter().collect(), now);
+                needed = std::mem::take(&mut self.cut_tree);
+                if !self.tp_held.is_empty() {
+                    self.tp_tree = needed.clone();
+                }
             } else {
-                // The world preview already provides the transition into this view.
+                // Preview, cuts and lens release supply their own transition.
                 self.transitions.clear();
                 self.frontier = next.into_iter().collect();
             }
+            // chiacraft (masked parent): after the shown set changed (a cut starts it afresh).
+            if cut {
+                self.masked.clear();
+            }
+            self.masked_update(mask_pass, now);
             drop(sub);
             drop(part);
+            // chiacraft (ancestor drop): split tiles let go of are spares to `trim` (their meshes kept
+            // only while the far memory has room, oldest used first).
+            for k in &self.drop_gone {
+                needed.remove(k);
+            }
             needed.extend(&self.frontier);
             for (&parent, fade) in &self.transitions {
                 needed.insert(parent);
                 needed.extend(&fade.fine);
             }
+            needed.extend(self.masked.keys());
+            self.held_log();
+            self.cover_probe();
+            self.freed_probe();
             let p = crate::diag::part("lod trim");
             self.trim(&needed, render);
             drop(p);
             let p = crate::diag::part("lod request");
             self.request(far_compute.is_some());
+            if let Some(r) = self.recorder.as_mut()
+                && !r.write(&self.pending)
+            {
+                self.recorder = None;
+            }
             drop(p);
             log::debug!(target: "load", "lod fov {:.2}, range {}, tiles {}, levels {}..{}, shown {} (finest {:?}), zoom-only resident {}, far GPU {}",
                 camera.fov, reach, self.wanted.len(), self.wanted.iter().map(|k| k.level).min().unwrap_or(0), self.max_level,
                 self.frontier.len(), self.frontier.iter().map(|k| k.level).min(), self.zoom_only.iter().filter(|k| self.ready.contains_key(k)).count(),
                 self.frontier.iter().filter(|key| self.ready.get(key).is_some_and(|t| t.far)).count());
         }
+        if !self.near_wait.is_empty() {
+            let frontier = &self.frontier;
+            let shown_ms = &mut self.near_shown_ms;
+            self.near_wait.retain(|k, t| {
+                if frontier.contains(k) {
+                    if shown_ms.len() < 1 << 16 {
+                        shown_ms.push(t.elapsed().as_secs_f32() * 1000.0);
+                    }
+                    false
+                } else {
+                    t.elapsed() < Duration::from_secs(30)
+                }
+            });
+        }
+        self.pick_why_log(frame_pick_ms);
         // chiacraft (lodall, 12-07, `load` debug): how far ahead the ground is loaded, once a second.
         if crate::log::on(crate::log::Channel::Load, log::Level::Debug) {
             self.log_ahead(world, camera, aspect, view, reach);
@@ -6241,10 +9060,13 @@ impl Lod {
                 // under floor 6, counted settled).
                 && self.memory_min_level == 0
                 // chiacraft (converge): nor before the still pick (one set for a pose).
-                && self.still_pick
+                && self.still_pick && self.still_applied
                 // chiacraft (import-wait): nor while an imported dimension's saved columns are awaited.
                 && self.import_wait.is_none_or(|(d, _)| d != self.dim)
                 && self.pending.is_empty()
+                // Ground can be resident while the frontier still shows a coarse
+                // parent. Ignore waits for tiles outside the current selection.
+                && self.grove_wait.keys().all(|k| !self.wanted.contains(k))
                 // Stale tiles the view no longer wants wait for the trim, never for a remake.
                 && !self.wanted.iter().any(|k| self.stale.contains(k))
                 && self.wanted.iter().all(|k| k.level < floor || self.ready.contains_key(k)),
@@ -6267,21 +9089,30 @@ impl Lod {
             self.first_shown.retain(|_, t| now - *t < first);
             true
         };
-        if changed || !self.transitions.is_empty() || self.hidden != hidden || first_running {
+        let masked_running = std::mem::take(&mut self.masked_moving);
+        if changed || !self.transitions.is_empty() || self.hidden != hidden || first_running || masked_running {
             self.hidden = hidden;
             if self
                 .transitions
                 .values()
-                .all(|f| now - f.start >= fade_len())
+                .all(|f| now - f.start >= f.duration)
             {
                 self.transitions.clear();
             }
             render.lod_draw.clear();
+            // chiacraft (masked parent): the far shadow cascade is drawn again when what the masked parents cover changes.
+            let masked_before = masked_sig(&render.lod_masked);
+            render.lod_masked.clear();
             render.lod_morph.clear();
             self.trim_grounds();
             if !hidden {
                 let _part = crate::diag::part("lod draw frontier");
                 self.draw_frontier(now, &mut render.lod_draw);
+                // chiacraft (masked parent): beside the shown set, with the quadrants each draws.
+                self.draw_masked(now, &mut render.lod_masked);
+                if masked_sig(&render.lod_masked) != masked_before {
+                    render.invalidate_lod_sun();
+                }
                 // chiacraft (lod-morph): the fading fine tiles' height grids (`morph_grid`).
                 for fade in self.transitions.values() {
                     render.lod_morph.extend(fade.morph.iter().cloned());
@@ -6301,7 +9132,31 @@ impl Lod {
             }
         }
         self.check_dropped_cover(hidden);
-        if let (Some(compute), Some(terrain)) = (far_compute, &self.terrain) {
+        self.tp_log();
+        // chiacraft (rf1, 12-11, `core:lod_desc_early`): the first far dispatch waits while the biome floors
+        // are still being made on their thread, never making them on the frame; the frames it waited logged.
+        if desc_early()
+            && !render.far_lod.has_description()
+            && let Some(terrain) = &self.terrain
+        {
+            TileTerrain::make_floors_early(terrain);
+        }
+        let floors_wait = desc_early()
+            && !render.far_lod.has_description()
+            && self.terrain.as_ref().is_some_and(|t| t.floors_pending())
+            && far_compute.is_some();
+        if floors_wait
+            && render.far_lod.has_build()
+            && let Some(n) = self.desc_waited.as_mut()
+        {
+            *n += 1;
+        }
+        if let (Some(compute), Some(terrain), false) = (far_compute, &self.terrain, floors_wait) {
+            if render.far_lod.has_build()
+                && let Some(n) = self.desc_waited.take()
+            {
+                log::info!(target: "load", "far description: the first far dispatch waited {n} frames for the biome floors");
+            }
             // chiacraft (far-tree-cover #9): the forest atlases' texture indices, for the tree layer.
             let forest_tex = render.forest_texture_indices();
             render.far_lod.prepare(
@@ -6313,7 +9168,11 @@ impl Lod {
                 terrain.custom.len(),
                 // chiacraft (gpu-land tiles): far tiles take the land's CPU heights (`describe_tiles`).
                 false,
-                || terrain.far_description(c, dim, textures, &forest_tex),
+                || {
+                    // chiacraft (rf1): its own part in `slow record` / `update split`.
+                    let _p = crate::diag::part("far description");
+                    terrain.far_description(c, dim, textures, &forest_tex)
+                },
             );
         }
         render.release_empty_pages(gpu);
@@ -6333,12 +9192,17 @@ impl Lod {
     }
 
     fn memory_pressure(&mut self, key: TileKey, mut remove: impl FnMut(TileKey)) {
+        self.refused_at.insert(key, Instant::now());
+        if let Some(r) = self.recorder.as_mut() {
+            r.refused(key);
+        }
         self.churn[7] += 1;
         self.memory_retry = Some(Instant::now() + Duration::from_secs(1));
         self.dirty = true;
         // chiacraft (lod-ab): spare tiles go first; detail drops only when the tiles in view fill
         // the budget by themselves.
         let mut keep: FxHashSet<TileKey> = self.wanted.iter().chain(&self.frontier).copied().collect();
+        keep.extend(self.cover_held.keys().copied());
         for (&parent, fade) in &self.transitions {
             keep.insert(parent);
             keep.extend(&fade.fine);
@@ -6351,12 +9215,7 @@ impl Lod {
             .collect();
         if !spare.is_empty() {
             for key in spare {
-                self.ready.remove(&key);
-                if !self.pending.contains(&key) {
-                    self.zoom_only.remove(&key);
-                }
-                remove(key);
-                self.churn[6] += 1;
+                self.evict(key, &mut remove);
             }
             return;
         }
@@ -6379,90 +9238,23 @@ impl Lod {
     /// whatever it costs: the next pick asks for less (`select_share` a step lower), farthest splits
     /// first. The floor (`memory_min_level`) is never raised.
     fn memory_soft_fail(&mut self, key: TileKey, quads: usize, far: bool, render: &mut super::world_render::WorldRenderer) {
+        self.refused_at.insert(key, Instant::now());
+        if let Some(r) = self.recorder.as_mut() {
+            r.refused(key);
+        }
         self.soft_freed[3] += 1;
         self.churn[7] += 1;
-        self.dirty = true;
+        self.reclaim_soft_room(key, quads, far, render);
+        // Only stall new requests on an actual refusal. When make_room saved
+        // the upload, the smaller pick can start filling in on this frame.
         self.memory_retry = Some(Instant::now() + Duration::from_secs(1));
-        let enough = |r: &super::world_render::WorldRenderer| r.lod_share_after(key, quads, far) <= ROOM_SHARE;
-        let mut fading: FxHashSet<TileKey> = FxHashSet::default();
-        for (&parent, fade) in &self.transitions {
-            fading.insert(parent);
-            fading.extend(&fade.fine);
-        }
-        let mut spare: Vec<(u64, u32, TileKey)> = self
-            .ready
-            .iter()
-            .filter(|(k, _)| {
-                **k != key && !fading.contains(k) && !self.wanted.contains(k) && !self.frontier.contains(k) && !self.standin.contains(k)
-            })
-            .map(|(&k, t)| (t.last_used, k.level, k))
-            .collect();
-        spare.sort_unstable();
-        for (_, _, old) in spare {
-            if enough(render) {
-                break;
-            }
-            self.evict(old, render);
-            self.soft_freed[0] += 1;
-        }
-        if !enough(render)
-            && let Some(view) = self.wanted_at
-        {
-            let planes = super::world_render::projection_planes(view.projection);
-            let p = glam::DVec2::new(view.pos.x, view.pos.z);
-            // chiacraft (memsoft, 12-10, tlTIPac's near collapses): a tile goes only if the box of what would
-            // show in its place (its nearest ready ancestor) is off screen too. A parent counts as covered only by all four children (`hole`, the frontier),
-            // so freeing one child behind the camera put the coarse parent over its siblings on screen: the
-            // near view fell to flat coarse tiles for 0.7-1.7 s after each failure. Nor within the cubes' load
-            // reach, where a coarse stand-in shows in front of the camera.
-            // The nearest ready ancestor is what would show in its place, tested with its own heights; the
-            // view is the last pick's, so boxes are widened by `LAG` blocks for the camera's move since.
-            const LAG: f64 = 64.0;
-            let reach = f64::from((self.half + 1) * 16);
-            let off_screen = |o: IVec2, size: i32, y: (i32, i32)| {
-                let min = (DVec3::new(o.x as f64 - LAG, y.0 as f64, o.y as f64 - LAG) - view.pos).as_vec3();
-                let max = (DVec3::new((o.x + size) as f64 + LAG, y.1 as f64, (o.y + size) as f64 + LAG) - view.pos).as_vec3();
-                view.area(min, max, &planes) <= 0.0
-            };
-            let ready = &self.ready;
-            let max_level = self.max_level;
-            let shown_instead = |k: TileKey| {
-                let mut up = k;
-                while up.level < max_level {
-                    up = up.parent();
-                    if let Some(t) = ready.get(&up) {
-                        return Some((up, t.y));
-                    }
-                }
-                None
-            };
-            let mut off: Vec<(std::cmp::Reverse<u64>, TileKey)> = self
-                .ready
-                .iter()
-                .filter(|(k, _)| **k != key && !fading.contains(k))
-                .filter_map(|(&k, tile)| {
-                    let d = k.distance(p).0;
-                    (d >= reach
-                        && off_screen(k.origin(), k.size(), tile.y)
-                        && shown_instead(k).is_none_or(|(up, y)| off_screen(up.origin(), up.size(), y)))
-                    .then(|| (std::cmp::Reverse(d.to_bits()), k))
-                })
-                .collect();
-            off.sort_unstable();
-            let mut freed = FxHashSet::default();
-            for (_, k) in off {
-                if enough(render) {
-                    break;
-                }
-                let standin = self.standin.remove(&k);
-                self.evict(k, render);
-                self.soft_freed[if standin { 1 } else { 2 }] += 1;
-                freed.insert(k);
-            }
-            if !freed.is_empty() {
-                self.wanted.retain(|k| !freed.contains(k));
-            }
-        }
+        self.soft_backoff();
+    }
+
+    // Evicting wanted tiles without lowering the selection budget requests the
+    // same tiles on the next pick. Back off even when we saved the upload.
+    fn soft_backoff(&mut self) {
+        self.dirty = true;
         self.select_share = (self.select_share - SOFT_SHARE_STEP).max(SOFT_SHARE_MIN);
         self.soft_checked.get_or_insert_with(Instant::now);
         self.soft_calm = Some(Instant::now());
@@ -6476,22 +9268,276 @@ impl Lod {
         }
     }
 
-    /// chiacraft (memsoft): a ready tile let go for room.
-    fn evict(&mut self, k: TileKey, render: &mut super::world_render::WorldRenderer) {
+    // Reuse the failure path's visibility and transition protections before an upload
+    // that cannot fit. Preserve the finished mesh and the tile being replaced.
+    fn reclaim_soft_room(&mut self, key: TileKey, quads: usize, far: bool, render: &mut super::world_render::WorldRenderer) {
+        let enough = |r: &super::world_render::WorldRenderer| r.lod_share_after(key, quads, far) <= ROOM_SHARE;
+        let mut fading: FxHashSet<TileKey> = FxHashSet::default();
+        for (&parent, fade) in &self.transitions {
+            fading.insert(parent);
+            fading.extend(&fade.fine);
+        }
+        // The ordered request list would make this a linear scan per resident tile.
+        let wanted: FxHashSet<_> = self.wanted.iter().copied().collect();
+        let mut spare: Vec<(u64, u32, TileKey)> = self
+            .ready
+            .iter()
+            .filter(|(k, _)| {
+                **k != key
+                    && !fading.contains(k)
+                    && !wanted.contains(k)
+                    && !self.frontier.contains(k)
+                    && !self.standin.contains(k)
+                    && !self.cover_held.contains_key(k)
+            })
+            .map(|(&k, t)| (t.last_used, k.level, k))
+            .collect();
+        spare.sort_unstable();
+        for (_, _, old) in spare {
+            if enough(render) {
+                break;
+            }
+            if self.evict(old, |k| render.remove_lod(k)) {
+                self.soft_freed[0] += 1;
+            }
+        }
+        if !enough(render) && self.wanted_at.is_some() {
+            let off: Vec<TileKey> = self.ready.keys().copied().filter(|k| *k != key && !fading.contains(k)).collect();
+            let gap_free = self.gap_free(&off);
+            let p = self.wanted_at.map_or(glam::DVec2::ZERO, |v| glam::DVec2::new(v.pos.x, v.pos.z));
+            let mut off: Vec<(std::cmp::Reverse<u64>, TileKey)> = off
+                .into_iter()
+                .filter(|k| gap_free.contains(k))
+                .map(|k| (std::cmp::Reverse(k.distance(p).0.to_bits()), k))
+                .collect();
+            off.sort_unstable();
+            let mut freed = FxHashSet::default();
+            for (_, k) in off {
+                if enough(render) {
+                    break;
+                }
+                if !self.evict(k, |key| render.remove_lod(key)) {
+                    continue;
+                }
+                let standin = self.standin.remove(&k);
+                self.soft_freed[if standin { 1 } else { 2 }] += 1;
+                freed.insert(k);
+            }
+            if !freed.is_empty() {
+                self.wanted.retain(|k| !freed.contains(k));
+                self.wanted_set.retain(|k| !freed.contains(k));
+            }
+        }
+    }
+
+    /// chiacraft (memsoft, 12-10, tlTIPac's near collapses): of `keys`, those that may go without a gap on
+    /// screen: past the cubes' load reach, off screen, and the box of what would show in their place (the
+    /// nearest ready ancestor, with its own heights) off screen too. A parent counts as covered only by all
+    /// four children (`hole`, the frontier), so freeing one child behind the camera put the coarse parent
+    /// over its siblings on screen: the near view fell to flat coarse tiles for 0.7-1.7 s after each failure.
+    /// The view is the last pick's, so boxes are widened by `LAG` blocks for the camera's move since.
+    fn gap_free(&self, keys: &[TileKey]) -> FxHashSet<TileKey> {
+        const LAG: f64 = 64.0;
+        let Some(view) = self.wanted_at else { return FxHashSet::default() };
+        let planes = super::world_render::projection_planes(view.projection);
+        let p = glam::DVec2::new(view.pos.x, view.pos.z);
+        let reach = f64::from((self.half + 1) * 16);
+        // chiacraft (free cover, 12-11, `core:lod_free_cover`): the margin as far as the camera moves while a tile
+        // freed now would be made again (tlJT21bc 10x: freed 542.26 s, on screen as sky 0.57 s later, ~64 b on).
+        let lag = if free_cover() {
+            (LAG + ahead::velocity().length() * (self.arrive_ms / 1000.0)).clamp(LAG, 512.0)
+        } else {
+            LAG
+        };
+        let off_screen_by = |o: IVec2, size: i32, y: (i32, i32), lag: f64| {
+            let min = (DVec3::new(o.x as f64 - lag, y.0 as f64, o.y as f64 - lag) - view.pos).as_vec3();
+            let max = (DVec3::new((o.x + size) as f64 + lag, y.1 as f64, (o.y + size) as f64 + lag) - view.pos).as_vec3();
+            view.area(min, max, &planes) <= 0.0
+        };
+        let off_screen = |o: IVec2, size: i32, y: (i32, i32)| off_screen_by(o, size, y, LAG);
+        let shown_instead = |k: TileKey| {
+            let mut up = k;
+            while up.level < self.max_level {
+                up = up.parent();
+                if let Some(t) = self.ready.get(&up) {
+                    return Some((up, t.y));
+                }
+            }
+            None
+        };
+        keys.iter()
+            .copied()
+            .filter(|&k| {
+                let Some(tile) = self.ready.get(&k) else { return true };
+                // chiacraft (standin-local): never a root under `core:lod_standin_local`: nothing stands above it,
+                // and a missing root sent the pick into stand-ins (tlDTac 538.5-539.8 s).
+                if k.level >= self.max_level && standin_local() {
+                    return false;
+                }
+                let instead = shown_instead(k);
+                if !(k.distance(p).0 >= reach
+                    && off_screen(k.origin(), k.size(), tile.y)
+                    && instead.is_none_or(|(up, y)| off_screen(up.origin(), up.size(), y)))
+                {
+                    return false;
+                }
+                // chiacraft (free cover, 12-11): a shown tile goes only with a made ancestor to stand in. With none,
+                // its place went to nothing: tlJT21bc 10x f788-801, a square of sky in the sea floor 0.57 s after a
+                // memory soft round freed 611 shown tiles off screen.
+                if instead.is_none() && self.frontier.contains(&k) {
+                    FREE_NO_COVER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return false;
+                }
+                if lag > LAG
+                    && !(off_screen_by(k.origin(), k.size(), tile.y, lag)
+                        && instead.is_none_or(|(up, y)| off_screen_by(up.origin(), up.size(), y, lag)))
+                {
+                    FREE_LAG_KEPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return false;
+                }
+                true
+            })
+            .collect()
+    }
+
+    /// chiacraft (memsoft): a ready tile let go for room. A shown tile goes only when nothing on screen would
+    /// fall to a coarser tile (`gap_free`, tested against what is ready now, after this pass's earlier frees);
+    /// otherwise the removal is refused and counted (`lod held`'s ancestor gap refusals, or `lod gap guard`
+    /// with the drop off). At every setting since 12-11 (Manager): under the drop key only, tlSLac's 10x leg
+    /// freed 579 tiles after an upload failure and a far strip 2.2 km out showed sky for 0.3 s (f830-846).
+    fn evict(&mut self, k: TileKey, remove: impl FnOnce(TileKey)) -> bool {
+        // Candidate lists can predate the hold, even within one eviction pass.
+        // chiacraft (fold merge, 12-11): a masked parent is drawn too (beside `frontier`, over the quadrants its
+        // children leave): freed, those quadrants showed nothing. Only `make_room` kept it before.
+        if self.cover_held.contains_key(&k) || self.masked.contains_key(&k) || !self.ready.contains_key(&k) {
+            return false;
+        }
+        let shown = self.frontier.contains(&k);
+        if shown {
+            if !self.gap_free(&[k]).contains(&k) {
+                self.drop_counts[2] += 1;
+                return false;
+            }
+            let Some(up) = self.ready_ancestor(k) else { return false };
+            // Do not extend the original deadline under sustained pressure.
+            self.cover_held.entry(up).or_insert_with(|| (Instant::now(), Vec::new())).1.push(k);
+        }
+        if super::world::ClientWorld::hole_log() {
+            let now = Instant::now();
+            self.room_freed_at.insert(k, now);
+            if shown {
+                self.freed_shown.insert(k, now);
+            }
+        }
         self.ready.remove(&k);
         self.remembered.remove(&k);
         if !self.pending.contains(&k) {
             self.zoom_only.remove(&k);
         }
-        render.remove_lod(k);
+        remove(k);
         self.churn[6] += 1;
+        true
     }
 
     fn change_frontier(&mut self, next: FxHashSet<TileKey>, now: Instant) {
         if self.frontier == next {
             return;
         }
+        // chiacraft (ancestor drop, 12-10, tlACFac 540.48 s: one pick took 166 shown tiles, near bands too):
+        // shown tiles that left in one change for a coarser tile, counted and logged when more than 32 and
+        // 5% of the shown set (`lod held`'s one-pick cuts), with those within 512 blocks.
+        if drop_covered() || flap_log() {
+            let p = self
+                .wanted_at
+                .map_or(glam::DVec2::ZERO, |v| glam::DVec2::new(v.pos.x, v.pos.z));
+            let (mut cut, mut near) = (0u64, 0u64);
+            // chiacraft (TP1 diagnostic, 12-11): the coarser tiles that took their place, and the tiles that left.
+            let mut took: FxHashMap<TileKey, u32> = FxHashMap::default();
+            let mut left = Vec::new();
+            for &key in self.frontier.difference(&next) {
+                let mut up = key;
+                while up.level < self.max_level {
+                    up = up.parent();
+                    if next.contains(&up) {
+                        cut += 1;
+                        near += u64::from(key.distance(p).0 < 512.0);
+                        *took.entry(up).or_default() += 1;
+                        left.push(key);
+                        break;
+                    }
+                }
+            }
+            // chiacraft (cut split, 12-11, Manager): by kind. A fallback cut (the taker split in the pick's tree) is
+            // a fault, the pass line; a rule merge (not split) is the distance rule after the camera moved, counted
+            // with its range (tfallCAPn1 581.8 s and 597.0 s: 1164 and 1248 L0s into L1s 1.2-2 km out).
+            let (mut fallback, mut fallback_near, mut rule) = (0u64, 0u64, 0u64);
+            let mut range = (f64::MAX, 0.0f64);
+            for &key in &left {
+                let mut up = key.parent();
+                while !next.contains(&up) {
+                    up = up.parent();
+                }
+                let d = key.distance(p).0;
+                if up.children().iter().any(|c| self.cut_tree.contains(c)) {
+                    fallback += 1;
+                    fallback_near += u64::from(d < 512.0);
+                } else {
+                    rule += 1;
+                    range = (range.0.min(d), range.1.max(d));
+                }
+            }
+            let big = |n: u64| n > 32 && n as f64 > 0.05 * self.frontier.len() as f64;
+            if big(fallback) {
+                self.cut_kinds[0] += 1;
+                self.cut_kinds[1] += fallback_near;
+            }
+            if big(rule) {
+                self.cut_kinds[2] += 1;
+                self.cut_kinds[3] += rule;
+                self.rule_range = (self.rule_range.0.min(range.0), self.rule_range.1.max(range.1));
+            }
+            if cut > 32 && cut as f64 > 0.05 * self.frontier.len() as f64 {
+                self.drop_counts[3] += 1;
+                self.drop_counts[4] += near;
+                // The largest five: level, position, near edge, tiles taken; split in the pick's tree or not, and
+                // when split why its children didn't cover: in the tree but not ready, ready but waiting for
+                // groves (`showable`), else a grandchild short.
+                let mut top: Vec<(TileKey, u32)> = took.into_iter().collect();
+                top.sort_unstable_by_key(|&(k, n)| (std::cmp::Reverse(n), k.level, k.x, k.z));
+                let named: Vec<String> = top
+                    .iter()
+                    .take(5)
+                    .map(|&(k, n)| {
+                        let kids: Vec<TileKey> = k.children().into_iter().filter(|c| self.cut_tree.contains(c)).collect();
+                        let unready = kids.iter().filter(|c| !self.ready.contains_key(c)).count();
+                        let groves = kids.iter().filter(|c| self.ready.contains_key(c) && self.grove_wait.contains_key(c)).count();
+                        let what = if kids.is_empty() {
+                            " (not split in the tree)".to_string()
+                        } else {
+                            format!(" (split: {} children, {unready} not ready, {groves} waiting for groves)", kids.len())
+                        };
+                        format!("L{} {} {} {:.0} b took {n}{what}", k.level, k.x, k.z, k.distance(p).0)
+                    })
+                    .collect();
+                let rule_at = if rule > 0 { format!(" ({:.0}-{:.0} b)", range.0, range.1) } else { String::new() };
+                log::info!(
+                    "lod pick cut: {cut} shown tiles left in one pick for a coarser one, {near} within 512 blocks: {fallback} by fallback ({fallback_near} within 512), {rule} by rule merge{rule_at} (shown {} -> {}, pick share {:.2}); {} coarser tiles: {}",
+                    self.frontier.len(),
+                    next.len(),
+                    self.select_share,
+                    top.len(),
+                    named.join(", ")
+                );
+                // Tracked till shown again (`tp_log`), at most 4096.
+                for key in left {
+                    if self.tp_held.len() < 4096 {
+                        self.tp_held.entry(key).or_insert(now);
+                    }
+                }
+            }
+        }
         if flap_log() {
+            let _log = crate::diag::part("lod log lines");
             let p = self
                 .wanted_at
                 .map_or(glam::DVec2::ZERO, |v| glam::DVec2::new(v.pos.x, v.pos.z));
@@ -6522,7 +9568,8 @@ impl Lod {
         }
         self.left_at.retain(|_, t| now - *t < window);
         let mut old = std::mem::take(&mut self.transitions);
-        old.retain(|_, fade| now - fade.start < fade_len());
+        let new_duration = fade_len();
+        old.retain(|_, fade| !new_duration.is_zero() && now - fade.start < fade.duration);
         let mut groups: FxHashMap<TileKey, (bool, Vec<TileKey>)> = FxHashMap::default();
         let top = self.max_level.max(
             old.keys()
@@ -6541,7 +9588,19 @@ impl Lod {
             }
             found
         };
-        for &key in &next {
+        // Frontiers are disjoint covers. An unchanged tile cannot have an
+        // ancestor in the previous frontier. Its only possible fading ancestor
+        // is already recorded, so walk the tree only for newly visible tiles.
+        for (&parent, fade) in &old {
+            if fade.refining {
+                for &key in &fade.fine {
+                    if next.contains(&key) {
+                        groups.entry(parent).or_insert_with(|| (true, Vec::new())).1.push(key);
+                    }
+                }
+            }
+        }
+        for &key in next.difference(&self.frontier) {
             if let Some(parent) = ancestor(key, &|k| self.frontier.contains(k) || old.contains_key(k)) {
                 groups
                     .entry(parent)
@@ -6593,10 +9652,13 @@ impl Lod {
         }
         for key in dropped {
             self.cut(3, key, now);
+            if super::world::ClientWorld::hole_log() {
+                self.dropped_probe(key, now);
+            }
         }
         for (parent, fade) in old
             .iter()
-            .filter(|(p, f)| !f.refining && next.contains(p) && now - f.start < fade_len())
+            .filter(|(p, f)| !f.refining && next.contains(p))
         {
             groups
                 .entry(*parent)
@@ -6607,6 +9669,12 @@ impl Lod {
         let mut solid = next.clone();
         let mut groups: Vec<_> = groups.into_iter().collect();
         groups.sort_unstable_by_key(|(k, _)| std::cmp::Reverse(k.level));
+        // chiacraft (rf13, 12-11, `core:morph_fast` / `core:morph_par`, off until proven): the morph grids
+        // to make gathered across the groups and made after them (`make_morph`), not one by one inside
+        // each group: ~400 in one frame after a flight held the frame thread ~23 ms (RF6/RF9c/RF10c).
+        let morph_new = morph_on() && (opt_in("core:morph_fast") || opt_in("core:morph_par"));
+        let mut pending: Vec<(TileKey, MorphSlots)> = Vec::new();
+        let mut morph_stats = MorphStats::default();
         for (parent, (refining, fine)) in groups {
             // At the inner/outer radius only part of the parent may belong to either view.
             // chiacraft (lod-coarsen, 12-07, `core:lod_coarsen_fade`): a coarser tile still fades in
@@ -6628,12 +9696,13 @@ impl Lod {
                 }
                 continue;
             }
-            let start = match old.get(&parent) {
-                Some(f) if f.refining == refining => f.start,
-                Some(f) => now - fade_len().saturating_sub(now - f.start),
-                None => now,
+            let (start, duration) = match old.get(&parent) {
+                Some(f) if f.refining == refining => (f.start, f.duration),
+                // Reverse at the same coverage, even if the frame budget changed.
+                Some(f) => (now - (f.duration - (now - f.start)), f.duration),
+                None => (now, new_duration),
             };
-            if now - start >= fade_len() {
+            if now - start >= duration {
                 if !refining && log_cuts {
                     self.cut(2, parent, now);
                 }
@@ -6665,7 +9734,15 @@ impl Lod {
                     }
             });
             let morph_part = crate::diag::part("lod frontier: morph");
-            let morph = if morph_on() {
+            morph_stats.note_group(parent, refining, fine.len());
+            let morph = if morph_new {
+                // A kept grid as before; the others left to `make_morph`, in the fine tiles' order.
+                let had: FxHashMap<TileKey, &Arc<[i32]>> = kept.map(|f| f.morph.iter().map(|(k, g)| (*k, g)).collect()).unwrap_or_default();
+                let slots: MorphSlots = fine.iter().map(|&k| (k, had.get(&k).map(|&g| g.clone()))).collect();
+                morph_stats.kept += slots.iter().filter(|s| s.1.is_some()).count();
+                pending.push((parent, slots));
+                Vec::new()
+            } else if morph_on() {
                 let index = hoist.then(|| FineIndex::new(&self.grounds, &fine));
                 let had: Option<FxHashMap<TileKey, &Arc<[i32]>>> = kept
                     .filter(|_| hoist)
@@ -6678,7 +9755,20 @@ impl Lod {
                                 .and_then(|f| f.morph.iter().find(|(m, _)| *m == k))
                                 .map(|(_, g)| g.clone()),
                         };
-                        Some((k, had.or_else(|| self.morph_grid(parent, k, &fine, index.as_ref()))?))
+                        let had = match had {
+                            Some(g) => {
+                                morph_stats.kept += 1;
+                                Some(g)
+                            }
+                            None => {
+                                let t = Instant::now();
+                                let g = self.morph_grid(parent, k, &fine, index.as_ref());
+                                morph_stats.made += 1;
+                                morph_stats.serial += t.elapsed();
+                                g
+                            }
+                        };
+                        Some((k, had?))
                     })
                     .collect()
             } else {
@@ -6686,8 +9776,13 @@ impl Lod {
             };
             drop(morph_part);
             self.transitions
-                .insert(parent, Fade { fine, refining, start, morph });
+                .insert(parent, Fade { fine, refining, start, duration, morph });
         }
+        if !pending.is_empty() {
+            let _morph_part = crate::diag::part("lod frontier: morph");
+            self.make_morph(pending, &mut morph_stats);
+        }
+        morph_stats.log();
         // chiacraft (lod-handover, 12-07): a tile new to the shown set that no fade brings in (as a
         // refining child or a coarsening parent) would appear in one frame: it comes out of the fog.
         drop(fades_part);
@@ -6761,6 +9856,118 @@ impl Lod {
                         fine.iter()
                             .find(|&&k| inside(k, p))
                             .and_then(|&k| top(k, self.grounds.get(&k)?, p))
+                    };
+                    match own {
+                        None => NO_GROUND as u16 as i32,
+                        Some(t) => {
+                            let lift = top(parent, parent_ground, p).map_or(0, |pt| (pt as i32 - t as i32).clamp(-32767, 32767));
+                            (lift << 16) | t as u16 as i32
+                        }
+                    }
+                };
+                grid[4 + ((j + 1) * side + i + 1) as usize] = word;
+            }
+        }
+        Some(grid.into())
+    }
+
+    /// chiacraft (rf13, 12-11): the morph grids `update_frontier` left to make (`pending`: each fade's
+    /// fine tiles in order, a kept grid or none), made and put in the fades. `core:morph_fast`: a
+    /// group's fine index made only when it has a grid to make, and a grid's cells inside its own tile
+    /// read from that tile's ground directly (fine tiles don't overlap, so that is the tile the index
+    /// finds): only the 132 border cells look up the tile under them. `core:morph_par`: 32 grids or
+    /// more made on the global pool. The same grids either way.
+    fn make_morph(&mut self, pending: Vec<(TileKey, MorphSlots)>, stats: &mut MorphStats) {
+        use rayon::prelude::*;
+        let fast = opt_in("core:morph_fast");
+        let hoist = flag("core:morph_hoist");
+        let grounds = &self.grounds;
+        let fines: Vec<&[TileKey]> = pending
+            .iter()
+            .map(|(p, _)| self.transitions.get(p).map_or(&[][..], |f| &f.fine[..]))
+            .collect();
+        // GPU-only terrain can have no CPU heights at either end of a
+        // transition. Count only buildable grids toward the parallel threshold.
+        // Missing slots stay empty and are reconsidered on the next update.
+        let mut jobs = Vec::new();
+        let mut indexes = Vec::with_capacity(pending.len());
+        for (g, (parent, slots)) in pending.iter().enumerate() {
+            let start = jobs.len();
+            if grounds.contains_key(parent) {
+                for (i, (key, grid)) in slots.iter().enumerate() {
+                    if grid.is_none() && grounds.contains_key(key) {
+                        jobs.push((g, i));
+                    }
+                }
+            }
+            indexes.push((hoist && jobs.len() > start).then(|| FineIndex::new(grounds, fines[g])));
+        }
+        let make = |&(g, i): &(usize, usize)| {
+            let t = Instant::now();
+            let (parent, slots) = &pending[g];
+            let grid = Self::morph_grid_in(grounds, *parent, slots[i].0, fines[g], indexes[g].as_ref(), fast);
+            (g, i, grid, t.elapsed())
+        };
+        let wall = Instant::now();
+        let par = opt_in("core:morph_par") && jobs.len() >= 32;
+        let made: Vec<_> = if par { jobs.par_iter().map(make).collect() } else { jobs.iter().map(make).collect() };
+        stats.wall_new += wall.elapsed();
+        stats.par |= par;
+        drop(indexes);
+        let mut pending = pending;
+        for (g, i, grid, took) in made {
+            stats.made += 1;
+            stats.serial += took;
+            pending[g].1[i].1 = grid;
+        }
+        for (parent, slots) in pending {
+            if let Some(fade) = self.transitions.get_mut(&parent) {
+                fade.morph = slots.into_iter().filter_map(|(k, g)| Some((k, g?))).collect();
+            }
+        }
+    }
+
+    /// chiacraft (rf13): `morph_grid` over `grounds` (no `self`, for the pool); `fast` reads a cell
+    /// inside `key` from `key`'s own ground.
+    fn morph_grid_in(
+        grounds: &FxHashMap<TileKey, Arc<[i16]>>,
+        parent: TileKey,
+        key: TileKey,
+        fine: &[TileKey],
+        index: Option<&FineIndex>,
+        fast: bool,
+    ) -> Option<Arc<[i32]>> {
+        use crate::gpu_layout::{lod_draw as d, lod_face as l};
+        let parent_ground = grounds.get(&parent)?;
+        let own_ground = grounds.get(&key)?;
+        let inside = |k: TileKey, p: IVec2| {
+            let o = k.origin();
+            p.x >= o.x && p.y >= o.y && p.x < o.x + k.size() && p.y < o.y + k.size()
+        };
+        let top = |k: TileKey, ground: &[i16], p: IVec2| {
+            let c = (p - k.origin()) >> k.level as i32;
+            Some(ground[(c.y * CELLS + c.x) as usize]).filter(|&t| t != NO_GROUND)
+        };
+        let side = d::MORPH_SIDE as i32;
+        let mut grid = vec![0i32; d::MORPH_VEC4S as usize * 4];
+        grid[0] = 1 << key.level.min(d::PACKED_LEVEL);
+        grid[1] = if key.level == 0 { l::DETAIL_PAD as i32 } else { 0 };
+        let s = 1i32 << key.level;
+        let origin = key.origin();
+        for j in -1..side - 1 {
+            for i in -1..side - 1 {
+                let p = origin + IVec2::new(i * s + s / 2, j * s + s / 2);
+                let word = if !inside(parent, p) {
+                    i32::MIN
+                } else {
+                    let own = if fast && (0..CELLS).contains(&i) && (0..CELLS).contains(&j) {
+                        top(key, own_ground, p)
+                    } else if let Some(index) = index {
+                        index.find(p).and_then(|(k, g)| top(k, g, p))
+                    } else {
+                        fine.iter()
+                            .find(|&&k| inside(k, p))
+                            .and_then(|&k| top(k, grounds.get(&k)?, p))
                     };
                     match own {
                         None => NO_GROUND as u16 as i32,
@@ -6852,8 +10059,13 @@ impl Lod {
     /// chiacraft (lod-handover, 12-07): a tile's fade value with its first fade (`first_shown`):
     /// 1 + how far it has got, under 2 (2: shown whole).
     fn solid_fade(&self, key: TileKey, now: Instant) -> f32 {
-        match self.first_shown.get(&key) {
-            Some(&t) => {
+        Self::first_fade_at(self.first_shown.get(&key).copied(), now)
+    }
+
+    /// A tile's fade value `now`, first shown at `shown` (None: long ago, solid).
+    fn first_fade_at(shown: Option<Instant>, now: Instant) -> f32 {
+        match shown {
+            Some(t) => {
                 let p = (now - t).as_secs_f32() / first_fade_len().as_secs_f32().max(1e-3);
                 // chiacraft (firstfog, 12-09): the first frame (p 0) gave exactly 1.0, which the
                 // shader reads as no first fade (`first_fade`: `f <= 1.0`) and `lod_fade_visible` as
@@ -6876,6 +10088,115 @@ impl Lod {
     /// chiacraft (saved-guess, 12-07): the columns of cubes the terrain thread dropped as wrong
     /// guesses (`DROPPED_GUESSES`): one with no drawn far tile over it shows a hole, not far land,
     /// till the server's cube comes. Counted, and logged with a few of them every 5 s.
+    /// chiacraft (TP1 diagnostic, 12-11, Manager): every 250 ms while tiles a pick cut (`lod pick cut`) are out of
+    /// the picture, why each still is: not in the pick's tree (its parent not split: the distance rule or the
+    /// cap), asked and not uploaded, not asked, waiting for groves, held by a fade, or ready and in the tree but
+    /// not shown (a sibling short, so `cover` shows an ancestor). ADFoff 198.93 s: 499 near tiles stayed out
+    /// 1.8 s after the L6s above them came back in 17 ms. Tracked 10 s at most. Log only.
+    fn tp_log(&mut self) {
+        if self.tp_held.is_empty() || self.tp_logged.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
+            return;
+        }
+        let now = Instant::now();
+        self.tp_logged = Some(now);
+        let p = self
+            .wanted_at
+            .map_or(glam::DVec2::ZERO, |v| glam::DVec2::new(v.pos.x, v.pos.z));
+        let mut fading: FxHashSet<TileKey> = FxHashSet::default();
+        for (&parent, fade) in &self.transitions {
+            fading.insert(parent);
+            fading.extend(&fade.fine);
+        }
+        const WHY: [&str; 7] = [
+            "not in the pick's tree (parent not split)",
+            "asked, not uploaded",
+            "not asked",
+            "waiting for groves",
+            "held by a fade",
+            "ready, in the tree, not shown (a sibling short)",
+            "ready, in the tree, not shown (siblings whole)",
+        ];
+        let mut count = [0u32; 7];
+        let mut examples: [Vec<String>; 7] = Default::default();
+        let (mut back, mut back_max, mut expired, mut oldest, mut merged) = (0u32, 0u128, 0u32, 0u128, 0u32);
+        let held: Vec<(TileKey, Instant)> = self.tp_held.iter().map(|(&k, &t)| (k, t)).collect();
+        for (k, since) in held {
+            let ms = now.duration_since(since).as_millis();
+            if self.frontier.contains(&k) {
+                back += 1;
+                back_max = back_max.max(ms);
+                self.tp_held.remove(&k);
+                continue;
+            }
+            if ms > 10_000 {
+                expired += 1;
+                self.tp_held.remove(&k);
+                continue;
+            }
+            // chiacraft (TP1, 12-11): out of the pick's tree, it was merged, not held: no longer tracked.
+            if !self.tp_tree.contains(&k) {
+                merged += 1;
+                self.tp_held.remove(&k);
+                continue;
+            }
+            oldest = oldest.max(ms);
+            let showable = |t: &TileKey| self.ready.contains_key(t) && !self.grove_wait.contains_key(t);
+            let i = if !self.tp_tree.contains(&k) {
+                0
+            } else if !self.ready.contains_key(&k) {
+                if self.pending.contains(&k) { 1 } else { 2 }
+            } else if self.grove_wait.contains_key(&k) {
+                3
+            } else if fading.contains(&k) || fading.contains(&k.parent()) {
+                4
+            } else if k.level < self.max_level
+                && k.parent().children().iter().any(|c| self.tp_tree.contains(c) && !showable(c))
+            {
+                5
+            } else {
+                6
+            };
+            count[i] += 1;
+            if examples[i].len() < 3 {
+                // chiacraft (TP1, 12-11): a sibling short: which, and why (not asked, asked, waiting for groves).
+                let short = if i == 5 {
+                    k.parent()
+                        .children()
+                        .into_iter()
+                        .find(|c| self.tp_tree.contains(c) && !showable(c))
+                        .map_or(String::new(), |c| {
+                            let why = if self.grove_wait.contains_key(&c) {
+                                "waiting for groves"
+                            } else if self.pending.contains(&c) {
+                                "asked, not uploaded"
+                            } else {
+                                "not asked"
+                            };
+                            format!(" (short: L{} {} {} {why})", c.level, c.x, c.z)
+                        })
+                } else {
+                    String::new()
+                };
+                examples[i].push(format!("L{} {} {} {:.0} b{short}", k.level, k.x, k.z, k.distance(p).0));
+            }
+        }
+        let parts: Vec<String> = (0..7)
+            .filter(|&i| count[i] > 0)
+            .map(|i| format!("{} {} [{}]", count[i], WHY[i], examples[i].join(", ")))
+            .collect();
+        log::info!(
+            "lod held tiles: {} still out (oldest {oldest} ms){}{}; back since the last line {back} (longest {back_max} ms), given up after 10 s {expired}, merged (left the tree, untracked) {merged}; remakes held now {}, groups kept as drawn within 2 s {}",
+            self.tp_held.len(),
+            if parts.is_empty() { "" } else { ": " },
+            parts.join("; "),
+            self.remake_hold.len(),
+            RECENT_HOLDS.load(std::sync::atomic::Ordering::Relaxed)
+        );
+        if self.tp_held.is_empty() {
+            self.tp_tree.clear();
+        }
+    }
+
     fn check_dropped_cover(&mut self, hidden: bool) {
         let cols: Vec<IVec2> = std::mem::take(&mut *DROPPED_GUESSES.lock().unwrap());
         if cols.is_empty() {
@@ -6914,6 +10235,137 @@ impl Lod {
         }
     }
 
+    /// chiacraft (masked parent, `core:lod_masked_parent`): the parents this cover pass masked (`cover`) against
+    /// those drawn so far, after the shown set changed. A quadrant a child only now took stays drawn while that
+    /// child fades in (`first_fade_len`); one a child left the parent draws at once (no hole, the child is gone).
+    /// A parent no longer masked that is now in the shown set is drawn whole there at once (no first fade: it was
+    /// drawn) and kept solid here over the fades; else it fades out as a coarsening fade's tiles do.
+    fn masked_update(&mut self, pass: FxHashMap<TileKey, u8>, now: Instant) {
+        if pass.is_empty() && self.masked.is_empty() {
+            return;
+        }
+        let first = first_fade_len();
+        for (&key, &kids) in &pass {
+            match self.masked.get_mut(&key) {
+                Some(m) => {
+                    let quads = m.quads(now);
+                    let gained = kids & !m.kids;
+                    // (LOD review M2) Held only under the dithered first fade, where `draw_masked` dithers the held
+                    // quadrant out as the child's fade in's complement; a fade from the fog draws the child whole
+                    // (fogged), so the quadrant is cut at once there, as the two would fight.
+                    if gained != 0 && first_fade_dither() {
+                        m.held = (if now < m.held_until { m.held } else { 0 }) | gained;
+                        m.held_until = now + first;
+                    }
+                    m.held &= kids;
+                    m.kids = kids;
+                    m.leaving = None;
+                    self.masked_moving |= m.quads(now) != quads || m.held != 0;
+                }
+                None => {
+                    self.masked
+                        .insert(key, MaskedParent { kids, held: 0, held_until: now, shown: now, leaving: None });
+                    self.masked_moving = true;
+                }
+            }
+        }
+        for (key, m) in self.masked.iter_mut() {
+            if m.leaving.is_none() && !pass.contains_key(key) {
+                let solid = self.frontier.contains(key);
+                m.leaving = Some((now, solid));
+                if solid {
+                    self.first_shown.remove(key);
+                    self.masked_log.1 += 1;
+                } else {
+                    self.masked_log.2 += 1;
+                }
+                self.masked_moving = true;
+            }
+        }
+        if self
+            .masked_log
+            .0
+            .is_none_or(|t| now - t >= Duration::from_secs(10))
+        {
+            let relaxed = std::sync::atomic::Ordering::Relaxed;
+            let made = MASKED_MADE.swap(0, relaxed);
+            let partial = MASKED_PARTIAL.swap(0, relaxed);
+            let p = self
+                .wanted_at
+                .map_or(DVec2::ZERO, |v| DVec2::new(v.pos.x, v.pos.z));
+            let nearest = self
+                .masked
+                .keys()
+                .map(|k| k.distance(p).0.max(0.0))
+                .fold(f64::MAX, f64::min);
+            log::info!(
+                "lod masked: {} parents drawn over part of themselves now (levels {}), nearest {} b; masked in passes since the last line {made}, quadrants drawn over a child drawn in part {partial}, handed to the shown set {}, faded out {}",
+                self.masked.len(),
+                self.masked.keys().map(|k| k.level).min().map_or("-".to_string(), |lo| format!(
+                    "{lo}..{}",
+                    self.masked.keys().map(|k| k.level).max().unwrap_or(lo)
+                )),
+                if nearest == f64::MAX { -1 } else { nearest as i64 },
+                self.masked_log.1,
+                self.masked_log.2
+            );
+            self.masked_log = (Some(now), 0, 0);
+        }
+    }
+
+    /// chiacraft (masked parent): the masked parents to draw `now`, with the quadrants each draws and its fade; those
+    /// done leaving are let go of. Marks the list as moving while any fade or held quadrant runs.
+    fn draw_masked(&mut self, now: Instant, out: &mut Vec<(TileKey, u8, f32)>) {
+        if self.masked.is_empty() {
+            return;
+        }
+        let first = first_fade_len();
+        let out_len = fade_len().max(first);
+        let ready = &self.ready;
+        let mut moving = false;
+        self.masked.retain(|&key, m| {
+            let fade = match m.leaving {
+                Some((t, solid)) => {
+                    let p = (now - t).as_secs_f32() / out_len.as_secs_f32().max(1e-3);
+                    if p >= 1.0 {
+                        return false;
+                    }
+                    moving = true;
+                    if solid { 2.0 } else { (1.0 - p).clamp(0.01, 0.99) }
+                }
+                None => {
+                    let fade = Self::first_fade_at((now - m.shown < first).then_some(m.shown), now);
+                    moving |= fade < 2.0;
+                    fade
+                }
+            };
+            if !ready.contains_key(&key) {
+                return true;
+            }
+            let held = if now < m.held_until { m.held & 15 } else { 0 };
+            moving |= held != 0;
+            // (LOD review M2) A held quadrant and its child, both solid, fought over the same depth: it is drawn on
+            // its own, fading out as a refining fade's parent does (`detail - 1`), the dither's complement of the
+            // child's first fade in, which began when the hold did.
+            if held != 0 && m.leaving.is_none() {
+                let start = m.held_until.checked_sub(first).unwrap_or(m.held_until);
+                let p = (now.saturating_duration_since(start).as_secs_f32() / first.as_secs_f32().max(1e-3)).clamp(0.01, 0.99);
+                out.push((key, held, p - 1.0));
+                let rest = !m.kids & 15;
+                if rest != 0 {
+                    out.push((key, rest, fade));
+                }
+            } else {
+                let quads = m.quads(now);
+                if quads != 0 {
+                    out.push((key, quads, fade));
+                }
+            }
+            true
+        });
+        self.masked_moving |= moving;
+    }
+
     fn draw_frontier(&self, now: Instant, out: &mut Vec<(TileKey, f32)>) {
         if self.transitions.is_empty() {
             out.extend(
@@ -6929,7 +10381,7 @@ impl Lod {
                 .map(|&key| (key, self.solid_fade(key, now))),
         );
         for (&parent, fade) in &self.transitions {
-            let progress = ((now - fade.start).as_secs_f32() / fade_len().as_secs_f32().max(1e-3)).min(1.0);
+            let progress = ((now - fade.start).as_secs_f32() / fade.duration.as_secs_f32()).min(1.0);
             let detail = if fade.refining { progress } else { 1.0 - progress };
             if detail < 1.0 {
                 out.push((parent, detail - 1.0));
@@ -6958,7 +10410,8 @@ impl Lod {
         } else {
             ROOM_SHARE
         };
-        let mut keep: FxHashSet<TileKey> = self.wanted.iter().chain(&self.frontier).copied().collect();
+        let mut keep: FxHashSet<TileKey> = self.wanted.iter().chain(&self.frontier).chain(self.masked.keys()).copied().collect();
+        keep.extend(self.cover_held.keys().copied());
         keep.insert(key);
         for (&parent, fade) in &self.transitions {
             keep.insert(parent);
@@ -6976,18 +10429,20 @@ impl Lod {
             if render.lod_share_after(key, quads, far) <= target {
                 break;
             }
-            self.ready.remove(&old);
-            self.remembered.remove(&old);
-            if !self.pending.contains(&old) {
-                self.zoom_only.remove(&old);
+            if self.evict(old, |k| render.remove_lod(k)) {
+                freed += 1;
             }
-            render.remove_lod(old);
-            self.churn[6] += 1;
-            freed += 1;
         }
         self.room_freed += freed;
         if render.lod_share_after(key, quads, far) > ROOM_SHARE {
             self.free_standins(Some(key), render, |r| r.lod_share_after(key, quads, far) <= ROOM_SHARE);
+        }
+        if memory_soft() && render.lod_share_after(key, quads, far) > 1.0 {
+            self.reclaim_soft_room(key, quads, far, render);
+            // If it still cannot fit, memory_soft_fail handles the refusal.
+            if render.lod_share_after(key, quads, far) <= 1.0 {
+                self.soft_backoff();
+            }
         }
     }
 
@@ -7036,19 +10491,16 @@ impl Lod {
             if enough(render) {
                 break;
             }
-            self.ready.remove(&k);
-            self.remembered.remove(&k);
-            self.standin.remove(&k);
-            if !self.pending.contains(&k) {
-                self.zoom_only.remove(&k);
+            if !self.evict(k, |key| render.remove_lod(key)) {
+                continue;
             }
-            render.remove_lod(k);
-            self.churn[6] += 1;
+            self.standin.remove(&k);
             freed.insert(k);
         }
         if !freed.is_empty() {
             // Not asked again for this view: `pick` chose them only to stand in.
             self.wanted.retain(|k| !freed.contains(k));
+            self.wanted_set.retain(|k| !freed.contains(k));
             self.standin_freed += freed.len() as u64;
             self.dirty = true;
         }
@@ -7057,17 +10509,19 @@ impl Lod {
 
     fn trim(&mut self, needed: &FxHashSet<TileKey>, render: &mut super::world_render::WorldRenderer) {
         self.generation += 1;
+        let recent_window = trim_recent();
+        let now = Instant::now();
         let mut spare = Vec::new();
         let mut quads = 0;
-        for (&key, tile) in &mut self.ready {
+        for (&key, tile) in self.ready.iter_mut_meta() {
             // chiacraft (lod-ab, 12-01): nor one shown within `core:lod_trim_recent_ms`: dropped
             // as a spare the moment its level was left, it had to be made again when the selection
             // came back to it a moment later, the coarser level standing in meanwhile.
-            let recent = self
-                .left_at
-                .get(&key)
-                .is_some_and(|t| t.elapsed() < trim_recent());
-            if needed.contains(&key) || recent || self.memory_min_level == 0 && self.remembered.contains_key(&key) {
+            if needed.contains(&key)
+                || self.left_at.get(&key).is_some_and(|t| now.saturating_duration_since(*t) < recent_window)
+                || self.cover_held.contains_key(&key)
+                || self.memory_min_level == 0 && self.remembered.contains_key(&key)
+            {
                 tile.last_used = self.generation;
             } else {
                 quads += tile.quads;
@@ -7090,7 +10544,12 @@ impl Lod {
         // over is still there on the way back (the count kept to 16 times the wanted set, for the map).
         let keep_spares = keep_spares() && self.memory_retry.is_none() && self.memory_min_level == 0;
         let most = 16 * self.wanted.len().max(64);
-        let over = |render: &super::world_render::WorldRenderer, count: usize| render.lod_budget_used() > EVICT_SHARE || count > most;
+        // Small pools used to rebuild the same tiles on the return leg while
+        // 10% sat idle below ROOM_SHARE. Borrow at most half of that gap for
+        // reusable tiles. Emergency trims and make_room still take precedence.
+        let budget = super::world_render::lod_budget_quads();
+        let target = if budget <= (512 << 20) / 16 { (EVICT_SHARE + ROOM_SHARE) * 0.5 } else { EVICT_SHARE };
+        let over = |render: &super::world_render::WorldRenderer, count: usize| render.lod_budget_used() > target || count > most;
         if if keep_spares { !over(&*render, count) } else { count <= limit && quads <= spare_quads } {
             return;
         }
@@ -7112,7 +10571,15 @@ impl Lod {
 
     fn release_zoom(&mut self, mut remove: impl FnMut(TileKey)) {
         self.zoom_only.retain(|key| {
-            if self.ready.remove(key).is_some() {
+            if let Some(tile) = self.ready.remove(key) {
+                // Release GPU memory immediately but keep the measured heights
+                // for the next zoom and save_view. Mesh signatures still apply.
+                if !tile.far && tile.y.0 <= tile.y.1
+                    && (self.cached_heights.len() < cache::VIEW_ROWS || self.cached_heights.contains_key(key))
+                {
+                    self.cached_heights.insert(*key, tile.y);
+                    self.heights_dirty = true;
+                }
                 remove(*key);
             }
             // Ignore a late completion unless a subsequent ordinary view needs it.
@@ -7123,6 +10590,15 @@ impl Lod {
     /// How high the land is at the camera's column.
     fn land_height(&mut self, c: &Content, cam: DVec3) -> Option<i32> {
         let at = IVec2::new(cam.x.floor() as i32, cam.z.floor() as i32);
+        // The procedural mountain can be hundreds of blocks above an
+        // imported valley. Unknown ground must not hide the entire horizon.
+        if imported(self.dim) {
+            return if self.columns_dim == self.dim {
+                self.columns.resident_ground(at.x, at.y)
+            } else {
+                None
+            };
+        }
         if self.ground.is_none_or(|g| g.0 != (self.dim, at)) {
             let height = c.dims[self.dim as usize]
                 .column(self.seed, at.x, at.y)
@@ -7159,6 +10635,7 @@ impl Lod {
             }
             if self.ready.contains_key(&key) || self.pending.contains(&key) || self.wanted.contains(&key) {
                 self.churn[4] += u32::from(self.stale.insert(key));
+                self.column_stale.remove(&key);
                 self.dirty = true;
             }
         }
@@ -7183,9 +10660,14 @@ impl Lod {
         }
         let w = 2 * half + 1;
         let i = (col.y.rem_euclid(w) * w + col.x.rem_euclid(w)) as usize;
-        self.mask
-            .get(i / 32)
-            .is_some_and(|m| m >> (i % 32) & 1 != 0)
+        self.column_settled(i)
+    }
+
+    // The ground bit starts the handoff. Until the fade ends the cube shader
+    // still discards pixels, so both the hide disc and stand-in retirement
+    // must keep the tile that supplies the complementary pixels.
+    fn column_settled(&self, i: usize) -> bool {
+        self.mask.get(i / 32).is_some_and(|m| m >> (i % 32) & 1 != 0) && !self.fading.contains_key(&i)
     }
 
     /// chiacraft (lodall, 12-07, Manager's 20x metric): once a second, `lod ahead:` how far along the
@@ -7261,6 +10743,36 @@ impl Lod {
             })
             .collect();
         log::debug!(target: "load", "lod levels ahead at {:.0} {:.0}: {}", cam.x, cam.y, bands.join(" | "));
+    }
+
+    /// Cheap, fixed-size sampling for frame traces, including stationary turns.
+    /// Probe the view rather than velocity. This measures residency, not visible pixels.
+    pub(super) fn trace_cover(&self, camera: &super::world_render::Camera, view: i32) -> [usize; 3] {
+        use glam::DVec2;
+        let mut counts = [0; 3];
+        if self.mask.is_empty() || view <= 0 {
+            return counts;
+        }
+        let cam = DVec2::new(camera.pos.x, camera.pos.z);
+        let f = camera.forward();
+        let Some(dir) = DVec2::new(f.x as f64, f.z as f64).try_normalize() else { return counts };
+        for side in [-0.4, 0.0, 0.4] {
+            let ray = (dir + DVec2::new(-dir.y, dir.x) * side).normalize();
+            for step in 1..=view.min(8) {
+                let p = cam + ray * f64::from(step * 16);
+                let col = (p / 16.0).floor().as_ivec2();
+                if self.column_ground_shown(col) {
+                    counts[0] += 1;
+                } else {
+                    let covered = (0..=self.max_level).any(|level| {
+                        let n = (CELLS << level) as f64;
+                        self.frontier.contains(&TileKey { level, x: (p.x / n).floor() as i32, z: (p.y / n).floor() as i32 })
+                    });
+                    counts[if covered { 1 } else { 2 }] += 1;
+                }
+            }
+        }
+        counts
     }
 
     fn log_ahead(&self, world: &super::world::ClientWorld, camera: &super::world_render::Camera, aspect: f32, view: i32, reach: i32) {
@@ -7749,6 +11261,153 @@ impl Lod {
         }
     }
 
+    /// chiacraft (tp-ghost probe): the finest shown far tile over block column `p`, if any.
+    fn shown_level_at(&self, p: IVec2) -> Option<u32> {
+        (0..=self.max_level).find(|&level| {
+            let size = CELLS << level;
+            self.frontier.contains(&TileKey { level, x: p.x.div_euclid(size), z: p.y.div_euclid(size) })
+        })
+    }
+
+    /// chiacraft (tp-ghost probe, 12-12, `core:hole_log`): for `TP_PROBE` after a teleport, a line a frame. flyFresh1/2b
+    /// (5090, a3167eb3c): at the /tp arrival one empty fog frame, then coarse far land (sand-coloured boxes over a snow
+    /// mountain) cross-fading into the cubes for 0.25-0.7 s. The line says what stands near the camera then: the disc
+    /// left to the cubes (`hide`, 0 while they don't cover it) and their ring; the cube columns shown and fading; the
+    /// columns taken this frame by the level of the far tile each fades from; and the shown tiles within the cubes'
+    /// reach by level, with each level's nearest.
+    fn tp_probe(&self, at: Instant, cam: DVec3, hide: i32, view: i32, world: &super::world::ClientWorld) {
+        let p = glam::DVec2::new(cam.x, cam.z);
+        let reach = f64::from(view * 16);
+        let mut by_level = [(0u32, f64::MAX); 10];
+        for k in &self.frontier {
+            let near = k.distance(p).0;
+            if near <= reach {
+                let e = &mut by_level[k.level.min(8) as usize];
+                e.0 += 1;
+                e.1 = e.1.min(near);
+            }
+        }
+        let tiles: Vec<String> = by_level
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.0 > 0)
+            .map(|(l, e)| format!("L{l} {} (nearest {:.0} b)", e.0, e.1))
+            .collect();
+        let taken: Vec<String> = self
+            .tp_taken
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| **n > 0)
+            .map(|(l, n)| if l == 9 { format!("none {n}") } else { format!("L{l} {n}") })
+            .collect();
+        let w = 2 * self.half + 1;
+        let words = ((w * w) as usize).div_ceil(32);
+        let shown: u32 = self.mask.get(..words).map_or(0, |m| m.iter().map(|x| x.count_ones()).sum());
+        let here = self.shown_level_at(IVec2::new(cam.x.floor() as i32, cam.z.floor() as i32));
+        // The camera's column: its cubes here, the highest cube the mask gives the cubes (`update_mask`'s layer
+        // bits) in blocks, and the shown far tile over it with its height range. A tile standing above that cube
+        // is drawn there whatever the cubes show.
+        let col = IVec2::new((cam.x / 16.0).floor() as i32, (cam.z / 16.0).floor() as i32);
+        let column = {
+            let (header, slot) = (2 * words, (col.y.rem_euclid(w) * w + col.x.rem_euclid(w)) as usize);
+            let (low, layers) = match self.mask.get(header..header + 2) {
+                Some(h) => (h[0] as i32, (h[1] & !PER_CUBE) as usize),
+                None => (0, 0),
+            };
+            let at = header + 2 + slot * layers;
+            let top = self.mask.get(at..at + layers).and_then(|bits| {
+                bits.iter().enumerate().rev().find(|(_, b)| **b != 0).map(|(i, b)| low + i as i32 * 32 + 31 - b.leading_zeros() as i32)
+            });
+            let tile = (0..=self.max_level).find_map(|level| {
+                let size = CELLS << level;
+                let key = TileKey { level, x: (cam.x.floor() as i32).div_euclid(size), z: (cam.z.floor() as i32).div_euclid(size) };
+                self.frontier.contains(&key).then(|| (key, self.ready.get(&key).map(|t| t.y)))
+            });
+            format!(
+                "column {},{}: {} cubes here, top cube the cubes have {}, tile over it {}",
+                col.x,
+                col.y,
+                world.column_cubes(col),
+                top.map_or("none".to_string(), |y| format!("y {}..{}", y * 16, y * 16 + 15)),
+                match tile {
+                    Some((k, Some(y))) => format!("L{} {},{} y {}..{}", k.level, k.x, k.z, y.0, y.1),
+                    Some((k, None)) => format!("L{} {},{} (not ready)", k.level, k.x, k.z),
+                    None => "none".to_string(),
+                }
+            )
+        };
+        // chiacraft (tp-ghost probe, 12-12): tpG1g tp2 had the camera's column given to the cubes to the view's top
+        // while the white L6 shell stood over the summit ahead. Every column in the mask with a coarse (L2+) far
+        // tile shown over its middle, by why the tile can show there: the column not the cubes' (part 0), the
+        // tile's top above the highest cube the mask gives the cubes, or the column in the cubes' fade band
+        // (`cube_faded`, from the ring less `fade_band` out), each with its nearest in blocks.
+        let coarse = {
+            let header = 2 * words;
+            let (low, layers) = match self.mask.get(header..header + 2) {
+                Some(h) => (h[0] as i32, (h[1] & !PER_CUBE) as usize),
+                None => (0, 0),
+            };
+            let band_from = self.ring.map_or(f64::MAX, |r| f64::from(r.0) - f64::from(super::world_render::fade_band()));
+            let (mut n, mut not_cubes, mut above, mut band) = (0u32, (0u32, f64::MAX), (0u32, f64::MAX), (0u32, f64::MAX));
+            let mut levels = [0u32; 10];
+            for dz in -self.half..=self.half {
+                for dx in -self.half..=self.half {
+                    let c = self.center + IVec2::new(dx, dz);
+                    let mid = c * 16 + IVec2::splat(8);
+                    let Some(level) = self.shown_level_at(mid).filter(|&l| l >= 2) else { continue };
+                    let size = CELLS << level;
+                    let key = TileKey { level, x: mid.x.div_euclid(size), z: mid.y.div_euclid(size) };
+                    let Some(y) = self.ready.get(&key).map(|t| t.y) else { continue };
+                    n += 1;
+                    levels[level.min(9) as usize] += 1;
+                    let d = (mid.as_dvec2() - p).length();
+                    let near = |e: &mut (u32, f64)| {
+                        e.0 += 1;
+                        e.1 = e.1.min(d);
+                    };
+                    let slot = (c.y.rem_euclid(w) * w + c.x.rem_euclid(w)) as usize;
+                    if self.mask.get(slot / 32).is_none_or(|m| m >> (slot % 32) & 1 == 0) {
+                        near(&mut not_cubes);
+                    } else {
+                        let at = header + 2 + slot * layers;
+                        let top = self.mask.get(at..at + layers).and_then(|bits| {
+                            bits.iter().enumerate().rev().find(|(_, b)| **b != 0).map(|(i, b)| low + i as i32 * 32 + 31 - b.leading_zeros() as i32)
+                        });
+                        if top.is_none_or(|t| y.1 > t * 16 + 15) {
+                            near(&mut above);
+                        }
+                    }
+                    if d >= band_from {
+                        near(&mut band);
+                    }
+                }
+            }
+            let at = |e: (u32, f64)| if e.0 == 0 { "0".to_string() } else { format!("{} (nearest {:.0} b)", e.0, e.1) };
+            let lv: Vec<String> = levels.iter().enumerate().filter(|(_, c)| **c > 0).map(|(l, c)| format!("L{l} {c}")).collect();
+            format!(
+                "coarse tiles over {n} mask columns [{}]: not the cubes' {}, above the cubes' top {}, in the fade band from {band_from:.0} b {}",
+                lv.join(", "),
+                at(not_cubes),
+                at(above),
+                at(band)
+            )
+        };
+        log::info!(
+            "lod tp probe: +{} ms, hide {hide} ({}, covered reach {}), ring {:.0}; cube columns shown {shown}, fading {}; taken now {} (fading from {}), by the tile under them: [{}]; shown within the cubes' reach {reach:.0} b: [{}]; under the camera {}; {column}; {coarse}",
+            at.elapsed().as_millis(),
+            if self.hide_covered { "left to the cubes" } else { "drawn by tiles" },
+            self.covered_reach,
+            self.ring.map_or(-1.0, |r| r.0),
+            self.fading.len(),
+            self.tp_taken.0.iter().sum::<u32>(),
+            self.tp_taken.1,
+            taken.join(", "),
+            tiles.join(", "),
+            here.map_or("none".to_string(), |l| format!("L{l}")),
+        );
+    }
+
     fn update_mask(
         &mut self,
         gpu: &mut dyn weft_render::Backend,
@@ -8113,9 +11772,21 @@ impl Lod {
         self.mask_parts[2] = mask_t.elapsed().as_secs_f32() * 1000.0;
         self.mask_slowest = slowest;
         let mask_t = Instant::now();
+        // chiacraft (tp-ghost probe, `core:hole_log`): after a teleport, the far tile each column taken now fades from.
+        self.tp_taken = ([0; 10], 0);
+        if self.tp_at.is_some_and(|t| now - t < TP_PROBE) {
+            for &i in &taken {
+                let (sx, sz) = ((i % w as usize) as i32, (i / w as usize) as i32);
+                let lo = center - IVec2::splat(half);
+                let col = lo + IVec2::new((sx - lo.x).rem_euclid(w), (sz - lo.y).rem_euclid(w));
+                let level = self.shown_level_at(col * 16 + IVec2::splat(8));
+                self.tp_taken.0[level.map_or(9, |l| l.min(8) as usize)] += 1;
+            }
+            self.tp_taken.1 = if fade.is_zero() { 0 } else { taken.len() as u32 };
+        }
         if !fade.is_zero() {
             for i in taken {
-                self.fading.insert(i, now);
+                self.fading.insert(i, (now, fade));
             }
         }
         let mut fades_changed = false;
@@ -8130,10 +11801,10 @@ impl Lod {
                 let lo = center - IVec2::splat(half);
                 lo + IVec2::new((sx - lo.x).rem_euclid(w), (sz - lo.y).rem_euclid(w))
             };
-            self.fading.retain(|&i, since| {
+            self.fading.retain(|&i, (since, duration)| {
                 let shown = per_cube || mask[i / 32] >> (i % 32) & 1 != 0;
-                let t = (now - *since).as_secs_f32() / fade.as_secs_f32().max(1e-3);
-                let byte = if !shown || t >= 1.0 { 255 } else { (t * 254.0) as u32 };
+                let t = (now - *since).as_secs_f32() / duration.as_secs_f32();
+                let byte = if !shown || fade.is_zero() || t >= 1.0 { 255 } else { (t * 254.0) as u32 };
                 let word = &mut mask[fades_at + i / 4];
                 let at = (i % 4) * 8;
                 if (*word >> at) & 255 != byte {
@@ -8170,7 +11841,7 @@ impl Lod {
                 if x * x + z * z <= r * r {
                     let i = slot(center + IVec2::new(x, z));
                     inside_disc += 1;
-                    let bit = self.mask[i / 32] >> (i % 32) & 1;
+                    let bit = u32::from(self.column_settled(i));
                     shown += bit;
                     if bit == 0 {
                         nearest_missing = nearest_missing.min(x * x + z * z);
@@ -8196,7 +11867,7 @@ impl Lod {
                 for z in -r..=r {
                     for x in -r..=r {
                         let i = slot(center + IVec2::new(x, z));
-                        if x * x + z * z <= r * r && self.mask[i / 32] >> (i % 32) & 1 == 0 {
+                        if x * x + z * z <= r * r && !self.column_settled(i) {
                             missing.push((x * x + z * z, center + IVec2::new(x, z)));
                         }
                     }
@@ -8234,7 +11905,7 @@ impl Lod {
                         .filter(|&i| self.mask[part * words + i / 32] >> (i % 32) & 1 != 0)
                         .count()
                 };
-                let layer_bits: u32 = self.mask[header + info.len()..]
+                let layer_bits: u32 = self.mask[header + info.len()..fades_at]
                     .iter()
                     .map(|v| v.count_ones())
                     .sum();
@@ -8299,7 +11970,25 @@ impl Lod {
             1.0
         };
         let budget = (view.tiles_per_screen * 8.0 * around).ceil().max(16.0) as usize;
-        let area = |min: glam::Vec3, max: glam::Vec3| if all { view.area_faced(min, max) } else { view.area(min, max, &planes) };
+        // Pre-refine the central crowns while scrolling through a long lens.
+        // Score the central patch as it would appear at the next magnification,
+        // within the same split and quad budgets. Keep the normal view intact.
+        let fy = view.projection.row(1).truncate().length();
+        let focus = (self.zooming && !all && fy > 20.0 && fy < 74.0).then(|| {
+            let scale = (74.0 / fy).min(2.6);
+            let projection = Mat4::from_scale(glam::Vec3::new(scale, scale, 1.0)) * view.projection;
+            (LodView { projection, ..view }, super::world_render::projection_planes(projection))
+        });
+        let area = |min: glam::Vec3, max: glam::Vec3| {
+            if all {
+                return view.area_faced(min, max);
+            }
+            let base = view.area(min, max, &planes);
+            if base > 0.0 && let Some((lens, inner)) = &focus {
+                return base.max(lens.area(min, max, inner));
+            }
+            base
+        };
         let mut tree = FxHashSet::default();
         let mut queue = BinaryHeap::new();
         let near_first = near_first();
@@ -8383,7 +12072,7 @@ impl Lod {
         // 64-block slabs). Ring splits stop at `ring_share()` of the budget; the nearest, largest
         // tiles split first, so the ground just past the cubes keeps its blocks.
         let quads_of = self.pick_quads();
-        let cap = (super::world_render::lod_budget_quads() as f64 * ring_share()) as usize;
+        let cap = (super::world_render::lod_selection_quads() as f64 * ring_share()) as usize;
         let mut quads: usize = tree.iter().map(quads_of).sum();
         let mut ring_held = 0;
         let total_cap = self.pick_cap();
@@ -8478,22 +12167,20 @@ impl Lod {
     /// level's mean, else `guess_quads`). Before, a GPU-made tile never entered `made_quads` and was
     /// counted at the CPU tiles' level mean: the cap and the memory disagreed at any share.
     fn pick_quads(&self) -> impl Fn(&TileKey) -> usize + Copy + '_ {
-        let mean =
-            if flag("core:level_sums") { self.made_sums } else { level_sums(&self.made_quads) }.map(|(q, n)| q.checked_div(n).unwrap_or(0));
-        let real = pick_real_cost();
-        let far_quads = super::world_render::far_lod::TILE_WORDS.div_ceil(4) as usize;
+        let rule = self.quads_rule();
         move |k: &TileKey| -> usize {
-            if real {
-                if let Some(t) = self.ready.get(k) {
-                    return t.quads;
-                }
-                if self.far_gpu && k.level >= FAR_LEVEL {
-                    return far_quads;
-                }
-            }
-            self.made_quads
-                .get(k)
-                .map_or_else(|| if mean[k.level as usize] > 0 { mean[k.level as usize] } else { guess_quads(k.level) }, |&q| q as usize)
+            rule.quads(k, || self.ready.get(k).map(|t| t.quads), || self.made_quads.get(k).copied())
+        }
+    }
+
+    /// chiacraft (pick thread, 12-11): what `pick_quads` reads besides the tiles, so the pick thread counts alike.
+    fn quads_rule(&self) -> QuadsRule {
+        QuadsRule {
+            mean: if flag("core:level_sums") { self.made_sums } else { level_sums(&self.made_quads) }
+                .map(|(q, n)| q.checked_div(n).unwrap_or(0)),
+            real: pick_real_cost(),
+            far_gpu: self.far_gpu,
+            far_quads: super::world_render::far_lod::TILE_WORDS.div_ceil(4) as usize,
         }
     }
 
@@ -8504,61 +12191,108 @@ impl Lod {
     /// Off: the share alone, as before.
     fn pick_cap(&self) -> usize {
         let budget = super::world_render::lod_budget_quads();
-        let cap = (budget as f64 * self.select_share) as usize;
+        let cap = (super::world_render::lod_selection_quads() as f64 * self.select_share) as usize;
         if !pick_real_cost() {
             return cap;
         }
-        let wanted: FxHashSet<TileKey> = self.wanted.iter().copied().collect();
+        cap.min(((budget as f64 * ROOM_SHARE) as usize).saturating_sub(self.outside_quads(false)))
+    }
+
+    /// chiacraft (pickcost): the far memory held by tiles outside the last pick: stand-ins and fading tiles,
+    /// and with `shown` also shown tiles it no longer wants (merge-waiting children). `shown` is for the
+    /// climb's estimate only (conservative there): in the cap it would pump in flight, a coarser pick
+    /// leaving more children shown and the cap smaller again (Horizon gap's review).
+    fn outside_quads(&self, shown: bool) -> usize {
+        let built: FxHashSet<TileKey>;
+        let wanted = if pick_lean() {
+            &self.wanted_set
+        } else {
+            built = self.wanted.iter().copied().collect();
+            &built
+        };
         let mut held: FxHashSet<TileKey> = self.standin.iter().copied().collect();
         for (&parent, fade) in &self.transitions {
             held.insert(parent);
             held.extend(&fade.fine);
         }
-        let outside: usize = held
-            .iter()
+        if shown {
+            held.extend(self.frontier.iter().copied());
+        }
+        held.iter()
             .filter(|k| !wanted.contains(k))
             .filter_map(|k| self.ready.get(k))
             .map(|t| t.quads)
-            .sum();
-        cap.min(((budget as f64 * ROOM_SHARE) as usize).saturating_sub(outside))
+            .sum()
     }
 
     /// chiacraft (fardist, 12-07, LOD study #1): the tiles all around `view` at the level their distance
-    /// wants (`dist_level`, to the tile's centre, its height range counted), made or not: no leaf budget,
-    /// no screen area, no still pick, so turning, stopping or zooming never changes far detail. A tile
+    /// wants (`dist_level`, to the tile's centre, its height range counted), independent of screen area.
+    /// Only the innermost split settles to a fixed boundary when still. In motion a tile
     /// split now stays split while its children are one level finer than wanted (the band against
     /// flapping at a boundary); it merges once the camera is a whole band away. The memory floor and the
     /// quad cap (`SELECT_SHARE` of the far-tile memory) still hold, nearest tiles split first.
     fn select_by_distance(&self, view: LodView, heights: (f64, f64), rule: (f64, f64, f64)) -> FxHashSet<TileKey> {
-        let top = CELLS << self.max_level;
-        let p = DVec2::new(view.pos.x, view.pos.z);
-        let reach = view.reach as f64;
-        let (lo, hi) = (((p - reach) / top as f64).floor().as_ivec2(), ((p + reach) / top as f64).floor().as_ivec2());
-        let in_range = |key: TileKey| {
-            let (near, far) = key.distance(p);
-            near <= reach && far >= view.hide as f64
+        let split_now = self.split_now(rule);
+        // chiacraft (ancestor drop, hysteresis cap, 12-11, Manager): every split above a shown tile, at any depth.
+        // Under `core:lod_drop_covered` one queue, nearest first, with a shown split counted at half its distance
+        // (`SHOWN_DISCOUNT`): a new split takes the room of a shown one only from twice as near, the farthest shown
+        // merge first, and once a shown split is refused no new split takes room after it. The two-class cap (all
+        // shown splits first) starved the way ahead: tlDCNac at 10x held 6,000-10,500 new splits a second while
+        // fine tiles 1-1.5 km away the picture already showed kept the cap (10x out 52% ahead, 17.9 s at 0%). Before
+        // either, the cap
+        // refused whichever split popped while the sum sat at its edge and let smaller later ones in; the tile
+        // sizes it counts move by thousands of quads a frame as tiles land, so the refused split changed pick to
+        // pick, and a shown one merged its whole subtree for one frame (tlDCFac 391.98 s: 1101 tiles, 524
+        // within 512 b, under 14 L3 and 5 L4 splits, with a 36-77 ms hitch; tlDCac 3x: far dips of 159-526).
+        let drop = drop_covered();
+        // chiacraft (pick cost, P5, `core:lod_pick_lean`): the caller's `frontier_above` (the same set, built once
+        // for this pick and the merge hold) when it is fresh.
+        let built: FxHashSet<TileKey>;
+        let shown_above: &FxHashSet<TileKey> = if drop && self.frontier_above_fresh {
+            &self.frontier_above
+        } else if drop {
+            let mut above = FxHashSet::default();
+            for &k in &self.frontier {
+                let mut up = k;
+                while up.level < self.max_level {
+                    up = up.parent();
+                    if !above.insert(up) {
+                        break;
+                    }
+                }
+            }
+            built = above;
+            &built
+        } else {
+            built = FxHashSet::default();
+            &built
         };
-        // chiacraft (split order, 12-10, `core:lod_split_near_edge`): `edge` the flat distance to the
-        // tile's near edge instead of its centre, for the order splits take the cap in (`wants_split`'s
-        // level keeps the centre).
-        let distance_to = |key: TileKey, edge: bool| {
-            let size = key.size() as f64;
-            let flat = if edge { key.distance(p).0 } else { (key.origin().as_dvec2() + size * 0.5).distance(p) };
-            let (low, high) = self
-                .ready
+        let damped = self.damped_drop_gone();
+        let empty = FxHashSet::default();
+        let ctx = SelectCtx {
+            max_level: self.max_level,
+            memory_min_level: self.memory_min_level,
+            still: self.still_pick,
+            split_now: &split_now,
+            shown_above,
+            drop_gone: damped.as_ref().unwrap_or(&self.drop_gone),
+            drop,
+            cap: self.pick_cap(),
+            // chiacraft (cap edge): the last pick's tree under this rule (as `split_now`'s band).
+            last: if self.band_rule == Some(rule) { &self.band } else { &empty },
+        };
+        let span_of = |key: TileKey| {
+            self.ready
                 .get(&key)
                 .map(|t| (t.y.0 as f64, t.y.1 as f64))
-                .or_else(|| {
-                    self.cached_heights
-                        .get(&key)
-                        .map(|&(l, h)| (l as f64, h as f64))
-                })
-                .unwrap_or(heights);
-            let dy = (low - view.pos.y).max(view.pos.y - high).max(0.0);
-            (flat * flat + dy * dy).sqrt()
+                .or_else(|| self.cached_heights.get(&key).map(|&(l, h)| (l as f64, h as f64)))
         };
-        let distance = |key: TileKey| distance_to(key, false);
-        let near_edge = split_near_edge();
+        select_dist(view, heights, rule, &ctx, span_of, self.pick_quads())
+    }
+
+    /// chiacraft (pick thread, 12-11): the splits the band keeps (`select_dist`'s `split_now`), built here for
+    /// either thread.
+    fn split_now(&self, rule: (f64, f64, f64)) -> FxHashSet<TileKey> {
         let mut split_now = FxHashSet::default();
         // chiacraft (lod-detail-band, 12-08): the band holds only for tiles the last pick chose under
         // this rule. A change of `core:lod_detail` (or the unit, the base) moves every boundary by up to
@@ -8578,89 +12312,44 @@ impl Lod {
                 }
             }
         }
-        let quads_of = self.pick_quads();
-        let total_cap = self.pick_cap();
-        // Nearest first (a min-heap on distance), so a cap reached refuses the farthest splits.
-        let mut queue = BinaryHeap::new();
-        let mut tree = FxHashSet::default();
-        let wants_split = |key: TileKey, d: f64| {
-            if key.level == 0 || key.level <= self.memory_min_level {
-                return false;
-            }
-            // The block ring (`core:lod_block_ring`, `view * 16 + 88` at most presets) stays a floor: level 0
-            // in it, as the screen-area rule gave it, where DH's first band ends sooner (Ultra's 600 > HIGH's 563).
-            let in_ring = (key.distance(p).0 as i32) < view.ring;
-            let wanted = if in_ring { 0 } else { dist_level(d, rule) };
-            key.level > wanted || (key.level == wanted && split_now.contains(&key))
-        };
-        let push = |key: TileKey, tree: &mut FxHashSet<TileKey>, queue: &mut BinaryHeap<_>| {
-            tree.insert(key);
-            let d = distance(key);
-            if wants_split(key, d) {
-                // Nearest first by the near edge (with the key): a large tile reaching to just ahead
-                // takes the cap before smaller ones whose centres are nearer (tlTIPfc's return leg:
-                // two L7 tiles with centres 3000-3500 b away and near edges a few hundred b ahead were
-                // held under the cap, flat slabs over the middle distance).
-                let order = if near_edge { distance_to(key, true) } else { d };
-                queue.push((std::cmp::Reverse(order.to_bits()), key));
-            }
-        };
-        for z in lo.y..=hi.y {
-            for x in lo.x..=hi.x {
-                let key = TileKey { level: self.max_level, x, z };
-                if in_range(key) {
-                    push(key, &mut tree, &mut queue);
-                }
-            }
-        }
-        let mut quads: usize = tree.iter().map(quads_of).sum();
-        let mut held = 0;
-        while let Some((_, key)) = queue.pop() {
-            let children = key.children().map(|child| in_range(child).then_some(child));
-            let added = children
-                .iter()
-                .flatten()
-                .map(quads_of)
-                .sum::<usize>()
-                .saturating_sub(quads_of(&key));
-            if quads + added > total_cap {
-                held += 1;
-                continue;
-            }
-            quads += added;
-            for child in children.into_iter().flatten() {
-                push(child, &mut tree, &mut queue);
-            }
-        }
-        if flap_log() {
-            log::info!(
-                "lod by distance: tree {}, ~{:.2}M quads (cap {:.2}M, {held} splits held), unit {} base {}",
-                tree.len(),
-                quads as f64 / 1e6,
-                total_cap as f64 / 1e6,
-                rule.0,
-                rule.1
-            );
-        }
-        flight::path_share(0.0, 0.0);
-        tree
+        split_now
     }
 
     fn pick(&mut self, view: LodView, heights: (f64, f64), normal: Option<LodView>) -> FxHashSet<TileKey> {
+        self.pick_from(view, heights, normal, None)
+    }
+
+    /// `pick`, with the tree and its request order already chosen by the pick thread (`given`, for `normal` none:
+    /// `pick_thread`); the rest (stand-ins, drop split, merge track, alive) as for a pick here.
+    fn pick_from(
+        &mut self,
+        view: LodView,
+        heights: (f64, f64),
+        normal: Option<LodView>,
+        given: Option<(FxHashSet<TileKey>, Vec<TileKey>)>,
+    ) -> FxHashSet<TileKey> {
         self.heights_at = heights;
-        self.max_level = (view.reach as u32)
-            .next_power_of_two()
-            .ilog2()
-            .saturating_sub(CELLS.ilog2())
-            .clamp(1, MAX_LEVEL);
+        self.max_level = root_level(view.reach);
         if self.import_wait.is_some_and(|(d, _)| d == self.dim) {
             self.wanted.clear();
+            self.wanted_set.clear();
             return FxHashSet::default();
         }
-        let (mut needed, wide) = match normal {
+        // chiacraft (pick cost, 12-11: laptop 3x "lod pick" 0.36 ms a frame on 732058d33, 1.45 on b4c51c9eb with
+        // the drop key): its parts, in the `update split` line.
+        self.still_applied = self.still_pick;
+        let part = crate::diag::part("lod pick: select");
+        let mut sorted = None;
+        let (mut needed, wide) = match (given, normal) {
+            (Some((needed, order)), _) => {
+                sorted = Some(order);
+                (needed, None)
+            }
             // Zoomed: the zoom's own detail where it looks (frustum), the normal lens's all around.
-            Some(wide) if !view.similar(wide) => (self.select_in(view, heights, false), Some(self.select(wide, heights))),
-            _ => (self.select(normal.unwrap_or(view), heights), None),
+            (None, Some(wide)) if !view.similar(wide) => {
+                (self.select_in(view, heights, false), Some(self.select(wide, heights)))
+            }
+            (None, _) => (self.select(normal.unwrap_or(view), heights), None),
         };
         // chiacraft (lod-detail-band): what the all-around pick by distance chose, and by which rule.
         if all_around() && by_distance() {
@@ -8681,14 +12370,26 @@ impl Lod {
         );
         self.zoom_only
             .retain(|key| !self.remembered.contains_key(key));
+        drop(part);
+        let part = crate::diag::part("lod pick: stand-ins");
         self.standin.clear();
-        if needed
+        // chiacraft (standin-local, 12-10, tlDTac 539.805 s): under `core:lod_standin_local` only the shown tiles
+        // under a root that isn't ready stand in, not the whole view's: one root missing (a new one entering
+        // range, or one freed for room) turned every shown tile's ancestors into stand-ins, 200-300 tiles, and
+        // its arrival rebuilt the whole shown set in one frame (1426 -> 1214 shown, the cap unchanged).
+        let missing: FxHashSet<TileKey> = needed
             .iter()
-            .any(|k| k.level == self.max_level && !self.ready.contains_key(k))
-        {
+            .copied()
+            .filter(|k| k.level == self.max_level && !self.ready.contains_key(k))
+            .collect();
+        let local = standin_local();
+        if !missing.is_empty() {
             for &key in self.frontier.iter().filter(|k| k.level <= self.max_level) {
                 let (near, far) = key.distance(p);
                 if near > reach || far < view.hide as f64 {
+                    continue;
+                }
+                if local && !missing.contains(&key.ancestor_at(self.max_level)) {
                     continue;
                 }
                 let mut ancestor = key;
@@ -8703,83 +12404,642 @@ impl Lod {
                 }
             }
         }
+        drop(part);
+        let part = crate::diag::part("lod pick: drop split");
+        self.drop_split(&needed, wide.is_none());
+        drop(part);
+        let part = crate::diag::part("lod pick: merge track and estimate");
         self.wanted.clear();
-        self.wanted.extend(needed.iter().copied());
-        if let Some(wide) = wide {
-            self.wanted.extend(wide.difference(&needed).copied());
+        self.wanted
+            .extend(needed.iter().copied().filter(|k| !self.drop_gone.contains(k)));
+        let lean = pick_lean();
+        if lean {
+            self.wanted_set.clear();
+            self.wanted_set.extend(self.wanted.iter().copied());
         }
+        if drop_covered() {
+            self.merge_track(&needed);
+            // chiacraft (ancestor drop): the climb's own estimate, from this pick (`lod memory soft`).
+            let budget = super::world_render::lod_budget_quads().max(1) as f64;
+            let quads_of = self.pick_quads();
+            let (mut tree, mut unmade) = (0usize, 0usize);
+            for k in &self.wanted {
+                let q = quads_of(k);
+                tree += q;
+                if !self.ready.contains_key(k) {
+                    unmade += q;
+                }
+            }
+            self.pick_unmade = if tree == 0 { 0.0 } else { unmade as f64 / tree as f64 };
+            self.pick_outside = self.outside_quads(true) as f64 / budget;
+        }
+        if let Some(wide) = &wide {
+            self.wanted.extend(wide.difference(&needed).copied());
+            if lean {
+                self.wanted_set.extend(wide.difference(&needed).copied());
+            }
+        }
+        drop(part);
+        self.prune_cover_held();
+        // chiacraft (lc1, 12-11, `core:pick_flip_probe`, off): does the pick flip while standing?
+        if opt_in("core:pick_flip_probe") {
+            let cap = self.pick_cap();
+            let outside = self.outside_quads(false);
+            let tag = |k: TileKey| -> u8 {
+                let parent = (k.level < MAX_LEVEL).then(|| k.parent());
+                u8::from(self.ready.contains_key(&k))
+                    | u8::from(self.frontier.contains(&k)) << 1
+                    | u8::from(self.cached_heights.contains_key(&k)) << 2
+                    | u8::from(parent.is_some_and(|p| self.ready.contains_key(&p))) << 3
+                    | u8::from(parent.is_some_and(|p| self.cached_heights.contains_key(&p))) << 4
+            };
+            pick_flips(&self.wanted, self.still_pick, cap, outside, tag);
+        }
+        let _part = crate::diag::part("lod pick: alive and order");
         {
+            let _age = crate::diag::part("lod pick: age jobs");
             let now = Instant::now();
             self.picks += 1;
+            self.alive_added.clear();
+            self.alive_expired.clear();
             for &key in &self.wanted {
                 if self.alive_seen.insert(key, now).is_none() {
-                    self.alive_new += 1;
+                    self.alive_added.push(key);
                 }
             }
-            self.alive_seen
-                .retain(|_, seen| now.duration_since(*seen) < ALIVE_GRACE);
-            let mut alive = self.alive.write();
-            alive.clear();
-            alive.extend(self.alive_seen.keys().copied());
-        }
-        let mut fallback = FxHashSet::default();
-        for mut key in self
-            .cache_misses
-            .iter()
-            .copied()
-            .filter(|k| needed.contains(k))
-        {
-            loop {
-                if !fallback.insert(key) || key.level == self.max_level {
-                    break;
+            self.alive_new += self.alive_added.len() as u64;
+            self.alive_seen.retain(|&key, seen| {
+                let keep = now.duration_since(*seen) < ALIVE_GRACE;
+                if !keep {
+                    self.alive_expired.push(key);
                 }
-                key = key.parent();
-            }
+                keep
+            });
         }
-        let near_first = near_first();
-        // chiacraft (N1): nearest the stretch to where the camera will be (`ahead`).
-        let (_, lead) = ahead::points();
-        let stretch = (p, lead);
-        // chiacraft (N4): tiles over what the screen shows first, among the rest (`feedback`).
-        let seen = feedback::tiles(self.max_level);
-        // chiacraft (view-all, 12-06): with detail all around (`core:lod_all_around`), the frustum orders the
-        // asking: tiles in view (by the conservative height envelope) before those behind or beside.
-        let planes = super::world_render::projection_planes(view.projection);
-        let all = all_around();
-        let behind = |key: &TileKey| -> u64 {
-            if !all {
-                return 0;
-            }
-            let o = key.origin();
-            let size = key.size() as f64;
-            let min = (DVec3::new(o.x as f64, heights.0, o.y as f64) - view.pos).as_vec3();
-            let max = (DVec3::new(o.x as f64 + size, heights.1, o.y as f64 + size) - view.pos).as_vec3();
-            u64::from(!in_planes(min, max, &planes))
-        };
-        self.wanted.sort_by_cached_key(|key| {
-            let unseen = (!seen.is_empty() && !seen.contains(key)) as u64;
-            let behind = behind(key);
-            let distance = if near_first { ahead_distance(*key, stretch) } else { key.distance(p).0 }.to_bits();
-            let cached_leaf = self.cached_heights.contains_key(key)
-                && needed.contains(key)
-                && (key.level == 0 || !key.children().iter().any(|k| needed.contains(k)));
-            let coarse = self.max_level - key.level;
-            // chiacraft (lod-ab pop-in, 11-29): the rest nearest first, coarse first only where tiles
-            // are as near (the ones the camera stands in: the root covers before its children). Coarse
-            // first over the whole view kept the finest tiles beside the player waiting behind every
-            // coarse tile out to the horizon: after a fast flight's stop, giant steps and a sky hole
-            // next to the player for seconds (pqdevA). Distant Horizons and Voxy queue by distance.
-            if fallback.contains(key) {
-                (0, 0, coarse as u64, distance)
-            } else if cached_leaf {
-                (1, 0, key.level as u64, distance)
-            } else if near_first {
-                (2 + behind, unseen, distance, coarse as u64)
+        let changes = self.alive_added.len() + self.alive_expired.len();
+        if changes != 0 {
+            let _publish = crate::diag::part("lod pick: publish jobs");
+            // Workers only query membership. Publish one complete update, including
+            // swaps with no net size change. Build large replacements outside the lock.
+            if changes >= self.alive_seen.len() {
+                let next = self.alive_seen.keys().copied().collect();
+                let old = std::mem::replace(&mut *self.alive.write(), next);
+                drop(old);
             } else {
-                (2 + behind, unseen, coarse as u64, distance)
+                let mut alive = self.alive.write();
+                for key in &self.alive_expired {
+                    alive.remove(key);
+                }
+                alive.extend(self.alive_added.iter().copied());
+            }
+        }
+        let _order = crate::diag::part("lod pick: order jobs");
+        let order = std::mem::take(&mut self.wanted);
+        if let Some(sorted) = sorted {
+            // chiacraft (pick thread): the thread's order over its tree; stand-ins found here (not in its tree) first,
+            // and the tiles let go (`drop_gone`) left out, as `wanted` leaves them.
+            let mut out: Vec<TileKey> = order.into_iter().filter(|k| self.standin.contains(k)).collect();
+            out.extend(sorted.into_iter().filter(|k| !self.drop_gone.contains(k)));
+            self.wanted = out;
+            return needed;
+        }
+        let ctx = OrderCtx::new(view, heights, self.max_level, lean);
+        self.wanted = order_tiles(
+            order,
+            &needed,
+            |k| self.cache_misses.contains(k),
+            &ctx,
+            |k| !self.ready.contains_key(k) || self.stale.contains(k),
+            |k| self.cached_heights.contains_key(k),
+        );
+        // Keep the lens requests first in the queue, but never replace the
+        // ordinary coverage tree with just the narrow frustum while zoomed.
+        // Both sets are already requested. Only the wide set is remembered.
+        if let Some(wide) = wide {
+            needed.extend(wide);
+        }
+        needed
+    }
+
+    /// chiacraft (ancestor drop, `core:lod_drop_covered`): sorts the tree's split tiles (those with a child
+    /// in it) into let go (`drop_gone`: all children shown, none fading, for `DROP_HOLD`), cover
+    /// (`drop_covering`) and kept for their level (`drop_kept`, the top `DROP_KEEP` levels). The tree stays
+    /// whole for `cover`, which finds the shown set through it; only `wanted` leaves out the let go ones,
+    /// so their meshes become spares. Stand-ins are never let go. Off, or zoomed: none.
+    /// chiacraft (rs1, 12-11): whether a tile under `k` (or `k`) had its upload refused within `REFUSED_HOLD`.
+    fn refused_under(&self, k: TileKey, now: Instant) -> bool {
+        self.refused_at
+            .iter()
+            .any(|(r, t)| r.level <= k.level && r.ancestor_at(k.level) == k && now - *t < REFUSED_HOLD)
+    }
+
+    /// chiacraft (rs1, 12-11): whether the shown set draws all of `k`'s area: a shown, ready tile at `k` or
+    /// above it, or all four children's areas drawn (down to level 0).
+    fn area_drawn(&self, k: TileKey) -> bool {
+        let mut up = k;
+        loop {
+            if self.frontier.contains(&up) {
+                return self.ready.contains_key(&up);
+            }
+            if up.level >= self.max_level {
+                break;
+            }
+            up = up.parent();
+        }
+        k.level > 0 && k.children().iter().all(|&c| self.area_drawn(c))
+    }
+
+    /// chiacraft (rs1, 12-11, `core:hole_log`): for each upload refused in the last 2 s, after each frontier
+    /// change, whether its area is still drawn by the shown set; logs when it is not (tlRD1x3 537.975 s: L3 9,5
+    /// refused at the full budget, then a near tile drawn as sky for 0.17 s), with what is shown there and
+    /// whether the refused tile's ancestors are ready, wanted or let go by the drop.
+    fn cover_probe(&mut self) {
+        if self.refused_at.is_empty() || !super::world::ClientWorld::hole_log() {
+            return;
+        }
+        let now = Instant::now();
+        let recent: Vec<(TileKey, Instant)> = self
+            .refused_at
+            .iter()
+            .filter(|(_, t)| now - **t < Duration::from_secs(2))
+            .map(|(&k, &t)| (k, t))
+            .collect();
+        for (k, t) in recent {
+            if self.area_drawn(k) {
+                continue;
+            }
+            let mut chain = Vec::new();
+            let mut up = k;
+            while up.level < self.max_level {
+                up = up.parent();
+                chain.push(format!(
+                    "L{} {},{}{}{}{}{}",
+                    up.level,
+                    up.x,
+                    up.z,
+                    if self.ready.contains_key(&up) { " ready" } else { "" },
+                    if self.frontier.contains(&up) { " shown" } else { "" },
+                    if self.wanted.contains(&up) { " wanted" } else { "" },
+                    if self.drop_gone.contains(&up) { " let go" } else { "" },
+                ));
+            }
+            let shown_under = self
+                .frontier
+                .iter()
+                .filter(|f| f.level < k.level && f.ancestor_at(k.level) == k)
+                .count();
+            log::info!(
+                "lod cover probe: refused {:?} {:.0} ms ago, its area not all drawn; itself{}{}; {} shown tiles under it; above: {}",
+                k,
+                (now - t).as_secs_f64() * 1000.0,
+                if self.ready.contains_key(&k) { " ready" } else { " not ready" },
+                if self.frontier.contains(&k) { " shown" } else { "" },
+                shown_under,
+                chain.join(" > ")
+            );
+        }
+    }
+
+    /// chiacraft (rs1 cover, 12-11, `core:hole_log`): a shown tile freed off screen for room (`memory_soft_fail`)
+    /// in the last 5 s, now on screen with its area not all drawn: the hole the room-making left (tlLC1h 819.0 s:
+    /// freed facing +z, seen at the turn back). Logged once a tile, with what is shown and ready above it.
+    fn freed_probe(&mut self) {
+        if self.freed_shown.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        self.freed_shown.retain(|_, t| now - *t < Duration::from_secs(5));
+        let Some(view) = self.wanted_at else { return };
+        let planes = super::world_render::projection_planes(view.projection);
+        let heights = self.heights_at;
+        let seen: Vec<(TileKey, Instant)> = self
+            .freed_shown
+            .iter()
+            .filter(|(k, _)| !self.area_drawn(**k))
+            .filter(|(k, _)| {
+                let (o, size) = (k.origin(), k.size());
+                let min = (DVec3::new(o.x as f64, heights.0, o.y as f64) - view.pos).as_vec3();
+                let max = (DVec3::new((o.x + size) as f64, heights.1, (o.y + size) as f64) - view.pos).as_vec3();
+                view.area(min, max, &planes) > 0.0
+            })
+            .map(|(&k, &t)| (k, t))
+            .collect();
+        for (k, t) in seen {
+            self.freed_shown.remove(&k);
+            let mut chain = Vec::new();
+            let mut up = k;
+            while up.level < self.max_level {
+                up = up.parent();
+                chain.push(format!(
+                    "L{} {},{}{}{}{}",
+                    up.level,
+                    up.x,
+                    up.z,
+                    if self.ready.contains_key(&up) { " ready" } else { "" },
+                    if self.frontier.contains(&up) { " shown" } else { "" },
+                    if self.wanted.contains(&up) { " wanted" } else { "" },
+                ));
+            }
+            log::info!(
+                "lod cover probe: freed off screen {:?} {:.0} ms ago, now on screen with its area not all drawn; itself{}; above: {}",
+                k,
+                (now - t).as_secs_f64() * 1000.0,
+                if self.ready.contains_key(&k) { " ready" } else { " not ready" },
+                chain.join(" > ")
+            );
+        }
+    }
+
+    /// chiacraft (rs1 cover, 12-11, `core:hole_log`): a shown tile dropped with nothing in its place (`CUT_WHY` 3):
+    /// whether room-making freed it or a tile above or below it in the last 5 s, how long ago, and what above it
+    /// is ready, shown or wanted now. tlRCon x10 f790: a sky box near the camera at a "1 dropped" cut, 0.6 s after
+    /// a room pass that freed 635 shown tiles, with no cover-probe line. Up to 8 lines a second.
+    fn dropped_probe(&mut self, key: TileKey, now: Instant) {
+        self.room_freed_at.retain(|_, t| now - *t < Duration::from_secs(5));
+        if self.dropped_lines.1.is_none_or(|t| now - t >= Duration::from_secs(1)) {
+            self.dropped_lines = (0, Some(now));
+        }
+        if self.dropped_lines.0 >= 8 {
+            return;
+        }
+        self.dropped_lines.0 += 1;
+        let ms = |t: &Instant| (now - *t).as_millis();
+        let itself = self.room_freed_at.get(&key).map_or_else(|| "not freed".to_string(), |t| format!("freed {} ms ago", ms(t)));
+        let below = self.room_freed_at.iter().filter(|(k, _)| k.level < key.level && k.ancestor_at(key.level) == key).count();
+        let mut chain = Vec::new();
+        let mut up = key;
+        while up.level < self.max_level {
+            up = up.parent();
+            chain.push(format!(
+                "L{} {},{}{}{}{}{}",
+                up.level,
+                up.x,
+                up.z,
+                if self.ready.contains_key(&up) { " ready" } else { "" },
+                if self.frontier.contains(&up) { " shown" } else { "" },
+                if self.wanted.contains(&up) { " wanted" } else { "" },
+                self.room_freed_at.get(&up).map_or(String::new(), |t| format!(" freed {} ms ago", ms(t))),
+            ));
+        }
+        let far = self.wanted_at.map_or(0.0, |v| key.distance(glam::DVec2::new(v.pos.x, v.pos.z)).0);
+        log::info!(
+            "lod dropped probe: L{} {},{} {:.0} b away, {itself}, ready {}, wanted {}, {below} under it freed; above: {}",
+            key.level,
+            key.x,
+            key.z,
+            far,
+            self.ready.contains_key(&key),
+            self.wanted.contains(&key),
+            chain.join(" < ")
+        );
+    }
+
+    /// chiacraft (rs1 cover): `k`'s nearest ready ancestor, the tile that takes its place if it goes.
+    fn ready_ancestor(&self, k: TileKey) -> Option<TileKey> {
+        let mut up = k;
+        while up.level < self.max_level {
+            up = up.parent();
+            if self.ready.contains_key(&up) {
+                return Some(up);
+            }
+        }
+        None
+    }
+
+    /// chiacraft (rs1 cover, the fold): `cover_held` bounded: a freed tile leaves it once ready again or no longer
+    /// wanted, and an ancestor once none rely on it, `COVER_HOLD` has passed, or it is gone itself.
+    fn prune_cover_held(&mut self) {
+        if self.cover_held.is_empty() {
+            return;
+        }
+        // `wanted_set` is kept as `wanted` only under `core:lod_pick_lean`; else a set of it is made here.
+        let built: FxHashSet<TileKey>;
+        let wanted = if pick_lean() {
+            &self.wanted_set
+        } else {
+            built = self.wanted.iter().copied().collect();
+            &built
+        };
+        let ready = &self.ready;
+        self.cover_held.retain(|up, (at, tiles)| {
+            tiles.retain(|t| !ready.contains_key(t) && wanted.contains(t));
+            !tiles.is_empty() && at.elapsed() < COVER_HOLD && ready.contains_key(up)
+        });
+    }
+
+    /// chiacraft (cap1, 12-11, `core:drop_damp`): the let-go set the pick's charge reads (`SelectCtx::drop_gone`):
+    /// with the key, only the splits both of the last two picks let go, so a split at the cap's edge can't trade
+    /// places with another from one pick to the next through the cheaper charge; a copy, for either thread.
+    /// Off: none (the last pick's `drop_gone` as it is).
+    fn damped_drop_gone(&self) -> Option<FxHashSet<TileKey>> {
+        opt_in("core:drop_damp").then(|| self.drop_gone.intersection(&self.drop_gone_prev).copied().collect())
+    }
+
+    fn drop_split(&mut self, needed: &FxHashSet<TileKey>, plain: bool) {
+        self.drop_gone_prev = std::mem::take(&mut self.drop_gone);
+        self.drop_covering.clear();
+        self.drop_kept.clear();
+        let now = Instant::now();
+        self.refused_at.retain(|_, t| now - *t < REFUSED_HOLD);
+        if !self.room_freed_at.is_empty() {
+            self.room_freed_at.retain(|_, t| now - *t < Duration::from_secs(5));
+        }
+        if !drop_covered() || !plain {
+            self.covered_since.clear();
+            return;
+        }
+        let mut fading: FxHashSet<TileKey> = FxHashSet::default();
+        for (&parent, fade) in &self.transitions {
+            fading.insert(parent);
+            fading.extend(&fade.fine);
+        }
+        let is_split = |k: &TileKey| k.level > 0 && k.children().iter().any(|c| needed.contains(c));
+        // chiacraft (pick cost, P6, `core:lod_pick_lean`): finest first by level buckets, not a sort of the whole
+        // tree (only the level order matters: a child's cover is known before its parent's).
+        let split: Vec<TileKey> = if pick_lean() {
+            let mut by_level: Vec<Vec<TileKey>> = vec![Vec::new(); MAX_LEVEL as usize + 1];
+            for &k in needed.iter().filter(|k| is_split(k)) {
+                by_level[(k.level as usize).min(MAX_LEVEL as usize)].push(k);
+            }
+            by_level.into_iter().flatten().collect()
+        } else {
+            let mut split: Vec<TileKey> = needed.iter().copied().filter(is_split).collect();
+            split.sort_unstable_by_key(|k| (k.level, k.x, k.z));
+            split
+        };
+        // Finest first, so a child's own cover is known when its parent is checked.
+        let mut covered: FxHashSet<TileKey> = FxHashSet::default();
+        for &k in &split {
+            // All four children in the tree: a merge shows the children until the parent is made again
+            // only when all four are drawable (`cover`), so a part split (at the reach's edge) keeps its parent.
+            let whole = !fading.contains(&k)
+                && !self.frontier.contains(&k)
+                && k.children()
+                    .iter()
+                    .all(|c| covered.contains(c) || self.frontier.contains(c) && !fading.contains(c) && self.ready.contains_key(c));
+            if whole {
+                covered.insert(k);
+            }
+        }
+        self.covered_since.retain(|k, _| covered.contains(k));
+        for &k in &covered {
+            self.covered_since.entry(k).or_insert(now);
+        }
+        let keep_from = self.max_level.saturating_sub(DROP_KEEP - 1);
+        let refused_hold = opt_in("core:refused_keeps_parent");
+        for &k in &split {
+            if k.level >= keep_from {
+                self.drop_kept.insert(k);
+            } else if !self.standin.contains(&k)
+                && self
+                    .covered_since
+                    .get(&k)
+                    .is_some_and(|t| now - *t >= DROP_HOLD)
+                && !(refused_hold && self.refused_under(k, now))
+            {
+                self.drop_gone.insert(k);
+            } else {
+                self.drop_covering.insert(k);
+            }
+        }
+        if self.drop_ever.len() > 1 << 16 {
+            self.drop_ever.clear();
+        }
+        self.drop_ever.extend(self.drop_gone.iter().copied());
+    }
+
+    /// chiacraft (ancestor drop): merge waits (a leaf of the tree not ready while one of its children is
+    /// still shown: the camera moved away and the parent must be made again), how long the children were
+    /// held till it showed, tiles asked for again after they were let go, and the far memory share the
+    /// waiting children hold outside the pick (`lod held`).
+    fn merge_track(&mut self, needed: &FxHashSet<TileKey>) {
+        let now = Instant::now();
+        let mut outside = 0usize;
+        for &k in &self.wanted {
+            if self.ready.contains_key(&k) {
+                continue;
+            }
+            if self.drop_ever.remove(&k) {
+                self.drop_counts[1] += 1;
+                // Within the cubes' ring and 128 b: a cell-made child the cubes took and gave back (Horizon gap).
+                if self
+                    .wanted_at
+                    .is_some_and(|v| k.distance(glam::DVec2::new(v.pos.x, v.pos.z)).0 < f64::from((self.half + 1) * 16) + 128.0)
+                {
+                    self.drop_counts[5] += 1;
+                }
+            }
+            let leaf = k.level == 0 || !k.children().iter().any(|c| needed.contains(c));
+            if leaf && k.level > 0 {
+                let shown: Vec<TileKey> = k.children().into_iter().filter(|c| self.frontier.contains(c)).collect();
+                if !shown.is_empty() {
+                    if let std::collections::hash_map::Entry::Vacant(wait) = self.merge_wait.entry(k) {
+                        wait.insert(now);
+                        self.drop_counts[0] += 1;
+                    }
+                    outside += shown.iter().filter_map(|c| self.ready.get(c)).map(|t| t.quads).sum::<usize>();
+                }
+            }
+        }
+        let built: FxHashSet<TileKey>;
+        let wanted = if pick_lean() {
+            &self.wanted_set
+        } else {
+            built = self.wanted.iter().copied().collect();
+            &built
+        };
+        let mut done = Vec::new();
+        self.merge_wait.retain(|k, t| {
+            if self.frontier.contains(k) {
+                done.push((now - *t).as_millis().min(u32::MAX as u128) as u32);
+                false
+            } else {
+                wanted.contains(k)
             }
         });
-        needed
+        self.merge_held_ms.extend(done);
+        if !self.merge_wait.is_empty() {
+            let budget = super::world_render::lod_budget_quads().max(1) as f64;
+            self.merge_outside.push((outside as f64 / budget) as f32);
+        }
+    }
+
+    /// chiacraft (ancestor drop): once every 10 s with the key on, what the pick holds (leaves, split tiles
+    /// kept for their level, split tiles still covering), merge waits and how long children were held
+    /// (median, 99th percentile, worst), tiles asked again after a drop, the share merge-waiting children
+    /// held outside the pick (median, worst), ancestor gap refusals and large one-pick cuts of the shown set.
+    /// With the key off, only the gap guard's refusals (`lod gap guard`, when any).
+    fn held_log(&mut self) {
+        // chiacraft (two-class cap, 12-11, Manager): each second, shown splits the cap merged (only when the
+        // shown splits alone are over it: a lowered share) and new splits it held.
+        if drop_covered() && self.cap_logged.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            self.cap_logged = Some(Instant::now());
+            let shown = SHOWN_HELD_SECOND.swap(0, std::sync::atomic::Ordering::Relaxed);
+            let new = NEW_HELD_SECOND.swap(0, std::sync::atomic::Ordering::Relaxed);
+            log::info!(
+                "lod cap: this second {shown} shown splits merged by the cap, {new} new splits held (summed over picks), pick share {:.2}",
+                self.select_share
+            );
+        }
+        if self.held_logged.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+            return;
+        }
+        // chiacraft (TP1, 12-11): every 10 s with any, at every setting: shown tiles made again held for their groves
+        // (none take a GPU slot while held: the old slot is the shown tile; their ground waits on the CPU), and groups
+        // `cover` kept as drawn within 2 s.
+        let c = std::mem::take(&mut self.remake_counts);
+        let recent = RECENT_HOLDS.swap(0, std::sync::atomic::Ordering::Relaxed);
+        let merged = MERGE_HOLDS.swap(0, std::sync::atomic::Ordering::Relaxed);
+        let merged_most = MERGE_HOLD_TILES.swap(0, std::sync::atomic::Ordering::Relaxed);
+        let coarse = MERGE_HOLD_COARSE.swap(0, std::sync::atomic::Ordering::Relaxed);
+        let capped = MERGE_HOLD_CAPPED.swap(0, std::sync::atomic::Ordering::Relaxed);
+        let q = |v: &mut Vec<f64>, p: f64| {
+            v.sort_by(f64::total_cmp);
+            v.get(((v.len().max(1) - 1) as f64 * p).round() as usize).copied().unwrap_or(0.0)
+        };
+        let mut mb: Vec<f64> = self.merge_mb.drain(..).map(f64::from).collect();
+        let mut spans: Vec<f64> = self.merge_spans.drain(..).map(|s| s as f64).collect();
+        let picks = mb.len();
+        let merge_line = format!(
+            "; kept tiles {:.1} MB at most (p95 {:.1}, over the pick at most this: the tile merged to is counted but not made) in {picks} picks, stretches {} (longest {:.0} ms, p95 {:.0}; going on {} ms); kept tiles coarser than the rule {coarse}, holds refused past the time cap {capped} (cap now {} ms)",
+            q(&mut mb, 1.0),
+            q(&mut mb, 0.95),
+            spans.len(),
+            q(&mut spans, 1.0),
+            q(&mut spans, 0.95),
+            self.merge_since.map_or(0, |t| t.elapsed().as_millis()),
+            self.hold_cap.as_millis()
+        );
+        // chiacraft (grove seq): grounds made again that took their early groves (`groves_next`); kept ones whose
+        // ground is no longer on its way are let go of.
+        let early = std::mem::take(&mut self.groves_next_used);
+        let pending = &self.pending;
+        self.groves_next.retain(|k, _| pending.contains(k));
+        if c.iter().any(|&n| n > 0) || !self.remake_hold.is_empty() || recent > 0 || merged > 0 || coarse > 0 || capped > 0 || early > 0 {
+            let ground: usize = self.remake_hold.values().filter_map(|h| h.custom.as_ref()).map(|(c, _)| c.len() * 4).sum();
+            let oldest = self.remake_hold.values().map(|h| h.since.elapsed().as_millis()).max().unwrap_or(0);
+            log::info!(
+                "lod remake swap: in 10 s {} held, {} swapped (longest wait {} ms), {} timed out (uploaded as before), {} dropped; held now {} (oldest {oldest} ms, {} KB of ground on the CPU, 0 extra GPU slots); groups kept as drawn within 2 s {recent} (summed over picks); merge hold: {merged} tiles kept as last drawn under a coarser tile not made yet (summed over picks, most at once {merged_most}){merge_line}; grounds made again uploaded with their groves already in {early}",
+                c[0],
+                c[1],
+                std::mem::take(&mut self.remake_max_ms),
+                c[2],
+                c[3],
+                self.remake_hold.len(),
+                ground / 1024
+            );
+        }
+        // chiacraft (gap guard, 12-11): with the drop off, the `lod held` line is not logged; the guard's
+        // refusals still are, so a run shows the guard held.
+        if !drop_covered() {
+            self.held_logged = Some(Instant::now());
+            let refused = std::mem::take(&mut self.drop_counts[2]);
+            if refused > 0 {
+                log::info!("lod gap guard: {refused} frees refused in 10 s (a coarser tile would have shown on screen)");
+            }
+            // chiacraft (cut split, 12-11): the one-pick cuts by kind, with the drop off too (with `core:lod_flap_log`).
+            let k = std::mem::take(&mut self.cut_kinds);
+            let r = std::mem::replace(&mut self.rule_range, (f64::MAX, 0.0));
+            if k.iter().any(|&n| n > 0) {
+                log::info!(
+                    "lod cuts: in 10 s fallback cuts {} ({} near-band tiles), rule merges {} ({} tiles{})",
+                    k[0],
+                    k[1],
+                    k[2],
+                    k[3],
+                    if k[2] > 0 { format!(", {:.0}-{:.0} b", r.0, r.1) } else { String::new() }
+                );
+            }
+            return;
+        }
+        self.held_logged = Some(Instant::now());
+        let budget = super::world_render::lod_budget_quads().max(1) as f64;
+        let mut q = [0usize; 4];
+        for k in &self.wanted {
+            let Some(t) = self.ready.get(k) else { continue };
+            let i = if self.drop_kept.contains(k) {
+                1
+            } else if self.drop_covering.contains(k) {
+                2
+            } else {
+                0
+            };
+            q[i] += t.quads;
+        }
+        q[3] = self
+            .drop_gone
+            .iter()
+            .filter_map(|k| self.ready.get(k))
+            .map(|t| t.quads)
+            .sum();
+        let pct = |n: usize| n as f64 / budget * 100.0;
+        let mut ms = std::mem::take(&mut self.merge_held_ms);
+        ms.sort_unstable();
+        let at = |v: &[u32], f: f64| if v.is_empty() { 0 } else { v[((v.len() - 1) as f64 * f).round() as usize] };
+        let mut out = std::mem::take(&mut self.merge_outside);
+        out.sort_unstable_by(f32::total_cmp);
+        let out_at = |f: f64| if out.is_empty() { 0.0 } else { out[((out.len() - 1) as f64 * f).round() as usize] as f64 * 100.0 };
+        let c = std::mem::take(&mut self.drop_counts);
+        let k = std::mem::take(&mut self.cut_kinds);
+        let r = std::mem::replace(&mut self.rule_range, (f64::MAX, 0.0));
+        log::info!(
+            "lod held: picked {:.0}% leaves, {:.0}% kept levels, {:.0}% cover ({} split tiles covering, {} kept, {} let go, {:.0}% of those still resident); merge waits {} ({} still waiting), children held {} ms median, {} ms p99, {} ms worst over {}; asked again after a drop {} ({} by the cubes' ring); merge-waiting children outside the pick {:.1}% median, {:.1}% worst; ancestor gap refusals {}; shown splits merged by the cap {}; one-pick cuts of the shown set {} ({} near-band tiles): fallback cuts {} ({} near-band tiles), rule merges {} ({} tiles{})",
+            pct(q[0]),
+            pct(q[1]),
+            pct(q[2]),
+            self.drop_covering.len(),
+            self.drop_kept.len(),
+            self.drop_gone.len(),
+            pct(q[3]),
+            c[0],
+            self.merge_wait.len(),
+            at(&ms, 0.5),
+            at(&ms, 0.99),
+            ms.last().copied().unwrap_or(0),
+            ms.len(),
+            c[1],
+            c[5],
+            out_at(0.5),
+            out_at(1.0),
+            c[2],
+            SHOWN_HELD.swap(0, std::sync::atomic::Ordering::Relaxed),
+            c[3],
+            c[4],
+            k[0],
+            k[1],
+            k[2],
+            k[3],
+            if k[2] > 0 { format!(", {:.0}-{:.0} b", r.0, r.1) } else { String::new() }
+        );
+    }
+
+    /// chiacraft (TP1 remake swap, 12-11): a held remake's ground and groves into a new slot in one `add`; the old
+    /// slot is retired in the same frame (`far_lod::add`), so the tile never leaves the picture. A failed upload
+    /// leaves the old slot shown (its groves for the next `add` kept in `far_lod`) and is counted as dropped.
+    #[allow(clippy::too_many_arguments)]
+    fn remake_swap_now(
+        &mut self,
+        gpu: &mut dyn weft_render::Backend,
+        render: &mut super::world_render::WorldRenderer,
+        key: TileKey,
+        custom: Vec<i32>,
+        tile: ReadyTile,
+        groves: Vec<[u32; 4]>,
+        since: Instant,
+    ) {
+        if render.upload_far_lod_with_trees(gpu, key, custom, groves) {
+            self.remake_counts[1] += 1;
+            self.remake_max_ms = self.remake_max_ms.max(since.elapsed().as_millis());
+            self.grove_wait.remove(&key);
+            self.groves_missing.remove(&key);
+            self.ready.insert(key, tile);
+        } else {
+            self.remake_counts[3] += 1;
+            if let Some(r) = self.recorder.as_mut() {
+                r.rejected(key);
+            }
+            log::info!("lod remake swap: {key:?} not uploaded (far memory); the shown slot stays");
+        }
     }
 
     /// chiacraft (far-tree-cover, 12-07): whether a ready tile may be drawn. One still waiting for its
@@ -8829,6 +13089,8 @@ impl Lod {
 
     fn cover(&self, key: TileKey, needed: &FxHashSet<TileKey>, shown: &mut Vec<TileKey>) -> bool {
         let start = shown.len();
+        // chiacraft (merge hold fix): where each needed child's cover went in `shown`, and if it covered.
+        let mut parts: [Option<(usize, usize, bool)>; 4] = [None; 4];
         if key.level > 0 {
             let children = key.children();
             let mut required = false;
@@ -8836,13 +13098,24 @@ impl Lod {
             // chiacraft (reachflap, 12-09): the needed children that could not be covered.
             let mut missing = 0;
             let mut missing_new = 0;
-            for child in children.into_iter().filter(|k| needed.contains(k)) {
+            // chiacraft (rf1 hole fix): missing children waiting for their imported region (`held_under`).
+            let mut missing_held = 0;
+            // chiacraft (masked parent): the area masked parents under each child draw (`mask_area`).
+            let mut masked_area = [0u64; 4];
+            for (i, child) in children.into_iter().enumerate().filter(|(_, k)| needed.contains(k)) {
                 required = true;
+                let from = shown.len();
+                let area_before = self.mask_area.load(std::sync::atomic::Ordering::Relaxed);
                 let covered = self.cover(child, needed, shown);
+                masked_area[i] = self.mask_area.load(std::sync::atomic::Ordering::Relaxed) - area_before;
+                parts[i] = Some((from, shown.len(), covered));
                 complete &= covered;
                 if !covered {
                     missing += 1;
-                    if !self.frontier.contains(&child) && !child.children().iter().any(|k| self.frontier.contains(k)) {
+                    if self.held_under(child) {
+                        missing_held += 1;
+                    }
+                    if !self.frontier.contains(&child) && (child.level == 0 || !child.children().iter().any(|k| self.frontier.contains(k))) {
                         missing_new += 1;
                     }
                 }
@@ -8857,18 +13130,80 @@ impl Lod {
             // draw: distant towns over the horizon for 2-14 frames, ~9 groups a second on the 20x out
             // leg (FF1a/FF1b, `lod flap` L3 back after 16-40 ms at 3500-4350 blocks). Kept, the picture
             // is the last frame's until the child is made.
+            // chiacraft (TP1, 12-11, `core:lod_keep_recent`): or drawn within `KEEP_RECENT` (`left_at`): after one
+            // frame's fallback to a coarser tile the group came back only once its missing child was made (tfallTP1d1
+            // 197.2 s: 63 tiles out 10 s+, a fine tile 2.5 km out low in the queue during a refill).
+            // chiacraft (rf1 hole fix, 12-11): never for a child held for its imported region: it isn't being
+            // made, so its place showed the sky till the region came (tfallRFLK3b, 4.3 s); the parent, or a
+            // coarser tile, draws it instead (the import hold's own rule: land drawn over a held tile).
+            // chiacraft (masked parent, 12-11, `core:lod_masked_parent`): a parent not drawn last frame (nor masked
+            // then: `masked` is beside the frontier) whose children cover part of it, with tiles under it that were,
+            // keeps them and draws only the quadrants none of its children draws (`MaskedParent`). The fallback below
+            // took them all: tfEOc1c, a new L7 over 410 drawn L0s. A child held for its region draws nothing, so the
+            // parent draws its quadrant (the import hold's rule). Not for a GPU-made tile (its own vertex path).
             if required
                 && missing > 0
-                && missing == missing_new
-                && shown[start..].iter().any(|k| self.frontier.contains(k))
+                && (self.masked_force || self.cover_flags.masked_parent)
+                && key.level <= crate::gpu_layout::lod_draw::MASK_LEVEL_MASK
                 && !self.frontier.contains(&key)
-                && keep_partial()
+                && self.showable(key)
+                && self.ready.get(&key).is_some_and(|t| !t.far)
+                && shown[start..].iter().any(|k| self.frontier.contains(k))
             {
+                // A quadrant is its children's only where they draw all of it: the tiles shown under the child and
+                // the quadrants masked parents under it draw add up to its area (`cover` returning true doesn't say
+                // so: a group kept as drawn, `keep_partial`, returns true with holes). A child drawn in part leaves
+                // its quadrant to the parent, its tiles kept over it (LOD review A1, 12-11: cut there, its holes showed).
+                let whole = |from: usize, to: usize, masked: u64, child: TileKey| {
+                    shown[from..to].iter().map(|k| tile_area(*k)).sum::<u64>() + masked == tile_area(child)
+                };
+                let children = key.children();
+                let mut kids = 0u8;
+                for (i, p) in parts.iter().enumerate() {
+                    let Some((from, to, _)) = *p else { continue };
+                    if whole(from, to, masked_area[i], children[i]) {
+                        kids |= 1 << i;
+                    } else if to > from {
+                        MASKED_PARTIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                MASKED_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.mask_pass.lock().unwrap().insert(key, kids);
+                let drawn = u64::from(4 - kids.count_ones()) * (tile_area(key) / 4);
+                self.mask_area.fetch_add(drawn, std::sync::atomic::Ordering::Relaxed);
                 return true;
             }
-            if !required && !self.showable(key) && children.iter().all(|&k| self.showable(k)) {
-                shown.extend(children);
-                return true;
+            if required && missing > 0 && missing_held > 0 && self.cover_flags.keep_partial {
+                HELD_FALLBACKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            if required
+                && missing > 0
+                && missing_held == 0
+                && missing == missing_new
+                && !self.frontier.contains(&key)
+                && self.cover_flags.keep_partial
+            {
+                if shown[start..].iter().any(|k| self.frontier.contains(k)) {
+                    return true;
+                }
+                if self.cover_flags.keep_recent
+                    && shown[start..]
+                        .iter()
+                        .any(|k| self.left_at.get(k).is_some_and(|t| self.cover_now.saturating_duration_since(*t) < KEEP_RECENT))
+                {
+                    RECENT_HOLDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return true;
+                }
+            }
+            if !required {
+                if self.showable(key) {
+                    shown.push(key);
+                    return true;
+                }
+                if children.iter().all(|&k| self.showable(k)) {
+                    shown.extend(children);
+                    return true;
+                }
             }
         }
         if self.showable(key) {
@@ -8878,7 +13213,437 @@ impl Lod {
             shown.push(key);
             return true;
         }
+        // chiacraft (merge hold, 12-11, `core:lod_merge_hold`): neither this tile nor its children cover it, but
+        // finer tiles under it were shown last frame (the pick merged them to it, by the cap or the rule, and it
+        // isn't made yet; or a child of a split went missing): last frame's tiles under it stay while every one is
+        // still whole, till it or its children are. Without, the gap went up to the first made ancestor and it took
+        // every shown tile under it (tlHYac 646.035 s: the cap merged an L5 split 279 b off, the L5 not made, and its
+        // L6 parent took 442 shown tiles, 103 within 512 b; 715.022: an L6 90 b off took 574). The tile is a leaf
+        // of the pick, so it is asked as before.
+        if self.cover_flags.merge_hold && key.level > 0 && self.frontier_above.contains(&key) {
+            if let Some(kept_from) = self.hold_fill(key, &parts, shown, start) {
+                let n = (shown.len() - kept_from) as u64;
+                let quads: usize = shown[kept_from..].iter().filter_map(|k| self.ready.get(k)).map(|t| t.quads).sum();
+                MERGE_HOLD_QUADS.fetch_add(quads as u64, std::sync::atomic::Ordering::Relaxed);
+                MERGE_HOLDS.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+                MERGE_HOLD_TILES.fetch_max(n, std::sync::atomic::Ordering::Relaxed);
+                MERGE_HOLD_PICK_TILES.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+                MERGE_HOLD_KEY_LEVEL.fetch_max(key.level as u64, std::sync::atomic::Ordering::Relaxed);
+                let kept = shown[kept_from..].iter().map(|k| k.level).max().unwrap_or(0);
+                MERGE_HOLD_KEPT_LEVEL.fetch_max(kept as u64, std::sync::atomic::Ordering::Relaxed);
+                if let Some(v) = self.wanted_at {
+                    let near = key.distance(DVec2::new(v.pos.x, v.pos.z)).0.max(0.0) as u64;
+                    MERGE_HOLD_NEAREST.fetch_min(near, std::sync::atomic::Ordering::Relaxed);
+                }
+                return true;
+            }
+            shown.truncate(start);
+        }
         false
+    }
+
+    /// chiacraft (pick thread): starts or stops the thread with its key; a new one gets the whole mirror.
+    fn pick_thread_sync(&mut self) {
+        let on = pick_thread_on();
+        if on == self.pick_thread.is_some() {
+            return;
+        }
+        self.made_changed.clear();
+        self.miss_changed.clear();
+        self.ready.changed.clear();
+        self.ready.cleared = false;
+        self.pick_epoch += 1;
+        if !on {
+            self.pick_thread = None;
+            self.ready.track = false;
+            return;
+        }
+        self.pick_thread = pick_thread::PickThread::start();
+        if let Some(t) = &self.pick_thread {
+            self.ready.track = true;
+            t.send(self.pick_delta_full(), None);
+            self.made_full = false;
+            self.miss_cleared = false;
+            self.heights_dirty = false;
+            log::info!("lod pick thread: started, mirror of {} tiles made", self.ready.len());
+        }
+    }
+
+    fn pick_delta_full(&self) -> pick_thread::Delta {
+        pick_thread::Delta {
+            full: true,
+            ready: self.ready.iter().map(|(&k, t)| (k, Some((t.quads, t.y)))).collect(),
+            made_full: Some(self.made_quads.clone()),
+            made: Vec::new(),
+            heights: Some(self.cached_heights.clone()),
+            miss_cleared: true,
+            miss: self.cache_misses.iter().map(|&k| (k, true)).collect(),
+        }
+    }
+
+    /// chiacraft (pick thread): the changes since the last ask, for the thread's mirror.
+    fn pick_delta(&mut self) -> pick_thread::Delta {
+        if std::mem::take(&mut self.ready.cleared) || self.ready.changed.len() > 1 << 18 {
+            self.ready.changed.clear();
+            self.made_changed.clear();
+            self.miss_changed.clear();
+            (self.made_full, self.miss_cleared, self.heights_dirty) = (false, false, false);
+            return self.pick_delta_full();
+        }
+        let ready = std::mem::take(&mut self.ready.changed);
+        let ready = ready.into_iter().map(|k| (k, self.ready.get(&k).map(|t| (t.quads, t.y)))).collect();
+        let made_full = std::mem::take(&mut self.made_full).then(|| self.made_quads.clone());
+        let made = if made_full.is_some() {
+            self.made_changed.clear();
+            Vec::new()
+        } else {
+            self.made_changed.drain(..).map(|k| (k, self.made_quads.get(&k).copied())).collect()
+        };
+        let heights = std::mem::take(&mut self.heights_dirty).then(|| self.cached_heights.clone());
+        pick_thread::Delta {
+            full: false,
+            ready,
+            made_full,
+            made,
+            heights,
+            miss_cleared: std::mem::take(&mut self.miss_cleared),
+            miss: std::mem::take(&mut self.miss_changed),
+        }
+    }
+
+    /// chiacraft (pick thread): asks the thread for the tree of `view` (the frame thread's own `max_level` and
+    /// rule, the cap now, the band's splits, the frontier's ancestors, the splits let go).
+    fn ask_pick(&mut self, view: LodView, heights: (f64, f64)) {
+        let max_level = root_level(view.reach);
+        let rule = dist_rule(view.reach as f64, lod_detail());
+        let saved = std::mem::replace(&mut self.max_level, max_level);
+        let split_now = self.split_now(rule);
+        let drop = drop_covered();
+        let shown_above = if !drop {
+            FxHashSet::default()
+        } else if self.frontier_above_fresh {
+            self.frontier_above.clone()
+        } else {
+            let mut above = FxHashSet::default();
+            for &k in &self.frontier {
+                let mut up = k;
+                while up.level < max_level {
+                    up = up.parent();
+                    if !above.insert(up) {
+                        break;
+                    }
+                }
+            }
+            above
+        };
+        let ask = pick_thread::Ask {
+            frame: self.pick_frame,
+            epoch: self.pick_epoch,
+            view,
+            heights,
+            rule,
+            max_level,
+            memory_min_level: self.memory_min_level,
+            still: self.still_pick,
+            split_now,
+            shown_above,
+            drop_gone: self.damped_drop_gone().unwrap_or_else(|| self.drop_gone.clone()),
+            drop,
+            cap: self.pick_cap(),
+            quads: self.quads_rule(),
+            stale: self.stale.clone(),
+            lean: pick_lean(),
+        };
+        self.max_level = saved;
+        let delta = self.pick_delta();
+        if let Some(t) = &self.pick_thread {
+            t.send(delta, Some(ask));
+            self.thread_probe[0] += 1;
+        }
+    }
+
+    /// chiacraft (pick thread): a result still fits the view now: same epoch, level count, rule, reach, ring and
+    /// lens, the camera within a quarter of the block ring (16 b at least) of where it was asked, and a tree.
+    fn pick_fits(&self, done: &pick_thread::Done, view: LodView) -> bool {
+        let max_level = root_level(view.reach);
+        let room = (view.ring as f64 / 4.0).max(16.0);
+        done.epoch == self.pick_epoch
+            && !done.needed.is_empty()
+            && done.max_level == max_level
+            && done.rule == dist_rule(view.reach as f64, lod_detail())
+            && done.view.reach == view.reach
+            && done.view.hide == view.hide
+            && done.view.ring == view.ring
+            && (done.view.tiles_per_screen - view.tiles_per_screen).abs() <= view.tiles_per_screen * 0.02
+            && done.view.pos.distance_squared(view.pos) <= room * room
+    }
+
+    /// chiacraft (pick cost, P0, 12-11): every 10 s, picks by cause and each frame's lod pick time (p50, p95, max,
+    /// frames without a pick counted as 0), at every setting.
+    fn pick_why_log(&mut self, frame_ms: f32) {
+        if self.pick_ms.len() < 1 << 16 {
+            self.pick_ms.push(frame_ms);
+        }
+        let Some(at) = self.pick_why_logged else {
+            self.pick_why_logged = Some(Instant::now());
+            return;
+        };
+        if at.elapsed() < Duration::from_secs(10) {
+            return;
+        }
+        self.pick_why_logged = Some(Instant::now());
+        let mut ms = std::mem::take(&mut self.pick_ms);
+        ms.sort_by(f32::total_cmp);
+        let q = |p: f64| ms.get(((ms.len().max(1) - 1) as f64 * p).round() as usize).copied().unwrap_or(0.0);
+        let w = std::mem::take(&mut self.pick_why);
+        let mut near = std::mem::take(&mut self.near_shown_ms);
+        near.sort_by(f32::total_cmp);
+        let nq = |p: f64| near.get(((near.len().max(1) - 1) as f64 * p).round() as usize).copied().unwrap_or(0.0);
+        let near_line = format!(
+            "; tiles within 512 b asked to shown: {} p50 {:.0} p95 {:.0} max {:.0} ms",
+            near.len(),
+            nq(0.5),
+            nq(0.95),
+            nq(1.0)
+        );
+        log::info!(
+            "lod pick why: in 10 s {} frames, {} with a pick; picks: moved {}, other {}, tiles made (whole pick) {}, tiles made (covered again only) {}, released {}; lod pick a frame p50 {:.2} p95 {:.2} p99 {:.2} max {:.2} ms (lean {}){near_line}",
+            ms.len(),
+            ms.iter().filter(|&&m| m > 0.0).count(),
+            w[0],
+            w[1],
+            w[2],
+            w[3],
+            w[4],
+            q(0.5),
+            q(0.95),
+            q(0.99),
+            q(1.0),
+            u8::from(pick_lean())
+        );
+        // chiacraft (pick thread): what the thread did, and how old its trees were when used (frames since asked).
+        let probe = std::mem::take(&mut self.thread_probe);
+        if self.pick_thread.is_some() || probe.iter().any(|&n| n > 0) {
+            let (replaced, unused) = self.pick_thread.as_ref().map_or((0, 0), |t| t.replaced());
+            let mut ages = std::mem::take(&mut self.thread_ages);
+            ages.sort_unstable();
+            let aq = |p: f64| ages.get(((ages.len().max(1) - 1) as f64 * p).round() as usize).copied().unwrap_or(0);
+            let mut tms = std::mem::take(&mut self.thread_ms);
+            tms.sort_by(f32::total_cmp);
+            let tq = |p: f64| tms.get(((tms.len().max(1) - 1) as f64 * p).round() as usize).copied().unwrap_or(0.0);
+            log::info!(
+                "lod pick thread: in 10 s {} asked ({replaced} replaced before taken), {} trees used ({unused} replaced unused, {} too old for the view dropped), {} frames the last tree covered again waiting, {} picked here; age when used p50 {} p95 {} max {} frames; thread ms a pick p50 {:.2} p95 {:.2} max {:.2}",
+                probe[0],
+                probe[1],
+                probe[2],
+                probe[3],
+                probe[4],
+                aq(0.5),
+                aq(0.95),
+                aq(1.0),
+                tq(0.5),
+                tq(0.95),
+                tq(1.0)
+            );
+        }
+    }
+
+    /// chiacraft (merge hold fix, 12-11, tlMHac's x10 cold slabs): the hold for `key` (a pick leaf not made, finer
+    /// tiles under it shown last frame). What its made children covered this frame (`parts`, from `cover`) stays;
+    /// last frame's tiles fill only its children that didn't cover (`last_drawn`; coarse ones counted).
+    /// Held no longer than `hold_cap` from its first hold. On success the tiles kept start at the index returned;
+    /// on `None` the caller falls back as before. Before: the made children's cover was thrown away and last frame's
+    /// tiles drawn instead, a refill's coarse stand-ins kept as long as `key` wasn't made (f0-45: 6 s).
+    fn hold_fill(
+        &self,
+        key: TileKey,
+        parts: &[Option<(usize, usize, bool)>; 4],
+        shown: &mut Vec<TileKey>,
+        start: usize,
+    ) -> Option<usize> {
+        {
+            let mut times = self.hold_times.lock().unwrap();
+            let since = *times.0.entry(key).or_insert(self.cover_now);
+            times.1.insert(key);
+            if self.cover_now.saturating_duration_since(since) >= self.hold_cap {
+                MERGE_HOLD_CAPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return None;
+            }
+        }
+        let made: Vec<TileKey> = parts
+            .iter()
+            .flatten()
+            .filter(|p| p.2)
+            .flat_map(|&(from, to, _)| shown[from..to].to_vec())
+            .collect();
+        shown.truncate(start);
+        shown.extend(made);
+        let kept_from = shown.len();
+        for (i, child) in key.children().into_iter().enumerate() {
+            if parts[i].is_some_and(|p| p.2) {
+                continue;
+            }
+            if !self.last_drawn(child, shown) {
+                return None;
+            }
+        }
+        Some(kept_from)
+    }
+
+    /// chiacraft (merge hold fix): `key` is coarser than the distance rule wants at its distance from the last pick's
+    /// camera (`band_rule`; level 0 in the block ring), measured as `select_dist` does (centre, height range).
+    fn coarse_for_rule(&self, key: TileKey) -> bool {
+        let (Some(rule), Some(v)) = (self.band_rule, self.wanted_at) else {
+            return false;
+        };
+        let p = DVec2::new(v.pos.x, v.pos.z);
+        if (key.distance(p).0 as i32) < v.ring {
+            return key.level > 0;
+        }
+        let (low, high) = self.ready.get(&key).map_or(self.heights_at, |t| (t.y.0 as f64, t.y.1 as f64));
+        let size = key.size() as f64;
+        let flat = (key.origin().as_dvec2() + size * 0.5).distance(p);
+        let dy = (low - v.pos.y).max(v.pos.y - high).max(0.0);
+        key.level > dist_level((flat * flat + dy * dy).sqrt(), rule)
+    }
+
+    /// chiacraft (merge hold, 12-11): pushes last frame's shown tiles under `key` (`frontier`); false if one of
+    /// them is no longer whole (`showable`). Where nothing under `key` was shown, nothing is pushed: no hole that
+    /// wasn't there last frame.
+    fn last_drawn(&self, key: TileKey, shown: &mut Vec<TileKey>) -> bool {
+        if self.frontier.contains(&key) {
+            // chiacraft (merge hold fix, tlMHac): a last-drawn tile coarser than the rule wants where it stands (a cold
+            // fill's stand-in) is counted, not refused: it lies inside a child of the held tile, so falling back would
+            // draw an ancestor coarser still. The time cap bounds it.
+            if self.coarse_for_rule(key) {
+                MERGE_HOLD_COARSE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            if self.showable(key) {
+                shown.push(key);
+                return true;
+            }
+            return false;
+        }
+        if key.level == 0 || !self.frontier_above.contains(&key) {
+            return true;
+        }
+        key.children().into_iter().all(|child| self.last_drawn(child, shown))
+    }
+
+
+    /// chiacraft (lod-error-order, 12-11, Manager: Cesium's and Distant Horizons' order, one for a stop and a
+    /// flight): the wanted tiles to ask, as (rank in `wanted`, key, hole): holes on screen first (nothing drawn
+    /// over them: no ancestor drawn, its children not all drawn, drawn meaning in `frontier`, the shown set,
+    /// not merely made: a group `keep_partial` or `keep_recent` holds has its parent made but not drawn, the
+    /// architect 12-11; tested per tile, not through `cover`), then the rest on screen by the error of what is
+    /// drawn there now (the nearest drawn ancestor, or the tile itself while stale and still shown): on screen
+    /// or not, and its size over its distance, biggest first, then those under boxes off screen the same way. An L7 box over ground 250 b away is the worst error on
+    /// screen; refining a 4 km tile far out the least. Only the first `take` are put in order (a partial
+    /// select: the laptop's 3x stutter tracks the pick's ms a frame, Manager 12-11).
+    fn error_ranked(&self, view: LodView, heights: (f64, f64), take: usize) -> Vec<AskOrder> {
+        let p = glam::DVec2::new(view.pos.x, view.pos.z);
+        let planes = super::world_render::projection_planes(view.projection);
+        // Use the same lead segment as near meshing. Only the order changes:
+        // keep the all-around tree and its memory limits intact on turns.
+        let stretch = ahead::points();
+        let moving = stretch.0.distance_squared(stretch.1) > (CELLS as f64).powi(2);
+        // The tile drawn over a key's area from it or above (None: nothing), filled on the way up.
+        let mut drawn: FxHashMap<TileKey, Option<TileKey>> = FxHashMap::default();
+        // Each drawn tile's (on screen, error), once.
+        let mut boxes: FxHashMap<TileKey, (bool, f64)> = FxHashMap::default();
+        let judge = |k: TileKey| {
+            let (o, size) = (k.origin(), k.size() as f64);
+            // Through a narrow lens the dimension-wide height range makes
+            // every intervening valley look visible. Rank the drawn parent's
+            // measured bounds (including crowns) with a cell of tolerance.
+            // Keep the conservative envelope for missing coverage.
+            let (lo, hi) = if self.zooming && self.frontier.contains(&k) {
+                self.ready.get(&k).filter(|t| t.y.0 <= t.y.1).map_or(heights, |t| {
+                    let pad = (size / f64::from(CELLS)).max(2.0);
+                    (f64::from(t.y.0) - pad, f64::from(t.y.1) + pad)
+                })
+            } else {
+                heights
+            };
+            let min = (DVec3::new(o.x as f64, lo, o.y as f64) - view.pos).as_vec3();
+            let max = (DVec3::new(o.x as f64 + size, hi, o.y as f64 + size) - view.pos).as_vec3();
+            let dy = (lo - view.pos.y).max(view.pos.y - hi).max(0.0);
+            let flat = if moving { ahead_distance(k, stretch) } else { k.distance(p).0 };
+            (in_planes(min, max, &planes), size / (flat * flat + dy * dy).sqrt().max(16.0))
+        };
+        type Ranked = (u8, f64, bool, usize, TileKey, bool);
+        let mut ranked: Vec<Ranked> = Vec::new();
+        for (rank, &key) in self.wanted.iter().enumerate() {
+            if self.pending.contains(&key) {
+                continue;
+            }
+            let again = self.stale.contains(&key);
+            if self.ready.contains_key(&key) && !again {
+                continue;
+            }
+            // A stale tile is drawn where it stands only if it is drawn at all: one made stale in flight (the
+            // import's column slices, tfEOc1) was never shown, and ranked by its own size it waited ~5 s behind
+            // far tiles (136 of 241 on-screen L0s near the camera asked again 5.1-6.5 s after the list began).
+            let over = if again && self.frontier.contains(&key)
+                || key.level > 0 && key.children().iter().all(|k| self.frontier.contains(k))
+            {
+                Some(key)
+            } else {
+                let mut chain = Vec::new();
+                let mut up = key;
+                let found = loop {
+                    if up.level >= self.max_level {
+                        break None;
+                    }
+                    up = up.parent();
+                    if let Some(&known) = drawn.get(&up) {
+                        break known;
+                    }
+                    chain.push(up);
+                    if self.frontier.contains(&up) {
+                        break Some(up);
+                    }
+                };
+                for k in chain {
+                    drawn.insert(k, found);
+                }
+                found
+            };
+            // Judged by the tile drawn over it, not by itself (tfEOc1, Glitch finder: a coarse strip at the
+            // lower-left edge stood 12 s; the box reached past the view's edge, and its children there, off
+            // screen, came last, while the box goes only once every child is in). Every tile under one box
+            // shares its place, so the box is replaced as one. A hole is judged by itself.
+            let hole = over.is_none();
+            let (seen, error) = match over {
+                Some(b) => *boxes.entry(b).or_insert_with(|| judge(b)),
+                None => (judge(key).0, f64::INFINITY),
+            };
+            // chiacraft (root floor, 12-12, tfGCe1; Far job priority's claude/root-floor a28fa9e43): a root with nothing
+            // over it is first wherever it is. Off screen it ranked last (class 2), and its job kept that order in the start
+            // and GPU queues while on-screen asks kept coming in ahead: L7 -1,0 behind the camera after the /tp, asked at
+            // +0.06 s, made at +5.6 s, so the look turn showed sky (13% of the view), then the root alone, 128-block cells,
+            // as flat slabs till +7 s. A root is the floor every turn falls back on, and there are only a few.
+            let floor = hole && key.level >= self.max_level;
+            let class = if hole && (seen || floor) { 0 } else if seen { 1 } else { 2 };
+            // In zoom and panoramas thousands of descendants can tie on one drawn
+            // ancestor's error. Finish its immediate quartet before spending
+            // those slots on grandchildren that cannot yet be displayed.
+            let unlock = (self.zooming || view.reach >= PANORAMA_ROOT)
+                && (floor || over.is_some_and(|parent| parent.level == key.level + 1));
+            ranked.push((class, error, !unlock, rank, key, hole));
+        }
+        let by = |a: &Ranked, b: &Ranked| {
+            a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3))
+        };
+        if take < ranked.len() {
+            ranked.select_nth_unstable_by(take, by);
+            ranked.truncate(take);
+        }
+        ranked.sort_unstable_by(by);
+        ranked
+            .into_iter()
+            .map(|(class, error, _, rank, key, hole)| (rank, key, hole, Some((class, error as f32))))
+            .collect()
     }
 
     // tile-key: end skip
@@ -8908,8 +13673,12 @@ impl Lod {
                 .unwrap_or(0)
                 .min(self.max_level)
         });
-        let mut fine_left =
-            if backpressure::throttle() { backpressure::fine_allowed(self.pending.len(), IN_FLIGHT + retired) } else { usize::MAX };
+        let error_order = backpressure::error_order();
+        let mut fine_left = if backpressure::throttle() && !error_order {
+            backpressure::fine_allowed(self.pending.len(), IN_FLIGHT + retired)
+        } else {
+            usize::MAX
+        };
         let fast = backpressure::fast(backpressure::fine_speed());
         let cull = view
             .filter(|_| backpressure::fast(backpressure::cull_speed()))
@@ -8932,25 +13701,132 @@ impl Lod {
             }
             true
         };
-        let mut order: Vec<(usize, TileKey, bool)> = Vec::new();
-        if backpressure::cover_first() {
+        let mut order: Vec<AskOrder> = Vec::new();
+        if error_order {
+            if let Some(view) = view
+                && self.pending.len() < IN_FLIGHT + retired
+            {
+                let t0 = Instant::now();
+                // Twice the free slots and some: the loop below passes over a few (import hold, arrival cull).
+                let free = IN_FLIGHT + retired - self.pending.len();
+                order = self.error_ranked(view, self.heights_at, 2 * free + 64);
+                let ns = t0.elapsed().as_nanos() as u64;
+                self.order_probe[0] += 1;
+                self.order_probe[1] += order.len() as u64;
+                self.order_probe[2] += ns;
+                self.order_probe[3] = self.order_probe[3].max(ns);
+            }
+        } else if backpressure::cover_first() {
             order.extend(
                 self.wanted
                     .iter()
                     .enumerate()
                     .filter(|&(_, &k)| k.level >= coarse && !self.pending.contains(&k) && hole(&self.ready, k))
-                    .map(|(rank, &k)| (rank, k, true)),
+                    .map(|(rank, &k)| (rank, k, true, None)),
             );
         }
-        order.extend(
-            self.wanted
+        if !error_order {
+            order.extend(
+                self.wanted
+                    .iter()
+                    .enumerate()
+                    .map(|(rank, &k)| (rank, k, false, None)),
+            );
+        }
+        // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+        // chiacraft (near lane, 12-12, `core:lod_near_lane`): the tiles wanted within `NEAR_LANE_REACH` of the
+        // camera first, nearest first, ahead in the GPU queue too (behind holes); far tiles stop `NEAR_LANE`
+        // slots short of the cap. Camera siblings follow the original near tiles by distance.
+        let lane = near_lane() && view.is_some();
+        let lane_at = view.map_or(DVec2::ZERO, |v| DVec2::new(v.pos.x, v.pos.z));
+        let siblings = lane && config::try_by_name("core:lod_near_siblings").is_some_and(|id| config::get(id) != 0.0);
+        let cell = (lane_at / f64::from(CELLS)).floor().as_ivec2();
+        let camera = TileKey { level: 0, x: cell.x, z: cell.y };
+        let is_near = |k: &TileKey| {
+            k.distance(lane_at).0 <= NEAR_LANE_REACH || siblings && camera_sibling(*k, camera, max_level)
+        };
+        let mut near_pending = if lane { self.pending.iter().filter(|k| is_near(k)).count() } else { 0 };
+        if lane && self.pending.len() < IN_FLIGHT + retired {
+            // The near list precedes error_ranked. Preserve a missing root's hole
+            // priority here too, or its ordinary near entry consumes the request
+            // before the hole entry is reached. Do not promote stale replacements.
+            let mut near: Vec<_> = self
+                .wanted
                 .iter()
                 .enumerate()
-                .map(|(rank, &k)| (rank, k, false)),
-        );
+                .filter(|(_, k)| {
+                    is_near(k) && !self.pending.contains(k) && (!self.ready.contains_key(k) || self.stale.contains(k))
+                })
+                .map(|(r, &k)| {
+                    let cover = error_order && self.missing_near_cover(k, lane_at);
+                    (std::cmp::Reverse(cover), k.distance(lane_at).0.to_bits(), r, k)
+                })
+                .collect();
+            near.sort_unstable();
+            let front = near.into_iter().map(|(std::cmp::Reverse(cover), _, r, k)| {
+                let error = if cover { f32::INFINITY } else { f32::MAX };
+                (r, k, cover, Some((0u8, error)))
+            });
+            order.splice(0..0, front);
+        }
+        // A coarse parent can stay on screen until all four children have
+        // coverage. Complete visible groups on the first imported view before
+        // spending the start pool on kilometre-wide column merges. Only promote
+        // selected, uncovered tiles. Leave room for roots and the near lane.
+        let mut preview_count = 0;
+        if self.asked.len() < IN_FLIGHT
+            && self.pending.len() < IN_FLIGHT + retired
+            && imported(self.dim)
+            && let Some(view) = view
+        {
+            let planes = super::world_render::projection_planes(view.projection);
+            let (lo, hi) = self.heights_at;
+            let mut groups = Vec::new();
+            for (rank, &key) in self.wanted.iter().enumerate() {
+                // Four-block cells for the visible landscape, two-block cells
+                // closer in. Whole sibling groups share the parent's distance.
+                let reach = match key.level {
+                    2 => 768.0,
+                    1 => 384.0,
+                    _ => continue,
+                };
+                if key.level >= max_level || self.pending.contains(&key) || !hole(&self.ready, key) {
+                    continue;
+                }
+                let parent = key.parent();
+                let distance = parent.distance(lane_at).0;
+                if distance > reach {
+                    continue;
+                }
+                let o = parent.origin().as_dvec2();
+                let end = o + DVec2::splat(parent.size() as f64);
+                let min = (DVec3::new(o.x, lo, o.y) - view.pos).as_vec3();
+                let max = (DVec3::new(end.x, hi, end.y) - view.pos).as_vec3();
+                if in_planes(min, max, &planes) {
+                    groups.push((std::cmp::Reverse(key.level), distance.to_bits(), parent, rank, key));
+                }
+            }
+            groups.sort_unstable();
+            groups.truncate(IN_FLIGHT / 2);
+            preview_count = groups.len();
+            let front = groups.into_iter().map(|(_, _, _, rank, key)| (rank, key, true, Some((0, f32::INFINITY))));
+            order.splice(0..0, front);
+        }
+        // tile-key: end skip
         let heights = self.heights_at;
         let hold_ms = import_hold_ms();
-        for (rank, key, cover) in order {
+        let settle = column_settle();
+        for (index, (rank, key, cover, ranked)) in order.into_iter().enumerate() {
+            // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+            let preview_tile = index < preview_count;
+            let near_tile = lane && is_near(&key);
+            if lane && !near_tile && self.pending.len() - near_pending.min(self.pending.len()) >= (IN_FLIGHT + retired).saturating_sub(NEAR_LANE) {
+                if preview_tile {
+                    continue;
+                }
+                break;
+            }
+            // tile-key: end skip
             if self.pending.len() >= IN_FLIGHT + retired {
                 break;
             }
@@ -8962,6 +13838,24 @@ impl Lod {
             if self.ready.contains_key(&key) && !again {
                 continue;
             }
+            // chiacraft (column settle): stale by saved columns only, its old copy shown: waits till they settle or the cap.
+            if again
+                && self.ready.contains_key(&key)
+                && let Some((quiet, cap)) = settle
+                && let Some(m) = self.column_stale.get_mut(&key)
+            {
+                let now = Instant::now();
+                let (quiet_at, cap_at) = (m.last + quiet, m.first + cap);
+                if now < quiet_at && now < cap_at {
+                    if !m.waited {
+                        m.waited = true;
+                        self.settle_probe[0] += 1;
+                    }
+                    let at = quiet_at.min(cap_at);
+                    self.column_wake = Some(self.column_wake.map_or(at, |w| w.min(at)));
+                    continue;
+                }
+            }
             // chiacraft (import-hold, 12-08, `core:far_import_hold_ms`): in an imported world a tile
             // over an index region still on its way waits for it while something else is drawn there
             // (its old self, a coarser tile, its children): made now, its land there is our formula's
@@ -8972,7 +13866,11 @@ impl Lod {
                 && self.import_pending_dim == self.dim
                 && !self.import_pending.is_empty()
                 && imported(self.dim)
-                && (import_hold_holes() || !hole(&self.ready, key))
+                // chiacraft (rf1 hole fix, 12-11): held only while last frame's picture has land over it (itself,
+                // a coarser tile, or its children: `drawn_over`), never with nothing drawn: holding holes while D
+                // held a list left the sky showing through for 4.3 s (tfallRFLK3b). A hole is made at once from the
+                // formula and swapped the moment its regions land (`standins`, `import_region_in`).
+                && (import_hold_holes() || self.drawn_over(key))
                 && self.import_region_pending(key)
             {
                 let since = match self.import_held.entry(key) {
@@ -9032,6 +13930,26 @@ impl Lod {
                 fine_left = fine_left.saturating_sub(1);
             }
             self.stale.remove(&key);
+            if let Some(m) = self.column_stale.remove(&key)
+                && m.waited
+            {
+                let waited = m.first.elapsed();
+                self.settle_probe[3] = self.settle_probe[3].max(waited.as_millis() as u64);
+                if settle.is_some_and(|(_, cap)| waited >= cap) {
+                    self.settle_probe[2] += 1;
+                    log::info!(
+                        "lod column settle: L{} {} {} asked at the cap after {} ms, {} column marks, last {} ms ago",
+                        key.level,
+                        key.x,
+                        key.z,
+                        waited.as_millis(),
+                        m.marks,
+                        m.last.elapsed().as_millis()
+                    );
+                } else {
+                    self.settle_probe[1] += 1;
+                }
+            }
             self.churn[if again {
                 1
             } else if self.asked.insert(key) {
@@ -9039,7 +13957,34 @@ impl Lod {
             } else {
                 2
             }] += 1;
+            // chiacraft (rf1 hole fix): made over an imported region still on its way, its land there is the
+            // formula's: a stand-in, swapped as its regions land. Asked again after they did: its swap.
+            if self.import_pending_dim == self.dim && !self.import_pending.is_empty() && imported(self.dim) && self.import_region_pending(key) {
+                if !self.standins.contains_key(&key) {
+                    self.import_probe.holes_made += 1;
+                }
+                self.standins
+                    .entry(key)
+                    .or_insert(StandIn { asked: Instant::now(), shown: None, landed: None, swap_asked: false });
+            } else if let Some(s) = self.standins.get_mut(&key)
+                && s.landed.is_some()
+            {
+                s.swap_asked = true;
+            }
             self.pending.insert(key);
+            // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+            let slot = trace::Slot::begin(&mut self.slot_trace, key);
+            if near_tile {
+                near_pending += 1;
+            }
+            let job_lane = if preview_tile {
+                jobs::Lane::Preview
+            } else if near_tile {
+                if cover { jobs::Lane::Cover } else { jobs::Lane::Near }
+            } else {
+                jobs::Lane::Normal
+            };
+            // tile-key: end skip
             self.asked_at.insert(key, Instant::now());
             trace::asked(key, rank, self.pending.len(), wanted_len);
             timing::stamp(key, timing::Stage::Asked);
@@ -9048,6 +13993,7 @@ impl Lod {
             }
             let (dim, seed) = (self.dim, self.seed);
             let (done, terrain, columns) = (self.done.0.clone(), terrain.clone(), columns.cloned());
+            let grid = self.grid_for(dim);
             let cells = self.cells_for(key, self.near);
             self.made_cells.insert(key, cells);
             let crowns = cells && merge::crowns_on();
@@ -9067,15 +14013,23 @@ impl Lod {
                     || self.import_pending_dim == self.dim && !self.import_pending.is_empty() && self.import_region_pending(key));
             let alive = self.alive.clone();
             let sites = sites.clone();
-            jobs::spawn(jobs::Kind::Start, key, start_pool(), move || {
+            self.ask_seq += 1;
+            let order = ranked.map(|(class, error)| JobOrder { class, error, seq: self.ask_seq });
+            jobs::spawn(jobs::Kind::Start, key, job_lane, start_pool(), move || {
                 let busy = timing::start();
                 timing::stamp(key, timing::Stage::Started);
                 if !alive.read().contains(&key) {
+                    // tile-key: skip (request diagnostics only)
+                    slot.set(trace::Phase::Cancelled);
+                    // tile-key: end skip
                     let _ = done.send(Ok(BuiltTile::Dropped(key)));
                     return;
                 }
                 let t0 = Instant::now();
-                let (columns, column_hash) = tile_columns(
+                // tile-key: skip (request diagnostics only)
+                slot.set(trace::Phase::Columns);
+                // tile-key: end skip
+                let (mut columns, mut column_hash) = tile_columns(
                     key,
                     columns.as_deref(),
                     terrain.detail_margin,
@@ -9083,8 +14037,16 @@ impl Lod {
                         .as_ref()
                         .map(|(m, v)| (m.as_ref(), *v, &terrain.fill, crowns)),
                 );
+                let mut edge = Vec::new();
+                if let Some(grid) = grid.as_deref().and_then(|g| g.as_ref()) {
+                    let areas = edits.as_deref().map_or(&[][..], |e| e.as_slice());
+                    column_hash = fill_import_grid(key, grid, terrain.stone, &mut columns, column_hash, areas, &mut edge);
+                }
                 tile_columns_timed(cells, t0.elapsed());
                 trace::step(key, "columns", 0, false);
+                // tile-key: skip (request diagnostics only)
+                slot.set(trace::Phase::Cache);
+                // tile-key: end skip
                 timing::stamp(key, timing::Stage::Columns);
                 let edits: Vec<_> = edits
                     .iter()
@@ -9094,6 +14056,9 @@ impl Lod {
                     .collect();
                 let pre = prefilter(key.level);
                 let tile_custom = |far| {
+                    // tile-key: skip (request diagnostics only)
+                    slot.set(trace::Phase::Custom);
+                    // tile-key: end skip
                     let custom = super::terrain_gpu::tile_custom(
                         content(),
                         dim,
@@ -9108,15 +14073,22 @@ impl Lod {
                     timing::stamp(key, timing::Stage::Custom);
                     custom
                 };
-                if far && key.level >= FAR_LEVEL && columns.is_empty() && edits.is_empty() {
-                    let custom = tile_custom(true);
+                if far && key.level >= FAR_LEVEL && columns.is_empty() && edge.is_empty() && edits.is_empty() {
+                    let custom = match &terrain.far_inputs {
+                        Some(cache) => cache.heights(key, terrain.custom.len(), || tile_custom(true)),
+                        _ => tile_custom(true),
+                    };
                     let trees = far_tree_layer_on();
                     trace::step(key, "far-made", 0, false);
-                    let _ = done.send(Ok(BuiltTile::Far(key, custom, trees)));
+                    let seq = GROVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    // tile-key: skip (request diagnostics only)
+                    slot.set(trace::Phase::Inbox);
+                    // tile-key: end skip
+                    let _ = done.send(Ok(BuiltTile::Far(key, custom, trees, seq)));
                     // chiacraft (far-tree-cover, 12-07): its groves after its ground, in their own job
                     // (the Manager: the ground's making must not wait on them).
                     if trees {
-                        send_groves(terrain.clone(), key, alive.clone(), sites.clone());
+                        send_groves(terrain.clone(), key, seq, alive.clone(), sites.clone());
                     }
                     timing::busy(false, busy);
                     return;
@@ -9152,13 +14124,22 @@ impl Lod {
                 timing::stamp(key, timing::Stage::Cached);
                 if let Some(mesh) = loaded {
                     trace::step(key, "cache-hit", 0, false);
+                    // tile-key: skip (request diagnostics only)
+                    slot.set(trace::Phase::Inbox);
+                    // tile-key: end skip
                     let _ = done.send(Ok(BuiltTile::Meshed(Arc::new(mesh))));
                 } else if probe {
                     trace::step(key, "cache-miss", 0, true);
+                    // tile-key: skip (request diagnostics only)
+                    slot.set(trace::Phase::Inbox);
+                    // tile-key: end skip
                     let _ = done.send(Err(key));
                 } else {
                     let custom = tile_custom(false);
                     trace::step(key, "to-gpu-queue", 0, false);
+                    // tile-key: skip (request diagnostics only)
+                    slot.set(trace::Phase::GpuQueue);
+                    // tile-key: end skip
                     let _ = jobs.send(LodJob {
                         dim,
                         seed,
@@ -9167,12 +14148,18 @@ impl Lod {
                         terrain,
                         cache,
                         columns,
+                        edge,
                         edits,
                         custom,
                         cells,
                         prefilter: pre,
                         alive,
                         sites,
+                        // tile-key: skip (request diagnostics only)
+                        slot,
+                        // tile-key: end skip
+                        order,
+                        lane: job_lane,
                     });
                 }
                 timing::busy(false, busy);
@@ -9180,6 +14167,8 @@ impl Lod {
         }
         self.stale
             .retain(|k| self.ready.contains_key(k) || self.pending.contains(k));
+        self.column_stale
+            .retain(|k, _| self.stale.contains(k) && (self.ready.contains_key(k) || self.pending.contains(k)));
         self.trim_asked();
         if self.churn.iter().any(|&n| n > 0)
             && self
@@ -9212,6 +14201,27 @@ impl Lod {
                 std::mem::take(&mut self.alive_new),
                 self.alive_seen.len()
             );
+            if settle.is_some() || self.settle_probe.iter().any(|&n| n > 0) {
+                let s = std::mem::take(&mut self.settle_probe);
+                log::info!(
+                    "lod column settle: {} tiles waited for their columns, {} asked once settled, {} at the cap, longest wait {} ms; {} waiting now",
+                    s[0],
+                    s[1],
+                    s[2],
+                    s[3],
+                    self.column_stale.values().filter(|m| m.waited).count()
+                );
+            }
+            let o = std::mem::take(&mut self.order_probe);
+            if o[0] > 0 {
+                log::info!(
+                    "lod order: {} calls, {:.0} tiles each, {:.3} ms each, longest {:.3} ms",
+                    o[0],
+                    o[1] as f64 / o[0] as f64,
+                    o[2] as f64 / o[0] as f64 / 1e6,
+                    o[3] as f64 / 1e6
+                );
+            }
             let h = std::mem::take(&mut self.held);
             log::info!(
                 "lod back-pressure: fine held {} (throttle), {} (too fast), {} off screen on arrival; {} asked as coarse cover first; ask-to-made ~{:.0} ms",
@@ -9280,6 +14290,7 @@ impl Lod {
                     .copied()
                     .collect();
                 self.made_quads.retain(|k, _| keep.contains(k));
+                self.made_full = true;
                 self.made_sums = level_sums(&self.made_quads);
             }
             let mut by_level = [0usize; MAX_LEVEL as usize + 1];
@@ -9362,6 +14373,47 @@ fn tile_meets_edit(key: TileKey, edit: &crate::server::area::AreaFill, detail_ma
     let lower = at - margin;
     let upper = at + (key.size() as f64 + margin);
     hi.x >= lower.x && hi.z >= lower.y && lo.x <= upper.x && lo.z <= upper.y
+}
+
+/// Use the export at every tile level, including the meshing border. Finer
+/// tiles reuse the nearest grid sample, so crossing a level boundary never
+/// switches terrain generators. Saved columns and live edits win.
+/// Do this before selecting the formula-only GPU path and before the cache lookup.
+fn fill_import_grid(
+    key: TileKey,
+    grid: &FarTerrain,
+    stone: u32,
+    columns: &mut Columns,
+    saved_hash: u64,
+    edits: &[crate::server::area::AreaFill],
+    edge: &mut Vec<(usize, i16, u16)>,
+) -> u64 {
+    let step = 1 << key.level;
+    let origin = key.origin();
+    let mut hash = DefaultHasher::new();
+    saved_hash.hash(&mut hash);
+    let before = columns.len();
+    let c = content();
+    for k in 0..SIDE * SIDE {
+        let at = origin + IVec2::new(k % SIDE - BORDER, k / SIDE - BORDER) * step + step / 2;
+        if columns.contains_key(&at) || edits.iter().any(|edit| {
+            let (lo, hi) = edit.shape.bounds();
+            let (x, z) = (at.x as f64 + 0.5, at.y as f64 + 0.5);
+            x >= lo.x && x <= hi.x && z >= lo.z && z <= hi.z
+        }) {
+            continue;
+        }
+        if let Some(col) = grid.column(c, at, stone) {
+            col.hash(&mut hash);
+            columns.insert(at, Arc::new(col));
+        } else if let Some((anchor, weight)) = grid.edge_height(at) {
+            edge.push((k as usize, anchor, weight));
+        }
+    }
+    if !edge.is_empty() {
+        edge.hash(&mut hash);
+    }
+    if columns.len() == before && edge.is_empty() { saved_hash } else { hash.finish() }
 }
 
 /// Snapshot only columns in the tile and its sampling border, in a stable order for the disk key.
@@ -9599,9 +14651,426 @@ pub(super) fn cover_scan(mask: &[u32], half: i32, key: TileKey, heights: (i32, i
     Cover::Covered(first, last, margin)
 }
 
+/// chiacraft (pick thread, 12-11, `core:lod_pick_thread`): the far tree's choice (`select_dist`) and its request
+/// order (`order_tiles`) on a thread of their own, from a mirror of the tiles made (their quads and heights), the
+/// tiles' cached heights and the disk cache's misses, kept by the changes `Lod` sends with each ask. The frame
+/// thread asks (latest wins) and takes the newest result a frame or two later; the rest of the pick (stand-ins,
+/// drop split, merge track, alive, cover) stays on it (`Lod::pick_from`). tlPC0/1/8ac: one pick 1.5-2 ms, on more
+/// than 5% of frames at 3x however rarely it ran, and picking less made near tiles later.
+mod pick_thread {
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Instant;
+
+    use rustc_hash::{FxHashMap, FxHashSet};
+
+    use super::{LodView, OrderCtx, QuadsRule, SelectCtx, TileKey, cache, order_tiles, select_dist};
+
+    /// What the frame thread asks: the view and everything the choice reads that isn't a tile's own.
+    pub(super) struct Ask {
+        pub frame: u64,
+        pub epoch: u64,
+        pub view: LodView,
+        pub heights: (f64, f64),
+        pub rule: (f64, f64, f64),
+        pub max_level: u32,
+        pub memory_min_level: u32,
+        pub still: bool,
+        pub split_now: FxHashSet<TileKey>,
+        pub shown_above: FxHashSet<TileKey>,
+        pub drop_gone: FxHashSet<TileKey>,
+        pub drop: bool,
+        pub cap: usize,
+        pub quads: QuadsRule,
+        pub stale: FxHashSet<TileKey>,
+        pub lean: bool,
+    }
+
+    /// A made tile's quads and height range.
+    pub(super) type Made = (usize, (i32, i32));
+
+    /// The changes since the last ask: tiles made or dropped (quads, heights), last-made quads, the cached heights
+    /// when they were read again, the cache's misses. A `full` one replaces the mirror.
+    #[derive(Default)]
+    pub(super) struct Delta {
+        pub full: bool,
+        pub ready: Vec<(TileKey, Option<Made>)>,
+        pub made_full: Option<FxHashMap<TileKey, u32>>,
+        pub made: Vec<(TileKey, Option<u32>)>,
+        pub heights: Option<cache::Heights>,
+        pub miss_cleared: bool,
+        pub miss: Vec<(TileKey, bool)>,
+    }
+
+    impl Delta {
+        fn merge(&mut self, next: Delta) {
+            if next.full {
+                *self = next;
+                return;
+            }
+            self.ready.extend(next.ready);
+            if next.made_full.is_some() {
+                self.made.clear();
+                self.made_full = next.made_full;
+            }
+            self.made.extend(next.made);
+            if next.heights.is_some() {
+                self.heights = next.heights;
+            }
+            if next.miss_cleared {
+                self.miss.clear();
+                self.miss_cleared = true;
+            }
+            self.miss.extend(next.miss);
+        }
+    }
+
+    /// A result: the tree and every tile of it in request order (made ones last), for the ask's frame and view.
+    pub(super) struct Done {
+        pub frame: u64,
+        pub epoch: u64,
+        pub view: LodView,
+        pub rule: (f64, f64, f64),
+        pub max_level: u32,
+        pub needed: FxHashSet<TileKey>,
+        pub order: Vec<TileKey>,
+        pub ms: f32,
+    }
+
+    #[derive(Default)]
+    struct Slot {
+        ask: Option<Ask>,
+        delta: Delta,
+        done: Option<Done>,
+        quit: bool,
+        /// Asks replaced before the thread took them, results replaced before the frame took them.
+        replaced: u64,
+        unused: u64,
+    }
+
+    #[derive(Default)]
+    struct Mirror {
+        ready: FxHashMap<TileKey, Made>,
+        made: FxHashMap<TileKey, u32>,
+        heights: cache::Heights,
+        miss: FxHashSet<TileKey>,
+    }
+
+    impl Mirror {
+        fn apply(&mut self, delta: Delta) {
+            if delta.full {
+                self.ready.clear();
+                self.made.clear();
+                self.miss.clear();
+            }
+            for (k, v) in delta.ready {
+                match v {
+                    Some(v) => self.ready.insert(k, v),
+                    None => self.ready.remove(&k),
+                };
+            }
+            if let Some(made) = delta.made_full {
+                self.made = made;
+            }
+            for (k, v) in delta.made {
+                match v {
+                    Some(v) => self.made.insert(k, v),
+                    None => self.made.remove(&k),
+                };
+            }
+            if let Some(h) = delta.heights {
+                self.heights = h;
+            }
+            if delta.miss_cleared {
+                self.miss.clear();
+            }
+            for (k, missed) in delta.miss {
+                if missed {
+                    self.miss.insert(k);
+                } else {
+                    self.miss.remove(&k);
+                }
+            }
+        }
+    }
+
+    type Shared = Arc<(Mutex<Slot>, Condvar)>;
+
+    pub(super) struct PickThread {
+        shared: Shared,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl PickThread {
+        pub fn start() -> Option<Self> {
+            let shared: Shared = Arc::new((Mutex::new(Slot::default()), Condvar::new()));
+            let theirs = shared.clone();
+            let handle = std::thread::Builder::new()
+                .name("lod pick".into())
+                .spawn(move || run(theirs))
+                .map_err(|e| log::warn!("lod pick thread: not started ({e}); picks stay on the frame thread"))
+                .ok()?;
+            Some(PickThread { shared, handle: Some(handle) })
+        }
+
+        /// The changes, and an ask if any (replacing one not taken yet).
+        pub fn send(&self, delta: Delta, ask: Option<Ask>) {
+            let (lock, wake) = &*self.shared;
+            let mut slot = lock.lock().unwrap();
+            slot.delta.merge(delta);
+            if let Some(ask) = ask {
+                if slot.ask.replace(ask).is_some() {
+                    slot.replaced += 1;
+                }
+                wake.notify_one();
+            }
+        }
+
+        /// The newest result not taken yet.
+        pub fn take(&self) -> Option<Done> {
+            self.shared.0.lock().unwrap().done.take()
+        }
+
+        /// Asks and results replaced unseen since the last call.
+        pub fn replaced(&self) -> (u64, u64) {
+            let mut slot = self.shared.0.lock().unwrap();
+            (std::mem::take(&mut slot.replaced), std::mem::take(&mut slot.unused))
+        }
+    }
+
+    impl Drop for PickThread {
+        fn drop(&mut self) {
+            {
+                let (lock, wake) = &*self.shared;
+                lock.lock().unwrap().quit = true;
+                wake.notify_one();
+            }
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    fn run(shared: Shared) {
+        let mut mirror = Mirror::default();
+        let mut last = FxHashSet::default();
+        let mut last_rule = None;
+        let (lock, wake) = &*shared;
+        loop {
+            let (ask, delta) = {
+                let mut slot = lock.lock().unwrap();
+                while slot.ask.is_none() && !slot.quit {
+                    slot = wake.wait(slot).unwrap();
+                }
+                if slot.quit {
+                    return;
+                }
+                (slot.ask.take().unwrap(), std::mem::take(&mut slot.delta))
+            };
+            mirror.apply(delta);
+            let start = Instant::now();
+            if last_rule != Some((ask.epoch, ask.rule)) {
+                last.clear();
+            }
+            let ctx = SelectCtx {
+                max_level: ask.max_level,
+                memory_min_level: ask.memory_min_level,
+                still: ask.still,
+                split_now: &ask.split_now,
+                shown_above: &ask.shown_above,
+                drop_gone: &ask.drop_gone,
+                drop: ask.drop,
+                cap: ask.cap,
+                last: &last,
+            };
+            let m = &mirror;
+            let span_of = |k: TileKey| {
+                m.ready
+                    .get(&k)
+                    .map(|&(_, y)| (y.0 as f64, y.1 as f64))
+                    .or_else(|| m.heights.get(&k).map(|&(l, h)| (l as f64, h as f64)))
+            };
+            let rule = ask.quads;
+            let quads_of = |k: &TileKey| rule.quads(k, || m.ready.get(k).map(|r| r.0), || m.made.get(k).copied());
+            let needed = select_dist(ask.view, ask.heights, ask.rule, &ctx, span_of, quads_of);
+            // chiacraft (cap edge): this thread's last tree, for the next ask's `CAP_BAND`.
+            if !ask.drop {
+                last.clone_from(&needed);
+                last_rule = Some((ask.epoch, ask.rule));
+            } else {
+                last_rule = None;
+            }
+            let order_ctx = OrderCtx::new(ask.view, ask.heights, ask.max_level, ask.lean);
+            let order = order_tiles(
+                needed.iter().copied().collect(),
+                &needed,
+                |k| m.miss.contains(k),
+                &order_ctx,
+                |k| !m.ready.contains_key(k) || ask.stale.contains(k),
+                |k| m.heights.contains_key(k),
+            );
+            let done = Done {
+                frame: ask.frame,
+                epoch: ask.epoch,
+                view: ask.view,
+                rule: ask.rule,
+                max_level: ask.max_level,
+                needed,
+                order,
+                ms: start.elapsed().as_secs_f32() * 1000.0,
+            };
+            let mut slot = lock.lock().unwrap();
+            if slot.done.replace(done).is_some() {
+                slot.unused += 1;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// LOD review F2: the intake key is read once a session; a change mid-session waits for the next join.
+    #[test]
+    fn column_intake_is_fixed_per_session() {
+        let mut lod = Lod::new(unbounded().0, PathBuf::new(), None);
+        assert!(lod.intake_latched(|| true));
+        assert!(lod.intake_latched(|| false));
+        let mut next = Lod::new(unbounded().0, PathBuf::new(), None);
+        assert!(!next.intake_latched(|| false));
+        assert!(!next.intake_latched(|| true));
+    }
+
+    /// LOD review F1: the floors' job is marked ended however it ends, a panic included, so the first far
+    /// dispatch never waits for it for good.
+    #[test]
+    fn floors_job_ends_even_when_it_panics() {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        let job = AtomicU8::new(super::FLOORS_RUNNING);
+        super::run_floors_job(&job, || {});
+        assert_eq!(job.load(Ordering::Acquire), super::FLOORS_ENDED);
+        let job = AtomicU8::new(super::FLOORS_RUNNING);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| super::run_floors_job(&job, || panic!("hook"))));
+        assert!(caught.is_err());
+        assert_eq!(job.load(Ordering::Acquire), super::FLOORS_ENDED);
+    }
+
     use super::*;
+
+    // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+    /// chiacraft (rf14b): `add_cells`' kept runs are `exposed`'s, run for run, and a kept list goes back
+    /// for the next span; the off path is `exposed` itself.
+    #[test]
+    fn kept_exposed_matches_exposed() {
+        let mut seed = 11u32;
+        let mut next = |n: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) % n
+        };
+        for on in [true, false] {
+            let kept = cells_reuse::Kept::new(on);
+            for _ in 0..2000 {
+                let lo = next(64) as i32 - 16;
+                let hi = lo + next(64) as i32;
+                let cover: Vec<Span> = (0..next(5))
+                    .map(|_| {
+                        let bottom = next(96) as i32 - 24;
+                        Span { bottom, top: bottom + next(24) as i32, block: 0, light: 0 }
+                    })
+                    .collect();
+                let plain = exposed(lo, hi, &cover);
+                assert!(kept.exposed(lo, hi, &cover).collect::<Vec<_>>() == plain, "kept runs differ ({on})");
+                let mut segs = Vec::new();
+                cells_reuse::exposed_into(lo, hi, &cover, &mut segs, &mut Vec::new());
+                assert!(segs == plain, "exposed_into differs");
+            }
+        }
+    }
+    // tile-key: end skip
+
+    /// chiacraft (lod-mesh reuse): `merge_push` (`core:alloc_reuse`'s path) gives `merged_along`'s faces, in
+    /// order, for rows of tops and walls alike and not, touching and not, and a surface part.
+    #[test]
+    fn merge_push_matches_merged_along() {
+        let mut faces = Vec::new();
+        let mut seed = 7u32;
+        let mut next = |n: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) % n
+        };
+        for _ in 0..4000 {
+            let dir = next(6);
+            faces.push(Face {
+                dir,
+                at: [next(8) as i32, next(3) as i32, next(8) as i32],
+                size: [1, 1 + next(2) as i32, 1],
+                tex: next(2),
+                tint: 0,
+                biome: next(2),
+                ao: if next(3) == 0 { 0 } else { next(256) },
+                light: next(2),
+                cover: None,
+                part: if next(4) == 0 { SURFACE } else { ALWAYS },
+                blend: 0,
+            });
+        }
+        for along in [|f: &Face| Some(if f.dir <= 1 { 2 } else { 0 }), |f: &Face| (f.dir == 2 || f.dir == 3).then_some(2)] {
+            let plain = merged_along(faces.clone(), along);
+            let mut sorted = faces.clone();
+            let key = |f: &Face| {
+                let a = along(f);
+                let mut pos = f.at;
+                if let Some(a) = a {
+                    pos[a] = 0;
+                }
+                (f.dir, f.part, pos, f.size, f.tex, f.tint, f.biome, f.ao, f.light, f.cover, f.blend, a.map_or(0, |a| f.at[a]))
+            };
+            sorted.sort_unstable_by_key(key);
+            let mut reused = Vec::new();
+            for f in sorted {
+                merge_push(&mut reused, f, &along);
+            }
+            assert!(plain.len() < faces.len(), "the set merges some");
+            assert!(plain == reused, "merge_push differs from merged_along");
+        }
+    }
+
+    /// chiacraft (rf13): `core:morph_fast`'s grids (own cells from the tile's own ground) equal the
+    /// index's and the search's, over a fade of mixed levels with holes in the grounds.
+    #[test]
+    fn morph_fast_matches_morph() {
+        let parent = TileKey { level: 2, x: 1, z: -1 };
+        let [a, b, c, d] = parent.children();
+        let mut fine: Vec<TileKey> = vec![a, b, c];
+        fine.extend(d.children());
+        let mut grounds: FxHashMap<TileKey, Arc<[i16]>> = FxHashMap::default();
+        let ground = |seed: i32| -> Arc<[i16]> {
+            (0..CELLS * CELLS)
+                .map(|i| {
+                    let h = (i.wrapping_mul(2654435761u32 as i32) ^ seed.wrapping_mul(40503)) & 0x7fff;
+                    if h % 17 == 0 { NO_GROUND } else { (h % 300) as i16 - 40 }
+                })
+                .collect()
+        };
+        grounds.insert(parent, ground(1));
+        for (n, &k) in fine.iter().enumerate() {
+            // One fine tile without a ground: its grid is none, its cells a miss for its neighbours.
+            if n != 4 {
+                grounds.insert(k, ground(n as i32 + 2));
+            }
+        }
+        let index = FineIndex::new(&grounds, &fine);
+        // The review's ask (12-11): against the original `morph_grid` too, not only `morph_grid_in`'s slow path.
+        let mut lod = Lod::new(unbounded().0, PathBuf::new(), None);
+        lod.grounds = grounds.clone();
+        for &k in &fine {
+            let slow = Lod::morph_grid_in(&grounds, parent, k, &fine, Some(&index), false);
+            let fast = Lod::morph_grid_in(&grounds, parent, k, &fine, Some(&index), true);
+            let search = Lod::morph_grid_in(&grounds, parent, k, &fine, None, false);
+            assert_eq!(slow, fast, "{k:?}");
+            assert_eq!(slow, search, "{k:?}");
+            assert_eq!(lod.morph_grid(parent, k, &fine, Some(&index)), fast, "the original morph_grid, {k:?}");
+            assert_eq!(lod.morph_grid(parent, k, &fine, None), fast, "the original morph_grid searching, {k:?}");
+        }
+    }
 
     #[test]
     fn a_thin_box_is_at_least_one_unit_and_stays_in_its_cell() {
@@ -9631,6 +15100,105 @@ mod tests {
             reach,
             ring: 0,
         }
+    }
+
+    /// chiacraft (cap edge, 12-12): `select_dist` over a far view at `cap` with `last` the previous tree; tile
+    /// sizes from `quads_of`.
+    fn cap_pick(cap: usize, last: &FxHashSet<TileKey>, quads_of: impl Fn(&TileKey) -> usize + Copy) -> FxHashSet<TileKey> {
+        let view = selection(70.0, 1080, 8192);
+        let empty = FxHashSet::default();
+        let ctx = SelectCtx {
+            max_level: root_level(view.reach),
+            memory_min_level: 0,
+            still: false,
+            split_now: &empty,
+            shown_above: &empty,
+            drop_gone: &empty,
+            drop: false,
+            cap,
+            last,
+        };
+        select_dist(view, (60.0, 120.0), CAP_RULE, &ctx, |_| None, quads_of)
+    }
+
+    const CAP_RULE: (f64, f64, f64) = (256.0, 2.2, 256.0);
+
+    /// A tile's size for the cap tests: 500 to 50,000 quads by its key, with `wobble` per mille moved by `pick`.
+    fn cap_quads(k: &TileKey, wobble: u64, pick: u64) -> usize {
+        let h = (k.x as i64 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (k.z as i64 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+            ^ (k.level as u64).wrapping_mul(0x1656_67B1_9E37_79F9);
+        let base = 500 + (h % 49_501) as usize;
+        let w = (h ^ pick.wrapping_mul(0x27D4_EB2F_1656_67C5)).rotate_left(17) % (2 * wobble + 1);
+        base * (1000 + w as usize - wobble as usize) / 1000
+    }
+
+    /// The tree's leaves that its distance wants split, and the splits made, by the distance `select_dist` orders by.
+    fn cap_edges(tree: &FxHashSet<TileKey>) -> (Vec<f64>, Vec<f64>) {
+        let view = selection(70.0, 1080, 8192);
+        let p = DVec2::new(view.pos.x, view.pos.z);
+        let d = |k: TileKey| (k.origin().as_dvec2() + k.size() as f64 * 0.5).distance(p);
+        let (mut split, mut held) = (Vec::new(), Vec::new());
+        for &k in tree {
+            if k.level > 0 && k.children().iter().any(|c| tree.contains(c)) {
+                split.push(d(k));
+            } else if k.level > dist_level(d(k), CAP_RULE) {
+                held.push(d(k));
+            }
+        }
+        (split, held)
+    }
+
+    /// chiacraft (cap edge, 12-12): at the cap, tile sizes moving 1% a pick never take a split back (tfGCe1: the
+    /// edge flipped every pick, 4501 <-> 4504, each flip let go for room and asked again).
+    #[test]
+    fn the_cap_edge_holds_while_sizes_wobble() {
+        let full: usize = cap_pick(usize::MAX, &FxHashSet::default(), |k| cap_quads(k, 0, 0)).iter().map(|k| cap_quads(k, 0, 0)).sum();
+        let cap = full / 2;
+        let mut last = cap_pick(cap, &FxHashSet::default(), |k| cap_quads(k, 10, 0));
+        assert!(!cap_edges(&last).1.is_empty(), "the cap holds splits");
+        for pick in 1..40 {
+            let next = cap_pick(cap, &last, |k| cap_quads(k, 10, pick));
+            let gone: Vec<_> = last.iter().filter(|k| !next.contains(k)).collect();
+            assert!(gone.is_empty(), "pick {pick} took back {gone:?}");
+            last = next;
+        }
+    }
+
+    /// chiacraft (cap edge, 12-12): once a split is refused no farther one takes room: the far edge coarsens from
+    /// the outside in, not a nearer slab left with smaller tiles split behind it. One tile mid-way costs more than
+    /// any cap; before, every split past it was still made.
+    #[test]
+    fn no_split_past_the_first_refused() {
+        let fresh = cap_pick(usize::MAX, &FxHashSet::default(), |_| 1000);
+        let view = selection(70.0, 1080, 8192);
+        let p = DVec2::new(view.pos.x, view.pos.z);
+        let d = |k: &TileKey| (k.origin().as_dvec2() + k.size() as f64 * 0.5).distance(p);
+        let mut splits: Vec<TileKey> =
+            fresh.iter().copied().filter(|k| k.level > 0 && k.children().iter().any(|c| fresh.contains(c))).collect();
+        splits.sort_by(|a, b| d(a).total_cmp(&d(b)));
+        let x = splits[splits.len() / 2];
+        // A split popped before `x` is at most its ancestors' half-diagonals farther: under a root's size.
+        let root = splits.iter().map(|k| k.size() as f64).fold(0.0, f64::max);
+        let past = |tree: &FxHashSet<TileKey>| {
+            tree.iter().filter(|k| k.level > 0 && k.children().iter().any(|c| tree.contains(c)) && d(k) > d(&x) + root).count()
+        };
+        assert!(past(&fresh) > 0, "the view splits past {x:?} at all");
+        let costly = |k: &TileKey| if k.level < x.level && k.parent() == x { 1 << 40 } else { 1000 };
+        let tree = cap_pick(fresh.len() * 2000, &FxHashSet::default(), costly);
+        assert!(!tree.iter().any(|k| k.level < x.level && k.parent() == x), "{x:?} was refused");
+        assert_eq!(past(&tree), 0, "splits made past the refused {x:?}");
+    }
+
+    /// chiacraft (cap edge, 12-12): under the cap the band and the stop change nothing: every split the distance
+    /// wants is made, whatever the last tree.
+    #[test]
+    fn under_the_cap_the_tree_is_unchanged() {
+        let fresh = cap_pick(usize::MAX, &FxHashSet::default(), |k| cap_quads(k, 0, 0));
+        assert!(cap_edges(&fresh).1.is_empty());
+        let full: usize = fresh.iter().map(|k| cap_quads(k, 0, 0)).sum();
+        assert_eq!(cap_pick(full + full / 20, &FxHashSet::default(), |k| cap_quads(k, 0, 0)), fresh);
+        assert_eq!(cap_pick(full, &fresh, |k| cap_quads(k, 0, 0)), fresh);
     }
 
     fn settle(lod: &mut Lod, view: LodView, heights: (f64, f64)) {
@@ -9764,6 +15332,113 @@ mod tests {
     }
 
     #[test]
+    fn camera_lane_completes_one_group_per_level() {
+        // Camera (90, -150) in tfLR1, including its negative Z coordinate.
+        let camera = TileKey { level: 0, x: 2, z: -5 };
+        let root = TileKey { level: 7, x: 0, z: -1 };
+        let last = TileKey { level: 6, x: 1, z: -2 };
+        assert!(camera_sibling(last, camera, 7));
+        assert!(!camera_sibling(root, camera, 7));
+        assert!(!camera_sibling(TileKey { x: -1, ..last }, camera, 7));
+        assert!(!camera_sibling(last, camera, 6));
+        for level in 1..=7 {
+            let parent = camera.ancestor_at(level);
+            assert!(parent.children().into_iter().all(|k| camera_sibling(k, camera, 7)));
+            let neighbour = TileKey { z: parent.z + 1, ..parent };
+            assert!(neighbour.children().into_iter().all(|k| !camera_sibling(k, camera, 7)));
+        }
+    }
+
+    /// chiacraft (lod-error-order, 12-11): the GPU queue's key keeps request()'s order: holes on screen, then
+    /// on screen by the biggest error, then off screen; ties asked first.
+    #[test]
+    fn gpu_queue_keeps_the_error_order() {
+        let o = |class, error, seq| JobOrder { class, error, seq }.key();
+        let mut keys = vec![o(2, 9.0, 1), o(1, 0.5, 2), o(1, 4.0, 9), o(0, f32::INFINITY, 7), o(0, f32::INFINITY, 3), o(1, 4.0, 4)];
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![o(0, f32::INFINITY, 3), o(0, f32::INFINITY, 7), o(1, 4.0, 4), o(1, 4.0, 9), o(1, 0.5, 2), o(2, 9.0, 1)]
+        );
+    }
+
+    /// chiacraft (root floor, 12-12): every root with nothing over it is in the first class, behind the camera too.
+    #[test]
+    fn error_order_asks_every_missing_root_first() {
+        let mut lod = Lod::new(unbounded().0, PathBuf::new(), None);
+        lod.max_level = 7;
+        let view = selection(70.0, 1080, 4096);
+        let heights = (0.0, 256.0);
+        lod.pick(view, heights, None);
+        let class = |r: &AskOrder| r.3.map_or(u8::MAX, |c| c.0);
+        let ranked = lod.error_ranked(view, heights, usize::MAX);
+        let roots: Vec<&AskOrder> = ranked.iter().filter(|r| r.1.level == lod.max_level).collect();
+        assert!(roots.len() > 1);
+        assert!(roots.iter().all(|r| class(r) == 0), "a root behind the camera too");
+        assert!(ranked.iter().any(|r| class(r) == 2), "finer tiles off screen still go last");
+    }
+
+    /// chiacraft (lod-error-order, 12-11): with only the coarse levels made (L5 up), the first tile asked is
+    /// one near the camera (the biggest drawn size over the distance), not a far tile's refinement; and once
+    /// nothing is drawn over the camera's own corner (its ancestors made but not in `frontier`), those holes
+    /// come first.
+    #[test]
+    fn error_order_asks_the_worst_drawn_first() {
+        let mut lod = Lod::new(unbounded().0, PathBuf::new(), None);
+        lod.max_level = 7;
+        let view = selection(70.0, 1080, 4096);
+        let heights = (0.0, 256.0);
+        lod.pick(view, heights, None);
+        let p = DVec2::new(view.pos.x, view.pos.z);
+        let coarse: Vec<TileKey> = lod.wanted.iter().copied().filter(|k| k.level >= 5).collect();
+        assert!(!coarse.is_empty());
+        for &key in &coarse {
+            lod.ready.insert(key, ReadyTile { y: (0, 256), ..ReadyTile::default() });
+            lod.frontier.insert(key);
+        }
+        let ranked = lod.error_ranked(view, heights, usize::MAX);
+        assert!(!ranked.is_empty());
+        assert!(ranked.iter().all(|&(_, _, hole, _)| !hole), "every tile has an L5+ over it");
+        let first = ranked[0].1;
+        assert!(first.distance(p).0 < 1024.0, "first asked {first:?} at {} b", first.distance(p).0);
+        let far = ranked
+            .iter()
+            .position(|&(_, k, _, _)| k.distance(p).0 > 2048.0)
+            .unwrap_or(ranked.len());
+        let near = ranked
+            .iter()
+            .filter(|&&(_, k, _, _)| k.level < 5 && k.distance(p).0 < 512.0)
+            .count();
+        assert!(far >= near, "{far} asked before the first tile past 2048 b, {near} under 512 b");
+
+        // Nothing over the camera's corner: its tiles are holes and go first.
+        let mut up = first;
+        while up.level < lod.max_level {
+            up = up.parent();
+            lod.frontier.remove(&up);
+        }
+        // Made but not drawn (a hold keeps the children) counts as nothing drawn.
+        let ranked = lod.error_ranked(view, heights, 64);
+        assert!(ranked[0].2, "a hole first");
+        // Off-screen holes may come later (after the tiles on screen), never an on-screen tile before the first.
+        assert!(ranked.iter().take_while(|&&(_, _, hole, _)| hole).count() > 0);
+
+        // A tile made stale before it was ever shown ranks by what is drawn over it, not by its own size.
+        let mut lod = Lod::new(unbounded().0, PathBuf::new(), None);
+        lod.max_level = 7;
+        lod.pick(view, heights, None);
+        for &key in &coarse {
+            lod.ready.insert(key, ReadyTile { y: (0, 256), ..ReadyTile::default() });
+            lod.frontier.insert(key);
+        }
+        let fresh = lod.error_ranked(view, heights, usize::MAX);
+        let near = fresh[0].1;
+        lod.stale.insert(near);
+        let again = lod.error_ranked(view, heights, usize::MAX);
+        assert_eq!(again[0].1, near, "stale but never shown keeps its place");
+    }
+
+    #[test]
     fn turning_keeps_normal_detail_ready() {
         let mut lod = Lod::new(unbounded().0, PathBuf::new(), None);
         let view = selection(70.0, 1080, 4096);
@@ -9810,6 +15485,84 @@ mod tests {
         assert!(after < before, "600 blocks ahead: level {after} flying, {before} standing");
         assert_eq!(leaf(&still, 0.5, 600.0), leaf(&flying, 0.5, 600.0), "behind the camera");
     }
+
+    // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+    /// chiacraft (rs1 cover, the fold): room-making (`memory_soft_fail`, through `gap_free`) never frees a shown
+    /// tile that has no ready tile above it to take its place, however far off screen; with a ready ancestor (also
+    /// off screen) it may go, and that ancestor is then held (`cover_held`) till the tile is ready again or no
+    /// longer wanted, or `COVER_HOLD` passes.
+    #[test]
+    fn freeing_keeps_a_cover_for_shown_tiles() {
+        let mut lod = Lod::new(unbounded().0, PathBuf::new(), None);
+        lod.max_level = 7;
+        lod.half = 0;
+        lod.wanted_at = Some(selection(70.0, 1080, 4096));
+        // Behind the camera (yaw 0 looks to -z), far past the cubes' reach.
+        let shown = TileKey { level: 0, x: 0, z: 50 };
+        let tile = || ReadyTile { y: (0, 128), quads: 100, last_used: 0, far: false };
+        lod.ready.insert(shown, tile());
+        lod.frontier.insert(shown);
+        assert!(!lod.gap_free(&[shown]).contains(&shown), "an uncovered shown tile stays");
+        let above = shown.parent().parent();
+        lod.ready.insert(above, tile());
+        assert_eq!(lod.ready_ancestor(shown), Some(above));
+        assert!(lod.gap_free(&[shown]).contains(&shown), "with a ready tile above it, it may go");
+        // Freed with `above` standing in: held while the tile is wanted and not ready again.
+        lod.ready.remove(&shown);
+        lod.wanted.push(shown);
+        lod.cover_held.insert(above, (Instant::now(), vec![shown]));
+        lod.prune_cover_held();
+        assert!(lod.cover_held.contains_key(&above), "held while its tile is wanted and not made");
+        lod.ready.insert(shown, tile());
+        lod.prune_cover_held();
+        assert!(lod.cover_held.is_empty(), "let go once its tile is ready again");
+        lod.ready.remove(&shown);
+        lod.cover_held.insert(above, (Instant::now(), vec![shown]));
+        lod.wanted.clear();
+        lod.prune_cover_held();
+        assert!(lod.cover_held.is_empty(), "let go once its tile is no longer wanted");
+        lod.wanted.push(shown);
+        lod.cover_held.insert(above, (Instant::now() - COVER_HOLD, vec![shown]));
+        lod.prune_cover_held();
+        assert!(lod.cover_held.is_empty(), "let go after `COVER_HOLD`");
+    }
+
+    /// chiacraft (rs1 cover, PR #3): every free goes through `evict`, so `make_room` (before each upload), the
+    /// stand-in removal, `memory_soft_fail` and `memory_pressure` all skip a held cover, skip a tile no longer
+    /// ready, and hold the ancestor of a shown tile they free. `make_room` and `free_standins` need the renderer, so
+    /// `evict` is tested here as they call it, and `memory_pressure` (a closure for the renderer) whole.
+    #[test]
+    fn every_free_keeps_a_held_cover() {
+        let mut lod = Lod::new(unbounded().0, PathBuf::new(), None);
+        lod.max_level = 7;
+        lod.half = 0;
+        lod.wanted_at = Some(selection(70.0, 1080, 4096));
+        let tile = || ReadyTile { y: (0, 128), quads: 100, last_used: 0, far: false };
+        // Behind the camera (yaw 0 looks to -z), far past the cubes' reach.
+        let shown = TileKey { level: 0, x: 0, z: 50 };
+        let above = shown.parent().parent();
+        lod.ready.insert(shown, tile());
+        lod.ready.insert(above, tile());
+        lod.frontier.insert(shown);
+        let mut removed = Vec::new();
+        // A shown tile freed: its ready ancestor is held, first.
+        assert!(lod.evict(shown, |k| removed.push(k)));
+        assert!(lod.cover_held.get(&above).is_some_and(|(_, t)| t == &vec![shown]), "the ancestor in its place is held");
+        // The held cover is refused by every path that frees through `evict`.
+        assert!(!lod.evict(above, |k| removed.push(k)), "a held cover is not freed");
+        // A tile already gone (a stale candidate list) is not freed again.
+        assert!(!lod.evict(shown, |k| removed.push(k)), "a tile no longer ready is skipped");
+        assert_eq!(removed, vec![shown]);
+        // `memory_pressure` (memsoft off): spares go, the held cover stays.
+        let spare = TileKey { level: 0, x: 40, z: 50 };
+        lod.ready.insert(spare, tile());
+        lod.frontier.remove(&shown);
+        let mut gone = Vec::new();
+        lod.memory_pressure(TileKey { level: 0, x: 0, z: 0 }, |k| gone.push(k));
+        assert_eq!(gone, vec![spare], "a spare is freed, the held cover is not");
+        assert!(lod.ready.contains_key(&above));
+    }
+    // tile-key: end skip
 
     /// chiacraft (fardist, 12-07): the distance rule gives every tile its distance's level or one finer,
     /// alike ahead and behind, and a tile split now at its wanted level stays split (the band).
@@ -9960,6 +15713,142 @@ mod tests {
         assert_eq!(lod.wanted[0].level, lod.max_level);
     }
 
+    /// chiacraft (grove seq): two back-to-back remakes of one tile keep the newer job's entry: the older job finishing,
+    /// or dropped as cut, never takes it (CS0/CS1: "no grove job" for L6 (3,1) at each of its 6 remakes).
+    #[test]
+    fn grove_jobs_keep_the_newer_remake() {
+        let key = TileKey { level: 6, x: 3, z: 1 };
+        let mut jobs = GroveJobs::default();
+        let t0 = Instant::now();
+        grove_entry_queued(&mut jobs, key, 1, t0);
+        assert_eq!(grove_entry_taken(&mut jobs, key, 1, false), Some(t0));
+        // Made again while job 1 is being made: job 2 takes the entry; job 1 finishing leaves it.
+        let t1 = t0 + Duration::from_millis(5);
+        grove_entry_queued(&mut jobs, key, 2, t1);
+        grove_entry_done(&mut jobs, key, 1);
+        assert_eq!(jobs.get(&key), Some(&(t1, false, 2)));
+        // An older job dropped as cut leaves it too.
+        assert_eq!(grove_entry_taken(&mut jobs, key, 1, true), None);
+        assert_eq!(jobs.get(&key), Some(&(t1, false, 2)));
+        // Its own job takes and ends it.
+        assert_eq!(grove_entry_taken(&mut jobs, key, 2, false), Some(t1));
+        assert_eq!(jobs.get(&key), Some(&(t1, true, 2)));
+        grove_entry_done(&mut jobs, key, 2);
+        assert!(jobs.is_empty());
+    }
+
+    /// chiacraft (masked parent): a parent with 1 of 4 children drawn draws only the other 3 quadrants, keeping
+    /// that child; a child made later takes its quadrant once it has faded in, the parent drawing it meanwhile.
+    #[test]
+    fn masked_parent_draws_only_the_quadrants_its_children_leave() {
+        use crate::gpu_layout::lod_draw as d;
+        let mut lod = Lod::new(unbounded().0, PathBuf::new(), None);
+        lod.masked_force = true;
+        let parent = TileKey { level: 3, x: -1, z: 0 };
+        let children = parent.children();
+        let needed: FxHashSet<_> = [parent].into_iter().chain(children).collect();
+        // Last frame child 2 was drawn (the parent was not); its three siblings aren't made.
+        lod.ready
+            .extend([parent, children[2]].into_iter().map(|k| (k, ReadyTile::default())));
+        lod.frontier = [children[2]].into_iter().collect();
+        let mut shown = Vec::new();
+        assert!(lod.cover(parent, &needed, &mut shown));
+        assert_eq!(shown, [children[2]]);
+        let pass = std::mem::take(lod.mask_pass.get_mut().unwrap());
+        assert_eq!(pass.get(&parent), Some(&0b0100));
+        let t0 = Instant::now();
+        lod.masked_update(pass, t0);
+        let mut out = Vec::new();
+        lod.draw_masked(t0 + Duration::from_secs(10), &mut out);
+        assert_eq!(out, [(parent, 0b1011, 2.0)]);
+        // The shader's word: masked, quadrants 0, 1 and 3 drawn, at the parent's level, no morph slot read.
+        let data = crate::gpu_layout::lod_masked_data(parent.level, 2.0, 0b1011) as u32;
+        assert_eq!(data >> d::MASKED_SHIFT, 1);
+        assert_eq!((data >> d::QUADS_SHIFT) & d::QUADS_MASK, 0b1011);
+        assert_eq!((data >> d::MASK_LEVEL_SHIFT) & d::MASK_LEVEL_MASK, 3);
+        assert_eq!(data & d::FADE_MASK, d::FADE_MASK);
+        // The quadrant of a point, as `lod_quad_cut` takes it: child 2 is x low, z high.
+        let half = (CELLS << parent.level) / 2;
+        let o = parent.origin();
+        let quad = |x: i32, z: i32| (x.div_euclid(half) & 1) + 2 * (z.div_euclid(half) & 1);
+        assert_eq!(quad(o.x + 1, o.y + half + 1), 2);
+        assert_eq!(children[2].origin(), IVec2::new(o.x, o.y + half));
+
+        // Child 0 made: it is shown and takes quadrant 0, which the parent draws till it has faded in.
+        lod.ready.insert(children[0], ReadyTile::default());
+        shown.clear();
+        assert!(lod.cover(parent, &needed, &mut shown));
+        assert_eq!(shown, [children[0], children[2]]);
+        let pass = std::mem::take(lod.mask_pass.get_mut().unwrap());
+        assert_eq!(pass.get(&parent), Some(&0b0101));
+        let t1 = t0 + Duration::from_secs(20);
+        lod.frontier = shown.iter().copied().collect();
+        lod.masked_update(pass, t1);
+        out.clear();
+        lod.draw_masked(t1, &mut out);
+        // (M2) The held quadrant is drawn on its own, dithering out as child 0's first fade's complement.
+        assert_eq!(out.len(), 2);
+        assert_eq!((out[0].0, out[0].1), (parent, 0b0001));
+        assert!(out[0].2 < -0.98 && out[0].2 > -1.0, "held quadrant fade {}", out[0].2);
+        assert_eq!(out[1], (parent, 0b1010, 2.0));
+        out.clear();
+        lod.draw_masked(t1 + first_fade_len() / 2, &mut out);
+        assert!((out[0].2 + 0.5).abs() < 0.05, "half way through the hold: {}", out[0].2);
+        out.clear();
+        lod.draw_masked(t1 + Duration::from_secs(1), &mut out);
+        assert_eq!(out, [(parent, 0b1010, 2.0)]);
+
+        // Not masked again (all four children drawn): it fades out, then is let go of.
+        lod.ready
+            .extend([children[1], children[3]].into_iter().map(|k| (k, ReadyTile::default())));
+        shown.clear();
+        assert!(lod.cover(parent, &needed, &mut shown));
+        assert_eq!(shown, children);
+        let pass = std::mem::take(lod.mask_pass.get_mut().unwrap());
+        assert!(pass.is_empty());
+        let t2 = t1 + Duration::from_secs(2);
+        lod.masked_update(pass, t2);
+        out.clear();
+        lod.draw_masked(t2 + Duration::from_secs(10), &mut out);
+        assert!(out.is_empty());
+        assert!(lod.masked.is_empty());
+    }
+
+    /// chiacraft (masked parent, LOD review A1): a child drawn only in part leaves its quadrant to the parent, its
+    /// tiles kept; a child that is itself masked parent draws all of its quadrant, which stays the children's.
+    #[test]
+    fn masked_parent_draws_over_a_child_drawn_in_part() {
+        let mut lod = Lod::new(unbounded().0, PathBuf::new(), None);
+        lod.masked_force = true;
+        let parent = TileKey { level: 3, x: -1, z: 0 };
+        let children = parent.children();
+        let grand = children[1].children();
+        let needed: FxHashSet<_> = [parent]
+            .into_iter()
+            .chain(children)
+            .chain(grand)
+            .collect();
+        // Child 1 isn't made; one of its children was drawn last frame (a group kept as drawn under it, holes and all).
+        lod.ready
+            .extend([parent, grand[0]].into_iter().map(|k| (k, ReadyTile::default())));
+        lod.frontier = [grand[0]].into_iter().collect();
+        let mut shown = Vec::new();
+        assert!(lod.cover(parent, &needed, &mut shown));
+        assert_eq!(shown, [grand[0]]);
+        let pass = std::mem::take(lod.mask_pass.get_mut().unwrap());
+        // No quadrant is the children's: the parent draws all four, child 1's tile kept over it.
+        assert_eq!(pass.get(&parent), Some(&0));
+
+        // Child 1 made: it is masked over the three of its quadrants its child doesn't draw, so its quadrant is whole.
+        lod.ready.insert(children[1], ReadyTile::default());
+        shown.clear();
+        assert!(lod.cover(parent, &needed, &mut shown));
+        assert_eq!(shown, [grand[0]]);
+        let pass = std::mem::take(lod.mask_pass.get_mut().unwrap());
+        assert_eq!(pass.get(&children[1]), Some(&0b0001));
+        assert_eq!(pass.get(&parent), Some(&0b0010));
+    }
+
     #[test]
     fn coverage_waits_for_complete_children() {
         let mut lod = Lod::new(unbounded().0, PathBuf::new(), None);
@@ -10012,15 +15901,25 @@ mod tests {
         // chiacraft (lod-coarsen, 12-07, `core:lod_coarsen_fade`): finer tiles covering only part
         // of the coarser one that takes over still fade out over it (ftc10's horizon trees).
         let part: FxHashSet<_> = children.into_iter().skip(1).collect();
+        // The real pick sets max_level from the view before changing frontier.
+        // With the constructor's level 1, the ancestor walk misses our L3 parent.
+        lod.max_level = parent.level;
         lod.transitions.clear();
         lod.frontier = part.clone();
+        lod.ready.extend(part.iter().map(|&k| (k, ReadyTile::default())));
         lod.change_frontier([parent].into_iter().collect(), start);
-        let mut out = Vec::new();
-        lod.draw_frontier(middle, &mut out);
-        let out: FxHashMap<_, _> = out.into_iter().collect();
-        assert_eq!(out.len(), part.len() + 1);
-        assert_eq!(out[&parent], -0.75);
-        assert!(part.iter().all(|k| out[k] == 0.25));
+        // Coarsening reverses refinement. At a quarter of the fade, the
+        // parent covers a quarter of the pixels and the fine tiles three quarters.
+        // world.wgsl::lod_fade_visible compares these complementary thresholds.
+        for quarter in 1..4 {
+            let mut out = Vec::new();
+            lod.draw_frontier(start + (LOD_FADE / 4) * quarter, &mut out);
+            let out: FxHashMap<_, _> = out.into_iter().collect();
+            let progress = quarter as f32 / 4.0;
+            assert_eq!(out.len(), part.len() + 1);
+            assert_eq!(out[&parent], -progress);
+            assert!(part.iter().all(|k| out[k] == 1.0 - progress));
+        }
     }
 
     #[test]

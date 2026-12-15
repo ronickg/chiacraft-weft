@@ -24,6 +24,13 @@ fn tight() -> bool {
 
 // All of the box from `lo` to `hi`, relative to this frame's camera, behind the last frame's depth.
 fn hidden(cube_lo: vec3<f32>, cube_hi: vec3<f32>) -> bool {
+    return hidden_box(cube_lo, cube_hi, false);
+}
+
+// A coarse reverse-Z minimum can come from sky just outside a tile.
+// When requested, descend one level only at ambiguous footprint edges.
+// Keep the full motion padding, near plane and off-screen bailouts.
+fn hidden_box(cube_lo: vec3<f32>, cube_hi: vec3<f32>, refine: bool) -> bool {
     if view.hiz == 0u {
         return false;
     }
@@ -65,11 +72,33 @@ fn hidden(cube_lo: vec3<f32>, cube_hi: vec3<f32>) -> bool {
     let top = vec2<u32>(screen) - vec2<u32>(1u);
     let from_ = min(vec2<u32>(a), top) >> vec2<u32>(level);
     let to = min(vec2<u32>(b), top) >> vec2<u32>(level);
-    var far = 1.0;
+    let child_level = max(level, 2u) - 1u;
+    let first = min(vec2<u32>(a), top) >> vec2<u32>(child_level);
+    let last = min(vec2<u32>(b), top) >> vec2<u32>(child_level);
     for (var y = from_.y; y <= to.y; y++) {
         for (var x = from_.x; x <= to.x; x++) {
-            far = min(far, depths[info.x + y * info.y + x]);
+            if nearest < depths[info.x + y * info.y + x] {
+                continue;
+            }
+            if !refine || level <= 1u {
+                return false;
+            }
+            let start = 2u * vec2(x, y);
+            let lower = max(first, start);
+            let upper = min(last, start + vec2(1u));
+            // If all four children overlap, one of them already failed.
+            if all(upper - lower == vec2(1u)) {
+                return false;
+            }
+            let child = level_of(child_level);
+            for (var cy = lower.y; cy <= upper.y; cy++) {
+                for (var cx = lower.x; cx <= upper.x; cx++) {
+                    if !(nearest < depths[child.x + cy * child.y + cx]) {
+                        return false;
+                    }
+                }
+            }
         }
     }
-    return nearest < far;
+    return true;
 }

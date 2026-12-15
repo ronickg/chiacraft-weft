@@ -17,6 +17,9 @@ pub struct MeshResult {
     pub pos: IVec3,
     pub version: u32,
     pub mesh: Mesh,
+    /// chiacraft (NU1, 12-11, `core:remesh_same`): the mesh's hash, made on the mesh worker; 0 when the
+    /// key is off (`WorldRenderer::upload_cube`).
+    pub hash: u64,
 }
 
 /// What the client keeps per cube, in one record: a lookup found it all (it was five maps, each
@@ -133,6 +136,9 @@ pub struct ClientWorld {
     /// next to old ones open holes for a few frames otherwise (a crater showing the caves
     /// under it before its walls, a block at a cube's edge).
     batches: Vec<Batch>,
+    /// chiacraft (NU1, 12-11): how many of the last `take_meshes`' meshes to show now came from
+    /// completed batches (the rest are the cubes near the player), for `core:near_probe`.
+    pub(super) took_batched: usize,
     /// The batch being collected (`begin_batch` .. `end_batch`).
     open: Option<Batch>,
     /// chiacraft (turnback-eye, 12-07): `core:pit_floor` and `core:pit_open` as read at the last
@@ -149,8 +155,8 @@ pub struct ClientWorld {
     /// chiacraft (lod-flight, 12-07, `core:end_batch_budget`): a loading batch's cubes still to be
     /// made ready (with whether each is new air), taken a budget at a time (`settle`): one batch's
     /// thousands, all in its frame, made the longest cold-flight frames. In `batch_settling` while queued.
-    settle: std::collections::VecDeque<(IVec3, bool)>,
-    batch_settling: FxHashSet<IVec3>,
+    settle: std::collections::VecDeque<IVec3>,
+    batch_settling: FxHashMap<IVec3, bool>,
 }
 
 struct Batch {
@@ -312,6 +318,9 @@ type TintAround = [Option<Option<crate::world::cube::Biomes>>; 9];
 /// blended with `into_par_iter` from the frame thread, which then waited for the shared pool: while
 /// meshing kept every worker busy, 28-59 ms on the Mac when sprinting across cube borders at Ultra.
 struct TintWorker {
+    // One snapshot per column. Dirty while pending means its inputs changed
+    // again, so the completed snapshot must never reach the renderer.
+    pending: FxHashSet<IVec2>,
     tx: Sender<TintJob>,
     rx: Receiver<(IVec2, u32, Box<ColumnTints>)>,
     /// Sent and not yet taken back.
@@ -334,7 +343,7 @@ impl TintWorker {
             })
             .map_err(|e| log::error!("tints thread: {e}; blending on the frame thread"))
             .ok()?;
-        Some(TintWorker { tx, rx, out: 0 })
+        Some(TintWorker { tx, rx, out: 0, pending: FxHashSet::default() })
     }
 }
 
@@ -356,6 +365,11 @@ const TINTS_OUT: usize = 2048;
 /// Grass, foliage and water colors of one block column, 0xFFRRGGBB.
 /// Blended colors of a column: per block (z, x), one per tint kind.
 pub type ColumnTints = [u32];
+
+pub(super) enum TintUpdate {
+    Clear(Vec<IVec2>),
+    Blend(IVec2, Box<ColumnTints>),
+}
 
 impl ClientWorld {
     /// chiacraft (light-compact): every 10 s, how the loaded cubes hold their light and what it
@@ -397,7 +411,7 @@ impl ClientWorld {
             .map(|k| format!("{} {}", BUMP_CAUSES[k], MARKS[k].load(Relaxed)))
             .collect();
         log::info!(
-            "mesh marks since the start: {}; resent with only light changed {} cubes, asking {} marks; meshes back: {} stale, {} first, {} again ({} cubes now); jobs near {} ({} drawn), edit batches {} ({}), queue {} ({}), settled quiet {}, capped {}",
+            "mesh marks since the start: {}; resent with only light changed {} cubes, asking {} marks; meshes back: {} stale, {} first, {} again ({} cubes now); jobs near {} ({} drawn), edit batches {} ({}), queue {} ({}), settled quiet {}, capped {}; uploads hashed {}, the same as drawn {}, skipped {}",
             marks.join(", "),
             LIGHT_ONLY[0].load(Relaxed),
             LIGHT_ONLY[1].load(Relaxed),
@@ -413,6 +427,9 @@ impl ClientWorld {
             JOBS[5].load(Relaxed),
             JOBS[6].load(Relaxed),
             JOBS[7].load(Relaxed),
+            SAME[0].load(Relaxed),
+            SAME[1].load(Relaxed),
+            SAME[2].load(Relaxed),
         );
     }
 
@@ -463,13 +480,14 @@ impl ClientWorld {
             glow: Default::default(),
             bounds: None,
             batches: Vec::new(),
+            took_batched: 0,
             open: None,
             pit_switches: None,
             range: (0, -1),
             eye: 0,
             changed_columns: FxHashSet::default(),
             settle: Default::default(),
-            batch_settling: FxHashSet::default(),
+            batch_settling: FxHashMap::default(),
             fast_leaves: crate::app::api::fast_leaves(),
         }
     }
@@ -739,7 +757,7 @@ impl ClientWorld {
                 if self.ready.contains(&p) { "r" } else { "" },
                 if self.in_flight.contains(&p) { "f" } else { "" },
                 if batched { "b" } else { "" },
-                if self.batch_settling.contains(&p) { "q" } else { "" },
+                if self.batch_settling.contains_key(&p) { "q" } else { "" },
                 if air { "a" } else { "" },
             ));
             if let Some(n) = waits.first() {
@@ -875,7 +893,7 @@ impl ClientWorld {
                 self.ready.remove(&p);
                 let _ = self
                     .tx
-                    .send(MeshResult { pos: p, version, mesh: Mesh::default() });
+                    .send(MeshResult { pos: p, version, mesh: Mesh::default(), hash: 0 });
                 return;
             }
             // chiacraft (mesh wait M0, `core:load_times`): what it waited on, once it is meshable.
@@ -905,6 +923,9 @@ impl ClientWorld {
         self.tints_dirty.clear();
         self.tints_new.clear();
         self.tint_gen = self.tint_gen.wrapping_add(1);
+        if let Some(worker) = &mut self.tint_worker {
+            worker.pending.clear();
+        }
         self.batches.clear();
         self.settle.clear();
         self.batch_settling.clear();
@@ -943,51 +964,58 @@ impl ClientWorld {
         // reach far more cubes than the edit does.
         let resent = std::mem::take(&mut b.resent);
         let cubes = &self.cubes;
-        let masks: Vec<(IVec3, u32)> = resent
-            .par_iter()
-            .with_min_len(PAR_MIN)
-            .filter_map(|(p, old)| {
-                cubes
-                    .get(p)
-                    .and_then(|now| {
-                        now.cube
-                            .changed_around(old)
-                            .inspect(|&m| note_light_only(&now.cube, old, m))
-                    })
-                    .map(|m| (*p, m))
-            })
-            .collect();
-        b.touched.extend(masks);
-        let mut members: Vec<IVec3> = std::mem::take(&mut b.touched)
-            .into_par_iter()
-            .with_min_len(PAR_MIN)
-            .flat_map_iter(|(p, mask)| around(p, mask))
-            .filter(|p| self.cubes.contains_key(p))
-            .collect();
-        members.par_sort_unstable_by_key(|p| p.to_array());
-        members.dedup();
-        // Air that was not there before had no mesh and never has one: nothing to do (half of
-        // what loads is sky).
-        let mut fresh = std::mem::take(&mut b.fresh);
-        fresh.par_sort_unstable_by_key(|p| p.to_array());
-        let cubes = &self.cubes;
-        let tagged: Vec<(IVec3, bool)> = members
-            .par_iter()
-            .with_min_len(PAR_MIN)
-            .map(|&p| {
-                let new_air = cubes[&p].cube.uniform_state() == Some(AIR)
-                    && fresh
-                        .binary_search_by_key(&p.to_array(), |f| f.to_array())
-                        .is_ok();
-                (p, new_air)
-            })
-            .collect();
-        drop(p);
+        // A small batch can fan out to 27 neighbours per cube. Keep all
+        // stages local for these streaming batches, including sorting and
+        // tagging, so they cannot queue behind background world generation.
         let carry = carry && !(b.update && b.whole);
+        let local = carry && resent.len() + b.touched.len() + b.fresh.len() <= 8 * PAR_MIN;
+        let changed = |(p, old): &(IVec3, Arc<Cube>)| {
+            let now = &cubes.get(p)?.cube;
+            now.changed_around(old)
+                .inspect(|&m| note_light_only(now, old, m))
+                .map(|m| (*p, m))
+        };
+        if local || resent.len() < 2 * PAR_MIN {
+            b.touched.extend(resent.iter().filter_map(changed));
+        } else {
+            b.touched.par_extend(resent.par_iter().with_min_len(PAR_MIN).filter_map(changed));
+        }
+        let touched = std::mem::take(&mut b.touched);
+        let mut members: Vec<IVec3> = if local || touched.len() < 2 * PAR_MIN {
+            touched.into_iter().flat_map(|(p, mask)| around(p, mask)).filter(|p| cubes.contains_key(p)).collect()
+        } else {
+            touched.into_par_iter().with_min_len(PAR_MIN).flat_map_iter(|(p, mask)| around(p, mask))
+                .filter(|p| cubes.contains_key(p)).collect()
+        };
+        let mut fresh = std::mem::take(&mut b.fresh);
+        if local {
+            members.sort_unstable_by_key(|p| p.to_array());
+            fresh.sort_unstable_by_key(|p| p.to_array());
+        } else {
+            members.par_sort_unstable_by_key(|p| p.to_array());
+            fresh.par_sort_unstable_by_key(|p| p.to_array());
+        }
+        members.dedup();
+        let tag = |p: IVec3| {
+            let new_air = cubes[&p].cube.uniform_state() == Some(AIR)
+                && fresh.binary_search_by_key(&p.to_array(), |f| f.to_array()).is_ok();
+            (p, new_air)
+        };
+        let tagged: Vec<_> = if local || members.len() < 2 * PAR_MIN {
+            members.into_iter().map(tag).collect()
+        } else {
+            members.into_par_iter().with_min_len(PAR_MIN).map(tag).collect()
+        };
+        drop(p);
         if carry {
             for (p, new_air) in tagged {
-                if self.batch_settling.insert(p) {
-                    self.settle.push_back((p, new_air));
+                // A second update can replace fresh air with a solid cube
+                // before the queue drains. Never skip that cube's mesh.
+                if let Some(air) = self.batch_settling.get_mut(&p) {
+                    *air &= new_air;
+                } else {
+                    self.batch_settling.insert(p, new_air);
+                    self.settle.push_back(p);
                 }
             }
             return;
@@ -996,6 +1024,7 @@ impl ClientWorld {
         // Each looks at the 26 around it: on every core, a batch while loading has thousands.
         let todo = self.knowns(tagged);
         for (p, known) in todo {
+            self.batch_settling.remove(&p);
             let Some(known) = known else {
                 self.mark_shown(p);
                 continue;
@@ -1014,23 +1043,29 @@ impl ClientWorld {
 
     /// Whether the 26 around each are known, on every core; `None` for new air.
     fn knowns(&self, tagged: Vec<(IVec3, bool)>) -> Vec<(IVec3, Option<bool>)> {
-        tagged
-            .into_par_iter()
-            .with_min_len(PAR_MIN)
-            .map(|(p, new_air)| (p, (!new_air).then(|| self.neighbors_known(p))))
-            .collect()
+        let known = |(p, new_air): (IVec3, bool)| (p, (!new_air).then(|| self.neighbors_known(p)));
+        if tagged.len() < 2 * PAR_MIN {
+            tagged.into_iter().map(known).collect()
+        } else {
+            tagged.into_par_iter().with_min_len(PAR_MIN).map(known).collect()
+        }
+    }
+
+    pub fn has_pending_batch(&self) -> bool {
+        !self.settle.is_empty()
     }
 
     /// Makes queued cubes ready (`settle`) for `budget`, a slice at a time; true once none wait.
     pub fn settle(&mut self, budget: Duration) -> bool {
-        const SLICE: usize = 512;
+        const SLICE: usize = 128;
         let start = Instant::now();
         while !self.settle.is_empty() && start.elapsed() < budget {
             let n = SLICE.min(self.settle.len());
             let slice: Vec<(IVec3, bool)> = self
                 .settle
                 .drain(..n)
-                .filter(|(p, _)| self.batch_settling.remove(p) && self.cubes.contains_key(p))
+                .filter_map(|p| self.batch_settling.remove(&p).map(|air| (p, air)))
+                .filter(|(p, _)| self.cubes.contains_key(p))
                 .collect();
             for (p, known) in self.knowns(slice) {
                 let Some(known) = known else {
@@ -1104,11 +1139,13 @@ impl ClientWorld {
         if fresh && tints_cleared() {
             self.tints_new.push(col);
         }
-        // A cube the server sent sets the column's biomes over one this client made (in an
-        // imported world they differ: chiacraft::mc_import; elsewhere both are the generator's).
-        let theirs = around.from_server && cube.biomes.is_some() && column.biomes != cube.biomes;
-        if fresh || theirs || column.biomes.is_none() && cube.biomes.is_some() {
-            column.biomes = if theirs { cube.biomes.clone() } else { column.biomes.take().or_else(|| cube.biomes.clone()) };
+        // A server cube supersedes a client guess. Outside an import's vertical range even
+        // server cubes use generated biomes. Allow those as a fallback only, so flying up
+        // and back down cannot recolour a whole column as its sky cubes arrive.
+        let authoritative = around.from_server
+            && (crate::chiacraft::mc_import::in_import_height(pos.y) || !super::lod::imported(self.dim));
+        if fresh || (cube.biomes.is_some() && (column.biomes.is_none() || authoritative && column.biomes != cube.biomes)) {
+            column.biomes = cube.biomes.clone();
             for dz in -1..=1 {
                 for dx in -1..=1 {
                     self.tints_dirty.insert(col + IVec2::new(dx, dz));
@@ -1200,6 +1237,7 @@ impl ClientWorld {
     }
 
     pub fn remove(&mut self, pos: IVec3) {
+        self.batch_settling.remove(&pos);
         self.exhaust.remove(&pos);
         if self.wire_around(pos) {
             self.wire_dirty.insert(pos);
@@ -1216,6 +1254,12 @@ impl ClientWorld {
                 c.unshown = c.unshown.saturating_sub(u32::from(!was_shown));
                 if c.cubes == 0 {
                     self.columns.remove(&col);
+                    // Unloading changes the blend at adjacent edges as well.
+                    for z in -1..=1 {
+                        for x in -1..=1 {
+                            self.tints_dirty.insert(col + IVec2::new(x, z));
+                        }
+                    }
                 }
             }
             self.ready.remove(&pos);
@@ -1498,7 +1542,23 @@ impl ClientWorld {
     /// Recomputes the blended colors of columns whose biomes or neighbors changed. Only columns
     /// at most `reach` from `center` are done: the GPU keeps a window of 2 reach + 1 columns, and
     /// cubes of an area the player just left would overwrite the ones around them.
-    pub fn take_tints(&mut self, center: IVec2, reach: i32) -> Vec<(IVec2, Box<ColumnTints>)> {
+    pub(super) fn take_tints(
+        &mut self,
+        center: IVec2,
+        reach: i32,
+        paced: bool,
+        stats: &mut super::streaming::Uploads,
+        mut upload: impl FnMut(TintUpdate, &mut super::streaming::Uploads),
+    ) {
+        let start = Instant::now();
+        let budget = Duration::from_secs_f64(super::streaming::setting("core:stream_tint_ms", 0.5) / 1000.0);
+        let cap = super::streaming::setting("core:stream_tint_kib", 256.0) as usize * 1024;
+        let max_write = (256 * content().tint_kinds.len() + 259) * 4;
+        let mut write = |update, stats: &mut super::streaming::Uploads| {
+            let t0 = Instant::now();
+            upload(update, stats);
+            stats.write_ns += t0.elapsed().as_nanos();
+        };
         if !tint_thread() {
             // As before: the frame thread blends on the shared pool and waits for it.
             if let Some(w) = self.tint_worker.take() {
@@ -1513,45 +1573,66 @@ impl ClientWorld {
             self.tint_worker = TintWorker::start();
         }
         let in_reach = |c: IVec2| (c - center).abs().max_element() <= reach;
-        let mut done = Vec::new();
         // chiacraft (lod-flight, 12-07, review #10): a new column's slot zeroed first, so its blocks take
         // their biome's own color (`tint_color`'s table) until the blend comes, not the colors of a column
         // from the far side of the view that had the slot (a color pop at the cube front, and after a
         // teleport). Blends that come this frame are uploaded after it.
         if !self.tints_new.is_empty() {
-            let zero: Box<ColumnTints> = vec![0u32; 256 * content().tint_kinds.len()].into_boxed_slice();
-            for c in std::mem::take(&mut self.tints_new) {
-                if in_reach(c) && self.columns.contains_key(&c) {
-                    done.push((c, zero.clone()));
+            let mut clear = Vec::new();
+            self.tints_new.retain(|&c| {
+                if !self.columns.contains_key(&c) {
+                    return false;
                 }
+                if !in_reach(c) {
+                    return true;
+                }
+                clear.push(c);
+                false
+            });
+            if !clear.is_empty() {
+                write(TintUpdate::Clear(clear), stats);
             }
         }
         // chiacraft (tint-stall, 12-06): what the tints thread blended since. One that left the
         // window meanwhile would land on another column's slot: it is blended again when back.
         if let Some(w) = &mut self.tint_worker {
-            for (col, generation, t) in w.rx.try_iter() {
+            // Leave excess results in the bounded-by-outstanding channel.
+            // Permit one result even after a large set of mandatory clears.
+            let mut drained = 0;
+            while !paced || drained == 0 || (start.elapsed() < budget && stats.bytes + max_write <= cap) {
+                let Ok((col, generation, t)) = w.rx.try_recv() else { break };
+                drained += 1;
                 w.out -= 1;
-                if generation != self.tint_gen || !self.columns.contains_key(&col) {
+                if generation != self.tint_gen {
+                    stats.stale += 1;
                     continue;
                 }
-                if in_reach(col) {
-                    done.push((col, t));
+                w.pending.remove(&col);
+                if !self.columns.contains_key(&col) || self.tints_dirty.contains(&col) {
+                    stats.stale += 1;
+                } else if in_reach(col) {
+                    write(TintUpdate::Blend(col, t), stats);
                 } else {
                     self.tints_dirty.insert(col);
                 }
             }
         }
         let room = match &self.tint_worker {
+            // Bound the worker lead as well as the drain, so old snapshots
+            // cannot fill dozens of frames ahead of new near columns.
+            Some(w) if paced => TINTS_OUT.min(3 * (cap / max_write).max(1)).saturating_sub(w.out),
             Some(w) => TINTS_OUT.saturating_sub(w.out),
+            None if paced => TINTS_PER_FRAME.min((cap.saturating_sub(stats.bytes) / max_write).max(1)),
             None => TINTS_PER_FRAME,
         };
+        let worker = &self.tint_worker;
         let columns = &self.columns;
         self.tints_dirty.retain(|c| columns.contains_key(c));
         let mut cols: Vec<IVec2> = self
             .tints_dirty
             .iter()
             .copied()
-            .filter(|&c| in_reach(c))
+            .filter(|&c| in_reach(c) && worker.as_ref().is_none_or(|w| !w.pending.contains(&c)))
             .collect();
         // chiacraft (lod-flight, 12-07, review #10): nearest the player first (they were sent in hash order).
         if cols.len() > room && tints_cleared() {
@@ -1563,39 +1644,41 @@ impl ClientWorld {
             self.tints_dirty.remove(c);
         }
         if cols.is_empty() {
-            return done;
+            stats.pending = worker.as_ref().map_or(0, |w| w.out);
+            return;
         }
         let tints = self.tints.as_ref().map(|t| Arc::new(t.clone()));
-        let job = |w: &Self, c: IVec2| -> TintJob {
+        let generation = self.tint_gen;
+        let job = |c: IVec2| -> TintJob {
             let around = std::array::from_fn(|i| {
-                w.columns
+                columns
                     .get(&(c + IVec2::new(i as i32 % 3 - 1, i as i32 / 3 - 1)))
                     .map(|col| col.biomes.clone())
             });
-            (c, w.tint_gen, around, tints.clone())
+            (c, generation, around, tints.clone())
         };
-        match &self.tint_worker {
+        match &mut self.tint_worker {
             Some(w) => {
-                for &c in &cols {
-                    if w.tx.send(job(self, c)).is_err() {
+                for c in cols {
+                    if w.tx.send(job(c)).is_ok() {
+                        w.pending.insert(c);
+                        w.out += 1;
+                    } else {
                         self.tints_dirty.insert(c);
                     }
                 }
-                let sent = cols.len();
-                if let Some(w) = &mut self.tint_worker {
-                    w.out += sent;
-                }
+                stats.pending = w.out;
             }
             None => {
-                let jobs: Vec<TintJob> = cols.into_iter().map(|c| job(self, c)).collect();
-                done.extend(
-                    jobs.into_par_iter()
-                        .map(|(c, _, around, t)| (c, blend_tints(&around, t.as_deref().map(|t| t.as_slice()))))
-                        .collect::<Vec<_>>(),
-                );
+                let jobs: Vec<TintJob> = cols.into_iter().map(job).collect();
+                let done: Vec<_> = jobs.into_par_iter()
+                    .map(|(c, _, around, t)| (c, blend_tints(&around, t.as_deref().map(|t| t.as_slice()))))
+                    .collect();
+                for (c, t) in done {
+                    write(TintUpdate::Blend(c, t), stats);
+                }
             }
         }
-        done
     }
 
     /// `u32::MAX` when not loaded.
@@ -1728,18 +1811,22 @@ impl ClientWorld {
             let held = &self.held;
             self.order
                 .extend(self.ready.iter().filter(|p| !held.contains(p)).copied());
+            // This sort gates frame submission. The global pool can be busy
+            // generating terrain, especially just after a fast turn. Compute
+            // each lead score once and keep the ordering on this thread.
+            let _sort = crate::diag::part("schedule meshing: order");
             if lead {
-                self.order.par_sort_unstable_by_key(|p| {
+                self.order.sort_by_cached_key(|p| {
                     std::cmp::Reverse(super::terrain_gpu::cube_score(*p, points) + 16 * (p.y - center.y).abs() as i64)
                 });
             } else {
                 self.order
-                    .par_sort_unstable_by_key(|p| std::cmp::Reverse((*p - center).length_squared()));
+                    .sort_unstable_by_key(|p| std::cmp::Reverse((*p - center).length_squared()));
             }
             (self.order_center, self.order_size, self.order_points) = (center, self.ready.len(), points);
         }
         let mut take = max_in_flight - self.in_flight.len();
-        let mut start = Vec::with_capacity(take);
+        let mut start = Vec::with_capacity(take.min(self.ready.len()));
         let settle = remesh_settle();
         let now = std::time::Instant::now();
         // Drawn cubes marked again wait in `held`, apart from the order: kept in it they never let
@@ -1796,6 +1883,9 @@ impl ClientWorld {
 
     /// `urgent`: around the player or edits, meshed apart from the loading queue (thousands long).
     fn start_jobs(&mut self, start: Vec<IVec3>, urgent: bool) {
+        if start.is_empty() {
+            return;
+        }
         // chiacraft (remesh probe, 12-10): each job by first mesh or again, and where it lies.
         let probe_points = super::lod::ahead::points();
         for pos in &start {
@@ -1811,30 +1901,59 @@ impl ClientWorld {
             self.ready.remove(pos);
             self.in_flight.insert(*pos);
         }
-        // What each job takes from the world, gathered on every core: thousands start a frame
-        // while loading.
+        // A synchronous join on the shared generation pool can stall an
+        // entire flight frame. Gather ordinary streaming batches locally.
+        // Retain parallel gathering for large initial loads at rest.
+        let gather_timer = crate::diag::part("schedule meshing: neighbors");
         let (cubes, glow) = (&self.cubes, &self.glow);
-        let jobs: Vec<(IVec3, [Option<Arc<Cube>>; 27], u32, u32, Vec<(usize, [u8; 3])>)> = start
-            .par_iter()
-            .with_min_len(PAR_MIN)
-            .map(|&pos| {
-                let around = std::array::from_fn(|i| {
-                    cubes
-                        .get(&(pos + crate::world::cube::around(i as i32)))
-                        .map(|s| s.cube.clone())
-                });
-                let s = &cubes[&pos];
-                (pos, around, s.version, s.hidden, glow_around(glow, pos))
-            })
-            .collect();
+        let gather = |&pos: &IVec3| {
+            let around = std::array::from_fn(|i| {
+                cubes
+                    .get(&(pos + crate::world::cube::around(i as i32)))
+                    .map(|s| s.cube.clone())
+            });
+            let s = &cubes[&pos];
+            (pos, around, s.version, s.hidden, glow_around(glow, pos))
+        };
+        let jobs: Vec<(IVec3, [Option<Arc<Cube>>; 27], u32, u32, Vec<(usize, [u8; 3])>)> = if start.len() < 8 * PAR_MIN || super::lod::ahead::speed() > 20.0 {
+            start.iter().map(gather).collect()
+        } else {
+            start.par_iter().with_min_len(PAR_MIN).map(gather).collect()
+        };
+        drop(gather_timer);
         // Structures (`bounded`) are meshed around their own origin: their own order, as before.
         let lead = mesh_lead_order() && !self.bounded;
         let points = if lead && !urgent { super::lod::ahead::points() } else { Default::default() };
+        let _dispatch = crate::diag::part("schedule meshing: dispatch");
+        let pool = if urgent { crate::meshing_urgent() } else { crate::meshing() };
+        let tiles = super::ctm::current();
+        // Publish small groups under one lock. Worker pops and rescoring
+        // take that same lock. Never wake a worker while holding it.
+        const GROUP: usize = 32;
+        let mut pending = Vec::new();
+        let publish = |pending: &mut Vec<MeshQueued>| {
+            let n = pending.len();
+            if n == 0 {
+                return;
+            }
+            MESH_QUEUE.lock().unwrap().extend(pending.drain(..));
+            for _ in 0..n {
+                pool.spawn(|| {
+                    let job = {
+                        let mut heap = MESH_QUEUE.lock().unwrap();
+                        super::terrain_gpu::rescore(&mut heap, &MESH_SCORED, |m| m.pos, |m| &mut m.score);
+                        heap.pop()
+                    };
+                    if let Some(job) = job {
+                        (job.run)();
+                    }
+                });
+            }
+        };
         for (pos, around, version, hidden, glow) in jobs {
             let tx = self.tx.clone();
             let filler = self.filler;
-            let ctm = super::ctm::current();
-            let pool = if urgent { crate::meshing_urgent() } else { crate::meshing() };
+            let ctm = tiles.clone();
             let busy = if urgent { super::cube_times::MESH_URGENT } else { super::cube_times::MESH };
             let again = self.cubes.get(&pos).is_some_and(|s| s.shown);
             let run = move || {
@@ -1854,7 +1973,8 @@ impl ClientWorld {
                     crate::diag::MESHED.add(1);
                     crate::diag::MESH_NS.add(t.elapsed().as_nanos() as u64);
                     super::cube_times::stamp(pos, super::cube_times::Stage::Meshed);
-                    let _ = tx.send(MeshResult { pos, version, mesh });
+                    let hash = if remesh_same() > 0 { mesh_hash(&mesh) } else { 0 };
+                    let _ = tx.send(MeshResult { pos, version, mesh, hash });
                 })
             };
             // chiacraft (near-order, LOD code review #3, `core:mesh_lead_order`): the loading
@@ -1867,22 +1987,13 @@ impl ClientWorld {
             } else {
                 let seq = MESH_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let score = super::terrain_gpu::cube_score(pos, points);
-                MESH_QUEUE
-                    .lock()
-                    .unwrap()
-                    .push(MeshQueued { score, seq, pos, run: Box::new(run) });
-                pool.spawn(|| {
-                    let job = {
-                        let mut heap = MESH_QUEUE.lock().unwrap();
-                        super::terrain_gpu::rescore(&mut heap, &MESH_SCORED, |m| m.pos, |m| &mut m.score);
-                        heap.pop()
-                    };
-                    if let Some(job) = job {
-                        (job.run)();
-                    }
-                });
+                pending.push(MeshQueued { score, seq, pos, run: Box::new(run) });
+                if pending.len() == GROUP {
+                    publish(&mut pending);
+                }
             }
         }
+        publish(&mut pending);
     }
 
     /// Finished meshes that are still current, those of a batch once it is complete: the ones
@@ -1931,6 +2042,7 @@ impl ClientWorld {
             );
             false
         });
+        self.took_batched = now.len();
         let (near, rest): (Vec<MeshResult>, Vec<MeshResult>) = out
             .into_iter()
             .partition(|r| (r.pos - center).abs().max_element() <= URGENT);
@@ -2073,6 +2185,36 @@ fn count_jobs(cubes: &FxHashMap<IVec3, Slot>, start: &[IVec3], path: usize) {
         .count();
     JOBS[3 + path].fetch_add(shown as u64, Relaxed);
 }
+/// chiacraft (NU1, 12-11): `core:remesh_same`, read live: 1 hashes each finished mesh on its worker and
+/// counts uploads of a cube whose new mesh is the one drawn already (`SAME`); 2 also skips them (the
+/// GPU holds those very faces, quads, lights and bounds). 0, off: no hash.
+pub(super) fn remesh_same() -> u32 {
+    crate::config::try_by_name("core:remesh_same").map_or(0, |id| crate::config::get(id) as u32)
+}
+
+/// A finished mesh's hash over all it uploads, never 0 (0: none made).
+fn mesh_hash(m: &Mesh) -> u64 {
+    use std::hash::Hasher;
+    let mut h = rustc_hash::FxHasher::default();
+    for v in &m.faces {
+        h.write_usize(v.len());
+        h.write(bytemuck::cast_slice(v));
+    }
+    for v in &m.quads {
+        h.write_usize(v.len());
+        h.write(bytemuck::cast_slice(v));
+    }
+    h.write_usize(m.lights.len());
+    h.write(bytemuck::cast_slice(&m.lights));
+    for b in &m.bounds {
+        h.write(bytemuck::cast_slice(b));
+    }
+    h.finish().max(1)
+}
+
+/// `core:remesh_same`'s counts since the start: cube uploads with a hash, of those the same as the
+/// mesh drawn, and of those skipped (`mesh marks` line).
+pub static SAME: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 pub static LIGHT_ONLY: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 fn note_light_only(now: &Cube, old: &Cube, mask: u32) {

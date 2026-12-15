@@ -105,6 +105,34 @@ impl Block {
         })
     }
 
+    /// chiacraft (rf2, `core:alloc_reuse`): `get` into `out`, its lists refilled in place.
+    fn get_into(&self, i: usize, x: i32, z: i32, out: &mut LodColumn) -> bool {
+        let Some(r) = self
+            .index
+            .get(i)
+            .and_then(|&n| n.checked_sub(1))
+            .and_then(|n| self.records.get(n as usize))
+            .copied()
+        else {
+            return false;
+        };
+        out.spans.clear();
+        out.spans.extend(
+            self.spans[r.at as usize..r.at as usize + r.len as usize]
+                .iter()
+                .map(|s| Span { bottom: s.bottom as i32, top: s.top as i32, block: s.block, light: s.light }),
+        );
+        out.removed_scatter.clear();
+        if r.scatter
+            && let Some(s) = self.scatter.get(&(i as u16))
+        {
+            out.removed_scatter.extend_from_slice(s);
+        }
+        (out.x, out.z, out.y, out.top, out.under, out.light) = (x, z, r.y as i32, r.top, r.under, r.light);
+        (out.plant, out.water, out.water_y) = (r.plant, r.water, r.water_y);
+        true
+    }
+
     /// Made again from its columns as they are after `changes` (None: gone).
     fn rebuilt(&self, origin: IVec2, changes: &FxHashMap<usize, Option<&LodColumn>>) -> Block {
         let mut out = Block { index: vec![0; COLUMNS], ..Block::default() };
@@ -309,6 +337,9 @@ impl Pager {
     }
 
     fn read(&self, at: u64, len: u32) -> Option<Block> {
+        if crate::reuse::on() {
+            return self.read_reuse(at, len);
+        }
         let mut packed = vec![0; len as usize];
         {
             let mut guard = self.file.lock().unwrap();
@@ -317,6 +348,31 @@ impl Pager {
             file.read_exact(&mut packed).ok()?;
         }
         Block::decode(&lz4_flex::decompress_size_prepended(&packed).ok()?)
+    }
+
+    /// chiacraft (rf2, 12-11, `core:alloc_reuse`): `read` with its packed and unpacked bytes in kept
+    /// buffers (`reuse::take_bytes`, bounded), not two new ones freed after each block (RF9: ~1.9 GB
+    /// in 10 s of 20x flight, 128 KB+ frees). The same block.
+    fn read_reuse(&self, at: u64, len: u32) -> Option<Block> {
+        use crate::reuse::{FILE, UNPACKED};
+        let (mut packed, mut b) = (crate::reuse::take_bytes(FILE), crate::reuse::take_bytes(UNPACKED));
+        let out = (|| {
+            packed.resize(len as usize, 0);
+            {
+                let mut guard = self.file.lock().unwrap();
+                let (file, _) = guard.as_mut()?;
+                file.seek(SeekFrom::Start(at)).ok()?;
+                file.read_exact(&mut packed).ok()?;
+            }
+            let (size, rest) = lz4_flex::block::uncompressed_size(&packed).ok()?;
+            b.resize(size, 0);
+            let n = lz4_flex::block::decompress_into(rest, &mut b).ok()?;
+            (n == size).then_some(())?;
+            Block::decode(&b)
+        })();
+        crate::reuse::put_bytes(FILE, packed);
+        crate::reuse::put_bytes(UNPACKED, b);
+        out
     }
 
     fn on_disk(&self) -> u64 {
@@ -375,9 +431,16 @@ struct Slot {
     spans: usize,
     /// Its size when held.
     bytes: usize,
+    // Keep one representative ground sample resident for the weather map.
+    // Reading a storm must never page terrain in on the render thread.
+    weather: Option<(u16, i16)>,
     mask: Box<[u64; MASK_WORDS]>,
     block: Mutex<Option<Arc<Block>>>,
     used: AtomicU64,
+    /// chiacraft (rf1, 12-11, `core:lod_merge_versions`): the client's columns version when this block
+    /// last changed (`ColumnStore::set_at`, `stamp`): a merged cell over it made before is made again
+    /// (`client::lod::merge`), with no per-cell mark. 0: not kept.
+    changed: AtomicU64,
 }
 
 impl Slot {
@@ -399,6 +462,10 @@ impl Slot {
             columns: block.records.len(),
             spans: block.spans.len(),
             bytes: block.bytes(),
+            weather: block.index.get((SIDE * (SIDE / 2) + SIDE / 2) as usize)
+                .and_then(|i| i.checked_sub(1))
+                .and_then(|i| block.records.get(i as usize))
+                .and_then(|r| super::lod_tops::light_biome(r.light).map(|b| (b, r.y))),
             mask: block.mask(),
             block: Mutex::new(Some(Arc::new(block))),
             used: AtomicU64::new(
@@ -406,6 +473,7 @@ impl Slot {
                     .as_ref()
                     .map_or(0, |p| p.tick.fetch_add(1, Ordering::Relaxed)),
             ),
+            changed: AtomicU64::new(0),
         });
         if let Some(p) = &slot.pager {
             p.hold(&slot);
@@ -504,6 +572,29 @@ impl ColumnStore {
         slot.block().get(i, x, z)
     }
 
+    /// chiacraft (rf2, 12-11, `core:alloc_reuse`): `get` into `out`, its lists refilled in place (no
+    /// new column, no new span list); false (and `out` as it was) for none.
+    pub fn get_into(&self, x: i32, z: i32, out: &mut LodColumn) -> bool {
+        let (b, i) = split(x, z);
+        let Some(slot) = self.blocks.get(&b) else { return false };
+        slot.has(i) && slot.block().get_into(i, x, z, out)
+    }
+
+    /// Camera visibility must never page a block back in or wait on a worker.
+    /// Read only the ground record, ignoring canopies, buildings and water.
+    pub(crate) fn resident_ground(&self, x: i32, z: i32) -> Option<i32> {
+        let (b, i) = split(x, z);
+        let slot = self.blocks.get(&b)?;
+        let held = slot.block.try_lock().ok()?;
+        let block = held.as_ref()?;
+        let record = block.records.get(block.index.get(i)?.checked_sub(1)? as usize)?;
+        (record.top != 0).then_some(record.y as i32)
+    }
+
+    pub(crate) fn weather_sample(&self, cell: IVec2) -> Option<(u16, i16)> {
+        self.blocks.get(&cell)?.weather
+    }
+
     pub fn contains(&self, x: i32, z: i32) -> bool {
         let (b, i) = split(x, z);
         self.blocks.get(&b).is_some_and(|slot| slot.has(i))
@@ -584,6 +675,12 @@ impl ColumnStore {
     /// Sets the columns given (`None`: gone), each block they touch made again once. Returns
     /// which of them changed.
     pub fn set<'a>(&mut self, cols: impl IntoIterator<Item = (IVec2, Option<&'a LodColumn>)>) -> Vec<IVec2> {
+        self.set_at(cols, None)
+    }
+
+    /// chiacraft (rf1, 12-11, `core:lod_merge_versions`): `set`, with each block it makes again stamped
+    /// `version` (`changed_at`); a block left with no column is kept, empty, so its stamp stays.
+    pub fn set_at<'a>(&mut self, cols: impl IntoIterator<Item = (IVec2, Option<&'a LodColumn>)>, version: Option<u64>) -> Vec<IVec2> {
         let mut by_block: FxHashMap<IVec2, FxHashMap<usize, Option<&LodColumn>>> = FxHashMap::default();
         let mut held: FxHashMap<IVec2, Arc<Block>> = FxHashMap::default();
         let mut changed = Vec::new();
@@ -611,13 +708,33 @@ impl ColumnStore {
             let empty = Block { index: vec![0; COLUMNS], ..Block::default() };
             let new = old.as_deref().unwrap_or(&empty).rebuilt(origin, &changes);
             self.len = self.len + new.records.len() - before;
-            if new.records.is_empty() {
+            if new.records.is_empty() && version.is_none() {
                 self.blocks.remove(&b);
             } else {
-                self.blocks.insert(b, Slot::new(&self.pager, new));
+                let slot = Slot::new(&self.pager, new);
+                if let Some(v) = version {
+                    slot.changed.store(v, Ordering::Relaxed);
+                }
+                self.blocks.insert(b, slot);
             }
         }
         changed
+    }
+
+    /// chiacraft (rf1, `core:lod_merge_versions`): the version block `b` (`block_of`) last changed at
+    /// (0: none kept, or no such block).
+    pub fn changed_at(&self, b: IVec2) -> u64 {
+        self.blocks.get(&b).map_or(0, |s| s.changed.load(Ordering::Relaxed))
+    }
+
+    /// chiacraft (rf1, `core:lod_column_intake`): blocks `blocks` changed at `version` (made on the intake
+    /// thread, stamped by the frame as it takes them).
+    pub fn stamp(&self, blocks: &[IVec2], version: u64) {
+        for b in blocks {
+            if let Some(s) = self.blocks.get(b) {
+                s.changed.store(version, Ordering::Relaxed);
+            }
+        }
     }
 
     /// Blocks, columns, spans, bytes held and bytes on disk (the lod memory log).

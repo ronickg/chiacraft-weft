@@ -18,8 +18,8 @@ const EVERY: u64 = calendar::DAY_TICKS / 4;
 /// sure our tree colors match the bliss/dh ... As i want the trees also to match ideally for
 /// testing"): leaves tinted as Minecraft's (`/rule base:mc_leaf_colours 1`): each base biome's
 /// broadleaf leaves its Minecraft biome's foliage colour and its grass that biome's grass colour (the
-/// colormaps at its temperature and downfall, read off Ronald's own client jar; not muted), evergreen
-/// leaves as `mc_evergreen`, birch-like its fixed birch colour, and no seasonal turn (Bliss's seasons are off).
+/// colormaps at its temperature and downfall, read off Ronald's own client jar; not muted),
+/// spruce and birch with their fixed colours, and no seasonal turn (Bliss's seasons are off).
 /// Water too, Minecraft's own colour (`mc_water`): base's is muted toward the sky it mirrors, for
 /// the shader pack, so with no pack it stood grey-blue and flat beside vanilla's saturated blue
 /// (Planner's plain-look sheet in Bliss's world, 11-06).
@@ -30,12 +30,11 @@ const MC_SPRUCE: u32 = 0x619961;
 const MC_BIRCH: u32 = 0x80a755;
 const MC_MANGROVE: u32 = 0x92c648;
 
-/// Minecraft's colour for base's evergreen leaves (`base_api::trees::EVERGREEN`) in a biome whose
-/// foliage colour is `foliage`. Minecraft fixes it per block (spruce's, the mangrove's) and tints the
-/// rest (jungle leaves) by the biome; base's evergreens share one tint kind per biome, so each biome
-/// takes the colour of the evergreen it has: spruce's in the conifer biomes, the mangrove's in the
-/// mangrove swamps, else the biome's foliage. All spruce-coloured, an imported jungle's leaves stood
-/// grey-green beside vanilla's bright jungle green (mc1202 r1, `3-forest_oak` and `9-dawn_cathedral`).
+/// A spruce keeps its own colour even when planted among deciduous trees. Other
+/// evergreens still use the biome palette, including jungle leaves.
+pub(crate) static SPRUCE_TINT: TintKind = TintKind::named("base:spruce_foliage");
+
+/// The remaining evergreen species share one tint per biome.
 fn mc_evergreen(id: u32, foliage: u32) -> u32 {
     use crate::worldgen::*;
     if [&TAIGA, &SNOWY, &SEQUOIA_GROVE, &WESTERN_REDWOODS, &MOUNTAINS]
@@ -148,6 +147,7 @@ const SNOW_RETELL: u64 = 600;
 pub fn register(r: &mut Registry) {
     r.config(&MC_LEAF_COLOURS).choice(0, &["off", "on"]).world();
     r.tint_kind(&SNOW_LINE, NO_SNOW);
+    r.tint_kind(&SPRUCE_TINT, MC_SPRUCE);
     r.world_tick(tick);
 }
 
@@ -232,6 +232,8 @@ fn tick(w: &World) {
         }
     }
     for &(id, c) in biomes() {
+        // With seasonal colours, keep spruce identical to the biome's other evergreens.
+        tints.push((id, &SPRUCE_TINT, w.content_tint(id, &base_api::trees::EVERGREEN)));
         // Where the rain makes the year (the llanos, the Pantanal), the grass follows it.
         let rainy = foliage::rain_strength(c.seasons, c.rain);
         if rainy > 0.0 {

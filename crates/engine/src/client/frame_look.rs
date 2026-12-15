@@ -239,7 +239,7 @@ impl FrameLook {
         let (Some(pipe), Some((objects, scene, clouds)), Some((t, _))) = (self.pipe, self.args, self.target) else {
             return;
         };
-        let probes = crate::settings::gpu_probes();
+        let probes = crate::settings::gpu_probe_split();
         let draw = Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: clouds.unwrap_or(0) };
         if let (Some(parts_pipe), Some((pt, _))) = (self.parts_pipe, self.parts_target) {
             if !full {
@@ -250,7 +250,7 @@ impl FrameLook {
                     }
                 }
             } else if probes {
-                // With `core:gpu_probes` (12-05): each kind of part its own pass and time, scissored to
+                // With `core:gpu_probe_split` (12-05): each kind of part its own pass and time, scissored to
                 // its rows (`fs_frame_look_parts`: the air's march 4-6, the clouds 1, the fog 2-3).
                 for (i, (y, h, name)) in [(4, 3, "flp_air"), (1, 1, "flp_clouds"), (2, 2, "flp_fog")]
                     .into_iter()
@@ -300,7 +300,7 @@ impl FrameLook {
             self.passes.push(Cmd::EndPass);
             return;
         }
-        // With `core:gpu_probes` the first row (the palette) and the sky's view below it are drawn
+        // With `core:gpu_probe_split` the first row (the palette) and the sky's view below it are drawn
         // as two passes, so each has its own time (`fl_row0`, then the app's `frame_look`).
         self.passes
             .push(Cmd::BeginPass { motion: None, color: Some((Target::Texture(t), Some([0.0; 4]))), depth: None });

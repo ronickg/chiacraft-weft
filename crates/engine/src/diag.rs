@@ -5,8 +5,8 @@ use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use log::Level;
 use weft_abi::ModId;
@@ -220,6 +220,9 @@ thread_local! {
     // A const initializer and no destructor: safe to read from inside the allocator, also while
     // the thread is being torn down.
     static SHARD: Cell<usize> = const { Cell::new(usize::MAX) };
+    /// chiacraft (wd1a, 12-11): allocations left in which an unnamed shard is named again: a thread's
+    /// first allocation comes before its name is set (WD1a's live-drop lines read "unnamed" throughout).
+    static NAME_TRIES: Cell<u16> = const { Cell::new(256) };
 }
 
 #[inline]
@@ -230,6 +233,14 @@ fn live(delta: i64) {
             if i == usize::MAX {
                 i = NEXT_SHARD.fetch_add(1, Ordering::Relaxed) % LIVE_SHARDS;
                 s.set(i);
+                name_shard(i);
+            } else if SHARD_NAMES[i][0].load(Ordering::Relaxed) == 0 {
+                let _ = NAME_TRIES.try_with(|t| {
+                    if t.get() > 0 {
+                        t.set(t.get() - 1);
+                        name_shard(i);
+                    }
+                });
             }
             i
         })
@@ -237,9 +248,37 @@ fn live(delta: i64) {
     LIVE[i].0.fetch_add(delta, Ordering::Relaxed);
 }
 
+/// chiacraft (jh1, 12-11): the name of the thread that last took each shard (`live`), read without
+/// our allocator, once a thread: `core:stall_probe`'s live-drop line says whose shards fell. Shards
+/// are shared once more than 64 threads have run, so it names the latest, a pointer, not a proof.
+static SHARD_NAMES: [[AtomicU8; crate::churn_probe::NAME]; LIVE_SHARDS] =
+    [const { [const { AtomicU8::new(0) }; crate::churn_probe::NAME] }; LIVE_SHARDS];
+
+fn name_shard(i: usize) {
+    let (name, n) = crate::churn_probe::thread_name();
+    for (k, cell) in SHARD_NAMES[i].iter().enumerate() {
+        cell.store(if k < n { name[k] } else { 0 }, Ordering::Relaxed);
+    }
+}
+
+fn shard_name(i: usize) -> String {
+    let bytes: Vec<u8> = SHARD_NAMES[i].iter().map(|c| c.load(Ordering::Relaxed)).take_while(|&b| b != 0).collect();
+    if bytes.is_empty() { "unnamed".to_string() } else { String::from_utf8_lossy(&bytes).into_owned() }
+}
+
 /// Bytes our allocator has handed out and not had back (`live`).
 pub fn live_bytes() -> i64 {
     LIVE.iter().map(|s| s.0.load(Ordering::Relaxed)).sum()
+}
+
+/// chiacraft (wd1, 12-11): the live bytes of the calling thread's shard (`live`), 0 if it has none yet.
+/// Other threads may share it (64 shards), so a drop in it is a rough reading of what this thread freed:
+/// `core:purge_paced` steps on it, with an item count as the hard stop.
+pub fn own_shard_live() -> i64 {
+    match SHARD.try_with(|s| s.get()) {
+        Ok(i) if i < LIVE_SHARDS => LIVE[i].0.load(Ordering::Relaxed),
+        _ => 0,
+    }
 }
 
 unsafe impl GlobalAlloc for CountingAlloc {
@@ -252,6 +291,7 @@ unsafe impl GlobalAlloc for CountingAlloc {
         let p = unsafe { INNER.alloc(layout) };
         if !p.is_null() {
             live(layout.size() as i64);
+            crate::churn_probe::alloced(layout.size());
         }
         p
     }
@@ -264,12 +304,14 @@ unsafe impl GlobalAlloc for CountingAlloc {
         let p = unsafe { INNER.alloc_zeroed(layout) };
         if !p.is_null() {
             live(layout.size() as i64);
+            crate::churn_probe::alloced(layout.size());
         }
         p
     }
     #[inline]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         live(-(layout.size() as i64));
+        crate::churn_probe::freed(layout.size());
         unsafe { INNER.dealloc(ptr, layout) }
     }
     #[inline]
@@ -281,6 +323,8 @@ unsafe impl GlobalAlloc for CountingAlloc {
         let p = unsafe { INNER.realloc(ptr, layout, new_size) };
         if !p.is_null() {
             live(new_size as i64 - layout.size() as i64);
+            crate::churn_probe::freed(layout.size());
+            crate::churn_probe::alloced(new_size);
         }
         p
     }
@@ -343,11 +387,12 @@ unsafe extern "C" {
     fn mi_option_get(option: std::ffi::c_int) -> std::ffi::c_long;
     fn mi_option_set(option: std::ffi::c_int, value: std::ffi::c_long);
 }
-/// `mi_option_purge_delay` in the mimalloc v3 that libmimalloc-sys 0.1.49 builds by default.
+/// `mi_option_purge_delay` in the mimalloc v3 that libmimalloc-sys 0.1.49 builds by default. Its
+/// default there is 1000 ms (`v3/src/options.c`), not v2's 10 ms (corrected 12-11, WD1).
 const MI_OPTION_PURGE_DELAY: std::ffi::c_int = 15;
 
 /// chiacraft (batch-unpack, 12-06): while held, memory mimalloc frees goes back to the system at
-/// once instead of after its purge delay (10 ms). With every import thread busy at once (none
+/// once instead of after its purge delay (1000 ms in the v3 we build). With every import thread busy at once (none
 /// left waiting on the storage), the pages each kept within that delay raised the demo_world
 /// import's commit peak from 3.6-3.8 to 3.95 GB; MIMALLOC_PURGE_DELAY=0 brought it to 3.70 GB in
 /// the same 42 s. The delay before is put back on drop.
@@ -376,16 +421,147 @@ pub fn collect_rayon_heaps() {
     unsafe { mi_collect(true) };
 }
 
+/// chiacraft (rf2, 12-11): the calling thread's mimalloc heap hands its free pages back to the system
+/// (not forced: what is quick to give back), between the paced let-go's steps (`server::let_go`).
+pub fn collect_own_heap() {
+    // SAFETY: a plain allocator call, on the calling thread's own heap.
+    unsafe { mi_collect(false) };
+}
+
+/// chiacraft (wd1, 12-11): everything mimalloc has scheduled to purge goes back to the system now,
+/// whatever its delay (`mi_collect(true)`: the calling thread's heap and, forced, every arena).
+/// The vendored mimalloc v3's purge delay is 1000 ms (`purge_delay`), and an arena's expiry is set at its first free and not moved: all freed in that
+/// second is decommitted in one pass, by whichever thread next takes the slow path (WD1: ~1 GB, a
+/// 33-59 ms frame ~1 s after a far let-go). `core:purge_paced` calls this after each small step.
+pub fn purge_now() {
+    // SAFETY: a plain allocator call.
+    unsafe { mi_collect(true) };
+}
+
+/// chiacraft (rf2, 12-11, `core:stall_watchdog`, read at start, off; a diagnostic): a thread that
+/// sleeps 1 ms at a time and logs each time it wakes late by more than its usual oversleep plus
+/// `STALL_OVER`: a stall that holds it too is the whole process's (memory, the kernel), one it misses
+/// is the frame thread's own (a lock, its work). Each line gives the time, so a slow frame's line can
+/// be matched to it; a line a minute gives its baseline.
+///
+/// A sleep never touches memory, so it misses a stall on the process's address space (a big free's
+/// decommit holding it while the frame thread faults or maps): each tick also commits, touches and
+/// releases 64 KB straight from the system (`memory_probe`, Windows) and logs it past `STALL_OVER`.
+pub fn start_stall_watchdog() {
+    WATCHDOG_ON.store(true, Ordering::Relaxed);
+    const STALL_OVER: Duration = Duration::from_millis(12);
+    let spawned = std::thread::Builder::new().name("stall watchdog".into()).spawn(|| {
+        let tick = Duration::from_millis(1);
+        // Its usual sleep, from the first 500 (a 15.6 ms timer where 1 ms is not to be had).
+        let mut first = Vec::with_capacity(500);
+        for _ in 0..500 {
+            let t = Instant::now();
+            std::thread::sleep(tick);
+            first.push(t.elapsed());
+        }
+        first.sort_unstable();
+        let usual = first[first.len() / 2];
+        let limit = usual + STALL_OVER;
+        log::info!(target: "load", "stall watchdog: a 1 ms sleep takes {:.2} ms (median); logged past {:.1} ms", usual.as_secs_f64() * 1000.0, limit.as_secs_f64() * 1000.0);
+        let (mut since, mut worst, mut late) = (Instant::now(), Duration::ZERO, 0u32);
+        let (mut mem_worst, mut mem_late) = (Duration::ZERO, 0u32);
+        loop {
+            let t = Instant::now();
+            std::thread::sleep(tick);
+            let took = t.elapsed();
+            worst = worst.max(took);
+            if took > limit {
+                late += 1;
+                log::info!(target: "load", "stall watchdog: woke {:.1} ms late (slept {:.1} ms)", (took - usual).as_secs_f64() * 1000.0, took.as_secs_f64() * 1000.0);
+            }
+            if let Some(mem) = memory_probe() {
+                mem_worst = mem_worst.max(mem);
+                if mem > STALL_OVER {
+                    mem_late += 1;
+                    log::info!(target: "load", "stall watchdog: memory probe took {:.1} ms (64 KB commit, touch, release)", mem.as_secs_f64() * 1000.0);
+                }
+            }
+            if since.elapsed() >= Duration::from_secs(60) {
+                log::info!(
+                    target: "load",
+                    "stall watchdog: last minute {late} late, worst sleep {:.1} ms; memory probe {mem_late} slow, worst {:.2} ms",
+                    worst.as_secs_f64() * 1000.0,
+                    mem_worst.as_secs_f64() * 1000.0
+                );
+                (since, worst, late, mem_worst, mem_late) = (Instant::now(), Duration::ZERO, 0, Duration::ZERO, 0);
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        log::warn!("stall watchdog: no thread ({e})");
+    }
+}
+
+static WATCHDOG_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// chiacraft (rf2, 12-11): `core:stall_watchdog` is on: the far table logs its buffers' growth and
+/// big writes (`FarTable::cull`).
+pub fn watchdog_on() -> bool {
+    WATCHDOG_ON.load(Ordering::Relaxed)
+}
+
+/// chiacraft (rf2, 12-11): the watchdog's memory probe: how long committing, touching and releasing
+/// 64 KB straight from the system takes (each step takes the process's address-space lock). None
+/// where there is no probe (not Windows, or the system refused).
+fn memory_probe() -> Option<Duration> {
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn VirtualAlloc(addr: *mut u8, size: usize, kind: u32, protect: u32) -> *mut u8;
+            fn VirtualFree(addr: *mut u8, size: usize, kind: u32) -> i32;
+        }
+        const SIZE: usize = 64 << 10;
+        const MEM_COMMIT: u32 = 0x1000;
+        const MEM_RESERVE: u32 = 0x2000;
+        const MEM_RELEASE: u32 = 0x8000;
+        const PAGE_READWRITE: u32 = 0x04;
+        let t = Instant::now();
+        // SAFETY: a fresh private mapping of SIZE bytes, written only within it, then released whole.
+        unsafe {
+            let p = VirtualAlloc(std::ptr::null_mut(), SIZE, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            if p.is_null() {
+                return None;
+            }
+            for page in (0..SIZE).step_by(4096) {
+                p.add(page).write_volatile(1);
+            }
+            VirtualFree(p, 0, MEM_RELEASE);
+        }
+        Some(t.elapsed())
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// chiacraft (host-alloc, 12-07): `core:alloc_purge`, read at start (Windows only, off): mimalloc
-/// gives freed memory back to the system at once for the whole run, not after its 10 ms purge
-/// delay. memhunt mh2 (5090, tf_ours route, MIMALLOC_PURGE_DELAY=0 against default, two arms
+/// gives freed memory back to the system at once for the whole run, not after its purge delay
+/// (1000 ms in the v3 we build). memhunt mh2 (5090, tf_ours route, MIMALLOC_PURGE_DELAY=0 against default, two arms
 /// each): the commit peak 9.1 to 8.3 GB, the commit held mid-run the same; its frame cost is still
-/// to be judged in an alone run. A `PurgeAtOnce` guard puts this back, not the 10 ms, on drop.
+/// to be judged in an alone run. A `PurgeAtOnce` guard puts this back, not the 1000 ms, on drop.
 pub fn purge_at_once_always() {
     if cfg!(windows) {
         // SAFETY: as in `PurgeAtOnce::new`.
         unsafe { mi_option_set(MI_OPTION_PURGE_DELAY, 0) };
         log::info!(target: "alloc", "alloc purge: mimalloc's purge delay 0 for the run (core:alloc_purge)");
+    }
+}
+
+/// chiacraft (rf2, 12-11): `core:alloc_purge` 2, a diagnostic (Windows only): mimalloc never gives
+/// freed memory back to the system this run (purge delay -1), so no decommit at all: RF5 (delay
+/// 0) ended the stalls after the far land's let-go and RF6 (our regions pooled) did not, while
+/// mimalloc purged 21.6 GB in flight; with none, the stalls left are not the purge's.
+pub fn purge_never_always() {
+    if cfg!(windows) {
+        // SAFETY: as in `PurgeAtOnce::new`.
+        unsafe { mi_option_set(MI_OPTION_PURGE_DELAY, -1) };
+        log::info!(target: "alloc", "alloc purge: mimalloc never purges this run (purge delay -1, core:alloc_purge 2)");
     }
 }
 
@@ -720,10 +896,8 @@ pub struct FrameSample<'a> {
     /// one's): its CPU steps, and the time between its end and this frame's start.
     pub last_cpu: &'a [f32; 5],
     pub gap_ms: f32,
-    pub gpu: &'a [f32],
-    /// chiacraft (12-04): the frame list's marks (None) and probes (`Cmd::Probe`), in order,
-    /// for `core:gpu_probes` times in the frame log (as `bench::Bench::sample` folds them).
-    pub stamps: &'a [Option<&'static str>],
+    pub cpu_id: u64,
+    pub profile: Option<&'a weft_render::GpuProfile>,
     pub client_cubes: usize,
     pub client_entities: usize,
     pub pending_meshes: usize,
@@ -787,9 +961,117 @@ fn thread_clock() -> Option<(f64, f64, u64)> {
     }
 }
 
+/// chiacraft (wd1, 12-11): `core:stall_probe` (a diagnostic, off; read live). WD1: frames of 30-55 ms in
+/// "rec: world draw" ~1 s after a far let-go's thread ended, the frame thread waiting (cpu 0) or in the
+/// kernel, in some 5090 runs and not others (RF6, RF2on1, RF10b, RF13b: 2 each). With it on, each slow
+/// frame line adds what freed memory in the 3 s before: the let-go and pool-give jobs that ended (what,
+/// items, how long they took, whether their thread ended, how long ago), and mimalloc's purged bytes
+/// since its last reading (taken once a second while on).
+fn stall_probe_on() -> bool {
+    crate::config::try_by_name("core:stall_probe").is_some_and(|id| crate::config::get(id) != 0.0)
+}
+
+struct Freed {
+    at: Instant,
+    what: &'static str,
+    items: usize,
+    took: Duration,
+    ended: bool,
+}
+
+static FREED: std::sync::Mutex<std::collections::VecDeque<Freed>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+static PURGE_MARK: std::sync::Mutex<Option<(Instant, i64)>> = std::sync::Mutex::new(None);
+/// chiacraft (jh1, 12-11): live bytes, by shard, at the last 1 s reading (`stall_probe_tick`).
+static LIVE_MARK: std::sync::Mutex<Option<(Instant, [i64; LIVE_SHARDS])>> = std::sync::Mutex::new(None);
+/// A fall in live bytes over one reading this big gets a line (`stall_probe_tick`).
+const LIVE_DROP: i64 = 256 << 20;
+
+/// A far let-go or pool give done (`started` when it began; `ended`: its thread ends now), for the
+/// stall probe. Kept 3 s, 32 at most.
+pub fn note_freed(what: &'static str, items: usize, started: Instant, ended: bool) {
+    if !stall_probe_on() {
+        return;
+    }
+    let mut q = FREED.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    while q.front().is_some_and(|f| now - f.at > Duration::from_secs(3)) || q.len() >= 32 {
+        q.pop_front();
+    }
+    q.push_back(Freed { at: now, what, items, took: now - started, ended });
+}
+
+/// Once a second while the probe is on: mimalloc's purged-in-all, for the slow frame's delta.
+fn stall_probe_tick() {
+    if !stall_probe_on() {
+        return;
+    }
+    let mut mark = PURGE_MARK.lock().unwrap_or_else(|e| e.into_inner());
+    if mark.is_none_or(|(t, _)| t.elapsed() >= Duration::from_secs(1))
+        && let Some(st) = mimalloc_stats()
+    {
+        *mark = Some((Instant::now(), st[4]));
+    }
+    drop(mark);
+    // JH1: a fall in live bytes of `LIVE_DROP` or more since the last reading, which mimalloc's purge
+    // hands back ~1 s later in one pass: by how much, and the shards that fell most with the threads
+    // that last took them (the 1.2 GB purge at ~15 s of a join had no far let-go before it).
+    let mut live = LIVE_MARK.lock().unwrap_or_else(|e| e.into_inner());
+    if live.is_none_or(|(t, _)| t.elapsed() >= Duration::from_secs(1)) {
+        let now: [i64; LIVE_SHARDS] = std::array::from_fn(|i| LIVE[i].0.load(Ordering::Relaxed));
+        if let Some((t, before)) = *live {
+            let (a, b): (i64, i64) = (before.iter().sum(), now.iter().sum());
+            if a - b >= LIVE_DROP {
+                let mut fell: Vec<(usize, i64)> = (0..LIVE_SHARDS).map(|i| (i, before[i] - now[i])).filter(|f| f.1 > 0).collect();
+                fell.sort_by_key(|f| std::cmp::Reverse(f.1));
+                let top: Vec<String> = fell.iter().take(4).map(|&(i, d)| format!("{} -{:.0} MB", shard_name(i), d as f64 / 1048576.0)).collect();
+                log::info!(
+                    target: "alloc",
+                    "stall probe: live bytes fell {:.0} MB in the last {:.0} ms ({:.2} -> {:.2} GB); most by shard (its last thread): {}",
+                    (a - b) as f64 / 1048576.0,
+                    t.elapsed().as_secs_f64() * 1000.0,
+                    a as f64 / (1u64 << 30) as f64,
+                    b as f64 / (1u64 << 30) as f64,
+                    top.join(", ")
+                );
+            }
+        }
+        *live = Some((Instant::now(), now));
+    }
+}
+
+fn stall_probe_text() -> String {
+    if !stall_probe_on() {
+        return String::new();
+    }
+    let now = Instant::now();
+    let purged = match (*PURGE_MARK.lock().unwrap_or_else(|e| e.into_inner()), mimalloc_stats()) {
+        (Some((t, before)), Some(st)) if before >= 0 && st[4] >= 0 => {
+            format!("purged {:.0} MB in the last {:.0} ms", (st[4] - before) as f64 / 1048576.0, (now - t).as_secs_f64() * 1000.0)
+        }
+        _ => "purged unknown".to_string(),
+    };
+    let q = FREED.lock().unwrap_or_else(|e| e.into_inner());
+    let freed: Vec<String> = q
+        .iter()
+        .filter(|f| now - f.at <= Duration::from_secs(3))
+        .map(|f| {
+            format!(
+                "{} {} items in {:.0} ms{} {:.0} ms ago",
+                f.what,
+                f.items,
+                f.took.as_secs_f64() * 1000.0,
+                if f.ended { ", thread ended" } else { "" },
+                (now - f.at).as_secs_f64() * 1000.0
+            )
+        })
+        .collect();
+    format!(" | stall probe: {purged}; freed in the last 3 s: {}", if freed.is_empty() { "none".to_string() } else { freed.join("; ") })
+}
+
 impl Reporter {
     pub fn frame(&mut self, s: &FrameSample) {
         COUNT_ALLOCS.store(on(Channel::Alloc, Level::Debug), Ordering::Relaxed);
+        stall_probe_tick();
         let now = Instant::now();
         if self.summary.is_none() {
             self.mods.take();
@@ -801,6 +1083,10 @@ impl Reporter {
         // chiacraft (lod-ab): a frame over 30 ms, its whole timeline: its CPU steps and the wait
         // after it until the next frame started, the GPU parts of the last frame the GPU finished,
         // and its update parts over 0.5 ms.
+        let profile = s.profile.filter(|p| p.parts.len() == crate::bench::GPU_N);
+        let gpu = profile.map_or(&[][..], |p| p.parts.as_slice());
+        let labels = profile.map_or(&[][..], |p| p.probes.as_slice());
+        let gpu_id = profile.map_or(0, |p| p.id);
         if s.frame_ms > 30.0 && on(Channel::Frame, Level::Debug) {
             let cpu: Vec<String> = crate::bench::CPU_PARTS
                 .iter()
@@ -809,7 +1095,7 @@ impl Reporter {
                 .collect();
             let gpu: Vec<String> = crate::bench::GPU_PARTS
                 .iter()
-                .zip(s.gpu)
+                .zip(gpu)
                 .filter(|(_, v)| **v >= 0.1)
                 .map(|(k, v)| format!("{k} {v:.1}"))
                 .collect();
@@ -819,15 +1105,11 @@ impl Reporter {
                 .collect();
             // chiacraft (turn-stutter, 12-06): with `core:gpu_probes`, that GPU frame's probes over
             // 2 ms each, the steps inside its parts (a turn's 45 ms "pre_world": which step).
-            let probes: Vec<String> = if s.stamps.iter().any(|t| t.is_some()) && s.gpu.len() == s.stamps.len() + 2 {
-                s.stamps
-                    .iter()
-                    .zip(&s.gpu[1..])
-                    .filter_map(|(t, &v)| t.filter(|_| v >= 2.0).map(|n| format!("{n} {v:.1}")))
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let probes: Vec<String> = labels
+                .iter()
+                .filter(|(_, v)| *v >= 2.0)
+                .map(|(n, v)| format!("{n} {v:.1}"))
+                .collect();
             // chiacraft (lod-redesign, 12-10): the frame thread's own CPU over the frame and the page faults (the
             // 35-75 ms hitches land in a different step each time: busy, or off its core?).
             let thread = match (last_clock, clock) {
@@ -839,7 +1121,9 @@ impl Reporter {
                 ),
                 _ => String::new(),
             };
-            log::debug!(target: "frame", "slow frame {:.1} ms: cpu {}, between frames {:.1} | gpu {} | update {}{}{thread}", s.frame_ms, cpu.join(", "), s.gap_ms, gpu.join(", "), parts.join(", "), if probes.is_empty() { String::new() } else { format!(" | probes {}", probes.join(", ")) });
+            // chiacraft (wd1, 12-11, `core:stall_probe`): what freed memory just before (WD1's world-draw stalls).
+            let stall = stall_probe_text();
+            log::debug!(target: "frame", "slow frame {:.1} ms: cpu {}, between frames {:.1} | gpu {} | update {}{}{thread}{stall} | cpu_id {} gpu_id {gpu_id}", s.frame_ms, cpu.join(", "), s.gap_ms, gpu.join(", "), parts.join(", "), if probes.is_empty() { String::new() } else { format!(" | probes {}", probes.join(", ")) }, s.cpu_id);
         }
         self.frames += 1;
         self.frame_sum += s.frame_ms as f64;
@@ -847,26 +1131,12 @@ impl Reporter {
         for (a, v) in self.cpu.iter_mut().zip(s.cpu) {
             *a += *v as f64;
         }
-        // With probes, the times fold into the parts the marks end, each probe's also its own.
-        let mut folded = [0f32; crate::bench::GPU_N];
-        let gpu: &[f32] = if s.stamps.iter().any(|t| t.is_some()) && s.gpu.len() == s.stamps.len() + 2 {
-            folded[0] = s.gpu[0];
-            let mut part = 1;
-            for (t, &v) in s.stamps.iter().zip(&s.gpu[1..]) {
-                folded[part.min(crate::bench::GPU_N - 1)] += v;
-                match t {
-                    Some(n) => match self.probes.iter_mut().find(|p| p.0 == *n) {
-                        Some(p) => (p.1, p.2) = (p.1 + v as f64, p.2 + 1),
-                        None => self.probes.push((n, v as f64, 1)),
-                    },
-                    None => part += 1,
-                }
+        for &(n, v) in labels {
+            match self.probes.iter_mut().find(|p| p.0 == n) {
+                Some(p) => (p.1, p.2) = (p.1 + v as f64, p.2 + 1),
+                None => self.probes.push((n, v as f64, 1)),
             }
-            folded[crate::bench::GPU_N - 1] += s.gpu[s.gpu.len() - 1];
-            &folded
-        } else {
-            s.gpu
-        };
+        }
         if gpu.len() >= crate::bench::GPU_N {
             for (a, v) in self.gpu.iter_mut().zip(gpu) {
                 *a += *v as f64;
@@ -1531,10 +1801,24 @@ fn frame_parts(min: f32) -> Vec<(&'static str, f32)> {
     v
 }
 
+/// Correlate CPU spikes with FLIGHT1 even when debug logging is off. These
+/// scopes can nest. Use the previous update, just like the elapsed frame.
+pub(crate) fn trace_update(id: u64, frame_s: f64, update_ms: f32) {
+    if frame_s < 1.0 / 60.0 && update_ms < 6.0 {
+        return;
+    }
+    let parts = frame_parts(0.25);
+    log::info!(target: "frame", "UPDATE1 {id} {parts:.3?}");
+}
+
 /// Ends a frame for `part`: each part's time this frame goes into its sum and maximum.
 pub fn end_parts() {
     PARTS.with(|p| {
-        LAST_PARTS.with(|l| *l.borrow_mut() = p.borrow().iter().map(|e| (e.0, e.3)).collect());
+        LAST_PARTS.with(|l| {
+            let mut last = l.borrow_mut();
+            last.clear();
+            last.extend(p.borrow().iter().map(|e| (e.0, e.3)));
+        });
         for e in p.borrow_mut().iter_mut() {
             (e.1, e.2, e.3) = (e.1 + e.3 as f64, e.2.max(e.3), 0.0);
         }
@@ -1599,10 +1883,11 @@ const SLOW_RECORD_MS: f32 = 20.0;
 /// `--log frame=debug`, a "ui" part over `SLOW_RECORD_MS` logs its timed steps ("main/...", and
 /// any span the client's update left), slowest first; the record's own spans start after.
 pub fn slow_main(ui_ms: f32) {
-    let mut spans = SPANS.with(|s| std::mem::take(&mut *s.borrow_mut()));
     if ui_ms < SLOW_RECORD_MS {
+        SPANS.with(|s| s.borrow_mut().clear());
         return;
     }
+    let mut spans = SPANS.with(|s| std::mem::take(&mut *s.borrow_mut()));
     spans.sort_by(|a, b| b.1.total_cmp(&a.1));
     let steps: Vec<String> = spans
         .iter()
@@ -1652,17 +1937,30 @@ fn record_means(record_ms: f32, spans: &[(&'static str, f32)]) {
 /// Ends a frame's record: with `--log frame=debug`, one that took `record_ms` over
 /// `SLOW_RECORD_MS` logs its timed steps, slowest first. The hitches standing still in Ronald's
 /// window (11-04: 25-77 ms frames about once a second, nothing loading) were all in "record".
-pub fn slow_record(record_ms: f32) {
-    let mut spans = SPANS.with(|s| std::mem::take(&mut *s.borrow_mut()));
-    record_means(record_ms, &spans);
-    if record_ms < SLOW_RECORD_MS {
-        return;
-    }
+/// With frame tracing, also report sub-budget stalls against the submitted frame ID.
+pub fn slow_record(record_ms: f32, frame_id: u64) {
+    let trace = record_ms >= 8.0 && crate::app::api::launch_options().contains_key("frame-trace");
+    let spans = SPANS.with(|s| {
+        let mut spans = s.borrow_mut();
+        record_means(record_ms, &spans);
+        if trace || record_ms >= SLOW_RECORD_MS {
+            Some(std::mem::take(&mut *spans))
+        } else {
+            spans.clear();
+            None
+        }
+    });
+    let Some(mut spans) = spans else { return };
     spans.sort_by(|a, b| b.1.total_cmp(&a.1));
     let steps: Vec<String> = spans
         .iter()
         .filter(|s| s.1 >= 0.05)
         .map(|(name, ms)| format!("{name} {ms:.2}"))
         .collect();
-    log::debug!(target: "frame", "slow record {record_ms:.1} ms: {}", steps.join(", "));
+    if trace {
+        log::info!(target: "frame", "RECORD1 {frame_id} {record_ms:.3} {}", steps.join(", "));
+    }
+    if record_ms >= SLOW_RECORD_MS {
+        log::debug!(target: "frame", "slow record {record_ms:.1} ms: {}", steps.join(", "));
+    }
 }

@@ -2,7 +2,7 @@
 //! turned toward it only about the vertical, with its picture scrolling down. Nothing is simulated:
 //! the columns are looked up a few times a second, the strips are one instanced draw.
 
-use glam::{DVec2, DVec3, IVec3};
+use glam::{DVec3, IVec3};
 use weft_render::*;
 
 use crate::assets::{Assets, decode_png};
@@ -29,6 +29,7 @@ struct Column {
     /// What falls there (`registry::PrecipitationDef`).
     kind: u16,
     light: u32,
+    air: [u32; 4],
     /// A number of its own: which part of the picture, how fast.
     seed: u32,
 }
@@ -38,6 +39,8 @@ pub struct Weather {
     /// Each precipitation's texture and its index.
     pictures: Vec<Option<(TextureId, u32)>>,
     columns: Vec<Column>,
+    // Only packs that understand the extra strip kinds may receive them.
+    runoff: bool,
     /// The camera's column and how long ago they were looked up.
     built: Option<(IVec3, f32)>,
     instances: Vec<(BufferId, u32)>,
@@ -46,7 +49,7 @@ pub struct Weather {
 
 impl Weather {
     pub fn new(gpu: &mut dyn Backend, assets: &Assets) -> Weather {
-        let mut w = Weather { pipe: None, pictures: Vec::new(), columns: Vec::new(), built: None, instances: Vec::new(), gpu: Vec::new() };
+        let mut w = Weather { pipe: None, pictures: Vec::new(), columns: Vec::new(), runoff: false, built: None, instances: Vec::new(), gpu: Vec::new() };
         w.reload(gpu, assets);
         w
     }
@@ -57,6 +60,8 @@ impl Weather {
             .and_then(|(shader, _)| gpu.create_pipeline(&desc(&shader)).map_err(|e| e.0));
         match made {
             Ok(pipe) => {
+                self.runoff = crate::packs::pack_uses("weather.wgsl", "fn runoff_drop(");
+                self.built = None;
                 if let Some(old) = self.pipe.replace(pipe) {
                     gpu.destroy_pipeline(old);
                 }
@@ -115,10 +120,13 @@ impl Weather {
         // the camera's own and its neighbours too: the drops there are vanilla's wide near streaks
         // (mc1202 r3, rain: ours thin without them).
         let mc = crate::app::api::mc_look();
+        let plain = crate::app::api::plain();
         for dz in -RADIUS..=RADIUS {
             for dx in -RADIUS..=RADIUS {
-                // Not right in front of the eyes, where a drop would be as wide as a block.
-                if !mc && !(9..=RADIUS * RADIUS).contains(&(dx * dx + dz * dz)) {
+                // The pack fades nearby drops in the shader and needs close
+                // columns for the small splashes at the player's feet.
+                let inner = if plain { 9 } else if self.runoff { 0 } else { 1 };
+                if !mc && !(inner..=RADIUS * RADIUS).contains(&(dx * dx + dz * dz)) {
                     continue;
                 }
                 let (x, z) = (eye.x + dx, eye.z + dz);
@@ -170,8 +178,97 @@ impl Weather {
                 if keep < 1.0 && (seed.wrapping_mul(0x85EB_CA6B) >> 24) as f64 >= keep * 256.0 {
                     continue;
                 }
-                self.columns
-                    .push(Column { x, z, bottom, top, kind, light: world.light(cell), seed: seed.wrapping_mul(0x9E37_79B1) >> 8 });
+                let light = world.light(cell);
+                // Only resample on a column refresh. A lantern on the ground
+                // should not light the entire line of rain above it.
+                let air = if plain {
+                    [light, light, light, 0]
+                } else {
+                    let sample = |dy: i32| world.light(IVec3::new(x, (bottom + dy).min(top), z));
+                    let base = match floor {
+                        None => 0,
+                        Some(_) if weft_abi::light::sky(light) == 15
+                            && world.block_or_air(cell - IVec3::Y).is_some_and(|s| {
+                                c.states[s as usize].flags & weft_abi::block_flags::OPAQUE != 0
+                            }) => 1,
+                        Some(_) => 2,
+                    };
+                    [sample(4), sample(8), sample(16), base]
+                };
+                let col = Column { x, z, bottom, top, kind, light, air, seed: seed.wrapping_mul(0x9E37_79B1) >> 8 };
+                // Keep the drip directly over the camera even when regular
+                // rain skips the eye column.
+                if mc || dx != 0 || dz != 0 {
+                    self.columns.push(col);
+                }
+                if self.runoff && !plain && floor.is_some() && weft_abi::light::sky(light) == 15
+                    && c.game.precipitations.get(kind as usize).is_some_and(|p| p.name == "core:rain")
+                {
+                    self.runoff_at(world, col);
+                }
+            }
+        }
+    }
+
+    // Start at the first rain hit, never underneath another roof. An
+    // eave needs free space underneath and a clear lip beside it. A
+    // canopy drains through its leaves down to the first open cell.
+    fn runoff_at(&mut self, world: &ClientWorld, col: Column) {
+        use weft_abi::block_flags::{LIQUID, OPAQUE, SOLID};
+        let c = content();
+        let leaves = c.components.id("leaves");
+        let is_leaf = |s: u32| {
+            leaves.is_some_and(|tag| c.components.has(crate::components::BLOCK, s, tag)) || c.block_of(s).name.ends_with("_leaves")
+        };
+        let clear = |p| world.block_or_air(p).is_some_and(|s| c.states[s as usize].flags & (SOLID | LIQUID) == 0);
+        let mut source = IVec3::new(col.x, col.bottom - 1, col.z);
+        let Some(state) = world.block_or_air(source) else { return };
+        let leaf = is_leaf(state);
+        if !leaf && c.states[state as usize].flags & OPAQUE == 0 {
+            return;
+        }
+        let opaque = |p| world.block_or_air(p).is_some_and(|s| c.states[s as usize].flags & OPAQUE != 0);
+        // Walk a continuous canopy, never through a trunk or wall.
+        if leaf {
+            for _ in 0..9 {
+                if !world.block_or_air(source - IVec3::Y).is_some_and(is_leaf) {
+                    break;
+                }
+                source -= IVec3::Y;
+            }
+        }
+        let mut emit = |at: IVec3, mode: u32| {
+            let mut bottom = at.y;
+            while bottom > at.y - REACH && clear(IVec3::new(at.x, bottom - 1, at.z)) {
+                bottom -= 1;
+            }
+            if bottom == at.y {
+                return;
+            }
+            let light = |dy: i32| world.light(IVec3::new(at.x, (bottom + dy).min(at.y - 1), at.z));
+            self.columns.push(Column {
+                x: at.x, z: at.z, bottom, top: at.y, kind: col.kind,
+                light: light(0), air: [light(4), light(8), light(16), mode],
+                seed: col.seed ^ mode.wrapping_mul(0x92d68ca3),
+            });
+        };
+        // air.w 3..6: runoff over +X, -X, +Z, -Z. 7: a leaf underside.
+        if leaf {
+            emit(source, 7);
+        } else {
+            for (i, dir) in [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z].into_iter().enumerate() {
+                if !clear(source + dir) || !opaque(source - dir) {
+                    continue;
+                }
+                // A gable can be several blocks deep. Follow its exposed
+                // face down to the lip, stopping at any ledge or wall.
+                let mut lip = source;
+                while lip.y > source.y - REACH && opaque(lip - IVec3::Y) && clear(lip - IVec3::Y + dir) {
+                    lip -= IVec3::Y;
+                }
+                if clear(lip - IVec3::Y) {
+                    emit(lip + dir, 3 + i as u32);
+                }
             }
         }
     }
@@ -189,20 +286,18 @@ impl Weather {
         field: crate::weather::WeatherField,
         ticks: f64,
         dt: f32,
+        intensity: f32,
     ) {
         let Some(pipe) = self.pipe else { return };
         let content = content();
-        if field
-            .forced
-            .map_or(field.clouds.is_none(), |id| !content.game.weathers[id as usize].falls())
-        {
+        if intensity <= 0.0 {
             self.built = None;
             return;
         }
         // The Minecraft look: vanilla's rain doesn't stop at the clouds.
         let ceiling = field
             .clouds
-            .filter(|_| field.forced.is_none() && !crate::app::api::mc_look())
+            .filter(|_| (field.forced.is_none() || field.front.is_some()) && !crate::app::api::mc_look())
             .map_or(f64::INFINITY, |cloud| {
                 cloud.height + crate::config::by_name("core:cloud_height").map_or(0.0, crate::config::get) as f64
             });
@@ -217,10 +312,10 @@ impl Weather {
         let gust = [(-0.23 - 0.09 * (ticks * 0.027).sin()) as f32, (0.13 + 0.11 * (ticks * 0.016).sin()) as f32];
         self.gpu.clear();
         for c in &self.columns {
-            let xz = DVec2::new(c.x as f64 + 0.5, c.z as f64 + 0.5);
-            let weather = &content.game.weathers[field.at(xz) as usize];
+            // These strips span only the listener's immediate surroundings.
+            // Use the same envelope as the rain sound, including its tail.
             let top_y = (c.top as f64).min(ceiling);
-            if !weather.falls() || weather.look.falls <= 0.0 || top_y <= c.bottom as f64 {
+            if top_y <= c.bottom as f64 {
                 continue;
             }
             let Some(Some((_, picture))) = self.pictures.get(c.kind as usize) else { continue };
@@ -229,6 +324,9 @@ impl Weather {
             let random = (c.seed & 255) as f64 / 255.0;
             let rel = DVec3::new(c.x as f64 + 0.5, 0.0, c.z as f64 + 0.5) - DVec3::new(cam.pos.x, 0.0, cam.pos.z);
             // The Minecraft look: vanilla's fade, out to the square's corners (none past 1.41).
+            if c.air[3] >= 3 && top_y < c.top as f64 {
+                continue;
+            }
             let dist = (rel.length() as f32 / RADIUS as f32).min(if crate::app::api::mc_look() { 2.0f32.sqrt() } else { 1.0 });
             // Rain falls quickly, three times vanilla's speed, each column a little differently;
             // what is much slower (snow) drifts sideways as it comes down.
@@ -246,7 +344,7 @@ impl Weather {
             // vanilla's), in its picture's own colour and straight down; the soft grey leaning rain
             // is the shader pack's.
             let vanilla = rain && crate::app::api::plain();
-            let alpha = ((1.0 - dist * dist) * 0.5 + 0.5) * weather.look.falls * if rain && !vanilla { 0.34 } else { 1.0 };
+            let alpha = ((1.0 - dist * dist) * 0.5 + 0.5) * intensity * if rain && !vanilla { 0.34 } else { 1.0 };
             let (bottom, top) = ((c.bottom as f64 - cam.pos.y) as f32, (top_y - cam.pos.y) as f32);
             self.gpu.push(GpuWeather {
                 place: [rel.x as f32, bottom, rel.z as f32, top],
@@ -269,6 +367,7 @@ impl Weather {
                     [0.0; 4]
                 },
                 data: [*picture, c.light, c.seed, if vanilla { 255 } else { (p.density * 255.0) as u32 }],
+                air: c.air,
             });
         }
         if self.gpu.is_empty() {
@@ -294,7 +393,9 @@ fn desc(shader: &Shader) -> PipelineDesc<'_> {
         fragment: Some("fs"),
         color: Some(crate::post::world_format()),
         depth: Some(DepthState { write: false, compare: Compare::GreaterEqual }),
-        blend: Blend::Alpha,
+        // Precipitation blends RGB over the world. Preserve the signed
+        // reflection mask beneath it. Coverage for TAA is in motion.w.
+        blend: Blend::AlphaOver,
         cull_back: false,
         topology: Topology::Triangles,
         motion: crate::post::motion(),

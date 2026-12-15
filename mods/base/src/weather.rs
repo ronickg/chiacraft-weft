@@ -1,7 +1,7 @@
 //! Weather by place and season (`notes/ECOLOGY.md`, part 1): each biome rains on its share of
 //! the season's days (`vitals::climate::BIOMES`, from real places), in one spell of a few hours,
 //! the same on every machine. A few times a minute this works out where it rains now and tells
-//! the engine (`set_rain`), which draws rain only there; bodies, eggs and comfort read it through
+//! the engine (`set_rain`), which moves rain through eligible areas. Bodies, eggs and comfort read it through
 //! `base_api::air_at` (`raining_at`). `/weather` still rains everywhere for its time; `/rain`
 //! says when it rains today where you stand.
 //!
@@ -20,7 +20,22 @@ const EVERY: u64 = 50;
 
 /// `/air <fog> <wind> [heading] [kind]`: fog 0..1, wind m/s and `air_flags` (snow also lies)
 /// everywhere until the tick it ends.
-static SET: Mutex<Option<(f32, f32, f32, u32, u64)>> = Mutex::new(None);
+#[derive(Clone, Copy)]
+struct AirOverride {
+    fog: f32,
+    wind: f32,
+    heading: f32,
+    flags: u32,
+    mist: bool,
+    until: u64,
+}
+
+static SET: Mutex<Option<AirOverride>> = Mutex::new(None);
+
+fn active_air(w: &World) -> Option<AirOverride> {
+    let current = *SET.lock().unwrap();
+    current.filter(|a| w.game_time() < a.until)
+}
 
 /// How long `/air` holds: ten minutes.
 const SET_TICKS: u64 = 12_000;
@@ -39,7 +54,14 @@ pub fn register(r: &mut Registry) {
                 Some("dust") => air_flags::DUST,
                 _ => 0,
             };
-            *SET.lock().unwrap() = Some((fog.clamp(0.0, 1.0) as f32, wind.max(0.0), heading, flags, w.game_time() + SET_TICKS));
+            *SET.lock().unwrap() = Some(AirOverride {
+                fog: fog.clamp(0.0, 1.0) as f32,
+                wind: wind.max(0.0),
+                heading,
+                flags,
+                mist: cmd.text("kind") == Some("mist"),
+                until: w.game_time() + SET_TICKS,
+            });
             send(&w);
             cmd.reply("command.base.air.set", &[Arg::Int((fog.clamp(0.0, 1.0) * 100.0).round() as i64), Arg::Int(wind.round() as i64)]);
             return;
@@ -110,23 +132,25 @@ fn tick(w: &World) {
             thunder |= climate::thunders(c.celsius, c.seasons, season, key, day);
         }
     }
-    w.set_rain(&wet, if thunder { &weathers::THUNDER } else { &weathers::RAIN });
     // `/weather rain` rains everywhere for its time, whatever the biomes' spells: seen as a player
     // rained on where their biome has no spell today. Then every biome's air counts as raining, so
     // the cold ones snow (a taiga winter drew rain under it).
     // Only a region with players tells (the others would say no, every region ticking this).
     let players = w.players();
     if !players.is_empty() {
-        let manual = w.weather() != weathers::CLEAR.id()
-            && players.into_iter().any(|p| {
-                w.entity(p).is_some_and(|st| {
-                    let at = block_pos_of(st.pos);
-                    w.raining_at(at) && !wet.contains(&w.biome(at))
-                })
-            });
+        // A moving front can be wet here and clear at the world origin.
+        let manual = players.into_iter().any(|p| {
+            w.entity(p).is_some_and(|st| {
+                let at = block_pos_of(st.pos);
+                w.raining_at(at) && !wet.contains(&w.biome(at))
+            })
+        });
         MANUAL_RAIN.store(manual, std::sync::atomic::Ordering::Relaxed);
     }
+    // Publish the wind first so a new front takes the current bearing
+    // even on the very first weather tick after loading the dimension.
     send(w);
+    w.set_rain(&wet, if thunder { &weathers::THUNDER } else { &weathers::RAIN });
 }
 
 /// A `/weather rain` is on: it rains in every biome (`tick`).
@@ -141,10 +165,7 @@ fn now_heading(w: &World) -> f32 {
 /// The wind at `pos` now, m/s, and where it blows to in degrees clockwise from north: its
 /// biome's air as the engine is told it (`/air` included). The glider drifts with it.
 pub(crate) fn wind_at(w: &World, pos: BlockPos) -> (f32, f32) {
-    let heading = match *SET.lock().unwrap() {
-        Some((_, _, h, _, until)) if w.game_time() < until => h,
-        _ => now_heading(w),
-    };
+    let heading = active_air(w).map_or_else(|| now_heading(w), |a| a.heading);
     let id = w.biome(pos);
     let speed = biomes()
         .iter()
@@ -161,11 +182,12 @@ fn air_of(w: &World, id: u32, c: &Climate) -> BiomeAir {
     let key = base_api::rain_key(w, id);
     let place = air::Place { celsius: c.celsius, humidity: c.humidity, seasons: c.seasons, rain: c.rain, calendar: season.is_some() };
     let snow = place.snow_lying(key, day, hour);
-    if let Some((fog, wind, _, flags, until)) = *SET.lock().unwrap() {
-        if w.game_time() < until {
-            let snow = if flags & air_flags::SNOWING != 0 { snow.max(0.8) } else { snow };
-            return BiomeAir { biome: id, fog, wind, snow, flags: flags | aurora };
-        }
+    if let Some(a) = active_air(w) {
+        // Explicit mist sets a rain scene across biome boundaries. Do
+        // not flatten each biome's historical snow onto the road. A
+        // wind/fog-only command still leaves seasonal cover in place.
+        let snow = if a.mist { 0.0 } else if a.flags & air_flags::SNOWING != 0 { snow.max(0.8) } else { snow };
+        return BiomeAir { biome: id, fog: a.fog, wind: a.wind, snow, flags: a.flags | aurora };
     }
     let raining = climate::rains(c.rain, season, key, day, hour) || MANUAL_RAIN.load(std::sync::atomic::Ordering::Relaxed);
     // A thunderstorm's wind, and in dry country the hour before it: its gust front.
@@ -173,14 +195,25 @@ fn air_of(w: &World, id: u32, c: &Climate) -> BiomeAir {
         .is_some_and(|(from, to)| ((from - if c.humidity < air::DRY { 1.0 } else { 0.0 })..to).contains(&hour))
         && climate::thunders(c.celsius, c.seasons, season, key, day);
     let wind = air::wind(c.wind, season, key, day, hour, storm);
-    let mut fog = air::fog(c.fog, climate::Fog::from_index(c.fog_kind), season, key, day, hour, wind);
+    let kind = climate::Fog::from_index(c.fog_kind);
+    let mut fog = air::fog(c.fog, kind, season, key, day, hour, wind);
     // A thin dawn mist on every calm, clear morning that is no fog day, at the season's sunrise.
     let sunrise = if season.is_some() {
         12.0 - calendar::daylight_hours((day % calendar::YEAR_DAYS as u64) as f32 + hour / 24.0, base_api::calendars::FOUR_SWING) / 2.0
     } else {
         6.0
     };
-    fog = fog.max(air::dawn_mist(c.humidity, sunrise, hour, wind, raining));
+    // A marine inversion tolerates a breeze. Arctic ice fog lingers
+    // through a cold dawn, weakening as the air warms toward freezing.
+    let dawn = match kind {
+        climate::Fog::Sea => air::dawn_mist(c.humidity, sunrise, hour, wind * 0.5, raining),
+        climate::Fog::Ice => {
+            let chill = (-place.air(day, hour, raining) / 12.0).clamp(0.0, 1.0);
+            air::dawn_mist(c.humidity, sunrise + 0.5 * chill, hour, wind, raining) * (1.0 + 0.3 * chill)
+        }
+        climate::Fog::Dawn => air::dawn_mist(c.humidity, sunrise, hour, wind, raining),
+    };
+    fog = fog.max(dawn);
     let mut flags = 0;
     if raining && place.air(day, hour, true) < air::SNOWS_BELOW {
         flags |= air_flags::SNOWING;
@@ -229,10 +262,7 @@ pub(crate) fn refresh(w: &World) {
 
 /// Tells the engine the air in every biome.
 fn send(w: &World) {
-    let heading = match *SET.lock().unwrap() {
-        Some((_, _, h, _, until)) if w.game_time() < until => h,
-        _ => now_heading(w),
-    };
+    let heading = active_air(w).map_or_else(|| now_heading(w), |a| a.heading);
     let mut list: Vec<BiomeAir> = biomes().iter().map(|&(id, c)| air_of(w, id, &c)).collect();
     // `base:snow_cover` off (Ronald 12-08, "for testing"): no snow lies anywhere, near (`snow.rs`'s
     // layers) or far (the pack's dusting by `base:snow_line` and the cover where the player is).
@@ -242,7 +272,7 @@ fn send(w: &World) {
             a.snow = 0.0;
         }
     }
-    let set = matches!(*SET.lock().unwrap(), Some((.., until)) if w.game_time() < until);
+    let set = active_air(w).is_some();
     let (day, hour, season) = now(w);
     *SNOW.lock().unwrap() = list
         .iter()

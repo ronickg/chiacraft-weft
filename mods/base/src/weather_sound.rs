@@ -1,11 +1,10 @@
 //! What the weather sounds like where the player stands (`notes/SYSTEMS.md`, weather sound): five
 //! looped beds (light rain, heavy rain, rain on a roof, wind in the open, wind in the trees) whose
 //! volumes ease toward the levels `vitals::weather_sound` gives for the weather now and the cover
-//! over the player, and thunder after each lightning flash, as late as its distance makes it.
+//! over the player. The engine already routes each real discharge through its
+//! positional soundscape, including travel time, occlusion and reflections.
 //!
-//! The weather itself comes from the engine (`ClientState::rain`, `thunder`, `wind`, `snowing`,
-//! `lightnings`), which has it from `weather.rs`: rain, storms and wind by biome and season. The
-//! cover is sampled a few times a second from the sky light and the blocks around the head.
+//! Sample shelter a few times a second around the listener.
 
 use std::sync::Mutex;
 
@@ -40,12 +39,6 @@ struct State {
     next_log: f32,
     /// A bed played at the last log line: the line after they all stop says so once.
     logged_playing: bool,
-    flashes: u32,
-    /// Thunder on its way: seconds left, metres away.
-    coming: Vec<(f32, f32)>,
-    /// Seconds since a thunder was last heard; far ones closer together merge (`THUNDER_GAP`).
-    since_thunder: f32,
-    rng: u64,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -74,6 +67,7 @@ pub fn register(r: &mut Registry) {
             .priority(50)
             .voices(2);
     }
+    // Keep the registered samples available to other effects, including meteors.
     r.sound(&THUNDER_NEAR)
         .files(&["weather/thunder_near1", "weather/thunder_near2"])
         .category(&AMBIENT)
@@ -92,8 +86,6 @@ fn frame(c: &Client) {
     let st = c.state();
     let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if st.flags & client::client_flags::JOINED == 0 {
-        // Out of the world: the engine has ended its sounds; the next world starts afresh (its
-        // flash count from zero, its beds not yet started).
         *guard = None;
         return;
     }
@@ -102,42 +94,14 @@ fn frame(c: &Client) {
         next_look: 0.0,
         next_log: 0.0,
         logged_playing: false,
-        flashes: st.lightnings,
-        coming: Vec::new(),
-        since_thunder: ws::THUNDER_GAP,
-        rng: 0x9E37_79B9_7F4A_7C15 ^ st.frame,
     });
-    let dt = st.dt.clamp(0.0, 0.5);
-    let eye = [st.pos.x, st.pos.y + EYE, st.pos.z];
-    // A flash: its thunder is on the way.
-    if st.lightnings != s.flashes {
-        s.flashes = st.lightnings;
-        let metres = ws::strike_distance(random(&mut s.rng));
-        s.coming.push((ws::thunder_delay(metres), metres));
-    }
-    s.next_look -= dt;
-    s.since_thunder += dt;
-    for t in &mut s.coming {
-        t.0 -= dt;
-    }
-    let due = s.coming.iter().any(|t| t.0 <= 0.0);
-    if s.next_look > 0.0 && !due {
-        return;
-    }
-    let cover = base_api::hearing::cover(c, eye);
-    *COVER.lock().unwrap_or_else(|e| e.into_inner()) = cover;
-    for &(_, metres) in s.coming.iter().filter(|t| t.0 <= 0.0) {
-        if ws::thunder_heard(s.since_thunder, metres) {
-            thunder(c, metres, cover);
-            s.since_thunder = 0.0;
-        } else {
-            debug!("thunder: {metres:.0} m away merged into the last one, {:.1} s ago", s.since_thunder);
-        }
-    }
-    s.coming.retain(|t| t.0 > 0.0);
+    s.next_look -= st.dt.clamp(0.0, 0.5);
     if s.next_look > 0.0 {
         return;
     }
+    let eye = [st.pos.x, st.pos.y + EYE, st.pos.z];
+    let cover = base_api::hearing::cover(c, eye);
+    *COVER.lock().unwrap_or_else(|e| e.into_inner()) = cover;
     s.next_look = LOOK;
     let speed = (st.wind[0] * st.wind[0] + st.wind[1] * st.wind[1]).sqrt();
     let l = ws::levels(st.rain, st.thunder, speed, st.snowing, cover);
@@ -197,24 +161,4 @@ fn beds(c: &Client, s: &mut State, l: &Levels) {
         }
         bed.muffle(c, if muffled { l.lowpass } else { 20_000.0 }, EASE);
     }
-}
-
-/// One strike's thunder, `metres` away: a crack near, a rumble far, lower, later and duller the
-/// farther it is, and duller indoors.
-fn thunder(c: &Client, metres: f32, cover: Cover) {
-    let sound = if metres < ws::CRACK_WITHIN { &THUNDER_NEAR } else { &THUNDER_FAR };
-    let volume = ws::thunder_volume(metres) * (ws::THROUGH_WALLS + (1.0 - ws::THROUGH_WALLS) * cover.open).max(0.5);
-    let h = c.start_sound(sound, None, volume, false, 0.0);
-    h.pitch(c, ws::thunder_pitch(metres), 0.0);
-    h.muffle(c, ws::thunder_lowpass(metres).min(ws::muffle(cover.open.max(0.3))), 0.0);
-    info!("thunder: {metres:.0} m away, heard {:.1} s after its flash, volume {volume:.2}", ws::thunder_delay(metres));
-}
-
-/// How open the head is to the sky, whether a roof is close over it, and how much of what is
-/// around has leaves overhead.
-fn random(r: &mut u64) -> f32 {
-    *r ^= *r << 13;
-    *r ^= *r >> 7;
-    *r ^= *r << 17;
-    (*r >> 40) as f32 / (1u64 << 24) as f32
 }

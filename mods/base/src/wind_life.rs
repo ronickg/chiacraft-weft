@@ -204,8 +204,9 @@ struct Life {
     /// Looks owed from the last frame (a fraction).
     owed: f32,
     sources: HashMap<u32, Source>,
-    /// Seconds since it last rained here (drips go on a while after).
-    dry_for: f32,
+    /// Liquid caught by the canopy near the camera, 0..1.
+    retained: f32,
+    observer: (u32, u64),
     /// Spawned since the last log, by kind (leaves, petals, pollen, snow, sand, drips), and when.
     sent: [u32; 6],
     logged: Option<Instant>,
@@ -272,7 +273,8 @@ fn frame(c: &Client) {
         seed: 0x2545_F491_4F6C_DD1D,
         owed: 0.0,
         sources: HashMap::new(),
-        dry_for: 1e9,
+        retained: 0.0,
+        observer: (st.dim, st.player),
         sent: [0; 6],
         logged: None,
     });
@@ -282,10 +284,15 @@ fn frame(c: &Client) {
         .map_or(0.0, |l| now.duration_since(l).as_secs_f32())
         .min(0.25);
     life.last = Some(now);
+    if life.observer != (st.dim, st.player) || density <= 0.0 {
+        life.observer = (st.dim, st.player);
+        life.retained = 0.0;
+    }
     if density <= 0.0 || st.player == 0 {
         return;
     }
-    life.dry_for = if st.rain > 0.2 { 0.0 } else { life.dry_for + dt };
+    let liquid = st.rain * (1.0 - st.snowing);
+    life.retained += (liquid - life.retained).clamp(-dt / wl::DRIP_AFTER, dt / 8.0);
     let view = c.view();
     let fall = view.component(&FALL).unwrap_or(1.0);
     let dust = view.component(&DUST).unwrap_or(0.0);
@@ -299,7 +306,7 @@ fn frame(c: &Client) {
     let date = calendar::date(view.day_time());
     let hour = (date.fraction * 24.0 + 6.0) % 24.0;
     let pollen_time = (wl::POLLEN_HOURS.0..wl::POLLEN_HOURS.1).contains(&hour) && st.rain < 0.05;
-    let drips = life.dry_for < wl::DRIP_AFTER;
+    let drips = smooth(0.0, 1.0, life.retained) * (1.0 - st.snowing);
     let me = [st.pos.x, st.pos.y, st.pos.z];
     let (reach, down) = (wl::REACH, wl::REACH_DOWN);
     let side = 2 * reach + 1;
@@ -373,7 +380,10 @@ fn frame(c: &Client) {
                     }
                 }
                 // Drips off the leaves in rain and a while after.
-                if drips && open_below && wl::draw(wl::DRIP_RATE * per_look * density, life.unit()) > 0 {
+                if drips > 0.0 && open_below
+                    && wl::draw(wl::DRIP_RATE * drips * per_look * density, life.unit()) > 0
+                    && c.light([p[0], p[1] + 1, p[2]]).is_some_and(|l| abi::light::sky(l) >= 11)
+                {
                     drop(
                         c.spawn_particles(&DRIP, at(0.5, -0.05, 0.5))
                             .spread_box([0.4, 0.0, 0.4]),

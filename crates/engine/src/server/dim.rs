@@ -1085,8 +1085,14 @@ impl Dim {
         }
         let (changed, missed) = lighter.finish();
         self.space.light_missed.extend(missed);
+        // chiacraft (NU1, `core:load_light_quiet`): its neighbours' new light goes out as a load's, not an edit's.
+        let quiet = load_light_quiet();
         changed.into_iter().filter(|&p| p != pos).for_each(|p| {
-            self.space.light_dirty.insert(p);
+            if quiet {
+                self.space.load_lit.insert(p);
+            } else {
+                self.space.light_dirty.insert(p);
+            }
         });
         if open_above || !def.sky_light || self.settled.contains(&(pos + IVec3::Y)) {
             self.settle_down(pos);
@@ -4839,6 +4845,18 @@ impl Dim {
             self.space.light_cells.remove(&q);
             self.space.light_dirty.insert(q);
         }
+        // chiacraft (NU1): a load's relight handed over goes as an edit's (whole), as before the key.
+        let loaded: Vec<IVec3> = self
+            .space
+            .load_lit
+            .iter()
+            .copied()
+            .filter(|q| take(section_of_cube(*q)))
+            .collect();
+        for q in loaded {
+            self.space.load_lit.remove(&q);
+            self.space.light_dirty.insert(q);
+        }
         p.light_dirty = self
             .space
             .light_dirty
@@ -4968,6 +4986,14 @@ impl Dim {
         }
     }
 
+    /// Position queries must use the same biome gate as rain on the ground.
+    pub fn local_weather(&self, pos: DVec3) -> u16 {
+        let p = pos.floor().as_ivec3();
+        let biome = self.space.cubes.get(&crate::world::cube_of(p))
+            .map_or(0, |c| c.biome((p.x & 15) as usize, (p.z & 15) as usize));
+        self.weather_in(u32::from(biome), pos)
+    }
+
     /// The weather at `pos` (in biome `biome`) now: the dimension's, but clear outside the biomes
     /// a mod's weather falls in (`DimSet::set_rain`).
     pub fn weather_in(&self, biome: u32, pos: DVec3) -> u16 {
@@ -4988,4 +5014,11 @@ struct Chance {
     part: u32,
     then: Then,
     cond: Option<u32>,
+}
+
+/// chiacraft (NU1, 12-11): `core:load_light_quiet` (off until proven), read live: the neighbours a cube
+/// loading relights are sent whole as before, but not as an edit, so a client's loading round isn't
+/// held whole for them (`Space::resend_load`).
+pub(super) fn load_light_quiet() -> bool {
+    crate::config::try_by_name("core:load_light_quiet").is_some_and(|id| crate::config::get(id) != 0.0)
 }

@@ -30,10 +30,9 @@ pub mod prerotate;
 const FRAMES: usize = 2;
 /// Set 0 has the textures, 1 each draw's buffers, this one the samplers.
 const SAMPLER_SET: u32 = 2;
-/// Timestamp queries per frame: start, after uploads, marks, end.
-// chiacraft (prepass-cost, 12-05): 64, was 32: a bench with `core:gpu_probes` already wrote ~32
-// (pw1b) and the ones past it were dropped.
-const MAX_MARKS: u32 = 64;
+/// Start, uploads, frame marks, optional detailed probes and end. Leave
+/// space for the translucent breakdown even with the sky and bloom probes.
+const MAX_MARKS: u32 = 80;
 const DEPTH_FORMAT: vk::Format = vk::Format::D32_SFLOAT;
 /// chiacraft (no-bindless-phones): the low slots a varying page read switches over on Arm.
 const ARM_SWITCHED: u32 = 32;
@@ -107,6 +106,7 @@ struct Frame {
     waited: bool,
     /// Timestamps written by the frame now in flight in this slot.
     marks: u32,
+    markers: GpuMarkers,
 }
 
 /// What makes render passes differ: the color formats (the color, then the motion image and the
@@ -314,7 +314,8 @@ pub struct VulkanBackend {
     /// chiacraft (no-bindless-phones): the device's limit on a compute workgroup's invocations
     /// (384 on the Mali-G52), checked when a compute pipeline is made.
     max_invocations: u32,
-    gpu_times: Vec<f32>,
+    profile: GpuProfile,
+    slot_timing: Option<weft_render::SlotTiming>,
     /// Where `begin_frame`'s and `end_frame`'s time goes (waiting for the GPU, `vkAcquireNextImageKHR`,
     /// recording, `vkQueueSubmit`, `vkQueuePresentKHR`), logged each second (`log_submit`):
     /// whether the frame waits for the GPU, for the display or works.
@@ -865,7 +866,15 @@ impl VulkanBackend {
                 physical_device: pdev,
                 debug_settings: Default::default(),
                 buffer_device_address: ray_query,
-                allocation_sizes: Default::default(),
+                // On Windows the laptop's long fence waits lined up with a
+                // second 64 MiB host-visible block during flight. Put both slots'
+                // staging chunks and dynamic buffers in a larger initial block.
+                // Keep the device-only block size and other device tiers unchanged.
+                allocation_sizes: if cfg!(windows) && device_class == 2 && (4096..=8192).contains(&device_memory_mb) {
+                    gpu_allocator::AllocationSizes::new(256 << 20, 128 << 20)
+                } else {
+                    Default::default()
+                },
             })
             .map_err(err("GPU allocator"))?;
             let spill = spill_types(&instance.get_physical_device_memory_properties(pdev));
@@ -935,6 +944,7 @@ impl VulkanBackend {
                     compacted: None,
                     waited: false,
                     marks: 0,
+                    markers: GpuMarkers::default(),
                 });
             }
 
@@ -1161,7 +1171,8 @@ impl VulkanBackend {
                 queries,
                 ts_period: props.limits.timestamp_period,
                 max_invocations: props.limits.max_compute_work_group_invocations,
-                gpu_times: Vec::new(),
+                profile: GpuProfile::default(),
+                slot_timing: None,
                 submit_split: SubmitSplit::default(),
                 upscaler,
                 rt: None,
@@ -1463,14 +1474,17 @@ impl VulkanBackend {
         if frame.waited {
             return;
         }
+        let started = std::time::Instant::now();
         unsafe {
             self.device
                 .wait_for_fences(&[frame.fence], true, u64::MAX)
                 .ok();
         }
+        let ready = std::time::Instant::now();
         frame.waited = true;
         frame.staging.current = 0;
         frame.staging.used = 0;
+        let early = self.early.len();
         for (to, data) in std::mem::take(&mut self.early) {
             let src = self.stage(&data);
             self.uploads.push(match to {
@@ -1478,7 +1492,9 @@ impl VulkanBackend {
                 Early::Texture { dst, mip } => Upload::Texture { src, dst, mip },
             });
         }
+        let staged = std::time::Instant::now();
         let frame = &mut self.frames[self.slot];
+        self.profile.clear();
         if frame.marks > 1 {
             let mut ts = vec![0u64; frame.marks as usize];
             let first = self.slot as u32 * MAX_MARKS;
@@ -1489,10 +1505,7 @@ impl VulkanBackend {
             .is_ok()
             {
                 let period = self.ts_period as f64 / 1e6;
-                self.gpu_times = ts
-                    .windows(2)
-                    .map(|w| (w[1].saturating_sub(w[0]) as f64 * period) as f32)
-                    .collect();
+                self.profile.resolve(&frame.markers, &ts, period);
             }
         }
         for &pool in &frame.set_pools {
@@ -1506,11 +1519,28 @@ impl VulkanBackend {
         for f in frame.framebuffers.drain(..) {
             unsafe { self.device.destroy_framebuffer(f, None) };
         }
+        let reset = std::time::Instant::now();
         let deferred = std::mem::take(&mut frame.deferred);
+        let retired = deferred.len();
         for d in deferred {
             self.destroy_now(d);
         }
         self.rt_slot_ready();
+        let finished = std::time::Instant::now();
+        self.slot_timing = Some(weft_render::SlotTiming {
+            slot: self.slot,
+            previous_id: self.profile.id,
+            fence_us: (ready - started).as_micros(),
+            stage_us: (staged - ready).as_micros(),
+            reset_us: (reset - staged).as_micros(),
+            retire_us: (finished - reset).as_micros(),
+            early_writes: early,
+        });
+        if finished - started >= std::time::Duration::from_millis(4) {
+            let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+            log::debug!(target: "frame", "Vulkan slot {}: fence {:.2} ms, stage {:.2} ms ({early} writes), reset {:.2} ms, retire {:.2} ms ({retired} resources)",
+                self.slot, ms(ready - started), ms(staged - ready), ms(reset - staged), ms(finished - reset));
+        }
     }
 
     /// Writes the compiled pipelines out, if any were added: once a frame at most, as a phone's
@@ -4332,6 +4362,11 @@ impl Backend for VulkanBackend {
             d.begin_command_buffer(frame_cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
                 .ok();
         }
+        // Only split CPU recording time when frame tracing is enabled.
+        let trace = log::log_enabled!(target: "frame", log::Level::Debug);
+        let tick = || if trace { std::time::Instant::now() } else { began };
+        let setup = tick();
+        let (uploaded, replayed, ended);
         let cmd = frame_cmd;
         let presented = unsafe {
             let first_query = self.slot as u32 * MAX_MARKS;
@@ -4341,8 +4376,11 @@ impl Backend for VulkanBackend {
                 .cmd_write_timestamp(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, self.queries, first_query);
             self.record_uploads(cmd);
             self.rt_record_start(cmd);
+            uploaded = tick();
             self.device
                 .cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, self.queries, first_query + 1);
+            let mut markers = std::mem::take(&mut self.frames[self.slot].markers);
+            markers.begin(list.frame_id);
             let mut marks = 2;
             let sets = [self.global_set];
             let mut current: Option<u32> = None;
@@ -4696,6 +4734,7 @@ impl Backend for VulkanBackend {
                         stale = true;
                     }
                     Cmd::Mark | Cmd::Probe(_) => {
+                        markers.record(cmd_item);
                         if marks < MAX_MARKS - 1 {
                             self.device
                                 .cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, self.queries, first_query + marks);
@@ -4708,6 +4747,7 @@ impl Backend for VulkanBackend {
             if !blas_batch.is_empty() {
                 self.rt_build_blases(cmd, &blas_batch);
             }
+            replayed = tick();
             let old = self.swapchain.as_ref().unwrap().layouts[image_index as usize];
             // chiacraft: a streamed capture's frame too (`stream.rs`).
             if self.stream_wanted() && !self.capture_requested {
@@ -4748,8 +4788,10 @@ impl Backend for VulkanBackend {
             self.swapchain.as_mut().unwrap().layouts[image_index as usize] = vk::ImageLayout::PRESENT_SRC_KHR;
             self.device
                 .cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, self.queries, first_query + marks);
+            self.frames[self.slot].markers = markers;
             self.frames[self.slot].marks = marks + 1;
             self.device.end_command_buffer(cmd).ok();
+            ended = tick();
 
             let frame = &mut self.frames[self.slot];
             let rendered = self.swapchain.as_ref().unwrap().rendered[image_index as usize];
@@ -4805,6 +4847,13 @@ impl Backend for VulkanBackend {
         self.slot = (self.slot + 1) % FRAMES;
         self.save_pipeline_cache();
         self.log_submit(began, queued, submitted);
+        if trace && queued - began >= std::time::Duration::from_millis(4) {
+            let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+            log::debug!(target: "frame",
+                "slow vk record frame {} ({} commands): setup {:.3} uploads/RT {:.3} replay {:.3} capture/end {:.3} fence {:.3} queue {:.3} ms",
+                list.frame_id, list.cmds.len(), ms(setup - began), ms(uploaded - setup), ms(replayed - uploaded),
+                ms(ended - replayed), ms(queued - ended), ms(submitted - queued));
+        }
         presented
     }
 
@@ -4812,8 +4861,12 @@ impl Backend for VulkanBackend {
         self.capture_requested = true;
     }
 
-    fn gpu_times(&self) -> &[f32] {
-        &self.gpu_times
+    fn take_slot_timing(&mut self) -> Option<weft_render::SlotTiming> {
+        self.slot_timing.take()
+    }
+
+    fn gpu_profile(&self) -> Option<&GpuProfile> {
+        (!self.profile.parts.is_empty()).then_some(&self.profile)
     }
 
     fn set_stream(&mut self, slots: u32) -> bool {

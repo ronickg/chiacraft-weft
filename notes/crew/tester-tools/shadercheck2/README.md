@@ -9,8 +9,9 @@ target/debug/shadercheck2 .            # takes a few minutes with the Metal pass
 ```
 
 - It prints `ok` or `FAIL` for each shader and exits 1 if any fail.
-- `MIST_TOP` is written in by hand (18.0, `vitals::air`). Change it here if that number changes. `TINT_SNOW` too (any kind will do for validating; base works it out in `shared_numbers`).
-- When the engine adds a shader that takes a pack file, or a new hook, add it to `files` in `src/main.rs`.
+- The game and checker share `mods/base/src/pack_recipe.rs` and the engine's shader assembly. The recipe supplies `MIST_TOP` from vitals. The standalone snow tint is a placeholder. Use `--pack-dir <installed-chiacraft-folder>` to read the installed shader sources and option list.
+- The recipe lists pack files. Declare any new hooks in the checker's file match. Unknown file kinds fail explicitly.
+- See [the graphics workflow](../../../../tools/checks/graphics.md) for a launcher, selective checks and GPU profiling.
 - Written 11-22 during the Weft sync. It lives in the repo because the chiacraft-archive copy of the old checker was wiped.
 
 - `SHADERCHECK_DUMP=<dir> target/debug/shadercheck2 . --paged --no-msl` (12-05) also keeps the Mali-G52 variant of every

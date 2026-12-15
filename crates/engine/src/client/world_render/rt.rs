@@ -275,8 +275,8 @@ pub(super) fn pre_descs(shader: &Shader) -> Vec<PipelineDesc<'_>> {
     let lay = Some(DepthState { write: true, compare: Compare::GreaterEqual });
     let equal = Some(DepthState { write: false, compare: Compare::Equal });
     [
-        ("faces depth", "vs_face", None, lay, false),
-        ("faces cutout depth", "vs_face", Some("fs_cutout_depth"), lay, false),
+        ("faces depth", super::fade_entry(shader, "vs_face_depth", "vs_face"), None, lay, false),
+        ("faces cutout depth", super::fade_entry(shader, "vs_face_coverage", "vs_face"), Some("fs_cutout_depth"), lay, false),
         ("quads depth", "vs_quad", None, lay, false),
         ("quads cutout depth", "vs_quad", Some("fs_cutout_depth"), lay, false),
         ("faces opaque on depth", "vs_face", Some("fs_opaque"), equal, true),
@@ -483,12 +483,7 @@ fn pt_cache_key() -> u64 {
     pt_flags().hash(&mut h);
     pt_lamp_reach().to_bits().hash(&mut h);
     pt_emissive().to_bits().hash(&mut h);
-    for name in crate::packs::pack_options() {
-        crate::config::by_name(&name)
-            .map_or(0.0, crate::config::get)
-            .to_bits()
-            .hash(&mut h);
-    }
+    crate::packs::for_each_option(|_, value| value.to_bits().hash(&mut h));
     h.finish()
 }
 /// chiacraft: `core:pt_lamp_reach`, the traced lamps' levels times this (1 as made).
@@ -1233,6 +1228,7 @@ impl WorldRenderer {
             if self.far_table_draw
                 && let Some((draws, origins, counts)) = self.far_table.out(self.far_table_slot)
             {
+                crate::diag::probe(list, "pre_before_table");
                 for (kind, layer, page, bucket, base, room) in self.far_table.groups() {
                     let Some(k) = super::lod_depth_slot(kind).filter(|&k| layer == 0 && self.lod_pre_kinds & (1 << k) != 0) else {
                         continue;
@@ -1246,6 +1242,7 @@ impl WorldRenderer {
                         max: self.far_table_max(bucket, room),
                     });
                 }
+                crate::diag::probe(list, "table_depth");
             }
         }
         list.push(Cmd::EndPass);

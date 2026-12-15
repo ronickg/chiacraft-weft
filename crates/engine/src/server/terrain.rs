@@ -254,13 +254,26 @@ impl GpuLand {
         self.ask(f, [0; 4], points, ends)
     }
 
-    fn ask(&self, f: &Fields, [x0, z0, x1, z1]: [i32; 4], points: &[i32], ends: &[u32]) -> Vec<i32> {
+    /// chiacraft (rf2, 12-11, `core:alloc_reuse`): `tables_groups` into `out` (its words replaced),
+    /// so a kept buffer can take them; the room it was asked to have (more than it holds after).
+    pub fn tables_groups_into(&self, f: &Fields, points: &[i32], ends: &[u32], out: &mut Vec<i32>) -> usize {
+        self.ask_into(f, [0; 4], points, ends, out)
+    }
+
+    fn ask(&self, f: &Fields, rect: [i32; 4], points: &[i32], ends: &[u32]) -> Vec<i32> {
+        let mut out = Vec::new();
+        let _ = self.ask_into(f, rect, points, ends, &mut out);
+        out
+    }
+
+    fn ask_into(&self, f: &Fields, [x0, z0, x1, z1]: [i32; 4], points: &[i32], ends: &[u32], out: &mut Vec<i32>) -> usize {
         // A tile's tables run to tens of thousands of words: room for the largest of its kind
         // asked so far, so the mod's work is rarely done twice.
         use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
         static ROOM: [AtomicUsize; 2] = [AtomicUsize::new(1024), AtomicUsize::new(1024)];
         let room = &ROOM[usize::from(!ends.is_empty())];
-        let mut out = vec![0i32; room.load(Relaxed)];
+        out.clear();
+        out.resize(room.load(Relaxed), 0);
         loop {
             let mut args = abi::GpuTablesArgs {
                 seed: f.seed,
@@ -279,11 +292,13 @@ impl GpuLand {
             crate::host::invoke(self.tables.0, self.tables.1, &mut args);
             let n = args.len as usize;
             if n <= out.len() {
+                let asked = out.len();
                 out.truncate(n);
-                return out;
+                return asked;
             }
             room.fetch_max(n.next_power_of_two(), Relaxed);
-            out = vec![0; n];
+            out.clear();
+            out.resize(n, 0);
         }
     }
 }

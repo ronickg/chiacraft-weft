@@ -13,9 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use weft_render::*;
 
 const FRAMES: usize = 2;
-/// Timestamp queries per frame: start, after uploads, marks, end. chiacraft (12-05): 64, was 16;
-/// a bench with `core:gpu_probes` writes more than 16 and its split came back empty.
-const MAX_MARKS: u32 = 64;
+/// Start, uploads, frame marks, optional detailed probes and end. Leave
+/// space for the translucent breakdown even with the sky and bloom probes.
+const MAX_MARKS: u32 = 80;
 /// One frame's resolved timestamps in the resolve buffer, kept to its offset alignment.
 const RESOLVE_STRIDE: u64 = (MAX_MARKS as u64 * 8).next_multiple_of(wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT);
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -106,6 +106,7 @@ struct Frame {
     /// Readback buffers whose staging for this slot is being mapped.
     maps: Vec<(u32, Arc<AtomicBool>)>,
     marks: u32,
+    markers: GpuMarkers,
     times: Option<Arc<AtomicBool>>,
 }
 
@@ -151,7 +152,7 @@ pub struct WgpuBackend {
     frame_no: u64,
     internal: Internal,
     timer: Option<Timer>,
-    gpu_times: Vec<f32>,
+    profile: GpuProfile,
     capture_requested: bool,
     capture: Option<(wgpu::Buffer, u32, u32, u32)>,
     device_name: String,
@@ -445,7 +446,7 @@ impl WgpuBackend {
             frame_no: 0,
             internal,
             timer,
-            gpu_times: Vec::new(),
+            profile: GpuProfile::default(),
             capture_requested: false,
             capture: None,
             device_name,
@@ -515,6 +516,7 @@ impl WgpuBackend {
             }
             s.unmap();
         }
+        self.profile.clear();
         if let (Some(t), Some(done)) = (&self.timer, times) {
             let read = &t.read[slot];
             if done.load(Ordering::Acquire)
@@ -529,10 +531,7 @@ impl WgpuBackend {
                 drop(view);
                 read.unmap();
                 let period = t.period as f64 / 1e6;
-                self.gpu_times = ts
-                    .windows(2)
-                    .map(|w| (w[1].saturating_sub(w[0]) as f64 * period) as f32)
-                    .collect();
+                self.profile.resolve(&frame.markers, &ts, period);
             }
         }
     }
@@ -1086,6 +1085,8 @@ impl Backend for WgpuBackend {
         let mut enc = self.device.create_command_encoder(&Default::default());
         let first_query = slot as u32 * MAX_MARKS;
         // Uploads went ahead of the encoder: they take no time here.
+        let mut markers = std::mem::take(&mut self.frames[slot].markers);
+        markers.begin(list.frame_id);
         let mut marks = 0;
         if let Some(t) = &self.timer {
             enc.write_timestamp(&t.queries, first_query);
@@ -1290,6 +1291,7 @@ impl Backend for WgpuBackend {
                 // on wgpu they draw nothing, and the settings that use them must stay off there.
                 Cmd::PassExtras(_) | Cmd::BuildBlas(_) | Cmd::BuildTlas(_) | Cmd::BindAccel { .. } | Cmd::Upscale { .. } => {}
                 Cmd::Mark | Cmd::Probe(_) => {
+                    markers.record(cmd);
                     if let Some(t) = &self.timer
                         && marks < MAX_MARKS - 1
                     {
@@ -1365,6 +1367,7 @@ impl Backend for WgpuBackend {
         frame.submission = Some(submission);
         frame.waited = false;
         frame.maps = maps;
+        frame.markers = markers;
         frame.marks = marks;
         frame.times = times;
         self.queue.present(surface);
@@ -1397,8 +1400,8 @@ impl Backend for WgpuBackend {
         Some(Capture { width, height, rgba })
     }
 
-    fn gpu_times(&self) -> &[f32] {
-        &self.gpu_times
+    fn gpu_profile(&self) -> Option<&GpuProfile> {
+        (!self.profile.parts.is_empty()).then_some(&self.profile)
     }
 
     fn wait_idle(&mut self) {

@@ -2722,7 +2722,7 @@ unsafe extern "C" fn weather_now(w: *mut abi::WorldCtx) -> u32 {
 unsafe extern "C" fn weather_at(w: *mut abi::WorldCtx, pos: abi::BlockPos) -> u32 {
     let d = unsafe { dim(w) };
     let at = unsafe { d.space_pose(space_id(w)) }.to_world(IVec3::from_array(pos.to_array()).as_dvec3() + DVec3::splat(0.5));
-    d.weather.at_pos(at) as u32
+    d.local_weather(at) as u32
 }
 
 unsafe extern "C" fn entity_effect(w: *mut abi::WorldCtx, id: u64, effect: u32, level: u32, ticks: u32) {

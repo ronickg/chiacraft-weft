@@ -375,7 +375,7 @@ pub struct Sky {
     buffers: Vec<(BufferId, u32)>,
     /// Pictures as they were first drawn, `None` for missing ones.
     pictures: FxHashMap<String, Option<Picture>>,
-    assets: Assets,
+    pub(super) assets: std::sync::Arc<Assets>,
     list: Vec<GpuSky>,
     /// The fog color of each liquid, linear.
     block_colors: std::cell::RefCell<FxHashMap<u32, Vec3>>,
@@ -423,8 +423,8 @@ pub struct Overlay {
     pub show_without_hud: bool,
 }
 
-/// The average color of a liquid's first frame, its tint in.
-fn average_color(assets: &Assets, state: u32) -> Vec3 {
+/// Average sRGB of the first frame of a block's first face, including its default tint.
+pub(super) fn average_color(assets: &Assets, state: u32) -> Vec3 {
     let c = content();
     let st = &c.states[state as usize];
     let img = c
@@ -459,7 +459,7 @@ impl Sky {
             slots: Vec::new(),
             buffers: Vec::new(),
             pictures: FxHashMap::default(),
-            assets: assets.clone(),
+            assets: std::sync::Arc::new(assets.clone()),
             list: Vec::new(),
             block_colors: Default::default(),
             overlay: None,
@@ -483,19 +483,22 @@ impl Sky {
 
     /// Recompiles the shader with the snippets mods and packs have now, and reads pictures anew.
     pub fn reload(&mut self, gpu: &mut dyn Backend, assets: &Assets) {
-        self.assets = assets.clone();
+        self.assets = std::sync::Arc::new(assets.clone());
         self.drop_pictures(gpu);
         self.block_colors.get_mut().clear();
         let made = compose_sky(assets).and_then(|(shader, mut slots)| {
             let pipe = gpu
                 .create_pipeline(&sky_pass("sky", &shader, "vs", "fs", false))
                 .map_err(|e| e.0)?;
-            // The shader supplies depth for testing against solid geometry. Upstream's clouds
-            // stop writing it, translucents mixing with the cloud color instead of being
-            // rejected by its depth (077bd3318); chiacraft keeps them writing it, as a shader
-            // pack's water and glass don't mix the clouds in themselves (notes/ENGINE_CHANGES.md).
+            // Stock water and glass trace the cloud layer themselves. Writing even a
+            // nearly invisible cloud into depth rejects those surfaces and exposes the
+            // unlit sea floor. Keep the depth test against solids in both pipelines.
+            // Packs rely on the depth write, as do the vanilla and weather overrides.
+            let cloud_depth = crate::packs::in_use()
+                || crate::app::api::mc_121_look()
+                || crate::app::api::launch_options().contains_key("weather-clouds");
             let clouds = gpu
-                .create_pipeline(&sky_pass("clouds", &shader, "vs_clouds", "fs_clouds", true))
+                .create_pipeline(&sky_pass("clouds", &shader, "vs_clouds", "fs_clouds", cloud_depth))
                 .map_err(|e| e.0)?;
             // chiacraft: only when the shader has the pass (as `warm_descs`): a pack without one
             // logged a missing entry point each reload, read as a picture problem.

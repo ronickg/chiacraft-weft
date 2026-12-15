@@ -181,6 +181,7 @@ impl Server {
             for r in &mut d.regions {
                 for space in std::iter::once(&mut r.space).chain(r.bodies.values_mut()) {
                     space.resend.clear();
+                    space.resend_load.clear();
                     space.light_sent.clear();
                     space.lit = false;
                     space.changes.clear();
@@ -242,7 +243,7 @@ fn send_changed_own(p: &mut Player, dim: &DimSet) {
     let mut changed = Vec::new();
     for reg in &dim.regions {
         let s = &reg.space;
-        for (pos, _) in &s.resend {
+        for (pos, _) in s.resend.iter().chain(&s.resend_load) {
             p.own.remove(pos);
         }
         changed.extend(s.changes.iter().map(|(q, _)| cube_of(*q)));
@@ -314,6 +315,12 @@ fn send_space_changes(conn: &mut crate::net::ServerConn, dim: u32, frame: u64, s
                 whole_bytes += crate::net::codec::encode_client(&m).len();
             }
             conn.send(m);
+        }
+    }
+    // chiacraft (NU1): whole cubes only a load relit, not an edit.
+    for (pos, cube) in &space.resend_load {
+        if sent(*pos) {
+            conn.send(ToClient::Cube { dim, frame, pos: *pos, cube: cube.clone(), edit: false });
         }
     }
     let light: Option<Vec<_>> = space.lit.then(|| {
@@ -400,8 +407,7 @@ fn send_clock(p: &mut Player, dim: &DimSet, tick: u64, rate: u32) {
     }
     // chiacraft: a mod's weather by place, its air, its sky, its tints.
     if dim.weather_moved || p.first_sync {
-        p.conn
-            .send(ToClient::Weather { id: dim.weather_wire(), only: dim.rain_here().map(|o| o.to_vec()) });
+        p.conn.send(dim.weather_message());
     }
     if dim.air_moved || p.first_sync {
         p.conn

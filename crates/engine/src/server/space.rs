@@ -45,6 +45,12 @@ pub struct Space {
     /// Cubes whose light changed this tick, sent whole.
     pub resend: Vec<(IVec3, Arc<Cube>)>,
     pub(super) light_dirty: FxHashSet<IVec3>,
+    /// chiacraft (NU1, 12-11, `core:load_light_quiet`): cubes whose light only a cube loading next to
+    /// them changed this tick (`DimSet::insert`'s relight), not an edit.
+    pub(super) load_lit: FxHashSet<IVec3>,
+    /// Of this tick's whole cubes, those that only a load relit: sent as not an edit, so a client
+    /// doesn't hold the loading round they arrive in to show it whole (`sync::send_space_changes`).
+    pub resend_load: Vec<(IVec3, Arc<Cube>)>,
     /// chiacraft (light-load): cubes not loaded that light taken back would have reached
     /// (`Lighter::missed`): lit afresh when they load (`Storage::light_stale`).
     pub(super) light_missed: FxHashSet<IVec3>,
@@ -262,6 +268,7 @@ impl Space {
         }
         self.light_structure(c);
         self.light_dirty.clear();
+        self.load_lit.clear();
         self.light_cells.clear();
         for (&pos, cube) in &self.cubes {
             self.grid.cube_loaded(c, pos, cube);
@@ -472,6 +479,16 @@ impl Space {
     }
 
     pub(super) fn publish(&mut self) {
+        // chiacraft (NU1): a load's relight goes whole as before, but apart, unless an edit relit the
+        // cube too this tick (then it is the edit's, whole).
+        let mut quiet = Vec::new();
+        for cp in std::mem::take(&mut self.load_lit) {
+            if self.light_cells.contains_key(&cp) {
+                self.light_dirty.insert(cp);
+            } else if !self.light_dirty.contains(&cp) {
+                quiet.push(cp);
+            }
+        }
         // chiacraft (light-load): an edit's light goes out cell by cell where it touched few cells.
         let cells = std::mem::take(&mut self.light_cells);
         self.lit = light_delta_on();
@@ -495,6 +512,14 @@ impl Space {
             .retain(|(pos, _)| !self.light_dirty.contains(&cube_of(*pos)));
         self.extra_changes
             .retain(|(pos, _)| !self.not_shown.contains_key(pos) && !self.light_dirty.contains(&cube_of(*pos)));
+        for cp in quiet {
+            if !self.light_dirty.contains(&cp)
+                && let Some(cube) = self.cubes.get(&cp)
+            {
+                self.resend_load
+                    .push((cp, Self::mask_cube(&self.not_shown, cp, cube.clone())));
+            }
+        }
         for cp in self.light_dirty.drain() {
             if let Some(cube) = self.cubes.get(&cp) {
                 self.resend

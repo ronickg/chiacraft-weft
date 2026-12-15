@@ -87,6 +87,10 @@ impl VulkanBackend {
         if self.stream.slots.len() >= self.stream.target as usize {
             return None;
         }
+        self.stream_alloc(w, h, bgra)
+    }
+
+    fn stream_alloc(&mut self, w: u32, h: u32, bgra: bool) -> Option<usize> {
         let (buf, alloc) = raw_buffer(
             &self.device,
             &mut self.allocator,
@@ -155,6 +159,22 @@ impl VulkanBackend {
         self.stream.target = slots;
         self.stream.want = None;
         self.stream_reclaim();
+        // Allocate before the capture clock starts. A new mapped 4K buffer
+        // during command recording can stall a moving shot. Limit eager memory
+        // even when the caller explicitly requests a larger ring.
+        if slots > 0 && let Some(sc) = &self.swapchain {
+            let vk::Extent2D { width, height } = sc.extent;
+            let bytes = u64::from(width) * u64::from(height) * 4;
+            if bytes > 0 {
+                let warm = u64::from(slots.min(6)).min((192 << 20) / bytes);
+                while (self.stream.slots.len() as u64) < warm {
+                    // stream_take sets the channel order when assigning the slot.
+                    if self.stream_alloc(width, height, false).is_none() {
+                        break;
+                    }
+                }
+            }
+        }
         true
     }
 

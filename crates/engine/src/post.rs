@@ -611,7 +611,7 @@ impl Post {
                     gpu.cancel_warm(ticket);
                 }
                 // `warm_shader` composes it baked as `reload_effects` will.
-                match warm_shader(assets) {
+                match warm_shader(assets, wanted.clone()) {
                     Some(shader) => {
                         let ticket = gpu.warm_pipelines_behind(&warm_descs(&shader));
                         self.bake_pending = Some((wanted, ticket, std::time::Instant::now()));
@@ -1720,6 +1720,10 @@ impl Post {
             if i + 1 < n {
                 list.push(Cmd::EndPass);
                 crate::diag::probe(list, EFFECTS[i.min(7)]);
+            } else {
+                // The final draw shares the surface pass with the UI. Mark it
+                // here without another render-target store/load.
+                crate::diag::probe(list, "post_final");
             }
         }
     }
@@ -1729,11 +1733,10 @@ impl Post {
 /// `WorldRenderer::warm_ahead`, with whether it has half-size parts (`fs_low` made). A shader
 /// pack's post compiled cold on the main thread at a first start's reload (14 s on a 3060 laptop,
 /// the join waiting); warmed with its world set, the reload finds it compiled.
-pub(crate) fn warm_shader(assets: &Assets) -> Option<(Shader, bool)> {
+pub(crate) fn warm_shader(assets: &Assets, wanted: crate::gpu_layout::PostBake) -> Option<(Shader, bool)> {
     let snippets = crate::shaders::snippets(assets, &HOOK);
     let low_snippets = crate::shaders::snippets(assets, &HOOK_LOW);
     // Baked as `Post::reload_effects` will bake it, so the reload finds this compiled.
-    let wanted = post_bake_now();
     crate::gpu_layout::set_post_bake(crate::gpu_layout::PostBake { low_only: wanted.low_only && !low_snippets.is_empty(), ..wanted });
     let (s, mut slots) = crate::packs::compose(assets, "post.wgsl", &[(&HOOK, &snippets), (&HOOK_LOW, &low_snippets)]).ok()?;
     let low = slots.pop().is_some_and(|l| !l.names.is_empty());

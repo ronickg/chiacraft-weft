@@ -431,9 +431,9 @@ pub fn vk_host_alloc() -> bool {
 }
 
 /// chiacraft (host-alloc, 12-07): mimalloc's purge delay 0 for the run (`core:alloc_purge`,
-/// Windows only, off; read at start).
-pub fn alloc_purge() -> bool {
-    number("core:alloc_purge") > 0.5
+/// Windows only, off; read at start): 1 at once, 2 never (rf2, a diagnostic), 0 its own.
+pub fn alloc_purge() -> u32 {
+    number("core:alloc_purge").round().clamp(0.0, 2.0) as u32
 }
 
 /// The world's opaque depth prepass while it traces (`core:depth_prepass`), live.
@@ -492,6 +492,11 @@ pub fn lod_cull_covered() -> bool {
 /// Named GPU timestamps for a finer bench split (`core:gpu_probes`), live.
 pub fn gpu_probes() -> bool {
     number("core:gpu_probes") > 0.5
+}
+
+/// Only explicitly requested split timings may change the submitted work.
+pub fn gpu_probe_split() -> bool {
+    gpu_probes() && number("core:gpu_probe_split") > 0.5
 }
 
 /// The frame look kept while what it reads stands (`core:frame_look_keep`), live.

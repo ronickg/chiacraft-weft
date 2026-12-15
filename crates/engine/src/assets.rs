@@ -10,6 +10,10 @@ pub struct Assets {
     mods: FxHashMap<String, PathBuf>,
     /// Highest priority first.
     packs: Vec<PathBuf>,
+    /// Pairs of indices into packs, in priority order. An overlay only
+    /// applies when its named pack supplies the visible block texture.
+    material_overlays: Vec<(usize, usize)>,
+    no_relief: Vec<usize>,
     /// Every file under the roots, listed once: a content-heavy mod asks for thousands of files
     /// (and for optional ones like `.anim` that mostly do not exist), and each existence check
     /// costs a system call.
@@ -96,13 +100,22 @@ impl SoundIndex {
 
 impl Assets {
     pub fn new(mods: impl IntoIterator<Item = (String, PathBuf)>, packs: Vec<PathBuf>) -> Assets {
-        let mut a = Assets { mods: mods.into_iter().collect(), packs, files: FxHashSet::default(), sounds: Default::default() };
+        let mut a = Assets {
+            mods: mods.into_iter().collect(),
+            packs,
+            material_overlays: Vec::new(),
+            no_relief: Vec::new(),
+            files: FxHashSet::default(),
+            sounds: Default::default(),
+        };
         a.rescan();
         a
     }
 
     /// Resource pack folders, highest priority first; call `rescan` after.
     pub fn set_packs(&mut self, packs: Vec<PathBuf>) {
+        self.material_overlays.clear();
+        self.no_relief.clear();
         self.packs = packs;
     }
 
@@ -134,6 +147,25 @@ impl Assets {
                 .collect()
         });
         self.files = found.into_iter().flatten().collect();
+        self.material_overlays.clear();
+        self.no_relief.clear();
+        for (i, root) in self.packs.iter().enumerate() {
+            let Ok(cfg) = std::fs::read_to_string(root.join("pack.cfg")) else { continue };
+            if crate::kv::get(&cfg, "auto_relief") == Some("false") {
+                self.no_relief.push(i);
+            }
+            if let Some(id) = crate::kv::get(&cfg, "material_overlay") {
+                if let Some(j) = self
+                    .packs
+                    .iter()
+                    .position(|p| p.file_name().and_then(|s| s.to_str()) == Some(id))
+                {
+                    if i < j {
+                        self.material_overlays.push((i, j));
+                    }
+                }
+            }
+        }
         self.sounds = std::sync::Arc::new(SoundIndex::build(self));
     }
 
@@ -228,6 +260,38 @@ impl Assets {
         let stem = own.file_stem()?.to_str()?;
         let p = own.with_file_name(format!("{stem}{suffix}.{ext}"));
         self.files.contains(&p).then_some(p)
+    }
+
+    /// Only opted-in block maps can cross the colour pack boundary.
+    /// Resolve each channel separately so a normals-only overlay keeps
+    /// the source's specular map. Never borrow maps from below the colour.
+    fn material_path(&self, name: &str, suffix: &str) -> Option<PathBuf> {
+        let color = self.path(name, "textures", "png")?;
+        let stem = color.file_stem()?.to_str()?;
+        let map = color.with_file_name(format!("{stem}{suffix}.png"));
+        if name
+            .split_once(':')
+            .is_some_and(|(_, rel)| rel.starts_with("block/"))
+        {
+            for &(overlay, target) in &self.material_overlays {
+                if let Ok(rel) = map.strip_prefix(&self.packs[target]) {
+                    let candidate = self.packs[overlay].join(rel);
+                    if self.files.contains(&candidate) {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+        self.files.contains(&map).then_some(map)
+    }
+
+    fn auto_relief(&self, name: &str) -> bool {
+        self.no_relief.is_empty()
+            || !self.path(name, "textures", "png").is_some_and(|p| {
+                self.no_relief
+                    .iter()
+                    .any(|&i| p.starts_with(&self.packs[i]))
+            })
     }
 
     /// Every file of a kind across mods (pack overrides win), keyed by `ns:relative/path`.
@@ -426,6 +490,13 @@ pub struct LoadedTexture {
     pub anim: Option<Anim>,
 }
 
+/// Fibre direction in texture coordinates. Authored LabPBR maps have no grain channel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Grain {
+    U,
+    V,
+}
+
 /// A frame's material (chiacraft), as LabPBR 1.3 has it: `<name>_s.png` (r smoothness, g F0 or a
 /// metal, b porosity or subsurface, a emission) and `<name>_n.png` (rg the normal, DirectX's y,
 /// b ambient occlusion, a height). Both RGBA at the texture's size, linear; the one a texture
@@ -433,6 +504,7 @@ pub struct LoadedTexture {
 /// when there is one (rgb a subsurface colour, linear; alpha unused): `MatMips::sss`.
 #[derive(Clone)]
 pub struct MatMaps {
+    pub grain: Option<Grain>,
     pub spec: Vec<u8>,
     pub normal: Vec<u8>,
     /// Whether `_s` or `_n` was there: false for a texture with only `_sss`, whose specular and
@@ -440,6 +512,8 @@ pub struct MatMaps {
     pub lab: bool,
     pub sss: Option<Vec<u8>>,
 }
+
+mod relief;
 
 /// A frame's material maps with their mip chains (chiacraft, `mat_mips`), full size first.
 pub struct MatMips {
@@ -586,7 +660,7 @@ pub const NORMAL_NONE: [u8; 4] = [128, 128, 255, 255];
 fn material_maps(assets: &Assets, name: &str, count: u32, size: u32) -> Vec<Option<MatMaps>> {
     let read = |suffix: &str| {
         assets
-            .beside(name, "textures", "png", suffix)
+            .material_path(name, suffix)
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| decode_png(&b))
             .filter(|m| m.width > 0 && m.height >= m.width)
@@ -596,6 +670,17 @@ fn material_maps(assets: &Assets, name: &str, count: u32, size: u32) -> Vec<Opti
         return vec![None; count as usize];
     }
     let lab = spec.is_some() || normal.is_some();
+    // A material-only overlay keeps the base tile's fibre orientation.
+    // LabPBR has no channel for this, and sampling colour again would
+    // make highlights depend on the brightness-based relief fallback.
+    let grain = if !assets.material_overlays.is_empty()
+        && normal.is_some()
+        && assets.material_path(name, "_n") != assets.beside(name, "textures", "png", "_n")
+    {
+        relief::wood_grain(name)
+    } else {
+        None
+    };
     let frame = |img: &Option<Image>, f: u32, none: [u8; 4]| match img {
         Some(m) => {
             let frames = (m.height / m.width).max(1);
@@ -608,6 +693,7 @@ fn material_maps(assets: &Assets, name: &str, count: u32, size: u32) -> Vec<Opti
     (0..count)
         .map(|f| {
             Some(MatMaps {
+                grain,
                 spec: frame(&spec, f, SPEC_NONE),
                 normal: frame(&normal, f, NORMAL_NONE),
                 lab,
@@ -634,6 +720,7 @@ pub fn skin_maps(assets: &Assets, name: &str, width: u32, height: u32) -> Option
     }
     let n = (width * height) as usize;
     Some(MatMaps {
+        grain: None,
         lab: spec.is_some() || normal.is_some(),
         spec: spec.map_or_else(|| SPEC_NONE.repeat(n), |m| m.rgba),
         normal: normal.map_or_else(|| NORMAL_NONE.repeat(n), |m| m.rgba),
@@ -675,21 +762,26 @@ pub fn emission_mask_rg(assets: &Assets, name: &str) -> Option<Image> {
 }
 
 /// Emission like LabPBR, only that part of it: `<name>_s.png` (a LabPBR specular map) glows by
-/// its alpha, 0..254 from none to full and 255 for none; or our own `<name>_e.png`, glowing by
-/// its red channel times alpha. Same size and frames as the texture, and from the same pack or
-/// mod. One byte per texel.
+/// its alpha, 0..254 from none to full and 255 for none. A dedicated
+/// `<name>_e.png` beside the colour takes precedence. One byte per texel.
 pub fn emission_mask(assets: &Assets, name: &str) -> Option<Image> {
-    let read = |suffix: &str| {
-        assets
-            .beside(name, "textures", "png", suffix)
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|b| decode_png(&b))
-    };
-    if let Some(mut img) = read("_e") {
+    if let Some(mut img) = assets
+        .beside(name, "textures", "png", "_e")
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| decode_png(&b))
+    {
         img.rgba = glow_mask(&img.rgba);
         return Some(img);
     }
-    let mut img = read("_s")?;
+    let mut img = assets
+        .material_path(name, "_s")
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| decode_png(&b))?;
+    // No emission in the specular map. An empty glow layer would also
+    // trigger the shader's shallow lantern parallax cap on solid blocks.
+    if img.rgba.chunks_exact(4).all(|p| matches!(p[3], 0 | 255)) {
+        return None;
+    }
     img.rgba = img
         .rgba
         .chunks_exact(4)
@@ -916,7 +1008,11 @@ pub fn load_texture(assets: &Assets, name: &str) -> LoadedTexture {
         log::warn!("texture {name}: frames of block and item textures are square, frame_height is for GUI pictures");
         parse_anim("", [img_width, img_height], 0)
     });
-    let mat = material_maps(assets, name, count, size);
+    let mut mat = material_maps(assets, name, count, size);
+    // Preserve even partial authored sets, including SSS-only packs.
+    if mat[0].is_none() && anim.is_none() && mask.is_none() && assets.auto_relief(name) {
+        mat[0] = relief::from_color(name, &frames[0][0], size);
+    }
     LoadedTexture { size, frames, glow, mat, anim }
 }
 
@@ -958,10 +1054,13 @@ pub fn composite_texture(parts: [&LoadedTexture; 4]) -> LoadedTexture {
         out
     };
     let out = quarters(&|p| Some((p.frames[0][0].clone(), p.size)), [0; 4]);
+    // A single material word describes the whole composite.
+    let grains = parts.map(|p| p.mat.first().and_then(Option::as_ref).and_then(|m| m.grain));
     let mat = parts
         .iter()
         .any(|p| p.mat.first().is_some_and(Option::is_some))
         .then(|| MatMaps {
+            grain: if grains.iter().all(|&g| g == grains[0]) { grains[0] } else { None },
             spec: quarters(&|p| p.mat.first().cloned().flatten().map(|m| (m.spec, p.size)), SPEC_NONE),
             normal: quarters(&|p| p.mat.first().cloned().flatten().map(|m| (m.normal, p.size)), NORMAL_NONE),
             // A part with only `_sss` gets neutral maps here; the subsurface colour isn't composed.
@@ -1011,18 +1110,20 @@ pub fn layered_texture(parts: &[(&LoadedTexture, u32)]) -> LoadedTexture {
 /// them is edited, added or removed, so a reload reads only what changed.
 pub fn texture_stamp(assets: &Assets, name: &str) -> u64 {
     let name = &assets.picture(name);
-    let mut h = weft_noise::FNV;
-    for (n, ext) in [
-        (name.to_string(), "png"),
-        (name.to_string(), "anim"),
-        (format!("{name}_e"), "png"),
-        (format!("{name}_s"), "png"),
-        (format!("{name}_n"), "png"),
-        (format!("{name}_sss"), "png"),
+    let mut h = weft_noise::fnv_step(weft_noise::FNV, assets.auto_relief(name) as u64);
+    for path in [
+        assets.path(name, "textures", "png"),
+        assets.path(name, "textures", "anim"),
+        assets.beside(name, "textures", "png", "_e"),
+        assets.material_path(name, "_s"),
+        assets.material_path(name, "_n"),
+        assets.material_path(name, "_sss"),
     ] {
-        let meta = assets
-            .path(&n, "textures", ext)
-            .and_then(|p| std::fs::metadata(p).ok());
+        // Pack switches can preserve file sizes and modification times.
+        let meta = path.and_then(|p| {
+            h = weft_noise::fnv_step(h, weft_noise::fnv(p.as_os_str().as_encoded_bytes()));
+            std::fs::metadata(p).ok()
+        });
         let (len, time) = meta.map_or((u64::MAX, 0), |m| {
             (
                 m.len(),

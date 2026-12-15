@@ -41,7 +41,9 @@ pub static GPU_MISMATCHES: AtomicU64 = AtomicU64::new(0);
 pub static STALE_JOBS: AtomicU64 = AtomicU64::new(0);
 
 /// A cube for the GPU, with the heights of the features made on the CPU (mods' code runs here).
+// tile-key: skip (cube requests)
 pub struct Job {
+    pub(super) ticket: Option<super::streaming::Ticket>,
     pub epoch: u64,
     pub dim: u32,
     pub seed: u64,
@@ -53,6 +55,7 @@ pub struct Job {
     pub edits: Arc<Vec<AreaFill>>,
     pub done: Sender<super::terrain::Made>,
 }
+// tile-key: end skip
 
 /// What `terrain.wgsl` reads for dimension `dim`, and the indices of the features made on the
 /// CPU (chiacraft, `Feature::custom`: mods' code; their heights go up with each job); `None` when
@@ -522,6 +525,19 @@ fn tile_land_tables(
         }
         ends.push((flat.len() / 2) as u32);
     }
+    // tile-key: skip (no tile's words change: the same tables, kept memory; `build.rs` `code_lines`)
+    // chiacraft (rf2, 12-11, `core:alloc_reuse`): the tables in this thread's kept buffer
+    // (bounded), not one made at the largest size asked so far (~4 MB) and freed each tile; `out`
+    // grown once to its size.
+    if crate::reuse::on() {
+        crate::reuse::with_i32(|tables| {
+            let room = g.tables_groups_into(f, &flat, &ends, tables);
+            put_land_tables(&group, words, tables, out);
+            room
+        });
+        return;
+    }
+    // tile-key: end skip
     let tables = g.tables_groups(f, &flat, &ends);
     let at = out.len();
     out.extend((0..words).map(|k| {
@@ -532,6 +548,22 @@ fn tile_land_tables(
     debug_assert_eq!(out.len() - at, words);
     out.extend_from_slice(&tables);
 }
+
+// tile-key: skip (no tile's words change: `tile_land_tables`' own end, into kept memory)
+/// chiacraft (rf2, `core:alloc_reuse`): `tile_land_tables`' words and tables appended to `out` as
+/// it appends them, `out` grown once.
+fn put_land_tables(group: &[u32], words: usize, tables: &[i32], out: &mut Vec<i32>) {
+    let at = out.len();
+    out.reserve(words + tables.len());
+    out.extend((0..words).map(|k| {
+        group
+            .get(k)
+            .map_or(-1, |&gi| tables.get(gi as usize).copied().unwrap_or(-1))
+    }));
+    debug_assert_eq!(out.len() - at, words);
+    out.extend_from_slice(tables);
+}
+// tile-key: end skip
 
 /// Appends the steps of `e` (the noise seeds made from `seed`); returns where they start and how many.
 fn steps(w: &mut Vec<i32>, e: &Expr, seed: u64) -> (i32, i32) {
@@ -609,12 +641,17 @@ pub struct GpuTerrain {
     queue: VecDeque<Job>,
     /// chiacraft (lod-ab 11-29): the view the queue was last sorted for, and when the drops were logged.
     sorted_for: (glam::IVec2, i32),
+    // tile-key: skip (cube scheduling)
+    pub(super) admission: super::streaming::Admission,
+    last_drops: [u64; 4],
+    // tile-key: end skip
     dropped_logged: std::time::Instant,
     /// Distant terrain tiles asked for (`lod::Lod`).
     pub lod_tx: Sender<super::lod::LodJob>,
     pub lod_shader: Option<u64>,
     lod_rx: Receiver<super::lod::LodJob>,
     lod_queue: VecDeque<super::lod::LodJob>,
+    light_frames: u8,
     slots: Vec<Slot>,
     /// (dim, seed) and its description, for cubes and for tiles.
     desc: Option<((u32, u64), Vec<i32>, usize, bool)>,
@@ -699,11 +736,16 @@ impl GpuTerrain {
             rx,
             queue: VecDeque::new(),
             sorted_for: (glam::IVec2::ZERO, 0),
+            // tile-key: skip (cube scheduling)
+            admission: Default::default(),
+            last_drops: super::terrain::drop_counts(),
+            // tile-key: end skip
             dropped_logged: std::time::Instant::now(),
             lod_tx,
             lod_shader: None,
             lod_rx,
             lod_queue: VecDeque::new(),
+            light_frames: 0,
             slots: Vec::new(),
             desc: None,
             on,
@@ -916,22 +958,54 @@ impl GpuTerrain {
         }
         let before = self.lod_queue.len();
         self.lod_queue.extend(self.lod_rx.try_iter());
+        // Count arrivals before cancellation. A new cover job can replace a
+        // stale job in the same frame, leaving the length unchanged.
+        let arrived = self.lod_queue.len() > before;
         // chiacraft (lod-ab fast flight, 11-29): a tile no longer wanted goes back unmade.
         self.lod_queue.retain(|j| j.still_wanted());
         // chiacraft (lod-ab 11-29, N1): far tiles to the GPU nearest the stretch to where the camera
         // will be (`lod::ahead`), not in asking order; at most a few hundred, sorted when new ones came.
-        if self.lod_queue.len() > 1 && self.lod_queue.len() != before && super::lod::near_first_on() {
+        // chiacraft (lod-error-order, 12-11): with `core:lod_error_order` on, in request()'s order instead (`LodJob::queue_key`).
+        if self.lod_queue.len() > 1
+            && arrived
+            && (super::lod::near_first_on() || super::lod::backpressure::error_order())
+        {
             let stretch = super::lod::ahead::points();
             self.lod_queue
                 .make_contiguous()
-                .sort_by_cached_key(|j| (j.description().0, super::lod::ahead_score(j.key, stretch)));
+                .sort_by_cached_key(|j| (j.description().0, j.queue_key(stretch)));
         }
         // chiacraft (job-backpressure, 12-06): the queue's length for the flight measure, empty too.
         super::lod::timing::GPU_QUEUE.store(self.lod_queue.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        // At a capped frame rate a cold world can spend seconds waiting for
+        // four tiles per frame even on a mostly idle GPU. Only grow a sustained
+        // backlog while stationary. A cube dispatch, movement, missing timings
+        // or a busy GPU immediately restores the ordinary limit.
+        let backlog = self.lod_queue.len() >= 8 * LOD_LAND_BATCH
+            && self.lod_queue.front().is_some_and(|job| job.has_land())
+            && s.flight.is_empty()
+            && super::lod::ahead::velocity().length_squared() < 1.0;
+        if backlog {
+            let ms = gpu.gpu_times().iter().sum::<f32>();
+            let target = (super::frame_target() * 1000.0) as f32;
+            if ms > 0.0 && ms < target * 0.40 {
+                self.light_frames = self.light_frames.saturating_add(1);
+            } else if !(ms > 0.0 && ms < target * 0.60) {
+                self.light_frames = 0;
+            }
+        } else {
+            self.light_frames = 0;
+        }
         let Some(first) = self.lod_queue.front() else { return };
         let key = first.description().0;
         let mut batch = Vec::new();
-        let most = if first.has_land() { LOD_LAND_BATCH } else { LOD_BATCH };
+        let most = if !first.has_land() {
+            LOD_BATCH
+        } else if self.light_frames >= 8 {
+            2 * LOD_LAND_BATCH
+        } else {
+            LOD_LAND_BATCH
+        };
         while batch.len() < most
             && self
                 .lod_queue
@@ -950,6 +1024,9 @@ impl GpuTerrain {
         // chiacraft (lod-ab 11-29): the trace's dispatch step, with the queue left behind it.
         if super::lod::trace::on() {
             for j in &batch {
+                // tile-key: skip (request diagnostics only)
+                j.slot.set(super::lod::trace::Phase::Readback);
+                // tile-key: end skip
                 super::lod::trace::step(j.key, "gpu-dispatch", self.lod_queue.len(), false);
             }
         }
@@ -1014,6 +1091,7 @@ impl GpuTerrain {
     }
 
     /// Cubes: what came back goes to the workers to finish, the next batch goes up.
+    // tile-key: skip (near cube dispatch and readback, separate from tiles())
     fn cubes(
         &mut self,
         gpu: &mut dyn Backend,
@@ -1022,6 +1100,7 @@ impl GpuTerrain {
         (columns_pipeline, each): (PipelineId, PipelineId),
         pipeline: PipelineId,
     ) {
+        self.admission.begin();
         let by_column = by_column();
         let s = &mut self.slots[slot];
         if !s.flight.is_empty() {
@@ -1137,23 +1216,45 @@ impl GpuTerrain {
             super::cube_times::SLOT_TURNS.fetch_add(1, Ordering::Relaxed);
         }
         let Some(next) = (0..2).find(|&k| s.reading[k].is_none()) else {
+            self.admission.frame.slot_busy = true;
+            self.admission.frame.queued = self.queue.len() + self.rx.len();
             if timed {
                 super::cube_times::SLOT_FULL.fetch_add(1, Ordering::Relaxed);
             }
             return;
         };
         let before = self.queue.len();
-        self.queue.extend(self.rx.try_iter());
+        let near = super::terrain::cube_queue_near();
+        for job in self.rx.try_iter() {
+            if near && super::terrain::left_behind(job.pos) {
+                super::terrain::drop_job(&job.done, job.epoch, job.pos, 0);
+            } else {
+                self.queue.push_back(job);
+            }
+        }
         if timed && self.queue.len() > before {
             super::cube_times::stamp_all(self.queue.iter().skip(before).map(|j| j.pos), super::cube_times::Stage::Queued);
         }
         // chiacraft (lod-ab 11-29, fast flight): when the view moved, what it left goes and the rest
         // is made nearest the centre now first (each column still top down); upstream's FIFO kept
         // seconds of jobs for places behind ahead of the new place's nearest cubes.
-        if super::terrain::cube_queue_near() {
-            let view = super::terrain::cube_view();
-            if view != self.sorted_for && view.1 > 0 {
+        let view = super::terrain::cube_view();
+        let plan = self.admission.plan(self.queue.len(), BATCH, view);
+        if near {
+            let prioritize = self.admission.frame.mode == 2;
+            let lead = if plan.predict { plan.lead() } else { glam::DVec2::ZERO };
+            let old = self.admission.sorted_lead;
+            let lead_changed = lead.distance(old) >= 16.0 || (old != glam::DVec2::ZERO && lead.dot(old) <= 0.0);
+            let congested = prioritize && self.queue.len() > plan.regular;
+            self.admission.needs_order |= view != self.sorted_for || lead_changed || (congested && self.queue.len() > before);
+            // Don't sort a large backlog on frames that cannot submit any work.
+            if plan.ceiling == 0 {
+                return;
+            }
+            if view.1 > 0 && self.admission.needs_order {
                 self.sorted_for = view;
+                self.admission.sorted_lead = lead;
+                self.admission.needs_order = false;
                 self.queue.retain(|j| {
                     let gone = super::terrain::left_behind(j.pos);
                     if gone {
@@ -1161,18 +1262,20 @@ impl GpuTerrain {
                     }
                     !gone
                 });
-                // N1: nearest the stretch from the camera to where it will be (`lod::ahead`).
-                let stretch = super::lod::ahead::points();
-                self.queue
-                    .make_contiguous()
-                    .sort_by_cached_key(|j| (cube_score(j.pos, stretch), std::cmp::Reverse(j.pos.y)));
+                let mut late = 0;
+                self.queue.make_contiguous().sort_by_cached_key(|j| {
+                    let key = plan.rank(j.pos, prioritize);
+                    late += usize::from(key.0 == 2);
+                    key
+                });
+                self.admission.frame.late = late;
             }
             if self.dropped_logged.elapsed().as_secs() >= 10 {
                 self.dropped_logged = std::time::Instant::now();
-                let d = &super::terrain::CUBES_DROPPED;
-                let n = |i: usize| d[i].swap(0, Ordering::Relaxed);
-                let (a, b, c) = (n(0), n(1), n(2));
-                let early = super::terrain::CUBES_RELEASED.swap(0, Ordering::Relaxed);
+                // Keep the per-frame trace monotone, including the last partial window.
+                let totals = super::terrain::drop_counts();
+                let [a, b, c, early] = std::array::from_fn(|i| totals[i] - self.last_drops[i]);
+                self.last_drops = totals;
                 if a + b + c + early > 0 || !self.queue.is_empty() {
                     log::info!(
                         "cube jobs dropped out of view: {a} queued, {b} unpacked, {c} before finishing; {} queued now; {early} cubes shown before a neighbour (core:cube_hold_ms)",
@@ -1196,7 +1299,10 @@ impl GpuTerrain {
         let (_, words, custom, land) = self.desc.as_ref().unwrap();
         let land = *land as usize;
         let mut batch = Vec::new();
-        while batch.len() < BATCH && self.queue.front().is_some_and(|j| (j.dim, j.seed) == key) {
+        while batch.len() < plan.ceiling && self.queue.front().is_some_and(|j| (j.dim, j.seed) == key) {
+            if batch.len() >= plan.regular && !plan.urgent(self.queue.front().unwrap().pos) {
+                break;
+            }
             let job = self.queue.pop_front().unwrap();
             // chiacraft (compiled-terrain, 12-06): asked with another description's CPU-made
             // heights (before the GPU landform came on, `terrain::describe_gpu`): made on the CPU.
@@ -1208,6 +1314,15 @@ impl GpuTerrain {
                 continue;
             }
             batch.push(job);
+        }
+        if batch.is_empty() {
+            return;
+        }
+        self.admission.frame.sent = batch.len();
+        self.admission.frame.reserved = batch.len().saturating_sub(plan.regular);
+        let sent = std::time::Instant::now();
+        for job in &mut batch {
+            job.ticket = self.admission.ticket(sent);
         }
         // chiacraft (gpu-land): with a GPU landform, one more word: where its column's tables
         // start in `jobs` (after the column list), -1 for none.
@@ -1295,6 +1410,7 @@ impl GpuTerrain {
         list.push(Cmd::Barrier);
         s.flight = batch;
     }
+    // tile-key: end skip
 }
 
 /// Copies a cube column's cubes out of what the GPU made, works out its starts (`features::warm`)
@@ -1939,10 +2055,15 @@ fn finish(job: Job, (blocks, biomes, cols): Unpacked) {
     crate::diag::TERRAIN_FINISH_NS.add(t.elapsed().as_nanos() as u64);
 }
 
+// tile-key: skip (near cube completions)
 fn done(c: &Content, job: Job, cube: &mut Cube) {
     crate::server::dim::prepare(c, job.dim, &job.edits, job.pos, cube);
     super::cube_times::stamp(job.pos, super::cube_times::Stage::Prelit);
+    if let Some(ticket) = &job.ticket {
+        ticket.finished();
+    }
     let _ = job
         .done
         .send((job.epoch, job.pos, std::mem::replace(cube, Cube::uniform(0, 0)), None));
 }
+// tile-key: end skip

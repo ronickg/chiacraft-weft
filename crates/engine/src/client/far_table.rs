@@ -22,7 +22,116 @@ const ENTRY_BYTES: u64 = size_of::<FarEntry>() as u64;
 
 /// The most draws one tile writes into a bucket of each slot (`far_cull.wgsl` `slot_of`): its ground's
 /// runs over 12 groups (at most 6) and, in kind 3, its plants; forest one; see-through runs over 6 (3).
-const RUNS: [u32; FAR_BUCKETS as usize] = [7, 6, 6, 1, 3];
+// Removing a union of up to four disjoint holes in eight consecutive
+// clusters adds at most four runs, only in the open ground bucket.
+const RUNS: [u32; FAR_BUCKETS as usize] = [7, 10, 6, 1, 3];
+
+/// Upload-only acceleration data. The bounds alone do not change the disk
+/// format, RT geometry, cover scan, shadows or the near transition mesh.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Clusters {
+    stride: u32,
+    bounds: [[u32; 3]; 8],
+}
+
+const MIN_CLUSTER_FACES: usize = 512;
+
+/// Stable linear-time scatter into an 8x8 Morton grid within each side.
+/// Identical cell keys retain mesher order. Keep side offsets, the entire
+/// non-ALWAYS tail and the CPU tile (cache and occluder input) intact.
+pub fn spatial_land(key: TileKey, land: &[[u32; 4]], sides: &[u32; 6]) -> Option<Vec<[u32; 4]>> {
+    use crate::gpu_layout::{lod_draw, lod_face as l};
+    let count = sides.iter().map(|&n| n as usize).sum::<usize>();
+    if count < MIN_CLUSTER_FACES || count > land.len() {
+        return None;
+    }
+    let scale = 1i32 << key.level.saturating_sub(lod_draw::PACKED_LEVEL);
+    let pad = if key.level == 0 { l::DETAIL_PAD as i32 } else { 0 };
+    let size = key.size();
+    let spread = |v: u32| {
+        let p = ((((v & l::POS_MASK) as i32 - pad) * scale * 8) / size).clamp(0, 7) as usize;
+        (p & 1) | ((p & 2) << 1) | ((p & 4) << 2)
+    };
+    let mut ordered = Vec::with_capacity(land.len());
+    ordered.resize(count, [0; 4]);
+    let mut keys = Vec::new();
+    let mut start = 0;
+    for &n in sides {
+        let end = start + n as usize;
+        let src = &land[start..end];
+        let mut cursor = [0usize; 64];
+        keys.clear();
+        for q in src {
+            let bin = spread(q[0]) | (spread(q[0] >> l::Z_SHIFT) << 1);
+            cursor[bin] += 1;
+            keys.push(bin as u8);
+        }
+        let mut next = start;
+        for slot in &mut cursor {
+            let len = *slot;
+            *slot = next;
+            next += len;
+        }
+        for (&bin, &face) in keys.iter().zip(src) {
+            let at = &mut cursor[bin as usize];
+            ordered[*at] = face;
+            *at += 1;
+        }
+        start = end;
+    }
+    ordered.extend_from_slice(&land[count..]);
+    Some(ordered)
+}
+
+/// Bound contiguous ranges of ALWAYS quads. The mesher already orders
+/// faces by side and row. Small tiles stay on the single-box path.
+pub fn clusters(key: TileKey, faces: &[[u32; 4]]) -> Option<Clusters> {
+    use crate::gpu_layout::{lod_draw, lod_face as l};
+
+    if faces.len() < MIN_CLUSTER_FACES {
+        return None;
+    }
+    let scale = 1i32 << key.level.saturating_sub(lod_draw::PACKED_LEVEL);
+    let pad = if key.level == 0 { l::DETAIL_PAD as i32 } else { 0 };
+    let mut result = Clusters::default();
+    let stride = faces.len().div_ceil(result.bounds.len());
+    result.stride = stride as u32;
+    let wide = (1 << l::SIZE_BITS) - 1;
+    for (bounds, group) in result.bounds.iter_mut().zip(faces.chunks(stride)) {
+        let mut lo = [i32::MAX; 3];
+        let mut hi = [i32::MIN; 3];
+        for &[w, _, h, d] in group {
+            // Full boxes, even for a single side. For fractional boxes
+            // include the whole cell and any extrusion along its row.
+            let x = ((w & l::POS_MASK) as i32 - pad) * scale;
+            let z = (((w >> l::Z_SHIFT) & l::POS_MASK) as i32 - pad) * scale;
+            let y = h as i16 as i32;
+            let height = ((h >> l::HALF_SHIFT) & l::HEIGHT_MASK) as i32;
+            let (dx, dy, dz) = if w >> l::PARTIAL_SHIFT == 0 {
+                (1 + (d & wide) as i32, height, 1 + ((d >> l::DEPTH_SHIFT) & wide) as i32)
+            } else {
+                // Directional plants have a different layout and can face the eye.
+                if (d >> l::COVER_SHIFT) & 1 != 0 && (w >> l::TINT_SHIFT) & 15 == l::PLANT {
+                    return None;
+                }
+                let run = ((d >> l::BOX_RUN_SHIFT) & l::BOX_RUN_MASK) as i32;
+                let dy = if (w >> l::EXTRUDE_SHIFT) & 1 != 0 { height } else { 2 };
+                (1 + run, dy, 1 + run)
+            };
+            let high = [x + dx * scale, y + dy, z + dz * scale];
+            for (axis, v) in [x, y, z].into_iter().enumerate() {
+                lo[axis] = lo[axis].min(v);
+                hi[axis] = hi[axis].max(high[axis]);
+            }
+        }
+        for a in 0..3 {
+            let low = i16::try_from(lo[a]).ok()?;
+            let high = i16::try_from(hi[a]).ok()?;
+            bounds[a] = low as u16 as u32 | (high as u16 as u32) << 16;
+        }
+    }
+    Some(result)
+}
 
 /// A bucket's (kind, layer) by its slot in a page.
 pub const SLOTS: [(u8, u8); FAR_BUCKETS as usize] = [(3, 0), (6, 0), (7, 0), (3, 1), (3, 2)];
@@ -41,6 +150,7 @@ pub struct FarFacts {
     /// `Cover::Covered(first, last, margin)` with every fade settled, else None.
     pub cover: Option<([i32; 2], [i32; 2], i32)>,
     pub counts: Counts,
+    pub clusters: Clusters,
     /// Its records' `origin.w`: `lod_draw_data(level, 2.0)`.
     pub data: i32,
 }
@@ -63,7 +173,9 @@ impl FarFacts {
             data: self.data,
             cover,
             counts: self.counts,
-            pad: [0; 2],
+            cluster_stride: self.clusters.stride,
+            pad: 0,
+            clusters: self.clusters.bounds,
         }
     }
 }
@@ -286,18 +398,40 @@ impl FarTable {
     fn upload(&mut self, gpu: &mut dyn Backend) {
         let n = self.entries.len() as u32;
         if self.buffer.is_none_or(|b| b.1 < n.max(1)) {
+            // chiacraft (rf2, 12-11): each GPU call timed for a slow record's line, the grow logged with
+            // `core:stall_watchdog`.
+            let t = std::time::Instant::now();
+            let old = self.buffer.map(|b| b.1);
+            let span = crate::diag::span("far table/grow: destroy");
             if let Some((b, _)) = self.buffer.take() {
                 gpu.destroy_buffer(b);
             }
+            drop(span);
             let cap = n.max(1024).next_power_of_two();
+            let span = crate::diag::span("far table/grow: create");
             let b = gpu.create_buffer(cap as u64 * ENTRY_BYTES, usage::STORAGE, "far table");
+            drop(span);
+            let span = crate::diag::span("far table/grow: write");
             if n > 0 {
                 gpu.write_buffer(b, 0, bytemuck::cast_slice(&self.entries));
+            }
+            drop(span);
+            if crate::diag::watchdog_on() {
+                log::info!(
+                    target: "load",
+                    "far table grow: {} -> {cap} places ({} KB), {n} written, {:.2} ms",
+                    old.map_or("none".into(), |o| o.to_string()),
+                    (cap as u64 * ENTRY_BYTES) >> 10,
+                    t.elapsed().as_secs_f64() * 1000.0
+                );
             }
             self.buffer = Some((b, cap));
             self.dirty.clear();
             return;
         }
+        let t = std::time::Instant::now();
+        let _span = crate::diag::span("far table/writes");
+        let (mut writes, mut bytes) = (0u32, 0u64);
         let Some((buffer, _)) = self.buffer else { return };
         self.dirty.sort_unstable();
         self.dirty.dedup();
@@ -310,9 +444,14 @@ impl FarTable {
             }
             let run = &self.entries[first as usize..first as usize + (end - i)];
             gpu.write_buffer(buffer, first as u64 * ENTRY_BYTES, bytemuck::cast_slice(run));
+            (writes, bytes) = (writes + 1, bytes + run.len() as u64 * ENTRY_BYTES);
             i = end;
         }
         self.dirty.clear();
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        if crate::diag::watchdog_on() && (ms >= 5.0 || bytes >= 1 << 20) {
+            log::info!(target: "load", "far table writes: {writes} ranges, {} KB, {ms:.2} ms", bytes >> 10);
+        }
     }
 
     /// The buckets' first records and room: each page's places times the most runs a tile writes there.
@@ -342,7 +481,9 @@ impl FarTable {
         depths: Option<BufferId>,
         mut params: FarParams,
     ) {
+        let span = crate::diag::span("far table/upload");
         self.upload(gpu);
+        drop(span);
         // This frame's growth joins the last frames' (as many as are in flight, and this one): a slot's count is
         // that many frames old.
         self.grown.push_back(std::mem::take(&mut self.grow_now));
@@ -351,6 +492,15 @@ impl FarTable {
         }
         let needed = self.layout();
         if self.out.as_ref().is_none_or(|o| o.capacity < needed) {
+            let _span = crate::diag::span("far table/grow out");
+            if crate::diag::watchdog_on() {
+                log::info!(
+                    target: "load",
+                    "far table out grow: {} -> {} records",
+                    self.out.as_ref().map_or("none".into(), |o| o.capacity.to_string()),
+                    needed.next_power_of_two().max(4096)
+                );
+            }
             if let Some(o) = self.out.take() {
                 gpu.destroy_buffer(o.draws);
                 gpu.destroy_buffer(o.origins);
@@ -364,6 +514,7 @@ impl FarTable {
         }
         let Some((out_draws, out_origins)) = self.out.as_ref().map(|o| (o.draws, o.origins)) else { return };
         let nb = self.groups.len();
+        let frame_bufs = crate::diag::span("far table/frame buffers");
         let before = self.buckets.get(slot).map(|b| b.0);
         let buckets = crate::gpu_layout::frame_buffer(
             gpu,
@@ -402,6 +553,9 @@ impl FarTable {
                 self.drawn_level = std::array::from_fn(|l| words[l] as u64);
                 self.drawn_kind = std::array::from_fn(|k| words[8 + k] as u64);
                 self.horizon_quads = words[11] as u64;
+                if words[12] > 0 && crate::settings::gpu_probes() {
+                    log::debug!(target: "frame", "far clusters: {} of {} quads skipped", words[13], words[12]);
+                }
                 if let Some(e) = expect {
                     self.compare(&e, words);
                 }
@@ -430,6 +584,7 @@ impl FarTable {
             "far table params",
         );
         gpu.mapped(pbuf)[..size_of::<FarParams>()].copy_from_slice(bytemuck::bytes_of(&params));
+        drop(frame_bufs);
         let Some((table, _)) = self.buffer else { return };
         use crate::gpu_layout::bind::far_cull as b;
         // Drawn by count draws (`DrawIndexedIndirectCount`), which a backend without them compacts
@@ -561,6 +716,7 @@ mod tests {
             behind: false,
             cover: None,
             counts: [[1; 6]; 5],
+            clusters: Clusters::default(),
             data: 0,
         }
     }
