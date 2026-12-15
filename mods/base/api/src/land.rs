@@ -35,6 +35,7 @@ pub mod caves;
 mod craters;
 pub mod erosion;
 pub mod fjords;
+pub mod tepuis;
 pub mod geothermal;
 pub mod glaciers;
 pub mod gpu;
@@ -108,6 +109,11 @@ pub mod salt {
     pub const LAVA_TUBES: u64 = 0x7026;
     pub const SKYLIGHTS: u64 = 0x7027;
     pub const FJORDS: u64 = 0x7028;
+    pub const TEPUI_AREA: u64 = 0x7029;
+    pub const TEPUIS: u64 = 0x702A;
+    pub const TEPUI_TALL: u64 = 0x702B;
+    pub const TEPUI_TOP: u64 = 0x702C;
+    pub const TEPUI_FALLS: u64 = 0x702D;
 }
 
 /// One factor of where a feature applies: 0 at `from`, 1 at `to` (Q12 after `q12`).
@@ -846,6 +852,42 @@ pub const FJORD_DEPTH: i32 = 22;
 pub const FJORD_HEAD: i32 = 10;
 pub const FJORD_INLAND: (f64, f64) = (0.05, 0.3);
 pub const FJORD_FIELD: &str = "base:fjord";
+/// Tepuis (`tepuis`; `notes/LAND_WONDERS.md`, step 6): table mountains over the tropical
+/// lowlands, in provinces of their own (`TEPUI_AREA`: hot, not dry, inland, a noise
+/// `TEPUI_PROVINCE` across over `TEPUI_PROVINCE_FROM`). A noise `TEPUI_SIZE` across outlines
+/// them: over `TEPUI_FROM + TEPUI_CLIFF` a top, sheer walls down to `TEPUI_FROM`, a talus skirt
+/// (`TEPUI_TALUS_SHARE` of the height) out to `TEPUI_FROM - TEPUI_TALUS`. Each `TEPUI_LOW` to
+/// `TEPUI_HIGH` blocks high by a slow noise (`TEPUI_TALL_SIZE`), its top rough by `TEPUI_ROUGH`
+/// blocks. Their walls the savanna's striped rock (`rock_set`), their tops bog and shrubs
+/// (`TEPUI_FIELD`); waterfalls off their rims (`TEPUI_FALL_*`).
+pub const TEPUI_PROVINCE: f64 = 2600.0;
+pub const TEPUI_PROVINCE_FROM: f64 = 0.16;
+pub const TEPUI_AREA: Area = Area {
+    all: &[
+        Ramp::Temperature(0.05, 0.1),
+        Ramp::Humidity(-0.1, -0.02),
+        Ramp::Continent(0.08, 0.14),
+        Ramp::Noise { salt: salt::TEPUI_AREA, scale: TEPUI_PROVINCE, from: TEPUI_PROVINCE_FROM, to: TEPUI_PROVINCE_FROM + 0.06 },
+    ],
+    not: false,
+};
+pub const TEPUI_SIZE: f64 = 280.0;
+pub const TEPUI_FROM: f64 = 0.22;
+pub const TEPUI_CLIFF: f64 = 0.02;
+pub const TEPUI_TALUS: f64 = 0.08;
+pub const TEPUI_TALUS_SHARE: f64 = 0.2;
+pub const TEPUI_LOW: f64 = 55.0;
+pub const TEPUI_HIGH: f64 = 95.0;
+pub const TEPUI_TALL_SIZE: f64 = 900.0;
+pub const TEPUI_ROUGH: f64 = 3.0;
+pub const TEPUI_ROUGH_SIZE: f64 = 24.0;
+pub const TEPUI_FIELD: &str = "base:tepui";
+/// Waterfalls off the tepuis' rims (`landmarks`): in one `TEPUI_FALL_CELL` square in
+/// `1 / TEPUI_FALL_CHANCE`, the first rim `TEPUI_FALL_CLIFF` or more over the ground in front
+/// gets a spring two under its top, falling to that ground.
+pub const TEPUI_FALL_CELL: i32 = 128;
+pub const TEPUI_FALL_CHANCE: f64 = 0.6;
+pub const TEPUI_FALL_CLIFF: i32 = 30;
 
 /// The tropical forest's water (Ronald, 11-04: "A + C's giants + some B"; Plants' sheet): still
 /// water at the sea's level, the level the rivers and the sea hold, so it stays put: the ground
@@ -1174,6 +1216,7 @@ pub fn features() -> Vec<Landform> {
                 volcanoes::refresh();
                 glaciers::refresh();
                 fjords::refresh();
+                tepuis::refresh();
                 customs(f, x, z)
             },
             |f, xs, zs, out| {
@@ -1181,6 +1224,7 @@ pub fn features() -> Vec<Landform> {
                 volcanoes::refresh();
                 glaciers::refresh();
                 fjords::refresh();
+                tepuis::refresh();
                 customs_batch(f, xs, zs, out)
             },
         )
@@ -1189,6 +1233,7 @@ pub fn features() -> Vec<Landform> {
             volcanoes::refresh();
             glaciers::refresh();
             fjords::refresh();
+            tepuis::refresh();
             match ask {
                 GpuAsk::Area(area) => gpu::tables(f, area, out),
                 GpuAsk::Groups(groups) => gpu::tables_groups(f, groups, out),
@@ -1274,6 +1319,12 @@ pub fn rule_fields() -> Vec<(&'static str, Expr)> {
         (GLACIER_COLD_FIELD, Expr::temperature()),
         (CREVASSE_FIELD, Expr::fbm(salt::CREVASSES, GLACIER_CREVASSE_SCALE, 2).abs()),
         (MORAINE_FIELD, moraine_field()),
+        (
+            TEPUI_FIELD,
+            TEPUI_AREA
+                .mask()
+                .and(Expr::fbm(salt::TEPUIS, TEPUI_SIZE, 3).ramp(TEPUI_FROM, TEPUI_FROM + TEPUI_CLIFF)),
+        ),
         (
             FJORD_FIELD,
             FJORD_AREA
@@ -1554,9 +1605,10 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let volcano = volcanoes::add(&h, || under() + erosion);
     // The glaciers fill the valleys over it too (rivers run on from their snouts).
     let glacier = glaciers::add(&h, under, erosion);
+    let tepui = tepuis::add(&h);
     // The fjords cut through all of it to their floor under the sea (a glacier ends at them).
-    let fjord = fjords::cut(&h, || under() + erosion + volcano + glacier);
-    let base = || *base.get_or_init(|| under() + erosion + volcano + glacier + fjord);
+    let fjord = fjords::cut(&h, || under() + erosion + volcano + glacier + tepui);
+    let base = || *base.get_or_init(|| under() + erosion + volcano + glacier + tepui + fjord);
     let land = || *land.get_or_init(|| land_on(&h, base()));
     let mesa = mesa_at(&h) + erosion;
     let canyons = if !canyons::near(&h) { 0 } else { canyons::cut(&h, base()) };
@@ -1569,7 +1621,7 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let before = || *before.get_or_init(|| land() + rivers + craters);
     let tarns = tarns::cut(f, x, z, &before, &|x, z| before_tarns(f, x * 16, z * 16) >> 4);
     let streams = stream_cut(f, x, z, || before() + tarns);
-    mesa + volcano + glacier + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
+    mesa + volcano + glacier + tepui + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
 }
 
 /// `customs` at each (`xs[i]`, `zs[i]`) (Q4) into `out[i]`: the engine asks a near cube column's
@@ -1587,12 +1639,12 @@ pub fn customs_batch(f: &Fields, xs: &[i32], zs: &[i32], out: &mut [i32]) {
 }
 
 /// The ground before the karst towers (which stand on it, or rise out of the water over it):
-/// with the volcanoes, the glaciers and the fjords.
+/// with the volcanoes, the glaciers, the tepuis and the fjords.
 fn base_ground(h: &Here) -> i32 {
     let under = base_under(h);
     let erosion = erosion::erode(h, || under);
     let flat = under + erosion;
-    let raised = flat + volcanoes::add(h, || flat) + glaciers::add(h, || under, erosion);
+    let raised = flat + volcanoes::add(h, || flat) + glaciers::add(h, || under, erosion) + tepuis::add(h);
     raised + fjords::cut(h, || raised)
 }
 
@@ -2690,6 +2742,9 @@ pub fn rock_set(f: &Fields, x: i32, z: i32, height: i32, sandy: bool) -> RockSet
     let (t, hu) = (here.temperature(), here.humidity());
     if sandy {
         RockSet::Strata
+    } else if tepuis::on() && TEPUI_AREA.at(&here) > 0 {
+        // Tepuis' walls are bedded sandstone and quartzite: the striped rock.
+        RockSet::Strata
     } else if KARST_AREA.at(&here) > 0 {
         // Karst towers are weathered limestone however high they stand, and where the savanna's
         // strata would be (kclusters: a striped tower at the warm edge).
@@ -3673,6 +3728,43 @@ mod tests {
         assert!(deep >= 5, "{deep} deep fjord columns under the sea in 20 km");
         let wgsl = gpu::source();
         assert!(wgsl.contains("fn bl_fjord") && wgsl.contains("BLS_FJORDS_ON"), "no fjord twin on the GPU");
+    }
+
+    /// Tepuis stand over the tropical lowlands: tall tops on sheer walls somewhere in 20 km,
+    /// only where it is hot; off takes them away; waterfalls spill off some rims. The GPU twin is
+    /// in the land's shader.
+    #[test]
+    fn tepuis_stand_over_the_lowlands() {
+        let f = fields(1);
+        let (mut tops, mut cliffs) = (0, 0);
+        for gz in -160..=160 {
+            for gx in -160..=160 {
+                let (x, z) = (gx * 64 * 16, gz * 64 * 16);
+                let h = Here::new(&f, x, z);
+                if TEPUI_AREA.at(&h) == 0 {
+                    continue;
+                }
+                assert!(h.temperature() >= q12(0.05), "tepui at {} {} where it is not hot", x >> 4, z >> 4);
+                let ground = base_ground(&h);
+                tepuis::set_on(false);
+                let before = base_ground(&h);
+                tepuis::set_on(true);
+                let rise = ground - before;
+                assert!(rise >= 0 && rise <= q4(TEPUI_HIGH + TEPUI_ROUGH + 1.0), "tepui at {} {}: rise {}", x >> 4, z >> 4, rise >> 4);
+                if rise >= q4(TEPUI_LOW * 0.8) {
+                    tops += 1;
+                    // Its wall: 16 blocks away somewhere, the ground half its height lower.
+                    let low = [(16, 0), (-16, 0), (0, 16), (0, -16)]
+                        .iter()
+                        .any(|(dx, dz)| base_ground(&Here::new(&f, x + dx * 16, z + dz * 16)) < ground - rise / 2);
+                    cliffs += low as i32;
+                }
+            }
+        }
+        assert!(tops >= 5, "{tops} tepui tops in 20 km");
+        assert!(cliffs >= 1, "no tepui wall found beside {tops} tops");
+        let wgsl = gpu::source();
+        assert!(wgsl.contains("fn bl_tepui") && wgsl.contains("BLS_TEPUIS_ON"), "no tepui twin on the GPU");
     }
 
     /// The volcanoes' twin on the GPU reads the same sites: their table words.

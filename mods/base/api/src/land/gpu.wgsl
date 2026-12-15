@@ -865,6 +865,34 @@ fn bl_glacier(t: u32, x: i32, z: i32, under: i32, erosion: i32) -> i32 {
     return thick + moraine;
 }
 
+// ---- tepuis (`tepuis::add`) ----
+
+// What the tepuis add at a column.
+fn bl_tepui(t: u32, x: i32, z: i32) -> i32 {
+    if (bl_seed(t, BLS_TEPUIS_ON) == 0u) {
+        return 0;
+    }
+    let area = bl_area_tepui(t, x, z);
+    if (area == 0) {
+        return 0;
+    }
+    let n = bl_fbm(t, BLS_TEPUIS, x, z, BL_TEPUI_SIZE, 3u);
+    if (n <= BL_TEPUI_TALUS_FROM) {
+        return 0;
+    }
+    let wall = ramp(n, BL_TEPUI_FROM, BL_TEPUI_TOP_FROM);
+    let talus = ramp(n, BL_TEPUI_TALUS_FROM, BL_TEPUI_FROM);
+    let shape = (wall * (ONE - BL_TEPUI_SHARE) + talus * BL_TEPUI_SHARE) >> 12u;
+    let tall = ramp(bl_fbm(t, BLS_TEPUI_TALL, x, z, BL_TEPUI_TALL_SIZE, 1u), -2048, 2048);
+    let high = BL_TEPUI_LOW + ((tall * BL_TEPUI_SPAN) >> 12u);
+    var rough = 0;
+    if (wall != 0) {
+        let r = (bl_fbm(t, BLS_TEPUI_TOP, x, z, BL_TEPUI_ROUGH_SIZE, 2u) * BL_TEPUI_ROUGH) >> 12u;
+        rough = (r * wall) >> 12u;
+    }
+    return ((((shape * high) >> 12u) + rough) * area) >> 12u;
+}
+
 // ---- fjords (`fjords::cut`) ----
 
 // What the fjords take from a column whose ground is `ground`.
@@ -904,8 +932,9 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let flat = below + mesa + erosion;
     let volcano = bl_volcanoes(t, x, z, flat);
     let glacier = bl_glacier(t, x, z, below + mesa, erosion);
-    let fjord = bl_fjord(t, x, z, flat + volcano + glacier);
-    let base = flat + volcano + glacier + fjord;
+    let tepui = bl_tepui(t, x, z);
+    let fjord = bl_fjord(t, x, z, flat + volcano + glacier + tepui);
+    let base = flat + volcano + glacier + tepui + fjord;
     let canyons = bl_canyon_cut(t, x, z, base);
     var karst = bl_karst_sink(t, x, z, base);
     if (bl_area_karst(t, x, z) != 0) {
@@ -923,5 +952,5 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let before = land + rivers + craters;
     let tarns = bl_tarns(t, x, z, before);
     let streams = bl_streams(t, x, z, before + tarns);
-    return mesa + erosion + volcano + glacier + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
+    return mesa + erosion + volcano + glacier + tepui + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
 }

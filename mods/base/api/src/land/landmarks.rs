@@ -1,5 +1,5 @@
 //! Landmarks built from blocks (Ronald, 11-04: "all four"; the third proposal sheet): natural
-//! arches and sea-cliff waterfalls. A decoration builds them, each cube its own part, from sites
+//! arches and waterfalls off sea cliffs and tepuis' rims. A decoration builds them, each cube its own part, from sites
 //! worked out once per cell and kept, so overhangs need no engine hook; distant terrain doesn't
 //! show them.
 
@@ -9,7 +9,8 @@ use rustc_hash::FxHashMap as HashMap;
 use weft_sdk::noise::fixed::{self, Fields, div_floor, q12};
 
 use super::{
-    ARCH_CELL, ARCH_CHANCE, ARCH_DEPTH, ARCH_INNER, ARCH_THICK, FALL_CELL, FALL_CHANCE, FALL_CLIFF, RockSet, height, rock_set, salt,
+    ARCH_CELL, ARCH_CHANCE, ARCH_DEPTH, ARCH_INNER, ARCH_THICK, FALL_CELL, FALL_CHANCE, FALL_CLIFF, Here, RockSet, TEPUI_AREA,
+    TEPUI_CLIFF, TEPUI_FALL_CELL, TEPUI_FALL_CHANCE, TEPUI_FALL_CLIFF, TEPUI_FROM, height, rock_set, salt, tepuis,
 };
 use crate::SEA;
 
@@ -51,12 +52,14 @@ impl Arch {
     }
 }
 
-/// A waterfall: a spring in a sea cliff's face at `spring` (blocks), spilling into the block in
-/// front of it (`front`, x and z, the same height), which falls to the sea.
+/// A waterfall: a spring in a cliff's face at `spring` (blocks), spilling into the block in
+/// front of it (`front`, x and z, the same height), which falls down to `bottom` (the sea's top
+/// over the sea, a tepui's foot: the block over the ground in front).
 #[derive(Clone, Copy, Debug)]
 pub struct Waterfall {
     pub spring: [i32; 3],
     pub front: [i32; 2],
+    pub bottom: i32,
 }
 
 /// Sites by (seed, cell), kept for every worker in 64 shards (cleared past 4096 a shard), each
@@ -71,6 +74,7 @@ type Site<T> = std::sync::Arc<std::sync::OnceLock<Option<T>>>;
 
 static ARCHES: Sites<Arch> = [const { std::sync::Mutex::new(None) }; 64];
 static FALLS: Sites<Waterfall> = [const { std::sync::Mutex::new(None) }; 64];
+static TEPUI_FALLS: Sites<Waterfall> = [const { std::sync::Mutex::new(None) }; 64];
 
 fn keep<T: Copy>(sites: &Sites<T>, key: (u64, i32, i32), make: impl FnOnce() -> Option<T>) -> Option<T> {
     let site = {
@@ -186,7 +190,7 @@ fn fall_search(f: &Fields, cx: i32, cz: i32, off: i32) -> Option<Waterfall> {
                         let (fx, fz) = (x + ex, z + ez);
                         // Over water, the sides of the spring solid at its height.
                         if ground(fx, fz) < SEA && ground(x + ez, z + ex) >= y && ground(x - ez, z - ex) >= y {
-                            return Some(Waterfall { spring: [x, y, z], front: [fx, fz] });
+                            return Some(Waterfall { spring: [x, y, z], front: [fx, fz], bottom: SEA + 1 });
                         }
                     }
                 }
@@ -194,6 +198,63 @@ fn fall_search(f: &Fields, cx: i32, cz: i32, off: i32) -> Option<Waterfall> {
         }
     }
     None
+}
+
+/// Cell (`cx`, `cz`)'s waterfall off a tepui, if it has one: the first rim found in the cell
+/// (its tops by the tepuis' noise every 8 blocks, beside a foot 8 blocks off; then the blocks
+/// round it) standing `TEPUI_FALL_CLIFF` or more over the ground in front, a spring two under its
+/// top opening only to its front.
+fn tepui_fall(f: &Fields, cx: i32, cz: i32) -> Option<Waterfall> {
+    if !tepuis::on() {
+        return None;
+    }
+    keep(&TEPUI_FALLS, (f.seed, cx, cz), || {
+        let hash = fixed::hash(fixed::seed32(f.seed, salt::TEPUI_FALLS), cx, 0, cz);
+        if (fixed::fmix(hash) & 4095) >= q12(TEPUI_FALL_CHANCE) as u32 {
+            return None;
+        }
+        let c = TEPUI_FALL_CELL;
+        let (x0, z0) = (cx * c, cz * c);
+        // Most cells are nowhere near a tepui: the area at their corners and middle first.
+        let near = [(0, 0), (c, 0), (0, c), (c, c), (c / 2, c / 2)]
+            .iter()
+            .any(|(dx, dz)| TEPUI_AREA.at(&Here::new(f, (x0 + dx) * 16, (z0 + dz) * 16)) > 0);
+        if !near {
+            return None;
+        }
+        let top = q12(TEPUI_FROM + TEPUI_CLIFF);
+        let foot = q12(TEPUI_FROM);
+        let n = |x: i32, z: i32| tepuis::noise(f, x * 16, z * 16);
+        let ground = |x: i32, z: i32| height(f, x * 16, z * 16) >> 4;
+        let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        let off = (hash % (c / 8) as u32) as i32;
+        for j in 0..c / 8 {
+            for i in 0..c / 8 {
+                let (sx, sz) = (x0 + ((i + off) % (c / 8)) * 8 + 4, z0 + j * 8 + 4);
+                if n(sx, sz) < top || !dirs.iter().any(|(dx, dz)| n(sx + dx * 8, sz + dz * 8) < foot) {
+                    continue;
+                }
+                for dz in -4..=4 {
+                    for dx in -4..=4 {
+                        let (x, z) = (sx + dx, sz + dz);
+                        let h = ground(x, z);
+                        let y = h - 2;
+                        for (ex, ez) in dirs {
+                            let (fx, fz) = (x + ex, z + ez);
+                            let below = ground(fx, fz);
+                            if below <= h - TEPUI_FALL_CLIFF
+                                && ground(x + ez, z + ex) >= y
+                                && ground(x - ez, z - ex) >= y
+                            {
+                                return Some(Waterfall { spring: [x, y, z], front: [fx, fz], bottom: below + 1 });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    })
 }
 
 /// The arches whose box comes within `r` blocks of (`x`, `z`) (blocks).
@@ -212,12 +273,23 @@ pub fn arches_near(f: &Fields, x: i32, z: i32, r: i32) -> Vec<Arch> {
     out
 }
 
-/// The waterfalls within `r` blocks of (`x`, `z`) (blocks).
+/// The waterfalls (off sea cliffs and tepuis) within `r` blocks of (`x`, `z`) (blocks).
 pub fn waterfalls_near(f: &Fields, x: i32, z: i32, r: i32) -> Vec<Waterfall> {
     let mut out = Vec::new();
     for cz in div_floor(z - r, FALL_CELL).0..=div_floor(z + r, FALL_CELL).0 {
         for cx in div_floor(x - r, FALL_CELL).0..=div_floor(x + r, FALL_CELL).0 {
             if let Some(w) = waterfall(f, cx, cz)
+                && (w.spring[0] - x).abs() <= r + 1
+                && (w.spring[2] - z).abs() <= r + 1
+            {
+                out.push(w);
+            }
+        }
+    }
+    let c = TEPUI_FALL_CELL;
+    for cz in div_floor(z - r, c).0..=div_floor(z + r, c).0 {
+        for cx in div_floor(x - r, c).0..=div_floor(x + r, c).0 {
+            if let Some(w) = tepui_fall(f, cx, cz)
                 && (w.spring[0] - x).abs() <= r + 1
                 && (w.spring[2] - z).abs() <= r + 1
             {

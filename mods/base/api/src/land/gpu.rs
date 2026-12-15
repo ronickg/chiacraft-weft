@@ -29,7 +29,7 @@ pub const ENTRY: &str = "bl_land";
 
 /// The noises the WGSL asks for, each one's seed in the table's header (`BLS_<name>`): the
 /// climate fields, the custom features' own, and the areas' (`area_salts`).
-const SALTS: [(&str, u64); 22] = [
+const SALTS: [(&str, u64); 26] = [
     ("CONTINENT", fixed::salt::CONTINENT),
     ("TEMPERATURE", fixed::salt::TEMPERATURE),
     ("HUMIDITY", fixed::salt::HUMIDITY),
@@ -53,10 +53,14 @@ const SALTS: [(&str, u64); 22] = [
     ("EROSION_2", super::erosion::SALT ^ 2),
     ("CREVASSES", salt::CREVASSES),
     ("FJORDS", salt::FJORDS),
+    ("TEPUI_AREA", salt::TEPUI_AREA),
+    ("TEPUIS", salt::TEPUIS),
+    ("TEPUI_TALL", salt::TEPUI_TALL),
+    ("TEPUI_TOP", salt::TEPUI_TOP),
 ];
 
 /// The areas the WGSL asks for (`bl_area_<name>`).
-const AREAS: [(&str, Area); 8] = [
+const AREAS: [(&str, Area); 9] = [
     ("mesa", MESA_AREA),
     ("canyon", CANYON_AREA),
     ("karst", KARST_AREA),
@@ -66,6 +70,7 @@ const AREAS: [(&str, Area); 8] = [
     ("hills", HILLS_AREA),
     ("hills_inland", HILLS_INLAND),
     ("fjord", super::FJORD_AREA),
+    ("tepui", super::TEPUI_AREA),
 ];
 
 /// The table's sections, each a word in the header (after its first, which holds where its seeds
@@ -109,6 +114,7 @@ pub fn source() -> String {
     // The world's glaciers setting, the word after it (`seeds`).
     let _ = writeln!(s, "const BLS_GLACIERS_ON: u32 = {}u;", all.len() + 1);
     let _ = writeln!(s, "const BLS_FJORDS_ON: u32 = {}u;", all.len() + 2);
+    let _ = writeln!(s, "const BLS_TEPUIS_ON: u32 = {}u;", all.len() + 3);
     for (i, name) in SECTIONS.iter().enumerate() {
         let _ = writeln!(s, "const BLT_{name}: u32 = {}u;", 1 + i);
     }
@@ -230,6 +236,16 @@ pub fn source() -> String {
         ("FJORD_RISE", q4((super::FJORD_DEPTH + super::FJORD_HEAD) as f64)),
         ("FJORD_INLAND_FROM", q12(super::FJORD_INLAND.0)),
         ("FJORD_INLAND_TO", q12(super::FJORD_INLAND.1)),
+        ("TEPUI_SIZE", q4(super::TEPUI_SIZE)),
+        ("TEPUI_FROM", q12(super::TEPUI_FROM)),
+        ("TEPUI_TOP_FROM", q12(super::TEPUI_FROM + super::TEPUI_CLIFF)),
+        ("TEPUI_TALUS_FROM", q12(super::TEPUI_FROM - super::TEPUI_TALUS)),
+        ("TEPUI_SHARE", q12(super::TEPUI_TALUS_SHARE)),
+        ("TEPUI_LOW", q4(super::TEPUI_LOW)),
+        ("TEPUI_SPAN", q4(super::TEPUI_HIGH - super::TEPUI_LOW)),
+        ("TEPUI_TALL_SIZE", q4(super::TEPUI_TALL_SIZE)),
+        ("TEPUI_ROUGH", q4(super::TEPUI_ROUGH)),
+        ("TEPUI_ROUGH_SIZE", q4(super::TEPUI_ROUGH_SIZE)),
     ];
     for (name, v) in consts {
         let _ = writeln!(s, "const BL_{name}: i32 = {v};");
@@ -331,6 +347,7 @@ fn seeds(f: &Fields, out: &mut Vec<i32>) {
     out.push(super::erosion::on() as i32);
     out.push(super::glaciers::on() as i32);
     out.push(super::fjords::on() as i32);
+    out.push(super::tepuis::on() as i32);
 }
 
 /// The sections of the table at `start` (its header written, each section's start word 0) for

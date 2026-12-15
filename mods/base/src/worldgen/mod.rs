@@ -71,6 +71,11 @@ pub fn register(r: &mut Registry) {
         .bool(true)
         .world();
     base_api::land::fjords::in_game();
+    // Tepuis (step 6): table mountains on sheer walls over the tropical lowlands, on by default.
+    r.config(&base_api::land::tepuis::TEPUIS)
+        .bool(true)
+        .world();
+    base_api::land::tepuis::in_game();
     // Tags say what a biome is (spawning, decoration and mods ask these, not names).
     let (grass, foliage, water) = (&tints::GRASS, &tints::FOLIAGE, &tints::WATER);
     r.biome(&PLAINS)

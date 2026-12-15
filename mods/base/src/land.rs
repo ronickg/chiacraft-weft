@@ -339,6 +339,16 @@ fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
     t = t
         .rule(lava("lava_field_aa", "blackstone").field(l::LAVA_ROUGH_FIELD, 0.0..))
         .rule(lava("lava_field_pahoehoe", "smooth_basalt"));
+    // A tepui's top (`base_api::land::tepuis`): bog and shrubs on the rock, a savanna's sparse
+    // growth; its walls the steep faces' striped rock. Only high over the lowland, so with the
+    // tepuis off their patches keep the forest's ground.
+    t = t.rule(
+        BiomeRule::new("savanna")
+            .named("tepui_top")
+            .height(SEA + l::TEPUI_LOW as i32..)
+            .field(l::TEPUI_FIELD, 0.9..)
+            .surface("podzol", "dirt", 2),
+    );
     t = t
         .rule(
             BiomeRule::new("mountains")
@@ -1513,7 +1523,7 @@ fn landmarks(g: &mut Gen) {
         }
     }
     // A waterfall puts nothing at the sea or under it: its spring stands on a cliff over the sea
-    // and its front falls to `SEA + 1`.
+    // and its front falls to `SEA + 1` (a tepui's to its foot, over the sea too).
     if oy + 15 <= SEA {
         return;
     }
@@ -1524,7 +1534,7 @@ fn landmarks(g: &mut Gen) {
             g.set((sx - ox) as usize, (sy - oy) as usize, (sz - oz) as usize, water);
         }
         let [fx, fz] = w.front;
-        for wy in (SEA + 1)..=sy {
+        for wy in w.bottom..=sy {
             if inside(fx, wy, fz) {
                 // The front: flowing, amount 7; under it falling.
                 let state = if wy == sy { water + 1 } else { water + 8 };

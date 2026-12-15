@@ -169,6 +169,17 @@ coast, rising inland to 10 over it, where the fjord ends as a valley. Cut after 
 a glacier coming down a fjord's valley ends at its water. In `base_ground`, `customs` and the
 GPU twin `bl_fjord`; the ocean's floor under their water; setting `base:fjords`.
 
+### 6. Tepuis (built 12-15, code only, not run)
+
+Table mountains standing alone over the tropical lowlands (hot, not dry, inland, in provinces
+of their own): a 280-block noise outlines them, so they come ragged, with spurs, notches and
+gaps between neighbours. Over its top value a flat, rough top; sheer walls (a 0.02 step of the
+noise, a few blocks across) 55 to 95 blocks high by a slow noise, each tepui its own height; a
+talus skirt a fifth of that at the foot. Walls the striped strata rock, tops savanna on podzol.
+Waterfalls off the rims, as the sea cliffs' (one 128-block cell in 1/0.6, a spring two under
+the rim falling to the foot). In `base_ground`, `customs` and the GPU twin `bl_tepui`; setting
+`base:tepuis`.
+
 ## Order and checks
 
 1. Volcano height + surface + crater lava + fountain/plume, settings; check
