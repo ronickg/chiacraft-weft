@@ -209,7 +209,14 @@ fn coasts(t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
     // and lies on its own bed (`RIVER_BEDS`).
     // Warm shallow seas first (`base_api::land::reef_part`): the reef's top 2 under the surface,
     // the lagoon's floor 3-5 under, in warm water near the coasts.
+    // A fjord's floor is the sea's, however far inland it reaches (`base_api::land::fjords`).
     t.rule(
+        BiomeRule::new("ocean")
+            .named("fjord")
+            .height(..=SEA - 2)
+            .field(l::FJORD_FIELD, 0.3..),
+    )
+    .rule(
         BiomeRule::new("coral_reef")
             .height(SEA - 2..=SEA - 2)
             .temperature(l::REEF_WARM_RULE..)

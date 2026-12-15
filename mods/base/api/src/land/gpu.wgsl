@@ -865,6 +865,35 @@ fn bl_glacier(t: u32, x: i32, z: i32, under: i32, erosion: i32) -> i32 {
     return thick + moraine;
 }
 
+// ---- fjords (`fjords::cut`) ----
+
+// What the fjords take from a column whose ground is `ground`.
+fn bl_fjord(t: u32, x: i32, z: i32, ground: i32) -> i32 {
+    if (bl_seed(t, BLS_FJORDS_ON) == 0u) {
+        return 0;
+    }
+    let area = bl_area_fjord(t, x, z);
+    if (area == 0) {
+        return 0;
+    }
+    let n = abs(bl_fbm(t, BLS_FJORDS, x, z, BL_FJORD_SCALE, 2u));
+    if (n >= BL_FJORD_WALL) {
+        return 0;
+    }
+    let inland = ramp(bl_continent(t, x, z), BL_FJORD_INLAND_FROM, BL_FJORD_INLAND_TO);
+    let drop = BL_FJORD_FLOOR + ((inland * BL_FJORD_RISE) >> 12u) - ground;
+    if (drop >= 0) {
+        return 0;
+    }
+    var m = ONE;
+    if (n > BL_FJORD_CORE) {
+        let u = ramp(n, BL_FJORD_WALL, BL_FJORD_CORE);
+        m = (((u * u) >> 12u) * (3 * ONE - 2 * u)) >> 12u;
+    }
+    let s = (m * area) >> 12u;
+    return (s * drop) >> 12u;
+}
+
 fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let mesa = bl_mesa(t, x, z);
     // terrain-wins: the erosion (`erosion.wgsl`), when the world has it (`BLS_EROSION_ON`).
@@ -875,7 +904,8 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let flat = below + mesa + erosion;
     let volcano = bl_volcanoes(t, x, z, flat);
     let glacier = bl_glacier(t, x, z, below + mesa, erosion);
-    let base = flat + volcano + glacier;
+    let fjord = bl_fjord(t, x, z, flat + volcano + glacier);
+    let base = flat + volcano + glacier + fjord;
     let canyons = bl_canyon_cut(t, x, z, base);
     var karst = bl_karst_sink(t, x, z, base);
     if (bl_area_karst(t, x, z) != 0) {
@@ -893,5 +923,5 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let before = land + rivers + craters;
     let tarns = bl_tarns(t, x, z, before);
     let streams = bl_streams(t, x, z, before + tarns);
-    return mesa + erosion + volcano + glacier + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
+    return mesa + erosion + volcano + glacier + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
 }

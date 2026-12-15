@@ -34,6 +34,7 @@ mod canyons;
 pub mod caves;
 mod craters;
 pub mod erosion;
+pub mod fjords;
 pub mod geothermal;
 pub mod glaciers;
 pub mod gpu;
@@ -106,6 +107,7 @@ pub mod salt {
     pub const LAVA_ROUGH: u64 = 0x7025;
     pub const LAVA_TUBES: u64 = 0x7026;
     pub const SKYLIGHTS: u64 = 0x7027;
+    pub const FJORDS: u64 = 0x7028;
 }
 
 /// One factor of where a feature applies: 0 at `from`, 1 at `to` (Q12 after `q12`).
@@ -821,6 +823,29 @@ pub const GLACIER_FIELD: &str = "base:glacier";
 pub const GLACIER_COLD_FIELD: &str = "base:glacier_cold";
 pub const CREVASSE_FIELD: &str = "base:crevasses";
 pub const MORAINE_FIELD: &str = "base:moraines";
+/// Fjords (`fjords`; `notes/LAND_WONDERS.md`, step 4): in the ranges' band (their noise, not
+/// their continent ramp, so they reach the shore) on cold coasts (`FJORD_AREA`: from the taiga's
+/// cold, out from the sea to `FJORD_INLAND` inland), along a noise's zero lines `FJORD_SCALE`
+/// blocks across: a flat floor where the noise is under `FJORD_CORE`, walls up to the land by
+/// `FJORD_WALL`. The floor `FJORD_DEPTH` under the sea at the coast, rising inland to
+/// `FJORD_HEAD` over it, a valley's head. The surface: the ocean's under its water
+/// (`FJORD_FIELD`); its walls the steep faces' bare rock.
+pub const FJORD_AREA: Area = Area {
+    all: &[
+        Ramp::Temperature(-0.04, -0.12),
+        Ramp::Noise { salt: salt::MOUNTAIN_AREA, scale: RANGE_SCALE, from: -RANGE_WIDTH * 1.4, to: -RANGE_WIDTH * 0.6 },
+        Ramp::Noise { salt: salt::MOUNTAIN_AREA, scale: RANGE_SCALE, from: RANGE_WIDTH * 1.4, to: RANGE_WIDTH * 0.6 },
+        Ramp::Continent(0.32, 0.24),
+    ],
+    not: false,
+};
+pub const FJORD_SCALE: f64 = 700.0;
+pub const FJORD_CORE: f64 = 0.05;
+pub const FJORD_WALL: f64 = 0.09;
+pub const FJORD_DEPTH: i32 = 22;
+pub const FJORD_HEAD: i32 = 10;
+pub const FJORD_INLAND: (f64, f64) = (0.05, 0.3);
+pub const FJORD_FIELD: &str = "base:fjord";
 
 /// The tropical forest's water (Ronald, 11-04: "A + C's giants + some B"; Plants' sheet): still
 /// water at the sea's level, the level the rivers and the sea hold, so it stays put: the ground
@@ -1148,12 +1173,14 @@ pub fn features() -> Vec<Landform> {
                 erosion::refresh();
                 volcanoes::refresh();
                 glaciers::refresh();
+                fjords::refresh();
                 customs(f, x, z)
             },
             |f, xs, zs, out| {
                 erosion::refresh();
                 volcanoes::refresh();
                 glaciers::refresh();
+                fjords::refresh();
                 customs_batch(f, xs, zs, out)
             },
         )
@@ -1161,6 +1188,7 @@ pub fn features() -> Vec<Landform> {
             erosion::refresh();
             volcanoes::refresh();
             glaciers::refresh();
+            fjords::refresh();
             match ask {
                 GpuAsk::Area(area) => gpu::tables(f, area, out),
                 GpuAsk::Groups(groups) => gpu::tables_groups(f, groups, out),
@@ -1246,6 +1274,12 @@ pub fn rule_fields() -> Vec<(&'static str, Expr)> {
         (GLACIER_COLD_FIELD, Expr::temperature()),
         (CREVASSE_FIELD, Expr::fbm(salt::CREVASSES, GLACIER_CREVASSE_SCALE, 2).abs()),
         (MORAINE_FIELD, moraine_field()),
+        (
+            FJORD_FIELD,
+            FJORD_AREA
+                .mask()
+                .and(Expr::fbm(salt::FJORDS, FJORD_SCALE, 2).abs().ramp(FJORD_WALL, FJORD_CORE)),
+        ),
         (RIDGE_FIELDS[0], rs),
         (RIDGE_FIELDS[1], rn),
         (RIDGE_FIELDS[2], re),
@@ -1520,7 +1554,9 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let volcano = volcanoes::add(&h, || under() + erosion);
     // The glaciers fill the valleys over it too (rivers run on from their snouts).
     let glacier = glaciers::add(&h, under, erosion);
-    let base = || *base.get_or_init(|| under() + erosion + volcano + glacier);
+    // The fjords cut through all of it to their floor under the sea (a glacier ends at them).
+    let fjord = fjords::cut(&h, || under() + erosion + volcano + glacier);
+    let base = || *base.get_or_init(|| under() + erosion + volcano + glacier + fjord);
     let land = || *land.get_or_init(|| land_on(&h, base()));
     let mesa = mesa_at(&h) + erosion;
     let canyons = if !canyons::near(&h) { 0 } else { canyons::cut(&h, base()) };
@@ -1533,7 +1569,7 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let before = || *before.get_or_init(|| land() + rivers + craters);
     let tarns = tarns::cut(f, x, z, &before, &|x, z| before_tarns(f, x * 16, z * 16) >> 4);
     let streams = stream_cut(f, x, z, || before() + tarns);
-    mesa + volcano + glacier + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
+    mesa + volcano + glacier + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
 }
 
 /// `customs` at each (`xs[i]`, `zs[i]`) (Q4) into `out[i]`: the engine asks a near cube column's
@@ -1551,12 +1587,13 @@ pub fn customs_batch(f: &Fields, xs: &[i32], zs: &[i32], out: &mut [i32]) {
 }
 
 /// The ground before the karst towers (which stand on it, or rise out of the water over it):
-/// with the volcanoes and the glaciers.
+/// with the volcanoes, the glaciers and the fjords.
 fn base_ground(h: &Here) -> i32 {
     let under = base_under(h);
     let erosion = erosion::erode(h, || under);
     let flat = under + erosion;
-    flat + volcanoes::add(h, || flat) + glaciers::add(h, || under, erosion)
+    let raised = flat + volcanoes::add(h, || flat) + glaciers::add(h, || under, erosion);
+    raised + fjords::cut(h, || raised)
 }
 
 /// What the glaciers add (Q4) at (`x`, `z`) (Q4), as `customs` adds it: the ice and moraines.
@@ -3605,6 +3642,37 @@ mod tests {
             }
         }
         assert!(field > 1000 && tubes > 50 && trenches > 5, "{field} lava columns, {tubes} tube columns, {trenches} in trenches");
+    }
+
+    /// Fjords cut the cold coasts' ranges down under the sea: deep cuts somewhere in 20 km, only
+    /// where it is cold and near the coast, never under their floor, never raising the land; off
+    /// takes them away. The GPU twin is in the land's shader.
+    #[test]
+    fn fjords_cut_cold_coasts() {
+        let f = fields(1);
+        let mut deep = 0;
+        for gz in -160..=160 {
+            for gx in -160..=160 {
+                let (x, z) = (gx * 64 * 16, gz * 64 * 16);
+                let h = Here::new(&f, x, z);
+                if FJORD_AREA.at(&h) == 0 {
+                    continue;
+                }
+                let ground = base_ground(&h);
+                fjords::set_on(false);
+                let before = base_ground(&h);
+                fjords::set_on(true);
+                let took = ground - before;
+                assert!(took <= 0, "fjord at {} {}: raised the land", x >> 4, z >> 4);
+                assert!(took == 0 || ground >= fjords::floor(h.continent()) - 1, "fjord at {} {}: under its floor", x >> 4, z >> 4);
+                if took < -q4(20.0) && ground < q4(SEA as f64) {
+                    deep += 1;
+                }
+            }
+        }
+        assert!(deep >= 5, "{deep} deep fjord columns under the sea in 20 km");
+        let wgsl = gpu::source();
+        assert!(wgsl.contains("fn bl_fjord") && wgsl.contains("BLS_FJORDS_ON"), "no fjord twin on the GPU");
     }
 
     /// The volcanoes' twin on the GPU reads the same sites: their table words.

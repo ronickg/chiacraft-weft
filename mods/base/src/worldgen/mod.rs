@@ -66,6 +66,11 @@ pub fn register(r: &mut Registry) {
         .bool(true)
         .world();
     base_api::land::glaciers::in_game();
+    // Fjords (step 4): deep sea inlets cut into the ranges on cold coasts, on by default.
+    r.config(&base_api::land::fjords::FJORDS)
+        .bool(true)
+        .world();
+    base_api::land::fjords::in_game();
     // Tags say what a biome is (spawning, decoration and mods ask these, not names).
     let (grass, foliage, water) = (&tints::GRASS, &tints::FOLIAGE, &tints::WATER);
     r.biome(&PLAINS)

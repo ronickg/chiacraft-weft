@@ -160,6 +160,15 @@ height (seen far), open into the tube. They stay when `base:volcanoes` is off.
 - Black sand beaches round volcanic islands (a beach rule by the field).
 - Fjords, tepuis, salt flats, columnar basalt sea cliffs: each a cheap height + rule pair.
 
+### 5. Fjords (built 12-15, code only, not run)
+
+Where the ranges' band (their own noise, so they reach the shore) meets a cold coast: inlets
+along a 700-block noise's zero lines, a flat floor where the noise is under 0.05 and walls up to
+the land by 0.09 (a smooth step: steep where the land is high). The floor 22 under the sea at the
+coast, rising inland to 10 over it, where the fjord ends as a valley. Cut after the glaciers, so
+a glacier coming down a fjord's valley ends at its water. In `base_ground`, `customs` and the
+GPU twin `bl_fjord`; the ocean's floor under their water; setting `base:fjords`.
+
 ## Order and checks
 
 1. Volcano height + surface + crater lava + fountain/plume, settings; check
