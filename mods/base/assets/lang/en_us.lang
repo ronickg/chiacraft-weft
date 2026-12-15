@@ -85,6 +85,7 @@ block.base.dirt = Dirt
 block.base.grass = Grass Block
 block.base.snowy_grass = Snowy Grass
 block.base.sand = Sand
+block.base.black_sand = Black Sand
 block.base.gravel = Gravel
 block.base.impact_glass = Impact Glass
 block.base.suevite = Suevite

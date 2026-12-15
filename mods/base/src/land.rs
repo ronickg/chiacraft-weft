@@ -228,10 +228,38 @@ fn coasts(t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
             .temperature(l::REEF_WARM_RULE..)
             .continent(..l::REEF_COAST),
     )
+    // The volcanic coasts (`base_api::land::basalt_coast`, `BLACK_SAND_AREA`), before the
+    // sea's floor and the beaches: the basalt columns' tops black over the shore and the
+    // causeway's steps out of the sea (the cliff's faces are the steep faces' basalt), only low
+    // by the sea, so with the basalt coasts off the beach keeps its sand; then black sand on the
+    // shallows and the beaches, cold coasts too (Iceland's).
+    .rule(
+        BiomeRule::new("beach")
+            .named("basalt_causeway")
+            .height(SEA - l::BASALT_SHELF..=SEA + l::BASALT_STEPS)
+            .field(l::BASALT_FIELD, 0.5..)
+            .surface("smooth_basalt", "basalt", 3),
+    )
+    .rule(
+        BiomeRule::new("ocean")
+            .named("black_sand_shallows")
+            .height(SEA - 8..=SEA - 2)
+            .continent(..l::OCEAN_CONTINENT)
+            .field(l::BLACK_SAND_FIELD, 0.5..)
+            .surface("black_sand", "black_sand", 3),
+    )
     .rule(
         BiomeRule::new("ocean")
             .height(..=SEA - 2)
             .continent(..l::OCEAN_CONTINENT),
+    )
+    .rule(
+        BiomeRule::new("beach")
+            .named("black_sand_beach")
+            .height(..=SEA + 1)
+            .continent(..l::BEACH_CONTINENT)
+            .field(l::BLACK_SAND_FIELD, 0.5..)
+            .surface("black_sand", "black_sand", 3),
     )
     .rule(
         BiomeRule::new("snowy_plains")
@@ -339,16 +367,6 @@ fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
     t = t
         .rule(lava("lava_field_aa", "blackstone").field(l::LAVA_ROUGH_FIELD, 0.0..))
         .rule(lava("lava_field_pahoehoe", "smooth_basalt"));
-    // A basalt coast's columns (`base_api::land::basalt_coast`): their tops black over the
-    // shore and the causeway's steps out of the sea (the cliff's faces are the steep faces'
-    // basalt); only low by the sea, so with the coasts off the beach keeps its sand.
-    t = t.rule(
-        BiomeRule::new("beach")
-            .named("basalt_causeway")
-            .height(SEA - l::BASALT_SHELF..=SEA + l::BASALT_STEPS)
-            .field(l::BASALT_FIELD, 0.5..)
-            .surface("smooth_basalt", "basalt", 3),
-    );
     // A salt flat's crust (`base_api::land::salt_flats`): white over sand, only at its level, so
     // with the salt flats off the desert keeps its sand.
     t = t.rule(

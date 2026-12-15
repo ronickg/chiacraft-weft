@@ -199,6 +199,16 @@ the sea as at the Giant's Causeway, a broken black skyline on the cliff as at St
 (`RockSet::Basalt`), the causeway's tops smooth basalt. In `base_ground`, `customs` and the GPU
 twin `bl_basalt`; setting `base:basalt_coasts`. Later: black sand beaches, sea stacks.
 
+### 9. Black sand beaches (built 12-15, code only, not run)
+
+The volcanic province's beaches and the shallows before them, over a wider band of its noise
+(0.14) than the basalt coasts, are black sand, as Reynisfjara and Punaluu: a new block
+(`black_sand`, falling, tagged sand; its tiles sand's recoloured, the grain kept, a few olivine
+and glass glints), the coasts' rules `black_sand_beach` and `black_sand_shallows` (before the
+snowy coast, so Iceland's cold beaches are black too), the map's colour. A surface only, no
+setting. The basalt causeway's rule moved to the coasts' rules with them: after the beaches it
+never matched under SEA+2.
+
 ## Order and checks
 
 1. Volcano height + surface + crater lava + fountain/plume, settings; check

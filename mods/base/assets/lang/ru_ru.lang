@@ -27,6 +27,7 @@ block.base.dirt = Земля
 block.base.grass = Дёрн
 block.base.snowy_grass = Заснеженный дёрн
 block.base.sand = Песок
+block.base.black_sand = Чёрный песок
 block.base.gravel = Гравий
 block.base.impact_glass = Импактное стекло
 block.base.suevite = Зювит

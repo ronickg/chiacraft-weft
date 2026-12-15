@@ -933,6 +933,15 @@ pub const BASALT_CLIFF: i32 = 16;
 pub const BASALT_SHELF: i32 = 2;
 pub const BASALT_STEPS: i32 = 4;
 pub const BASALT_FIELD: &str = "base:basalt_coast";
+/// Black sand beaches (`notes/LAND_WONDERS.md`, step 9): the volcanic province's beaches and the
+/// shallows before them, out over a wider band of its noise than the basalt coasts
+/// (`BLACK_SAND_AREA`), are black sand: the basalt and the lava ground fine by the sea. A
+/// surface only (`BLACK_SAND_FIELD`), on the coasts' rules.
+pub const BLACK_SAND_AREA: Area = Area {
+    all: &[Ramp::Noise { salt: salt::VOLCANIC, scale: VOLCANO_PROVINCE, from: 0.14, to: 0.18 }],
+    not: false,
+};
+pub const BLACK_SAND_FIELD: &str = "base:black_sand";
 
 /// The tropical forest's water (Ronald, 11-04: "A + C's giants + some B"; Plants' sheet): still
 /// water at the sea's level, the level the rivers and the sea hold, so it stays put: the ground
@@ -1372,6 +1381,7 @@ pub fn rule_fields() -> Vec<(&'static str, Expr)> {
         (MORAINE_FIELD, moraine_field()),
         (SALT_FIELD, SALT_AREA.mask()),
         (BASALT_FIELD, BASALT_AREA.mask().and(Expr::continent().ramp(0.0025, -0.01))),
+        (BLACK_SAND_FIELD, BLACK_SAND_AREA.mask()),
         (
             TEPUI_FIELD,
             TEPUI_AREA
@@ -3013,7 +3023,9 @@ pub fn top(f: &Fields, x: i32, z: i32) -> (i32, &'static str, Top) {
         .max()
         .unwrap_or(0);
     let ground = fray(f, qx, qz, h).map_or(surface_of(biome).0, |g| g.0);
-    let rocks = rock_set(f, qx, qz, h, ground == "sand");
+    // The volcanic province's beaches are black (base's `black_sand_beach`).
+    let ground = if biome == "beach" && BLACK_SAND_AREA.value(f, qx, qz) >= q12(0.5) { "black_sand" } else { ground };
+    let rocks = rock_set(f, qx, qz, h, ground == "sand" || ground == "black_sand");
     let snow = snowy(f, qx, qz, h);
     // Snow slides off from `SNOW_FALL`, before the soil does (base's `bare`).
     let top = if fall >= rocks.bare_from() || snow && fall >= SNOW_FALL {
@@ -3911,6 +3923,23 @@ mod tests {
         assert!(cliffs >= 3, "{cliffs} basalt cliff columns in 20 km");
         let wgsl = gpu::source();
         assert!(wgsl.contains("fn bl_basalt") && wgsl.contains("BLS_BASALT_ON"), "no basalt coast twin on the GPU");
+    }
+
+    /// The volcanic province's beaches are black sand somewhere in 20 km, and only in it.
+    #[test]
+    fn black_sand_beaches_in_the_volcanic_province() {
+        let f = fields(1);
+        let mut black = 0;
+        for z in (-10240..10240).step_by(23) {
+            for x in (-10240..10240).step_by(29) {
+                let (_, biome, top) = top(&f, x, z);
+                if top.name() == "black_sand" {
+                    assert!(biome == "beach" && BLACK_SAND_AREA.value(&f, x * 16, z * 16) > 0, "black sand at {x} {z} off a volcanic beach");
+                    black += 1;
+                }
+            }
+        }
+        assert!(black >= 3, "{black} black sand beach columns in 20 km");
     }
 
     /// The volcanoes' twin on the GPU reads the same sites: their table words.
