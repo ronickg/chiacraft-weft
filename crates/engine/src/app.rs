@@ -4241,7 +4241,7 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     report_latency(r);
     r.retired = None;
     // chiacraft: a fixed-clock capture steps exactly 1/fps (`chiacraft::capture`).
-    r.capture.frame_start(&mut *r.gpu, &r.settings.run_dir);
+    r.capture.frame_start(&mut *r.gpu, &r.settings.run_dir, now);
     let dt = r.capture.fixed_dt().unwrap_or((now - r.last).as_secs_f64());
     r.last = now;
     // WaitUntil can wake a little late on every frame. Keep the cadence for small

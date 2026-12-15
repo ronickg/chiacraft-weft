@@ -1104,8 +1104,12 @@ fn lod_vertex(vi: u32, ii: u32) -> LodOut {
     // the tile's own tint over 32 blocks beyond it. Keep the same varying active at
     // every vertex of a face, including corners outside the window or still loading.
     let sea = !covered && !partial && dir == 3u && kind == WATER_TINT && (u32(scene.behind.w) & 512u) != 0u;
-    let live_kind = select((w1 >> FACE_BIOME_SHIFT) >> 10u, WATER_TINT, sea);
-    if sea || (table_leaves && live_kind != 0u) {
+    // Ordinary grass and foliage carry the tint kind directly. Covered faces
+    // reuse those bits for the shape, except for leaves with a packed table key.
+    // Read the same four columns as the cube during the entire cross-fade.
+    let land = !covered && (kind == 1u || kind == 2u);
+    let live_kind = select(kind, (w1 >> FACE_BIOME_SHIFT) >> 10u, table_leaves);
+    if land || sea || (table_leaves && live_kind != 0u) {
         var color = select(lod_tint_of(tint_bits), out.corner_tint.rgb, water_mix);
         let end = f32(g.extra.y & 65535u);
         let dist = length(pos.xz);

@@ -6019,7 +6019,7 @@ pub struct Lod {
     /// chiacraft (lod-ab N3, 11-29): columns whose ground the cubes just took (their mask slot) and
     /// since when: far tiles there thin out over `fade_len` in a dither the cubes' pixels complement,
     /// a byte each after the layers (`fade_words`; 255 done).
-    fading: FxHashMap<usize, Instant>,
+    fading: FxHashMap<usize, (Instant, Duration)>,
     /// chiacraft (lod-ab diagnostic, lu25: merge-on remade tiles without end at one pose): why
     /// tiles are asked for, logged every 10 s (`CHURN` names), and every key ever asked for.
     churn: [u32; 10],
@@ -6307,6 +6307,9 @@ struct Fade {
     fine: Vec<TileKey>,
     refining: bool,
     start: Instant,
+    // Snapshot the frame-time floor once. A slower frame must never move
+    // an existing transition backwards or resurrect a finished one.
+    duration: Duration,
     /// chiacraft (lod-morph): the fine tiles' height grids (`morph_grid`), those that have one.
     morph: Vec<(TileKey, Arc<[i32]>)>,
 }
@@ -9071,7 +9074,7 @@ impl Lod {
             if self
                 .transitions
                 .values()
-                .all(|f| now - f.start >= fade_len())
+                .all(|f| now - f.start >= f.duration)
             {
                 self.transitions.clear();
             }
@@ -9544,7 +9547,8 @@ impl Lod {
         }
         self.left_at.retain(|_, t| now - *t < window);
         let mut old = std::mem::take(&mut self.transitions);
-        old.retain(|_, fade| now - fade.start < fade_len());
+        let new_duration = fade_len();
+        old.retain(|_, fade| !new_duration.is_zero() && now - fade.start < fade.duration);
         let mut groups: FxHashMap<TileKey, (bool, Vec<TileKey>)> = FxHashMap::default();
         let top = self.max_level.max(
             old.keys()
@@ -9621,7 +9625,7 @@ impl Lod {
         }
         for (parent, fade) in old
             .iter()
-            .filter(|(p, f)| !f.refining && next.contains(p) && now - f.start < fade_len())
+            .filter(|(p, f)| !f.refining && next.contains(p))
         {
             groups
                 .entry(*parent)
@@ -9659,12 +9663,13 @@ impl Lod {
                 }
                 continue;
             }
-            let start = match old.get(&parent) {
-                Some(f) if f.refining == refining => f.start,
-                Some(f) => now - fade_len().saturating_sub(now - f.start),
-                None => now,
+            let (start, duration) = match old.get(&parent) {
+                Some(f) if f.refining == refining => (f.start, f.duration),
+                // Reverse at the same coverage, even if the frame budget changed.
+                Some(f) => (now - (f.duration - (now - f.start)), f.duration),
+                None => (now, new_duration),
             };
-            if now - start >= fade_len() {
+            if now - start >= duration {
                 if !refining && log_cuts {
                     self.cut(2, parent, now);
                 }
@@ -9738,7 +9743,7 @@ impl Lod {
             };
             drop(morph_part);
             self.transitions
-                .insert(parent, Fade { fine, refining, start, morph });
+                .insert(parent, Fade { fine, refining, start, duration, morph });
         }
         if !pending.is_empty() {
             let _morph_part = crate::diag::part("lod frontier: morph");
@@ -10343,7 +10348,7 @@ impl Lod {
                 .map(|&key| (key, self.solid_fade(key, now))),
         );
         for (&parent, fade) in &self.transitions {
-            let progress = ((now - fade.start).as_secs_f32() / fade_len().as_secs_f32().max(1e-3)).min(1.0);
+            let progress = ((now - fade.start).as_secs_f32() / fade.duration.as_secs_f32()).min(1.0);
             let detail = if fade.refining { progress } else { 1.0 - progress };
             if detail < 1.0 {
                 out.push((parent, detail - 1.0));
@@ -11714,7 +11719,7 @@ impl Lod {
         }
         if !fade.is_zero() {
             for i in taken {
-                self.fading.insert(i, now);
+                self.fading.insert(i, (now, fade));
             }
         }
         let mut fades_changed = false;
@@ -11729,10 +11734,10 @@ impl Lod {
                 let lo = center - IVec2::splat(half);
                 lo + IVec2::new((sx - lo.x).rem_euclid(w), (sz - lo.y).rem_euclid(w))
             };
-            self.fading.retain(|&i, since| {
+            self.fading.retain(|&i, (since, duration)| {
                 let shown = per_cube || mask[i / 32] >> (i % 32) & 1 != 0;
-                let t = (now - *since).as_secs_f32() / fade.as_secs_f32().max(1e-3);
-                let byte = if !shown || t >= 1.0 { 255 } else { (t * 254.0) as u32 };
+                let t = (now - *since).as_secs_f32() / duration.as_secs_f32();
+                let byte = if !shown || fade.is_zero() || t >= 1.0 { 255 } else { (t * 254.0) as u32 };
                 let word = &mut mask[fades_at + i / 4];
                 let at = (i % 4) * 8;
                 if (*word >> at) & 255 != byte {
