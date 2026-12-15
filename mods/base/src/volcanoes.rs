@@ -23,6 +23,9 @@ static MAGMA: Block = Block::named("magma_block");
 
 /// How much the volcanoes erupt (0 off, 1 calm: the plume and a few bombs, 2 full).
 pub static FX_VOLCANO: Config<i32> = Config::named("fx_volcano");
+/// For shots and checks (a developer row): every volcano erupts this hard (0 to 1) instead of by
+/// its episodes; under 0, by its episodes.
+pub static FX_VOLCANO_ERUPT: Config<f32> = Config::named("fx_volcano_erupt");
 
 /// A lava bomb: a glowing piece of magma (block dust of `magma_block`), flying, falling.
 pub static LAVA_BOMB: Particle = Particle::named("lava_bomb");
@@ -47,6 +50,7 @@ pub const PUFF_RISE: (f32, f32) = (3.0, 6.0);
 
 pub fn register(r: &mut Registry) {
     crate::developer::video(r.config(&FX_VOLCANO).int(2, 0, 2));
+    crate::developer::page(r.config(&FX_VOLCANO_ERUPT).float(-1.0, -1.0, 1.0));
     r.particle(&LAVA_BOMB)
         .life(2.5, 4.5)
         .size(0.5, 1.4)
@@ -212,7 +216,8 @@ fn frame(c: &Client) {
     let full = level as f32 / 2.0;
     let magma = MAGMA.id();
     for (at, crater, site) in list {
-        let e = erupting(site, ticks);
+        let forced = FX_VOLCANO_ERUPT.get();
+        let e = if forced >= 0.0 { forced.min(1.0) } else { erupting(site, ticks) };
         // The plume: always, thicker in an episode.
         s.owed_puffs += PUFFS * (0.35 + 0.65 * e) * dt;
         while s.owed_puffs >= 1.0 {
