@@ -127,11 +127,17 @@ fn tint_color(tint: u32, biome: u32, x: i32, z: i32) -> vec3<f32> {
 
 fn blended_corner(tint: u32, x: i32, z: i32, fallback: vec3<f32>) -> vec3<f32> {
     var sum = vec4(0.0);
+    var ready = 0.0;
     for (var k = 0; k < 4; k++) {
-        sum += column_tint(x - 1 + (k & 1), z - 1 + (k >> 1u), tint, fallback);
+        let sample = column_tint(x - 1 + (k & 1), z - 1 + (k >> 1u), tint, fallback);
+        sum += sample;
+        ready = max(ready, sample.a);
     }
     if sum.a > 0.0 {
-        return sum.rgb / sum.a;
+        // Normalizing four equally young samples cancels their fade. Keep
+        // the face colour until the oldest contributor has fully arrived.
+        // An established neighbour already anchors the average at a seam.
+        return mix(fallback, sum.rgb / sum.a, ready);
     }
     return fallback;
 }
@@ -1492,7 +1498,9 @@ fn forest_vertex(f: u32, c: u32, cube: vec3<i32>, scale: f32, fade: f32) -> Fore
     let yaw = atan2(facing.x, facing.y);
     let angles = vec2(fract(yaw / (2.0 * pi) + 1.0) * f32(FOREST_VIEWS),
         (asin(clamp(normal.y, -1.0, 1.0)) / pi + 0.5) * f32(FOREST_ELEVATIONS - 1u));
-    let weight = smoothstep(vec2(0.25), vec2(0.75), fract(angles));
+    // A narrow angular blend made crowns turn in short jumps. Keep
+    // exact atlas views near the centre of each sector and ease between.
+    let weight = smoothstep(vec2(0.125), vec2(0.875), fract(angles));
     let base = vec2<u32>(angles) + select(vec2(0u), vec2(1u), weight == vec2(1.0));
     out.weight = select(weight, vec2(0.0), weight == vec2(1.0));
     out.frame = vec2(base.x % FOREST_VIEWS, min(base.y, FOREST_ELEVATIONS - 1u));
@@ -1551,7 +1559,10 @@ fn fs_forest(in: ForestOut) -> @location(0) vec4<f32> {
     }
     let size = f32(FOREST_FRAME);
     let footprint = max(length(du), length(dv)) * size;
-    let level = clamp(log2(max(1.0, footprint)), 0.0, log2(size));
+    // The last two atlas levels lose the transparent border. In the
+    // one-texel view the coverage correction can fill the whole quad.
+    // Preserve at least four texels across each individual tree view.
+    let level = clamp(log2(max(1.0, footprint)), 0.0, max(0.0, log2(size) - 2.0));
     let edge = 0.5 * exp2(ceil(level)) / size;
     let scale = vec2(1.0, in.vertical.x);
     let uv = nearest_uv(size, (in.uv - 0.5) * scale + 0.5, du * scale, dv * scale);

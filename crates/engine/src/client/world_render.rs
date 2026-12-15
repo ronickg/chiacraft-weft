@@ -3611,14 +3611,53 @@ impl WorldRenderer {
         self.biome_table = table;
     }
 
-    pub(super) fn upload_tints(
-        &mut self, gpu: &mut dyn Backend, col: IVec2, tints: Box<[u32]>, clear: bool, cache: bool,
-    ) -> usize {
+    fn tint_slot(&self, col: IVec2) -> usize {
         let t = self.tint_tiles as i32;
-        let slot = (col.x.rem_euclid(t) + col.y.rem_euclid(t) * t) as usize;
+        (col.x.rem_euclid(t) + col.y.rem_euclid(t) * t) as usize
+    }
+
+    // Clear before accepting blends, even when optional uploads are over budget.
+    // None means the slot was zeroed at allocation or by a previous clear.
+    // Zero colour words make old history inaccessible until the next blend
+    // writes a fresh owner, clock and history, including for an all-zero water row.
+    pub(super) fn clear_tints(&mut self, gpu: &mut dyn Backend, cols: Vec<IVec2>, stats: &mut super::streaming::Uploads) {
+        stats.clear_columns += cols.len();
+        let mut slots: Vec<_> = cols.into_iter().map(|col| self.tint_slot(col)).collect();
+        slots.retain(|&slot| {
+            if self.water_tints[slot].take().is_none() {
+                stats.skipped += 1;
+                return false;
+            }
+            let index = slot % self.tint_cache.len();
+            self.tint_cache[index] = None;
+            true
+        });
+        if slots.is_empty() {
+            return;
+        }
+        slots.sort_unstable();
+        let words = 256 * crate::content::content().tint_kinds.len();
+        let mut zeros = Vec::<u32>::new();
+        for run in slots.chunk_by(|a, b| *b == *a + 1) {
+            let offset = (self.biome_table.len() + run[0] * words) * 4;
+            // Bound temporary storage even after a teleport.
+            let mut at = offset;
+            for chunk in run.chunks(32) {
+                zeros.resize(chunk.len() * words, 0);
+                gpu.write_buffer(self.biomes, at as u64, bytemuck::cast_slice(&zeros));
+                at += zeros.len() * 4;
+                stats.clear_writes += 1;
+            }
+            stats.bytes += at - offset;
+        }
+    }
+
+    pub(super) fn upload_tints(&mut self, gpu: &mut dyn Backend, col: IVec2, tints: Box<[u32]>, cache: bool) -> usize {
+        let t = self.tint_tiles as i32;
+        let slot = self.tint_slot(col);
         let index = slot % self.tint_cache.len();
         let cached = &mut self.tint_cache[index];
-        if cache && !clear && cached.as_ref().is_some_and(|(owner, prev)| *owner == col && prev == &tints) {
+        if cache && cached.as_ref().is_some_and(|(owner, prev)| *owner == col && prev == &tints) {
             return 0;
         }
         let bytes = tints.len() * 4;
@@ -3629,11 +3668,8 @@ impl WorldRenderer {
         let kinds = tints.len() / 256;
         let water = std::array::from_fn(|i| if kinds >= 3 { tints[i * kinds + 2] } else { 0 });
         let words = tints.len();
-        *cached = (cache && !clear).then_some((col, tints));
+        *cached = cache.then_some((col, tints));
         let last = &mut self.water_tints[slot];
-        if clear {
-            *last = None;
-        }
         let mut history = [0u32; 259];
         if let Some((owner, old)) = last {
             if *owner == col {

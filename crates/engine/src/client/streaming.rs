@@ -182,10 +182,11 @@ impl Admission {
         let finished = self.feedback.finished.load(Relaxed);
         let p90 = if self.p90 == u64::MAX { 513 } else { self.p90 };
         log::info!(target: "frame",
-            "STREAM1 {id} predict={predict} paced={paced} near={near} fallback={fallback} bare={bare} drop_queue={drop_queue} drop_unpack={drop_unpack} drop_finish={drop_finish} early={early} made={made} gone={gone} mode={} limit={} allowed={} queued={} sent={} reserved={} late_rank={} slot_busy={} issued={} retired={} finished={} age90_ms={p90} mesh_queue={meshes} column_queue={columns} tint_read_us={} tint_write_us={} tint_bytes={} tint_skip={} tint_stale={} tint_pending={} mesh_bytes={} mesh_us={} prepare_us={} mesh_limited={}",
+            "STREAM1 {id} predict={predict} paced={paced} near={near} fallback={fallback} bare={bare} drop_queue={drop_queue} drop_unpack={drop_unpack} drop_finish={drop_finish} early={early} made={made} gone={gone} mode={} limit={} allowed={} queued={} sent={} reserved={} late_rank={} slot_busy={} issued={} retired={} finished={} age90_ms={p90} mesh_queue={meshes} column_queue={columns} tint_read_us={} tint_write_us={} tint_bytes={} tint_skip={} tint_stale={} tint_pending={} mesh_bytes={} mesh_us={} prepare_us={} mesh_limited={} tint_clear_columns={} tint_clear_writes={}",
             f.mode, self.limit, f.allowed, f.queued, f.sent, f.reserved, f.late, f.slot_busy as u8,
             self.issued, retired, finished, uploads.read_us, uploads.write_ns / 1000, uploads.bytes, uploads.skipped,
-            uploads.stale, uploads.pending, uploads.mesh_bytes, uploads.mesh_us, uploads.prepare_us, uploads.limited as u8);
+            uploads.stale, uploads.pending, uploads.mesh_bytes, uploads.mesh_us, uploads.prepare_us, uploads.limited as u8,
+            uploads.clear_columns, uploads.clear_writes);
     }
 }
 
@@ -229,6 +230,8 @@ impl Plan {
 pub(super) struct Uploads {
     pub read_us: u128,
     pub write_ns: u128,
+    pub clear_columns: usize,
+    pub clear_writes: usize,
     pub bytes: usize,
     pub skipped: usize,
     pub stale: usize,

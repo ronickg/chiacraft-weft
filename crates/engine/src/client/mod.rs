@@ -3375,7 +3375,14 @@ impl Client {
             reach,
             paced,
             &mut self.stream_uploads,
-            |col, tints, clear| renderer.upload_tints(gpu, col, tints, clear, paced),
+            |update, stats| match update {
+                world::TintUpdate::Clear(cols) => renderer.clear_tints(gpu, cols, stats),
+                world::TintUpdate::Blend(col, tints) => {
+                    let bytes = renderer.upload_tints(gpu, col, tints, paced);
+                    stats.bytes += bytes;
+                    stats.skipped += usize::from(bytes == 0);
+                }
+            },
         );
         self.stream_uploads.read_us = tints_start.elapsed().as_micros().saturating_sub(self.stream_uploads.write_ns / 1000);
         drop(p);

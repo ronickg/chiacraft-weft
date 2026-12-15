@@ -366,6 +366,11 @@ const TINTS_OUT: usize = 2048;
 /// Blended colors of a column: per block (z, x), one per tint kind.
 pub type ColumnTints = [u32];
 
+pub(super) enum TintUpdate {
+    Clear(Vec<IVec2>),
+    Blend(IVec2, Box<ColumnTints>),
+}
+
 impl ClientWorld {
     /// chiacraft (light-compact): every 10 s, how the loaded cubes hold their light and what it
     /// takes (`cube::LightCensus`), against what 32 bits a block took.
@@ -1543,18 +1548,16 @@ impl ClientWorld {
         reach: i32,
         paced: bool,
         stats: &mut super::streaming::Uploads,
-        mut upload: impl FnMut(IVec2, Box<ColumnTints>, bool) -> usize,
+        mut upload: impl FnMut(TintUpdate, &mut super::streaming::Uploads),
     ) {
         let start = Instant::now();
         let budget = Duration::from_secs_f64(super::streaming::setting("core:stream_tint_ms", 0.5) / 1000.0);
         let cap = super::streaming::setting("core:stream_tint_kib", 256.0) as usize * 1024;
         let max_write = (256 * content().tint_kinds.len() + 259) * 4;
-        let mut write = |c, t, clear, stats: &mut super::streaming::Uploads| {
+        let mut write = |update, stats: &mut super::streaming::Uploads| {
             let t0 = Instant::now();
-            let bytes = upload(c, t, clear);
+            upload(update, stats);
             stats.write_ns += t0.elapsed().as_nanos();
-            stats.bytes += bytes;
-            stats.skipped += usize::from(bytes == 0);
         };
         if !tint_thread() {
             // As before: the frame thread blends on the shared pool and waits for it.
@@ -1575,7 +1578,7 @@ impl ClientWorld {
         // from the far side of the view that had the slot (a color pop at the cube front, and after a
         // teleport). Blends that come this frame are uploaded after it.
         if !self.tints_new.is_empty() {
-            let zero: Box<ColumnTints> = vec![0u32; 256 * content().tint_kinds.len()].into_boxed_slice();
+            let mut clear = Vec::new();
             self.tints_new.retain(|&c| {
                 if !self.columns.contains_key(&c) {
                     return false;
@@ -1583,9 +1586,12 @@ impl ClientWorld {
                 if !in_reach(c) {
                     return true;
                 }
-                write(c, zero.clone(), true, stats);
+                clear.push(c);
                 false
             });
+            if !clear.is_empty() {
+                write(TintUpdate::Clear(clear), stats);
+            }
         }
         // chiacraft (tint-stall, 12-06): what the tints thread blended since. One that left the
         // window meanwhile would land on another column's slot: it is blended again when back.
@@ -1605,7 +1611,7 @@ impl ClientWorld {
                 if !self.columns.contains_key(&col) || self.tints_dirty.contains(&col) {
                     stats.stale += 1;
                 } else if in_reach(col) {
-                    write(col, t, false, stats);
+                    write(TintUpdate::Blend(col, t), stats);
                 } else {
                     self.tints_dirty.insert(col);
                 }
@@ -1669,7 +1675,7 @@ impl ClientWorld {
                     .map(|(c, _, around, t)| (c, blend_tints(&around, t.as_deref().map(|t| t.as_slice()))))
                     .collect();
                 for (c, t) in done {
-                    write(c, t, false, stats);
+                    write(TintUpdate::Blend(c, t), stats);
                 }
             }
         }
