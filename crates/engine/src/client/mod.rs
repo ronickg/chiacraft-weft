@@ -1259,6 +1259,7 @@ pub struct Client {
     pub motion_out: u32,
     /// The camera the last frame was drawn with, for the backend's upscaler (`upscale_camera`).
     pub frame_camera: Option<FrameCamera>,
+    world_extent: (u32, u32),
     /// Seconds until the next dust piece from the block being hit.
     hit_dust: f32,
     /// Sounds to play this frame (from the server and from here).
@@ -1716,6 +1717,7 @@ impl Client {
             exposure_last: 0,
             motion_out: 0,
             frame_camera: None,
+            world_extent: (0, 0),
             hit_dust: 0.0,
             sounds: Vec::new(),
             soundscape: acoustics::Soundscape::default(),
@@ -3355,7 +3357,34 @@ impl Client {
         log::info!(target: "load", "textures preloaded: {n} in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
     }
 
+    fn radiance_reach(&self, pt: bool) -> i32 {
+        if self.render.uses_radiance
+            && self.has_world()
+            && shadow_setting("core:radiance_cascades", 0.0) > 0.5
+            && !(pt && shadow_setting("core:path_traced", 0.0) > 0.5)
+        {
+            shadow_setting("core:radiance_distance", 17.0) as i32
+        } else {
+            0
+        }
+    }
+
     pub(crate) fn trace_streaming(&self, id: u64) {
+        // Same submission ID as STREAM1. A requested probe volume can be
+        // unavailable while its worker catches up with the camera.
+        let pt = self.render.pt_ready();
+        log::info!(target: "frame",
+            "GRAPHICS1 {id} width={} height={} view={} lod={} cap={} vsync={} pack={} plain={} rt={} reflect={} pt={} rc={} reach={} bound={} fg={} dlss={}",
+            self.world_extent.0, self.world_extent.1, self.view_radius,
+            shadow_setting("core:lod_distance", 0.0) as i32,
+            crate::settings::fps_limit(), crate::settings::vsync() as u8,
+            crate::packs::in_use() as u8, crate::app::api::plain() as u8,
+            self.render.rt_traced() as u8, self.render.rt_reflects() as u8,
+            (pt && shadow_setting("core:path_traced", 0.0) > 0.5) as u8,
+            (shadow_setting("core:radiance_cascades", 0.0) > 0.5) as u8,
+            self.radiance_reach(pt), (self.radiance.scene[0] > 0.0) as u8,
+            shadow_setting("core:frame_gen", 0.0) as i32, shadow_setting("core:dlss", 0.0) as i32,
+        );
         let cover = self.lod.trace_cover(&self.render_camera(), self.view_radius);
         self.gpu_terrain.admission.trace(
             id, &self.stream_uploads, &self.stream_settle, self.meshes.len(), self.col_wait.len(), cover, self.render.far_upload_stats(),
@@ -5875,11 +5904,8 @@ impl Client {
         let storm_on = crate::packs::in_use() && !crate::app::api::plain() && self.has_world();
         let sun = self.sun();
         self.storms.frame(gpu, storm_on, cam.pos, &self.world, &self.lod, field, sun, self.frame_dt);
-        let probes = self.render.uses_radiance
-            && self.has_world()
-            && shadow_setting("core:radiance_cascades", 0.0) > 0.5
-            && !(pt && shadow_setting("core:path_traced", 0.0) > 0.5);
-        let reach = if probes { shadow_setting("core:radiance_distance", 17.0) as i32 } else { 0 };
+        self.world_extent = (frame.width, frame.height);
+        let reach = self.radiance_reach(pt);
         self.radiance.frame(gpu, reach, cam.pos, &self.world, &self.sky.assets);
         self.data_textures.frame(gpu);
         let mut scene = self.scene(&cam, frame);

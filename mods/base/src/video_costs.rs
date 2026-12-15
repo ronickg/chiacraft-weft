@@ -304,7 +304,8 @@ fn on_phone() -> bool {
 
 /// Where the measured costs hold: the GPU, the window's size, the render scale and the view.
 fn signature(window: [u32; 2]) -> String {
-    format!("{}|{}x{}|s{:.2}|v{}", GPU_NAME.get(), window[0], window[1], RENDER_SCALE.get(), VIEW.get())
+    format!("{}|{}x{}|s{:.2}|v{}|{}", GPU_NAME.get(), window[0], window[1],
+        RENDER_SCALE.get(), VIEW.get(), crate::video::cost_context())
 }
 
 /// A cost on a row.

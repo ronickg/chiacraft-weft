@@ -134,7 +134,7 @@ pub(crate) fn preset_fps_now(window: [u32; 2]) -> Option<i64> {
         crate::video_costs::Cost::None => 0.0,
     };
     let mut delta = 0.0;
-    for i in [ROW_RENDER_SCALE, ROW_VIEW, ROW_LOD] {
+    for i in [ROW_VIEW, ROW_LOD] {
         delta += ms(ROWS[i].key, values[i]) - ms(ROWS[i].key, (ROWS[i].get)());
     }
     for (f, row) in FEATURE_ROWS.iter().enumerate() {
@@ -362,23 +362,8 @@ struct Row {
     shown: fn(f64) -> (String, i64),
 }
 
-/// The presets (Ronald, 11-24: "The normal user is more like setting how, low, high, max, ultra",
-/// and "all those things need their own quality setting as well"): each sets the player's rows
-/// (`ROWS`: render scale, view, distant terrain, vsync, frame cap) and every feature's quality row
-/// (`FEATURES`) to its step. Low, Medium, High and Max here, then Phone and Ultra (`PHONE`,
-/// `ULTRA`); 4 is Custom. The look is always on: no feature's lowest step is off (Look's table,
-/// `notes/STYLE.md` "The look is always on").
-const PRESETS: [[f64; 5]; 4] = [
-    // scale view lod   vsync cap
-    // Low's distant terrain 128 (12-04, bliss-medium): at 64 the vista's far shore and jungle were
-    // gone, an empty hazy sea; 128 brings them back for +1.5-1.8 ms on the 3060 laptop at half scale
-    // (192: +3). The Phone keeps 64 (its own sweep).
-    [0.5, 6.0, 128.0, 1.0, 60.0],
-    // Medium native (Auto: 1 at 1080p; Ronald 12-04: "3060 shouldn't require [upscalers]").
-    [0.0, 8.0, 128.0, 1.0, 60.0],
-    [0.0, 12.0, 192.0, 1.0, 0.0],
-    [1.0, 16.0, 256.0, 1.0, 0.0],
-];
+// Player rows, detail controls and feature steps shared with stream_profile.py.
+include!(concat!(env!("OUT_DIR"), "/presets.rs"));
 const PRESET_NAMES: [&str; 4] = ["low", "medium", "high", "max"];
 
 /// The Phone preset (`QUALITY` 5; Ronald, 11-06: "Yes, make the preset"), offered on a phone and
@@ -387,21 +372,14 @@ const PRESET_NAMES: [&str; 4] = ["low", "medium", "high", "max"];
 const PHONE: usize = 5;
 const PHONE_PRESET: [f64; 5] = [0.5, 6.0, 64.0, 1.0, 60.0];
 
-/// The Ultra preset (`QUALITY` 6; called Max until 11-24, when Max became the step under it):
-/// every feature at its top, traced where the GPU traces rays, a view of 32 chunks and distant
-/// terrain to 512, then the extras (`ultra_extras`). Allowed past the Mac's budget: the PC benches
-/// it (Ronald, 11-06: "I want to test with always sort of the maximum settings on because that's
-/// sort of our benchmark"). The PC queue's `--preset max` (tester-tools/t2/t2q.py) is this list
-/// under its old name: change both together.
+// Saved quality id 4 means Custom and 5 means Phone. Ultra is column 4.
 const ULTRA: usize = 6;
-const ULTRA_PRESET: [f64; 5] = [1.0, 32.0, 512.0, 1.0, 0.0];
 
 /// Preset `q`'s player rows.
 fn preset(q: usize) -> Option<&'static [f64; 5]> {
     match q {
         PHONE => Some(&PHONE_PRESET),
-        ULTRA => Some(&ULTRA_PRESET),
-        _ => PRESETS.get(q),
+        _ => PRESETS.get(preset_step(q)?),
     }
 }
 
@@ -582,95 +560,13 @@ const ROWS: [Row; 7] = [
 /// A feature's steps, Low to Ultra (`video.base.value.<name>`).
 const STEP_NAMES: [&str; 5] = ["low", "medium", "high", "max", "ultra"];
 
-/// A feature's quality row (Ronald, 11-24: "shadows have a quality setting, like all those things
-/// need their own quality setting as well"): the parts it sets (`PARTS`' keys, the Developer
-/// screen's rows) and their values at each step, Low to Ultra. Its cost is its parts' costs.
 struct Feature {
     key: &'static str,
-    parts: &'static [&'static str],
-    steps: [&'static [f64]; 5],
 }
 
-/// The features' rows on the Video screen, from Look's table (11-24: Phone and Low the same, then
-/// Medium, High, Max and Ultra). A traced part runs only where the GPU traces rays (`runs`).
-const FEATURES: [Feature; 7] = [
-    // The sun's shadows: near (1) or near and far (2), their map's size, how far they reach
-    // (blocks), contact shadows; traced from High on an RTX card (`rtx`; Ronald, 11-25: "Ray trace
-    // lighting, ray trace reflections, ray trace shadows ... all of those should be like toggled
-    // on"), soft-edged from Max; at Ultra on any GPU that traces rays.
-    Feature {
-        key: "shadow_quality",
-        // shadow_warp: Bliss's bent near map from Low up (its far-face darkening fixed in 58187c200;
-        // PC run w2, 11-26: coast dE 18.3 on against 18.7 off).
-        parts: &["shadows", "shadow_size", "shadow_reach", "contact", "rt_shadows", "shadow_warp"],
-        steps: [
-            // Low and Medium reach as far as their grass (view x 16: 96, 128), so no tuft stands
-            // unshadowed past the sharp map (12-04; 5090 alone: Medium 128 against 96 +0.09 ms).
-            &[1.0, 1024.0, 96.0, 1.0, 0.0, 0.0],
-            &[1.0, 1024.0, 128.0, 1.0, 0.0, 1.0],
-            &[2.0, 2048.0, 192.0, 1.0, 1.0, 1.0],
-            &[2.0, 4096.0, 192.0, 2.0, 2.0, 1.0],
-            &[2.0, 4096.0, 192.0, 2.0, 2.0, 1.0],
-        ],
-    },
-    // Reflections on water and glass: the screen's, low or full; traced from High on an RTX card,
-    // at Ultra on any GPU that traces rays.
-    Feature {
-        key: "reflect_quality",
-        parts: &["reflect", "rt_reflections"],
-        steps: [&[1.0, 0.0], &[1.0, 0.0], &[2.0, 1.0], &[2.0, 1.0], &[2.0, 1.0]],
-    },
-    // The light in the air: the mist's light, its detail (`core:froxels`) and the light shafts.
-    Feature {
-        key: "air_quality",
-        parts: &["volume", "mist_volume", "shafts"],
-        steps: [&[1.0, 1.0, 1.0], &[1.0, 1.0, 1.0], &[2.0, 2.0, 1.0], &[2.0, 2.0, 2.0], &[2.0, 2.0, 2.0]],
-    },
-    // The far shade from the sky between far crowns and at the foot of far steps.
-    Feature { key: "shade_quality", parts: &["far_ao"], steps: [&[1.0], &[1.0], &[2.0], &[2.0], &[2.0]] },
-    // Bloom: its glow's levels, four (1) or eight (2) (Look, 11-24; eight as Bliss's reach, 11-26).
-    // The depth of field was its second part until 12-05: now off in every preset, the player's own
-    // Lens row.
-    Feature { key: "bloom_quality", parts: &["bloom_levels"], steps: [&[1.0], &[1.0], &[1.0], &[2.0], &[2.0]] },
-    // The screen effects' half-size parts (1) or every effect at full size (0): a cost row, which
-    // the benches may move (Look, 11-24). With them the soft clouds' trace, half size each way (2)
-    // or one ray per pixel (1) at Max and Ultra, as Bliss's (gap table "March resolution", 11-26:
-    // half size softened their edges and grain into a 2 x 2 box after TAA).
-    Feature {
-        key: "effect_quality",
-        // And the one fog's march at half size each way at Low and Medium (`fog_res` 2), full from High up;
-        // the bloomy fog's march in 4 steps at Low and Medium (`bloomy_fog_res` 2, "fast"), all 8 from High
-        // up (Ronald, 12-05: "Low and Medium"; laptop at Medium -0.6 to -0.7 ms each, pictures within the
-        // noise: effects-cost fx3, fx5, lap4, lap11).
-        parts: &["effect_detail", "cloud_res", "fog_res", "bloomy_fog_res"],
-        steps: [&[1.0, 2.0, 2.0, 2.0], &[1.0, 2.0, 2.0, 2.0], &[0.0, 2.0, 1.0, 1.0], &[0.0, 1.0, 1.0, 1.0], &[0.0, 1.0, 1.0, 1.0]],
-    },
-    // Material maps (LabPBR `_n`/`_s`; Ronald, 11-27: bumps and roughness "allows for cooler 3d
-    // blocks, parallax effect etc"): normal maps and the shine on in every preset; parallax off at
-    // Low and Medium, then low, high, ultra. Costs nothing where no texture has the maps.
-    Feature {
-        key: "material_quality",
-        // The textures' subsurface (`mat_sss`) from Medium up.
-        parts: &["mat_normals", "mat_specular", "mat_pom", "mat_sss"],
-        steps: [&[1.0, 1.0, 0.0, 0.0], &[1.0, 1.0, 0.0, 1.0], &[1.0, 1.0, 1.0, 1.0], &[1.0, 1.0, 2.0, 1.0], &[1.0, 1.0, 3.0, 1.0]],
-    },
-];
-
-/// Whether this GPU runs a part: the traced ones only where it traces rays, never on a phone.
-fn runs(key: &str) -> bool {
-    !key.starts_with("rt_") || (GPU_RAY_QUERY.get() && !on_phone())
-}
-
-/// An RTX card: rays traced and DLSS (`dlss::available`). The presets under Ultra trace here only
-/// (as the big RTX games turn ray tracing on by default there); elsewhere ray tracing is Ultra's.
+// The developer cost sweep must never compile tracing on unsupported hardware.
 fn rtx() -> bool {
     GPU_RAY_QUERY.get() && !on_phone() && crate::dlss::available()
-}
-
-/// Whether feature step `step` runs part `key` here (traced parts never come from a step: they
-/// are opt-in, `feature_parts`).
-fn runs_at(key: &str, step: usize) -> bool {
-    runs(key) && (!key.starts_with("rt_") || step >= 4 || rtx())
 }
 
 fn part(key: &str) -> &'static Row {
@@ -680,23 +576,15 @@ fn part(key: &str) -> &'static Row {
         .expect("a feature's part is in PARTS")
 }
 
-/// What feature `key`'s step sets each of its parts to here (a part this GPU doesn't run, 0), or
-/// None if `key` is no feature (`video_costs` sums a feature's cost from these).
+/// Feature settings shared with the cost estimator. Tracing is opt-in
+/// and deliberately has no steps in the table.
 pub(crate) fn feature_parts(key: &str, step: usize) -> Option<Vec<(&'static str, f64)>> {
-    let f = FEATURES.iter().find(|f| f.key == key)?;
-    f.steps.get(step)?;
-    Some(
-        f.parts
-            .iter()
-            .enumerate()
-            // Ray tracing is experimental and opt-in (Ronald, 12-02: "keep the raytracing stuff
-            // disabled even when selecting the Ultra preset, has to manually be enabled"): no
-            // feature step or preset sets a traced part, and a traced part never makes a step
-            // Custom. Its rows on the Video screen switch it on.
-            .filter(|&(_, &k)| !k.starts_with("rt_"))
-            .map(|(i, &k)| (k, if runs_at(k, step) { f.steps[step][i] } else { 0.0 }))
-            .collect(),
-    )
+    STEP_NAMES.get(step)?;
+    let parts: Vec<_> = QUALITY_PARTS.iter()
+        .filter(|(group, _, _)| *group == key)
+        .map(|&(_, row, values)| (row, values[step]))
+        .collect();
+    (!parts.is_empty()).then_some(parts)
 }
 
 /// Whether feature `f`'s parts all hold step `s`'s values.
@@ -800,11 +688,14 @@ fn in_pack(key: &str) -> bool {
 
 /// The Shader settings page's groups: a heading, then its parts (`PARTS` rows) under the group's
 /// effect (`FEATURES`, the step a preset sets), if it has one.
-const SHADER_PARTS: [(&str, &[&str], Option<&str>); 7] = [
-    ("shadows", &["shadow_far", "far_tree_shadows", "lamp_shadows"], Some("shadow_quality")),
-    ("shade", &["leaf_holes", "leaf_light", "radiance_cascades", "radiance_distance"], Some("shade_quality")),
-    ("air", &["mist_banks", "cloud_shadows", "fog_strength", "lamp_mist"], Some("air_quality")),
-    ("water", &["wet_mirror"], Some("reflect_quality")),
+const SHADER_PARTS: [(&str, &[&str], Option<&str>); 10] = [
+    ("shadows", &["shadows", "contact", "shadow_far", "far_tree_shadows", "lamp_shadows"], Some("shadow_quality")),
+    ("lighting", &["radiance_cascades", "radiance_distance"], None),
+    ("shade", &["leaf_holes", "leaf_light"], Some("shade_quality")),
+    ("sky", &["cloud_shadows", "cloud_res"], None),
+    ("air", &["volume", "mist_volume", "shafts", "mist_banks", "fog_strength", "lamp_mist"], Some("air_quality")),
+    ("water", &["reflect", "wet_mirror"], Some("reflect_quality")),
+    ("effects", &["fog_res", "bloomy_fog_res"], Some("effect_quality")),
     ("picture", &["hdr"], Some("bloom_quality")),
     ("materials", &[], Some("material_quality")),
     // The camera's lens: each its own row (new-settings, 12-05), all off in every preset (the depth
@@ -846,18 +737,55 @@ fn pack_off_line(ui: &mut Ui, t: f32, key: &str) {
     }
 }
 
+// Keep the user's choices across pack switches and temporary overrides.
+// Hybrid shadows and reflections can coexist with the local light volume.
+fn inactive(key: &str) -> Option<&'static str> {
+    if traced(key) && (!GPU_RAY_QUERY.get() || on_phone()) {
+        return Some("video.base.unavailable");
+    }
+    if crate::mc_look::on() && looks_off(key) {
+        return Some("video.base.mc_look.off_short");
+    }
+    if crate::shaderpack::off() && in_pack(key) {
+        return Some("video.base.pack_off_short");
+    }
+    match key {
+        "radiance_cascades" | "radiance_distance" if PATH_TRACED.get() && GPU_RAY_QUERY.get() =>
+            Some("video.base.paused_pt"),
+        "radiance_distance" if !RADIANCE_CASCADES.get() => Some("video.base.needs_rc"),
+        "shadow_far" | "far_tree_shadows" if SHADOWS.get() < 2 => Some("video.base.needs_far"),
+        "cloud_res" if !SOFT_CLOUDS.get() => Some("video.base.needs_clouds"),
+        _ => None,
+    }
+}
+
+pub(crate) fn cost_context() -> String {
+    format!("v2|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        weft_sdk::settings::SHADER_PACK.get(), LOD.get(), DLSS.get(), AA.get(),
+        PATH_TRACED.get(), RT_SHADOWS.get(), RT_REFLECTIONS.get(),
+        RADIANCE_CASCADES.get(), RADIANCE_DISTANCE.get())
+}
+
 /// What a row's cost cell says instead of its cost: a value waiting for the next start, a row the
 /// Minecraft look turns off (it said so in place of what the row does, mc-look), or one only the
 /// shader pack draws while it is off.
 fn row_note(key: &str) -> Option<&'static str> {
     if waiting(key) {
         Some("video.base.after_restart_short")
-    } else if crate::mc_look::on() && looks_off(key) {
-        Some("video.base.mc_look.off_short")
-    } else if crate::shaderpack::off() && in_pack(key) {
-        Some("video.base.pack_off_short")
     } else {
-        None
+        inactive(key)
+    }
+}
+
+fn lighting_note() -> &'static str {
+    if crate::shaderpack::off() || crate::mc_look::on() {
+        "video.base.pack_off_short"
+    } else if PATH_TRACED.get() && GPU_RAY_QUERY.get() {
+        "video.base.mode_path"
+    } else if RADIANCE_CASCADES.get() {
+        "video.base.mode_rc"
+    } else {
+        "video.base.mode_raster"
     }
 }
 
@@ -899,10 +827,10 @@ fn apply(p: usize) {
     PT_CACHE_FILL.set(if p == ULTRA || p == 3 { 2 } else { 1 });
     // Anisotropic filtering 16x at Max and Ultra, 8x (as the samplers had before the row) below
     // (Manager, 12-05: Max is never below Ultra). Like the row, it takes effect at the next start.
-    ANISOTROPY.set(if p == ULTRA || p == 3 { 16 } else { 8 });
+    ANISOTROPY.set(ANISOTROPY_STEPS[at] as i32);
     // Fine far tiles held while flying 40 blocks a second and up only at Low and on the Phone (lod-backpressure;
     // Manager 12-07: Medium and up keep their detail in flight, Max and Ultra never coarser).
-    LOD_FINE_SPEED.set(if p == 0 || p == PHONE { 40.0 } else { 0.0 });
+    LOD_FINE_SPEED.set(LOD_FINE_SPEED_STEPS[at]);
     if p == ULTRA {
         crate::dlss::AUTO.set(false);
         ultra_extras();
@@ -1198,9 +1126,11 @@ fn fantasy_caps(q: usize, bloom_up: bool) {
 /// Runs `f`, and builds the screen again when it moved the quality (a preset chosen, a row making
 /// it Custom): a mod's screen is built once, and the presets' buttons show which one is on.
 fn quality_changing(c: &ClientView, f: impl FnOnce()) {
-    let was = QUALITY.get();
+    let state = || (QUALITY.get(), PATH_TRACED.get(), RADIANCE_CASCADES.get(),
+        SOFT_CLOUDS.get(), SHADOWS.get(), crate::shaderpack::off(), crate::mc_look::on());
+    let was = state();
     f();
-    if QUALITY.get() != was {
+    if state() != was {
         c.client().rebuild_screen();
     }
 }
@@ -1245,7 +1175,12 @@ fn step_fantasy_master(dir: i32) {
 
 fn row_ui(ui: &mut Ui, t: f32, rows: &'static [Row], i: usize, step: fn(usize, i32)) {
     let row = &rows[i];
-    crate::settings_ui::row(
+    let change = move |c: &ClientView, dir| {
+        if inactive(row.key).is_none() {
+            quality_changing(c, || step(i, dir));
+        }
+    };
+    crate::settings_ui::dimmed(inactive(row.key).is_some(), || crate::settings_ui::row(
         ui,
         t,
         &format!("video.base.{}", row.key),
@@ -1258,11 +1193,11 @@ fn row_ui(ui: &mut Ui, t: f32, rows: &'static [Row], i: usize, step: fn(usize, i
                 out.set(&format!("video.base.value.{k}"), &[Arg::Int(n)]);
             }
         },
-        move |c| quality_changing(c, || step(i, -1)),
-        move |c| quality_changing(c, || step(i, 1)),
+        move |c| change(c, -1),
+        move |c| change(c, 1),
         // What its value costs here (`video_costs`); "after a restart" while it waits for one.
         |ui| crate::video_costs::cost_cell(ui, t, row.key, row.get, row_note),
-    );
+    ));
 }
 
 /// Every part the features set, and the parts no feature steps, each a row of its own on the
@@ -1896,6 +1831,9 @@ pub(crate) fn measured_rows(tab: crate::video_costs::Tab) -> Vec<crate::video_co
     let pick = |rows: &'static [Row], keys: &[(&str, f32)]| -> Vec<Measured> {
         rows.iter()
             .filter_map(|r| {
+                if inactive(r.key).is_some() || waiting(r.key) {
+                    return None;
+                }
                 let settle = keys.iter().find(|k| k.0 == r.key)?.1;
                 Some(Measured { key: r.key, values: r.values.to_vec(), get: r.get, set: r.set, settle })
             })
@@ -2202,7 +2140,7 @@ pub fn register(r: &mut Registry) {
                 row_ui(ui, t, &LOOK_ROWS, 0, step_look);
                 row_ui(ui, t, &LEAVES_ROWS, 0, step_leaves);
                 group_heading(ui, t, "distance");
-                for i in [ROW_RENDER_SCALE, ROW_VIEW, ROW_LOD] {
+                for i in [ROW_VIEW, ROW_LOD] {
                     row_ui(ui, t, &ROWS, i, step);
                 }
                 // The distant terrain's detail: the engine's, so here with the pack on or off.
@@ -2290,6 +2228,9 @@ pub fn register(r: &mut Registry) {
                 crate::settings_ui::dimmed(crate::shaderpack::off(), || {
                     for (group, parts, feature) in SHADER_PARTS.iter() {
                         group_heading(ui, t, group);
+                        if *group == "lighting" {
+                            crate::settings_ui::note(ui, t, lighting_note());
+                        }
                         if let Some(i) = feature.and_then(|k| FEATURE_ROWS.iter().position(|r| r.key == k)) {
                             row_ui(ui, t, &FEATURE_ROWS, i, step_feature);
                         }

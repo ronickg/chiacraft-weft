@@ -20,7 +20,7 @@ Q = "~/looktest/queue"
 FIX = '3ae9c6e1'   # run-config fix in dev: /rule takes 0/1/true/false there
 MAX_CONFIG = ("core:render_scale=1,core:shadows=2,core:shadow_size=4096,base:fx_reflect=2,base:fx_contact=2,base:fx_volume=2,base:fx_shafts=2,"
               "core:lod_distance=512,core:hdr_world=1,core:aa=1,core:froxels=2,core:cloud_shadows=1,core:bloom=2,core:shadow_far=0,core:post_low=0,"
-              "base:look_leaf_holes=1,core:rt_shadows=1,base:fx_wind_life=3,core:soft_clouds=1")   # the Max preset (the benchmark default); a second --config replaces the first
+              "base:look_leaf_holes=1,core:rt_shadows=0,core:rt_reflections=0,core:path_traced=0,base:fx_wind_life=3,core:soft_clouds=1")   # the Max preset (the benchmark default); a second --config replaces the first
 
 
 def ssh(cmd, inp=None):
