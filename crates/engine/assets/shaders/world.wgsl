@@ -1434,8 +1434,21 @@ fn lod_fade_visible(fade: f32, pixel: vec2<f32>) -> bool {
     return threshold < fade;
 }
 
+// Forest atlases contain already tinted, directionally shaded views.
+// The view indices and their weights are uniform over the entire tree.
+struct ForestOut {
+    @builtin(position) @invariant clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) rel: vec3<f32>,
+    @location(2) @interpolate(flat) layer: u32,
+    @location(3) @interpolate(flat) fade: f32,
+    @location(4) @interpolate(flat) frame: vec2<u32>,
+    @location(5) @interpolate(flat) weight: vec2<f32>,
+    @location(6) @interpolate(flat) vertical: vec2<f32>,
+}
+
 @vertex
-fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> ForestOut {
     let data = u32(origins[ii].w);
     let scale = exp2(f32((data >> LOD_DRAW_SCALE_SHIFT) & LOD_DRAW_SCALE_MASK));
     let fade = f32(data & LOD_DRAW_FADE_MASK) / f32(LOD_DRAW_FADE_MASK) * 3.0 - 1.0;
@@ -1445,14 +1458,14 @@ fn vs_forest(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
 // chiacraft (far-tree-cover #9, 12-07): a GPU-made far tile's groves (`terrain.wgsl` `far_trees`),
 // after its samples, six vertices a grove, x/z in sixteenths of the tile's step.
 @vertex
-fn vs_forest_far(@builtin(vertex_index) vi: u32) -> VOut {
+fn vs_forest_far(@builtin(vertex_index) vi: u32) -> ForestOut {
     let tri = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
     let f = far_draw.base + FAR_TILE_TREES_AT + 4u + (vi / 6u) * 4u;
     return forest_vertex(f, tri[vi % 6u], far_draw.cube, f32(far_draw.step) / 16.0, far_draw.fade);
 }
 
 // A tree record's quad corner `c` (upstream Weft's `vs_forest`, chiacraft: shared with `vs_forest_far`).
-fn forest_vertex(f: u32, c: u32, cube: vec3<i32>, scale: f32, fade: f32) -> VOut {
+fn forest_vertex(f: u32, c: u32, cube: vec3<i32>, scale: f32, fade: f32) -> ForestOut {
     let xz = records[f];
     let y = records[f + 1u];
     let radius = bitcast<f32>(records[f + 2u]);
@@ -1462,83 +1475,104 @@ fn forest_vertex(f: u32, c: u32, cube: vec3<i32>, scale: f32, fade: f32) -> VOut
     let rel = finish(center, vec4<i32>(cube, 0)).xyz;
     // Select the view in object space. Coarse groves are wider but keep their physical height.
     let normal = normalize(-rel / half);
-    let yaw = atan2(normal.x, select(1.0, normal.z, dot(normal.xz, normal.xz) > 1e-12));
-    let right = vec3(cos(yaw), 0.0, -sin(yaw));
+    let horizontal = length(normal.xz);
+    let facing = select(vec2(0.0, 1.0), normal.xz / max(horizontal, 1e-6), horizontal > 1e-6);
+    let right = vec3(facing.y, 0.0, -facing.x);
     let up = cross(normal, right);
     let corner = array<vec2<f32>, 4>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0))[c];
     let offset = (right * corner.x + up * corner.y) * sqrt(3.0) * half;
-    var out: VOut;
+    var out: ForestOut;
     out.rel = rel + offset;
     out.clip = scene.view_proj * vec4(out.rel, 1.0);
     out.uv = corner * vec2(0.5, -0.5) + 0.5;
-    // chiacraft (terrain-wins): the high 16 bits are the tree's biome + 1 (`instance_atlas`).
     out.layer = records[f + 3u] & 0xffffu;
-    out.backed = bitcast<u32>(fade);
-    out.light = vec4(1.0, 0.0, 0.0, 0.0);
-    out.color = vec3(1.0);
-    out.glow = 0xffffffffu;
+    out.fade = fade;
+
     let pi = 3.14159265;
-    // Both coordinates are constant across the primitive. Interpolate the four enclosing views.
-    out.blend = fract(yaw / (2.0 * pi) + 1.0) * f32(FOREST_VIEWS);
-    out.size = (asin(clamp(normal.y, -1.0, 1.0)) / pi + 0.5) * f32(FOREST_ELEVATIONS - 1u);
+    let yaw = atan2(facing.x, facing.y);
+    let angles = vec2(fract(yaw / (2.0 * pi) + 1.0) * f32(FOREST_VIEWS),
+        (asin(clamp(normal.y, -1.0, 1.0)) / pi + 0.5) * f32(FOREST_ELEVATIONS - 1u));
+    let weight = smoothstep(vec2(0.25), vec2(0.75), fract(angles));
+    let base = vec2<u32>(angles) + select(vec2(0u), vec2(1u), weight == vec2(1.0));
+    out.weight = select(weight, vec2(0.0), weight == vec2(1.0));
+    out.frame = vec2(base.x % FOREST_VIEWS, min(base.y, FOREST_ELEVATIONS - 1u));
+
+    // In the orthographic bake a vertical trunk projects to cos(pitch)
+    // times its height. Align it in both rows before blending. Ease out
+    // above 30 degrees as the top of the crown takes over the silhouette.
+    let rows = vec2(f32(out.frame.y)) + vec2(0.0, 1.0);
+    let projected = sin(rows * (pi / f32(FOREST_ELEVATIONS - 1u)));
+    let correction = smoothstep(0.70710678, 0.8660254, horizontal);
+    out.vertical = mix(vec2(1.0), projected / max(horizontal, 0.70710678), correction);
     return out;
 }
 
-fn forest_view(layer: u32, local: vec2<f32>, frame: vec2<u32>, level: f32) -> vec4<f32> {
-    // A view has no padding in the atlas. Clamping both mips to the
-    // coarser inset moves the finer sample abruptly at each integer LOD.
-    // Keep hardware trilinear filtering where neither footprint crosses
-    // the view boundary. At the border, clamp and blend the two separately.
+// The atlas has no padding. Share a clamped footprint between both yaw
+// views, keeping trilinear filtering wherever it cannot cross a border.
+struct ForestSample {
+    uv: vec2<f32>,
+    coarse: vec2<f32>,
+    level: f32,
+    fraction: f32,
+}
+
+fn forest_view(layer: u32, frame: vec2<u32>, tap: ForestSample) -> vec4<f32> {
     let grid = vec2(f32(FOREST_VIEWS), f32(FOREST_ELEVATIONS));
     let origin = vec2<f32>(frame);
-    let edge = 0.5 * exp2(ceil(level)) / f32(FOREST_FRAME);
-    let coarse = clamp(local, vec2(edge), vec2(1.0 - edge));
-    if fract(level) > 0.0 && any(local != coarse) {
-        let fine = clamp(local, vec2(0.5 * edge), vec2(1.0 - 0.5 * edge));
-        let a = textureSampleLevel(textures[layer], linear_mipped, (origin + fine) / grid, floor(level));
-        let b = textureSampleLevel(textures[layer], linear_mipped, (origin + coarse) / grid, ceil(level));
-        let blended = mix(a, b, fract(level));
-        return vec4(blended.rgb * blended.a, blended.a);
+    var p = textureSampleLevel(textures[layer], linear_mipped, (origin + tap.uv) / grid, tap.level);
+    if tap.fraction > 0.0 {
+        let q = textureSampleLevel(textures[layer], linear_mipped, (origin + tap.coarse) / grid, tap.level + 1.0);
+        p = mix(p, q, tap.fraction);
     }
-    let p = textureSampleLevel(textures[layer], linear_mipped, (origin + coarse) / grid, level);
     return vec4(p.rgb * p.a, p.a);
 }
 
-// Only views near an angular boundary need blending. This preserves small branches at
-// magnification and skips the other texture reads when a single view describes the tree.
-fn forest_row(layer: u32, uv: vec2<f32>, frame: vec2<u32>, weight: f32, level: f32) -> vec4<f32> {
-    let first = forest_view(layer, uv, frame, level);
+fn forest_row(layer: u32, uv: vec2<f32>, frame: vec2<u32>, weight: f32, level: f32, edge: f32) -> vec4<f32> {
+    let coarse = clamp(uv, vec2(edge), vec2(1.0 - edge));
+    let split = fract(level) > 0.0 && any(uv != coarse);
+    let fine = clamp(uv, vec2(0.5 * edge), vec2(1.0 - 0.5 * edge));
+    let tap = ForestSample(select(coarse, fine, split), coarse,
+        select(level, floor(level), split), select(0.0, fract(level), split));
+    let first = forest_view(layer, frame, tap);
     if weight <= 0.0 {
         return first;
     }
     let next = vec2((frame.x + 1u) % FOREST_VIEWS, frame.y);
-    return mix(first, forest_view(layer, uv, next, level), weight);
+    return mix(first, forest_view(layer, next, tap), weight);
 }
 
 @fragment
-fn fs_forest(in: VOut) -> @location(0) vec4<f32> {
+fn fs_forest(in: ForestOut) -> @location(0) vec4<f32> {
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
-    let footprint = max(length(du), length(dv)) * f32(FOREST_FRAME);
-    let level = clamp(log2(max(1.0, footprint)), 0.0, log2(f32(FOREST_FRAME)));
-    let uv = nearest_uv(f32(FOREST_FRAME), in.uv, du, dv);
-    if !lod_fade_visible(bitcast<f32>(in.backed), in.clip.xy) || cubes_have(world_at(in), in.rel, 0u, in.clip.xy) {
+    let world = in.rel + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz;
+    if !lod_fade_visible(in.fade, in.clip.xy) || cubes_have(world, in.rel, 0u, in.clip.xy) {
         discard;
     }
-    let angles = vec2(in.blend, in.size);
-    var weight = smoothstep(vec2(0.25), vec2(0.75), fract(angles));
-    let base = vec2<u32>(angles) + select(vec2(0u), vec2(1u), weight == vec2(1.0));
-    weight = select(weight, vec2(0.0), weight == vec2(1.0));
-    let frame = vec2(base.x % FOREST_VIEWS, min(base.y, FOREST_ELEVATIONS - 1u));
-    var p = forest_row(in.layer, uv, frame, weight.x, level);
-    if weight.y > 0.0 {
-        let next = vec2(frame.x, min(frame.y + 1u, FOREST_ELEVATIONS - 1u));
-        p = mix(p, forest_row(in.layer, uv, next, weight.x, level), weight.y);
+    let size = f32(FOREST_FRAME);
+    let footprint = max(length(du), length(dv)) * size;
+    let level = clamp(log2(max(1.0, footprint)), 0.0, log2(size));
+    let edge = 0.5 * exp2(ceil(level)) / size;
+    let scale = vec2(1.0, in.vertical.x);
+    let uv = nearest_uv(size, (in.uv - 0.5) * scale + 0.5, du * scale, dv * scale);
+    var p = forest_row(in.layer, uv, in.frame, in.weight.x, level, edge);
+    if in.weight.y > 0.0 {
+        let next = in.frame + vec2(0u, 1u);
+        let scale2 = vec2(1.0, in.vertical.y);
+        let uv2 = nearest_uv(size, (in.uv - 0.5) * scale2 + 0.5, du * scale2, dv * scale2);
+        p = mix(p, forest_row(in.layer, uv2, next, in.weight.x, level, edge), in.weight.y);
     }
     if p.a < 0.32 {
         discard;
     }
-    return pass_tint(first_fade(vec4(shade(in, vec4(p.rgb / p.a, 1.0)).rgb, 1.0), in.backed), vec3(1.0, 1.0, 0.1), false);
+    // No block program, emission mask or liquid clipping on a baked tree.
+    var surface: VOut;
+    surface.rel = in.rel;
+    surface.color = vec3(1.0);
+    surface.light = vec4(1.0, 0.0, 0.0, 0.0);
+    surface.glow = 0xffffffffu;
+    let color = shade_solid(surface, vec4(p.rgb / p.a, 1.0));
+    return pass_tint(first_fade(color, bitcast<u32>(in.fade)), vec3(1.0, 1.0, 0.1), false);
 }
 
 @fragment
