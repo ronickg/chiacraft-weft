@@ -9984,7 +9984,13 @@ impl Lod {
         };
         let wall = Instant::now();
         let par = opt_in("core:morph_par") && jobs.len() >= 32;
-        let made: Vec<_> = if par { jobs.par_iter().map(make).collect() } else { jobs.iter().map(make).collect() };
+        // A handful of grids per task keeps short fades from waking
+        // every worker while meshes and generation are also queued.
+        let made: Vec<_> = if par {
+            jobs.par_iter().with_min_len(8).map(make).collect()
+        } else {
+            jobs.iter().map(make).collect()
+        };
         stats.wall_new += wall.elapsed();
         stats.par |= par;
         drop(indexes);
@@ -10023,38 +10029,55 @@ impl Lod {
             Some(ground[(c.y * CELLS + c.x) as usize]).filter(|&t| t != NO_GROUND)
         };
         let side = d::MORPH_SIDE as i32;
-        let mut grid = vec![0i32; d::MORPH_VEC4S as usize * 4];
+        // Allocate directly in the retained grid. The padded last
+        // words remain zero, as in the serial reference.
+        let mut result: Arc<[i32]> = std::iter::repeat_n(0i32, d::MORPH_VEC4S as usize * 4).collect();
+        let grid = Arc::get_mut(&mut result).unwrap();
         grid[0] = 1 << key.level.min(d::PACKED_LEVEL);
         grid[1] = if key.level == 0 { l::DETAIL_PAD as i32 } else { 0 };
         let s = 1i32 << key.level;
         let origin = key.origin();
-        for j in -1..side - 1 {
-            for i in -1..side - 1 {
-                let p = origin + IVec2::new(i * s + s / 2, j * s + s / 2);
-                let word = if !inside(parent, p) {
-                    i32::MIN
-                } else {
-                    let own = if fast && (0..CELLS).contains(&i) && (0..CELLS).contains(&j) {
-                        top(key, own_ground, p)
-                    } else if let Some(index) = index {
-                        index.find(p).and_then(|(k, g)| top(k, g, p))
-                    } else {
-                        fine.iter()
-                            .find(|&&k| inside(k, p))
-                            .and_then(|&k| top(k, grounds.get(&k)?, p))
-                    };
-                    match own {
-                        None => NO_GROUND as u16 as i32,
-                        Some(t) => {
-                            let lift = top(parent, parent_ground, p).map_or(0, |pt| (pt as i32 - t as i32).clamp(-32767, 32767));
-                            (lift << 16) | t as u16 as i32
-                        }
-                    }
-                };
-                grid[4 + ((j + 1) * side + i + 1) as usize] = word;
+        let pack = |t: i16, pt: i16| {
+            let lift = if t == NO_GROUND || pt == NO_GROUND { 0 } else { (pt as i32 - t as i32).clamp(-32767, 32767) };
+            (lift << 16) | t as u16 as i32
+        };
+        // Border samples can belong to differently sized neighbours.
+        // Keep their original world-space search, including outside sentinels.
+        let sample = |i: i32, j: i32| {
+            let p = origin + IVec2::new(i * s + s / 2, j * s + s / 2);
+            if !inside(parent, p) {
+                return i32::MIN;
+            }
+            let own = if let Some(index) = index {
+                index.find(p).and_then(|(k, g)| top(k, g, p))
+            } else {
+                fine.iter().find(|&&k| inside(k, p)).and_then(|&k| top(k, grounds.get(&k)?, p))
+            };
+            pack(own.unwrap_or(NO_GROUND), top(parent, parent_ground, p).unwrap_or(NO_GROUND))
+        };
+        let direct = fast && key.ancestor_at(parent.level) == parent;
+        let local = origin - parent.origin() + IVec2::splat(s / 2);
+        for (r, row) in grid[4..].chunks_exact_mut(side as usize).enumerate() {
+            let j = r as i32 - 1;
+            if !direct || !(0..CELLS).contains(&j) {
+                for (c, word) in row.iter_mut().enumerate() {
+                    *word = sample(c as i32 - 1, j);
+                }
+                continue;
+            }
+            row[0] = sample(-1, j);
+            row[side as usize - 1] = sample(CELLS, j);
+            // The interior belongs entirely to this tile. Select one
+            // parent row, then advance in local coordinates across it.
+            let py = (local.y + j * s) >> parent.level;
+            let coarse = &parent_ground[(py * CELLS) as usize..];
+            let fine_row = &own_ground[(j * CELLS) as usize..];
+            for i in 0..CELLS as usize {
+                let px = (local.x + i as i32 * s) >> parent.level;
+                row[i + 1] = pack(fine_row[i], coarse[px as usize]);
             }
         }
-        Some(grid.into())
+        Some(result)
     }
 
     /// chiacraft (lod-morph): lets go of the grounds no fade can use (`grounds`). A fade is a shown

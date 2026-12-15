@@ -119,6 +119,13 @@ enum Early {
     Texture { dst: u32, mip: u32 },
 }
 
+/// Small buffer writes share a reusable CPU scratch buffer until the
+/// frame fence signals. Large writes and texture payloads stay independent.
+enum EarlyData {
+    Shared(std::ops::Range<usize>),
+    Owned(Vec<u8>),
+}
+
 enum Upload {
     Buffer {
         src: (u32, u64),
@@ -283,7 +290,8 @@ pub struct VulkanBackend {
     /// first write of a frame, in the middle of the game's update, which then could not overlap
     /// the GPU's work (perf review: it showed as 3-15 ms of "solid cells" on the Mac).
     /// `WEFT_EARLY_WAIT=1` waits at the first write again, to compare.
-    early: Vec<(Early, Vec<u8>)>,
+    early: Vec<(Early, EarlyData)>,
+    early_bytes: Vec<u8>,
     global_layout: vk::DescriptorSetLayout,
     global_pool: vk::DescriptorPool,
     global_set: vk::DescriptorSet,
@@ -1150,6 +1158,7 @@ impl VulkanBackend {
                 pipelines: Slab::default(),
                 uploads: Vec::new(),
                 early: Vec::new(),
+                early_bytes: Vec::new(),
                 global_layout,
                 global_pool,
                 global_set,
@@ -1485,13 +1494,22 @@ impl VulkanBackend {
         frame.staging.current = 0;
         frame.staging.used = 0;
         let early = self.early.len();
-        for (to, data) in std::mem::take(&mut self.early) {
-            let src = self.stage(&data);
+        let mut writes = std::mem::take(&mut self.early);
+        let mut bytes = std::mem::take(&mut self.early_bytes);
+        for (to, payload) in writes.drain(..) {
+            let data = match &payload {
+                EarlyData::Shared(range) => &bytes[range.clone()],
+                EarlyData::Owned(v) => v.as_slice(),
+            };
+            let src = self.stage(data);
             self.uploads.push(match to {
                 Early::Buffer { dst, offset } => Upload::Buffer { src, dst, offset, size: data.len() as u64 },
                 Early::Texture { dst, mip } => Upload::Texture { src, dst, mip },
             });
         }
+        bytes.clear();
+        self.early_bytes = bytes;
+        self.early = writes;
         let staged = std::time::Instant::now();
         let frame = &mut self.frames[self.slot];
         self.profile.clear();
@@ -3781,8 +3799,29 @@ impl Backend for VulkanBackend {
         }
         debug_assert!(offset + data.len() as u64 <= self.buffers.get(buffer.0).size);
         if !self.frames[self.slot].waited && !early_wait() {
-            self.early
-                .push((Early::Buffer { dst: buffer.0, offset }, data.to_vec()));
+            // Reuse the common mesh upload budget. Keep a hard bound so
+            // loading a world cannot permanently grow the scratch buffer.
+            const CAP: usize = 2 << 20;
+            let start = self.early_bytes.len();
+            let payload = if data.len() <= CAP - start {
+                if self.early_bytes.capacity() == 0 {
+                    self.early_bytes.reserve_exact(CAP);
+                }
+                self.early_bytes.extend_from_slice(data);
+                let end = self.early_bytes.len();
+                // Adjacent layers of a mesh are one contiguous copy.
+                // A cancelled write can leave a gap in the scratch data.
+                if let Some((Early::Buffer { dst, offset: base }, EarlyData::Shared(range))) = self.early.last_mut()
+                    && *dst == buffer.0 && range.end == start && *base + range.len() as u64 == offset
+                {
+                    range.end = end;
+                    return;
+                }
+                EarlyData::Shared(start..end)
+            } else {
+                EarlyData::Owned(data.to_vec())
+            };
+            self.early.push((Early::Buffer { dst: buffer.0, offset }, payload));
             return;
         }
         let src = self.stage(data);
@@ -3849,7 +3888,7 @@ impl Backend for VulkanBackend {
     fn write_texture(&mut self, texture: TextureId, mip: u32, data: &[u8]) {
         if !self.frames[self.slot].waited && !early_wait() {
             self.early
-                .push((Early::Texture { dst: texture.0, mip }, data.to_vec()));
+                .push((Early::Texture { dst: texture.0, mip }, EarlyData::Owned(data.to_vec())));
             return;
         }
         let src = self.stage(data);
