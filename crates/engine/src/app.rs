@@ -525,6 +525,10 @@ pub(crate) struct Running {
     /// chiacraft (lod-ab): the last frame's CPU steps and when its `frame` ended (`slow frame`).
     prof_last: [f32; 5],
     frame_end: Instant,
+    // Only active with --frame-trace. A redraw may be delivered without
+    // our request (resize, expose) or after multiple event-loop turns.
+    redraw_trace: Option<RedrawTrace>,
+    painted_this_turn: bool,
     bench: Option<crate::bench::Bench>,
     diag: crate::diag::Reporter,
     /// UI quads as of the last rebuild; per-frame parts are added on top.
@@ -1023,6 +1027,8 @@ impl App {
             prof: [0.0; 5],
             prof_last: [0.0; 5],
             frame_end: Instant::now(),
+            redraw_trace: None,
+            painted_this_turn: false,
             bench: None,
             diag: Default::default(),
             ui_cached: Vec::new(),
@@ -3923,7 +3929,61 @@ fn text_condition(text: &str, client: Option<&Client>, debug: bool, dev: bool) -
     }
 }
 
+#[derive(Default)]
+struct RedrawTrace {
+    returned: Option<Instant>,
+    requested: Option<Instant>,
+    posted: Option<Instant>,
+    awake: Option<Instant>,
+    turns: u32,
+    direct: bool,
+}
+
+fn draw_window(r: &mut Running, opts: &Options, el: &ActiveEventLoop) {
+    let now = Instant::now();
+    if r.applied
+        .frame_interval
+        .is_some_and(|interval| now < r.cap_base + interval)
+        && !r.quit
+    {
+        return;
+    }
+    r.painted_this_turn = true;
+    let aim = r.aim();
+    r.touches.tick(&mut r.input, aim);
+    let exit = frame(r, opts, now);
+    if let Some(t) = &mut r.redraw_trace {
+        t.returned = Some(Instant::now());
+    }
+    if exit || r.quit {
+        r.leave_world_silent();
+        r.close_home();
+        // chiacraft (block-page, 12-04): Quit Game on Android ends the process here,
+        // the world saved: past this point the game hung with its window up (an ANR on
+        // the Galaxy A22), and a process left alive took the next `am start` or
+        // launcher start and closed at once. `_exit` runs no exit handlers.
+        #[cfg(target_os = "android")]
+        if r.quit {
+            log::info!("quit: ending the process");
+            crate::log::flush();
+            unsafe { libc::_exit(0) }
+        }
+        el.exit();
+    }
+}
+
 impl ApplicationHandler for App {
+    fn new_events(&mut self, _: &ActiveEventLoop, _: winit::event::StartCause) {
+        let Some(r) = &mut self.run else { return };
+        r.painted_this_turn = false;
+        if let Some(t) = &mut r.redraw_trace {
+            t.turns = t.turns.saturating_add(1);
+            if t.posted.is_some() || t.direct {
+                t.awake.get_or_insert_with(Instant::now);
+            }
+        }
+    }
+
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if let Some(r) = &mut self.run {
             r.gpu.set_surface(Some(&*r.window));
@@ -4048,33 +4108,7 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } if !self.opts.automated => {
                 r.input.cursor = Vec2::new(position.x as f32, position.y as f32);
             }
-            WindowEvent::RedrawRequested => {
-                let now = Instant::now();
-                if r.applied
-                    .frame_interval
-                    .is_some_and(|interval| now < r.cap_base + interval)
-                    && !r.quit
-                {
-                    return;
-                }
-                let aim = r.aim();
-                r.touches.tick(&mut r.input, aim);
-                if frame(r, &self.opts, now) || r.quit {
-                    r.leave_world_silent();
-                    r.close_home();
-                    // chiacraft (block-page, 12-04): Quit Game on Android ends the process here,
-                    // the world saved: past this point the game hung with its window up (an ANR on
-                    // the Galaxy A22), and a process left alive took the next `am start` or
-                    // launcher start and closed at once. `_exit` runs no exit handlers.
-                    #[cfg(target_os = "android")]
-                    if r.quit {
-                        log::info!("quit: ending the process");
-                        crate::log::flush();
-                        unsafe { libc::_exit(0) }
-                    }
-                    el.exit();
-                }
-            }
+            WindowEvent::RedrawRequested => draw_window(r, &self.opts, el),
             _ => {}
         }
     }
@@ -4090,7 +4124,7 @@ impl ApplicationHandler for App {
             el.exit();
             return;
         }
-        if let Some(r) = &self.run {
+        if let Some(r) = &mut self.run {
             if let Some(interval) = r.applied.frame_interval {
                 let next = r.cap_base + interval;
                 if next > Instant::now() && !r.quit {
@@ -4099,7 +4133,29 @@ impl ApplicationHandler for App {
                 }
             }
             el.set_control_flow(ControlFlow::Poll);
+            // Uncapped Windows play already polls. Once pending input has
+            // drained, draw directly instead of invalidating the window and
+            // waiting for WM_PAINT. Honour a paint delivered by Windows
+            // earlier this turn. Retain the normal path for menus, capped
+            // play and minimized windows.
+            if cfg!(target_os = "windows") && r.game.is_some() && r.applied.frame_interval.is_none()
+                && !r.window.is_minimized().unwrap_or(false)
+            {
+                if !r.painted_this_turn {
+                    draw_window(r, &self.opts, el);
+                    if let Some(t) = &mut r.redraw_trace {
+                        t.direct = true;
+                    }
+                }
+                return;
+            }
+            if let Some(t) = &mut r.redraw_trace {
+                t.requested.get_or_insert_with(Instant::now);
+            }
             r.window.request_redraw();
+            if let Some(t) = &mut r.redraw_trace {
+                t.posted.get_or_insert_with(Instant::now);
+            }
         }
     }
 
@@ -4495,6 +4551,7 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     report_frame(r, dt, now, tracing);
     r.prof_last = r.prof;
     r.frame_end = Instant::now();
+    r.redraw_trace = tracing.then(RedrawTrace::default);
     if let Some(start) = report_start
         && r.frame_end - start >= Duration::from_millis(1)
     {
@@ -5825,6 +5882,14 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant, tracing: bool) {
             let gap = now.saturating_duration_since(r.frame_end);
             if gap >= Duration::from_millis(1) {
                 log::info!(target: "frame", "GAP1 {} between_us={}", r.frame_no, gap.as_micros());
+                // Cumulative offsets from the same end as GAP1. -1 marks
+                // an absent callback, never an inferred zero-length wait.
+                if let Some(t) = &r.redraw_trace {
+                    let offset = |at: Option<Instant>| at.map_or(-1, |v| v.saturating_duration_since(r.frame_end).as_micros() as i64);
+                    log::info!(target: "frame", "REDRAW1 {} returned_us={} request_us={} posted_us={} awake_us={} turns={} capped={} direct={}",
+                        r.frame_no, offset(t.returned), offset(t.requested), offset(t.posted), offset(t.awake),
+                        t.turns, r.applied.frame_interval.is_some() as u8, t.direct as u8);
+                }
             }
             // The client just recorded the next submission. FLIGHT1's elapsed
             // CPU phases refer to the previous one and arrive one row later.

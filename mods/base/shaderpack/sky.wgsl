@@ -660,8 +660,16 @@ fn bliss_cloud_gather(clip: vec2<f32>, size: vec2<f32>, ref_d: f32) -> vec4<f32>
 }
 
 fn cloud_weight(size: vec2<i32>, tap: vec2<i32>, ratio: vec2<f32>, ref_d: f32) -> f32 {
-    let d = cloud_view_depth(size, (vec2<f32>(tap) + 0.5) * ratio);
-    let same = (ref_d <= 0.0 && d <= 0.0) || (ref_d > 0.0 && d > 0.0 && abs(d - ref_d) < 0.1 * ref_d);
+    let p = (vec2<f32>(tap) + 0.5) * ratio;
+    // Sky only needs the clear-depth bit. Avoid reconstructing five
+    // world positions along silhouettes when the centre sees sky.
+    if ref_d <= 0.0 {
+        let q = clamp(vec2<i32>(p), vec2(0), size - 1);
+        let raw = textureLoad(textures[u32(scene.behind.y)], q, 0).r;
+        return select(1e-5, 1.0, raw <= 0.0);
+    }
+    let d = cloud_view_depth(size, p);
+    let same = d > 0.0 && abs(d - ref_d) < 0.1 * ref_d;
     return select(1e-5, 1.0, same);
 }
 

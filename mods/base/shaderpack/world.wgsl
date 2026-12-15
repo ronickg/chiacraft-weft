@@ -1481,7 +1481,7 @@ fn surface_light(in: VOut, n: vec3<f32>, paint: vec3<f32>, ao: f32, lamps_mask: 
     // land LOD has no normal-mapped material or blade normal. Crowns
     // still need visibility for light transmitted through the leaves.
     let unlit_side = DRY && in.kind.y == 1u && in.kind.w == 0u && in.kind.x != TINT_WATER
-        && !LEAF_CUBE && land_from_sky() && look_debug() == 0u && dot(n, light_dir()) <= 0.0;
+        && !LEAF_CUBE && land_from_sky() && look_debug() == 0u && dot(n, light_dir()) * 255.0 <= 15.0;
     var shadow = 0.0;
     if !unlit_side {
         shadow = sun_shadow(in, shadow_normal(n));
@@ -4168,9 +4168,10 @@ struct LodVaryings {
     @location(1) pos_ao: vec4<f32>,
     // Both box faces and billboards compute one normal for the whole quad.
     @location(2) @interpolate(flat) normal: vec3<f32>,
-    @location(3) color: vec3<f32>,
-    @location(4) tint: vec3<f32>,
-    @location(5) @interpolate(flat) material: vec4<u32>,
+    // Plain lighting consumes tint, pack lighting consumes linear color.
+    // Select on the vertex side to preserve interpolation in either space.
+    @location(3) paint: vec3<f32>,
+    @location(4) @interpolate(flat) material: vec4<u32>,
 }
 
 fn lod_varyings(v: VOut) -> LodVaryings {
@@ -4178,7 +4179,7 @@ fn lod_varyings(v: VOut) -> LodVaryings {
     // complete fade and masked-parent word separate, including its high bits.
     let tags = v.kind.x | (v.kind.y << 8u) | (v.kind.w << 16u);
     return LodVaryings(v.clip, vec4(v.rel, v.dist), vec4(v.pos, v.ao),
-        v.normal, v.color, v.tint, vec4(v.layer, v.slot, tags, v.kind.z));
+        v.normal, select(v.color, v.tint, scene.rt.x > 2.5), vec4(v.layer, v.slot, tags, v.kind.z));
 }
 
 fn lod_surface(v: LodVaryings) -> VOut {
@@ -4190,8 +4191,8 @@ fn lod_surface(v: LodVaryings) -> VOut {
     face.pos = v.pos_ao.xyz;
     face.ao = v.pos_ao.w;
     face.normal = v.normal;
-    face.color = v.color;
-    face.tint = v.tint;
+    face.color = v.paint;
+    face.tint = v.paint;
     face.layer = v.material.x;
     face.slot = v.material.y;
     let tags = v.material.z;
@@ -5145,11 +5146,11 @@ fn fs_lod_end_depth(v: LodVaryings) {
 @fragment
 fn fs_lod_surface(v: LodVaryings) -> @location(0) vec4<f32> {
     let in = lod_surface(v);
-    look_init();
     if lod_faded(in) || lod_taken(in.pos, 1u, in.clip.xy) || lod_quad_cut(in) {
         discard;
     }
     // (After the solid world's copy: far water over the far ground under it, `far_bed_seen`.)
+    look_init();
     if in.kind.x == TINT_WATER {
         far_bed_seen(in);
     }
@@ -5264,23 +5265,23 @@ fn far_tile_color(in_far: VOut, water: bool) -> vec4<f32> {
 
 @fragment
 fn fs_lod_far(in: VOut) -> @location(0) vec4<f32> {
-    look_init();
     if lod_faded(in) {
         discard;
     }
     if lod_taken(in.pos, 0u, in.clip.xy) && (in.normal.y > 0.5 || lod_shown(in.pos + in.normal * 0.5, 0u) || lod_shown(in.pos + in.normal * 0.5, 1u)) {
         discard;
     }
+    look_init();
     return pass_tint(far_tile_color(in, false), vec3(0.15, 1.0, 0.15), false);
 }
 
 // A far tile's sea top: the pack's deep far water, opaque.
 @fragment
 fn fs_lod_far_water(in: VOut) -> @location(0) vec4<f32> {
-    look_init();
     if lod_faded(in) || lod_taken(in.pos, 1u, in.clip.xy) {
         discard;
     }
+    look_init();
     // (After the solid world's copy: far water over the far ground under it, `far_bed_seen`.)
     far_bed_seen(in);
     return pass_tint(vec4(far_tile_color(in, true).rgb + far_below_veiled(in), 1.0), vec3(0.1, 1.0, 1.0), false);

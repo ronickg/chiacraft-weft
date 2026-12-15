@@ -16,6 +16,7 @@ COUNTERS = "drop_queue drop_unpack drop_finish early made gone issued retired fi
 def read(path, *, series="stream", required=LEGS):
     markers = re.compile(r"REC " + re.escape(series) + r" ([a-z0-9-]+) (begin|end)\b")
     cpu, gpu, stream, slots, setup = {}, {}, {}, {}, {}
+    gaps, redraws = {}, {}
     record_spans = {}
     active = None
     legs = {}
@@ -55,7 +56,8 @@ def read(path, *, series="stream", required=LEGS):
                 # Keep the nested spans intact. Labels can contain commas.
                 number, _, *detail = line.split("RECORD1 ", 1)[1].split(maxsplit=2)
                 record_spans[int(number)] = detail[0].strip() if detail else ""
-            for tag, store in (("STREAM1 ", stream), ("SLOT1 ", slots), ("SETUP1 ", setup)):
+            for tag, store in (("STREAM1 ", stream), ("SLOT1 ", slots), ("SETUP1 ", setup),
+                               ("GAP1 ", gaps), ("REDRAW1 ", redraws)):
                 if tag not in line:
                     continue
                 number, *fields = line.split(tag, 1)[1].split()
@@ -83,6 +85,28 @@ def read(path, *, series="stream", required=LEGS):
             row = dict(run=str(path), leg=name, id=i, **cpu[i], **gpu[i], **stream[i], **slots.get(i, {}))
             # SETUP1 is emitted only for slow setup. Keep missing values blank.
             row.update({"setup_" + k: v for k, v in setup.get(i, {}).items()})
+            # GAP1 ends the same elapsed interval as FLIGHT1. Only
+            # gaps >= 1 ms are traced. REDRAW1 uses offsets from the
+            # previous frame end, so subtract consecutive timestamps.
+            if i in gaps:
+                gap = gaps[i]["between_us"]
+                row["gap_us"] = gap
+                if i in redraws:
+                    marks = redraws[i]
+                    row["redraw_turns"] = marks["turns"]
+                    row["redraw_capped"] = marks["capped"]
+                    row["redraw_direct"] = marks.get("direct", 0)
+                    phases = [("tail", marks["returned_us"])]
+                    # Polling Windows draws after input processing. There
+                    # is no request or post between return and next wake.
+                    if not row["redraw_direct"] or marks["request_us"] >= 0:
+                        phases.extend([("events", marks["request_us"]), ("post", marks["posted_us"])])
+                    phases.extend([("wake", marks["awake_us"]), ("dispatch", gap)])
+                    start = 0
+                    for phase, end in phases:
+                        if start >= 0 and end >= start:
+                            row["redraw_" + phase + "_us"] = end - start
+                        start = end
             row["record_spans_ms"] = record_spans.get(i, "")
             row["cpu_ms"] = sum(cpu[i][k] for k in CPU[1:])
             row["gpu_ms"] = sum(gpu[i].values())
@@ -132,7 +156,8 @@ def summarize(rows, blocks):
         weighted = sum(r["frame"] * (r["near"] + r["fallback"] + r["bare"]) for r in rows)
         for k in (*parts, "fallback", "bare"):
             result[k + "_time_pct"] = 100 * sum(r["frame"] * r[k] for r in rows) / weighted
-    for k in ("records_us", "promote_us", "column_us", "fence_us", "setup_marker_us"):
+    for k in ("records_us", "promote_us", "column_us", "fence_us", "setup_marker_us", "gap_us",
+              "redraw_tail_us", "redraw_events_us", "redraw_post_us", "redraw_wake_us", "redraw_dispatch_us"):
         result[k + "_max"] = max((r[k] for r in rows if k in r), default=None)
     for k in COUNTERS + "sent reserved slot_busy tint_bytes tint_skip tint_stale mesh_bytes mesh_limited".split():
         result[k] = total(k)
