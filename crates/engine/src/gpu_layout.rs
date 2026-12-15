@@ -1048,7 +1048,7 @@ gpu_struct! {
         /// How a world drawn smaller than the screen is scaled up: x `core:upscaler` (0 bilinear, 1
         /// FSR 1's EASU, 2 Snapdragon GSR 1; `world_upscaled` in common.wgsl); y (chiacraft) the bindless
         /// index + 1 of the soft clouds' cover map (`client::cloud_cover`, a pack with `fs_cloud_cover`;
-        /// 0 none); zw unused.
+        /// 0 none); z the optional local cloud light volume in the same encoding, w unused.
         pub upscale: [f32; 4],
         /// Ray-traced sun and moon shadows (`core:rt_shadows`, a GPU with ray queries): x 1 when
         /// the world's shader traces them this frame (its prelude then has `rt_sun`; the near shadow

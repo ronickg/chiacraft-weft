@@ -3696,16 +3696,6 @@ fn bc_projection(l: vec3<f32>) -> vec3<f32> {
     let slope = l.xz / (y + d * d / 0.72);
     return vec3(slope.x, sign(l.y), slope.y);
 }
-// The map's uv for camera-relative plane point `q` (x, z) of the plane at height `h`, at `span`, or -1 off
-// it (half a texel in).
-fn bc_map_uv(q: vec2<f32>, h: f32, span: f32) -> vec2<f32> {
-    let uv = (q - bc_map_centre(h)) / span + 0.5;
-    let m = 0.5 / max(scene.cloud_shadow.y, 1.0);
-    if any(uv < vec2(m)) || any(uv > vec2(1.0 - m)) {
-        return vec2(-1.0);
-    }
-    return uv;
-}
 // One texel of the map at `uv`: each plane's density over its own span about the camera.
 fn bc_shadow_fill(uv: vec2<f32>) -> vec4<f32> {
     let e = atmosphere_eye() * vec3(1.0, 0.0, 1.0);
@@ -3754,13 +3744,18 @@ fn bc_shadow_of(rel: vec3<f32>, fog: bool) -> f32 {
     var u1 = vec2(-1.0);
     var u2 = vec2(-1.0);
     if on {
+        // Each map is centred on the eye projected to that plane.
+        // Subtract the two projections once in camera space (as in bc_ray).
+        let offset = rel.xz - along.xz * rel.y;
+        let margin = 0.5 / max(scene.cloud_shadow.y, 1.0);
         if w.y <= BC_L0 + 30.0 {
-            u0 = bc_map_uv(rel.xz + along.xz * (BC_L0 + 30.0 - w.y), BC_L0 + 30.0, BC_MAP_SPAN.x);
+            u0 = bc_map_in(offset / BC_MAP_SPAN.x + 0.5, margin);
         }
         if w.y <= h1 {
-            u1 = bc_map_uv(rel.xz + along.xz * (h1 - w.y), h1, select(BC_MAP_SPAN.y, BC_MAP_SPAN.z, fog));
+            u1 = bc_map_in(offset / select(BC_MAP_SPAN.y, BC_MAP_SPAN.z, fog) + 0.5, margin);
         }
-        u2 = bc_map_uv(rel.xz + along.xz * max(BC_ALTO - w.y, 0.0), BC_ALTO, BC_MAP_SPAN.w);
+        let alto = select(offset, rel.xz - along.xz * (BC_ALTO - scene.eye.y), w.y > BC_ALTO);
+        u2 = bc_map_in(alto / BC_MAP_SPAN.w + 0.5, margin);
     }
     // When all three projections fit, overlap the independent reads for
     // terrain and water. Preserve the same UV arithmetic and channel choices.
@@ -3844,7 +3839,7 @@ fn bc_ray(dir: vec3<f32>) -> BcRay {
         u32(max(scene.cloud_shadow.x, 1.0)) - 1u,
         fog_cost());
 }
-// `bc_map_uv`'s bounds on a uv already worked out.
+// Reject taps within half a texel of a shadow map boundary.
 fn bc_map_in(uv: vec2<f32>, m: f32) -> vec2<f32> {
     if any(uv < vec2(m)) || any(uv > vec2(1.0 - m)) {
         return vec2(-1.0);
@@ -3948,6 +3943,56 @@ fn bc_start(step: vec3<f32>, cam_y: f32, dither: f32, lo: f32, hi: f32) -> vec3<
 // One cumulus layer along the look (renderLayer): its own 15 steps through the slab, three light
 // taps each and the layers above's shadows; rgb its light, a what shows through. Positions are
 // camera relative in x and z, absolute in y (`eye_xz` added for the noise).
+// The view march always uses procedural density. Cache only the coarser
+// secondary light rays in the lower deck, using this frame's wind and cover.
+// 4x4 tiles of 128x128, three vertical intervals per RGBA texel. The last
+// slice repeats the next tile's first, so one bilinear read suffices.
+const BC_LIGHT_DX = 3.0;
+const BC_LIGHT_DY = 2.25;
+const BC_LIGHT_BASE = BC_L0 - 1.0;
+
+fn bc_light_origin() -> vec2<f32> {
+    return (floor(atmosphere_eye().xz / BC_LIGHT_DX) - 64.0) * BC_LIGHT_DX;
+}
+
+fn bc_light_fill(pixel: vec2<f32>) -> vec4<f32> {
+    let tile = floor(pixel / 128.0);
+    let xz = bc_light_origin() + (pixel - tile * 128.0 - 0.5) * BC_LIGHT_DX;
+    let y = BC_LIGHT_BASE + (tile.x + 4.0 * tile.y) * 3.0 * BC_LIGHT_DY;
+    let column = bc_column(0u, vec3(xz.x, y, xz.y));
+    var slices = vec4(0.0);
+    for (var j = 0; j < rolled(4); j++) {
+        let h = y + f32(j) * BC_LIGHT_DY;
+        if h > BC_LIGHT_BASE {
+            slices[j] = bc_sample_column(0u, vec3(xz.x, h, xz.y), 0u, column);
+        }
+    }
+    return slices;
+}
+
+// Return density and weight. Fade back to analytic taps inside every
+// boundary, including the CPU's altitude limits, before recentering.
+fn bc_local_light(layer: u32, w: vec3<f32>) -> vec2<f32> {
+    if layer != 0u || scene.upscale.z < 0.5 || !bc_cover_map_on() {
+        return vec2(0.0);
+    }
+    let xy = (w.xz - bc_light_origin()) / BC_LIGHT_DX;
+    let z = (w.y - BC_LIGHT_BASE) / BC_LIGHT_DY;
+    let edge = min(xy, vec2(127.0) - xy);
+    let margin = min(min(edge.x, edge.y), min(z, 48.0 - z));
+    if margin <= 0.0 {
+        return vec2(0.0);
+    }
+    let slab = floor(z / 3.0);
+    let row = floor(slab * 0.25);
+    let tile = vec2(slab - 4.0 * row, row);
+    let uv = (tile * 128.0 + xy + 0.5) / 512.0;
+    let v = textureSampleLevel(textures[u32(scene.upscale.z) - 1u], linear_clamp, uv, 0.0);
+    let j = min(u32(z - slab * 3.0), 2u);
+    let weight = smoothstep(0.0, 4.0, margin) * (1.0 - smoothstep(90.0, 110.0, abs(scene.eye.y - 300.0)));
+    return vec2(mix(v[j], v[j + 1u], fract(z)), weight);
+}
+
 fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32, dither: f32, sky: vec3<f32>, sun1: vec3<f32>, sun_multi: vec3<f32>, distant: f32, far: f32, hidden: bool) -> vec4<f32> {
     var color = vec3(0.0);
     var through = 1.0;
@@ -4011,7 +4056,13 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
                 var od = 0.0;
                 for (var j = 0; j < rolled(3); j++) {
                     let offset = vec3(tap_x[j], tap_y[j], tap_z[j]);
-                    od += bc_cumulus(layer, w + offset, 0u) * dens * weights[j];
+                    let sample_w = w + offset;
+                    let cached = bc_local_light(layer, sample_w);
+                    var light = cached.x;
+                    if cached.y < 1.0 {
+                        light = mix(bc_cumulus(layer, sample_w, 0u), light, cached.y);
+                    }
+                    od += light * dens * weights[j];
                 }
                 // Sky visibility is independent of the sun direction.
                 // A thick roof blocks diffuse skylight even in overcast
@@ -4019,7 +4070,12 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
                 var roof = 0.0;
                 let ceiling = select(lo + BC_WIDTH, BC_TOWER_TOP, layer == 0u && scene.storm_map.y > 0.0);
                 if w.y + 22.0 < ceiling {
-                    roof = bc_sample_column(layer, w + vec3(0.0, 22.0, 0.0), 0u, column);
+                    let roof_w = w + vec3(0.0, 22.0, 0.0);
+                    let cached = bc_local_light(layer, roof_w);
+                    roof = cached.x;
+                    if cached.y < 1.0 {
+                        roof = mix(bc_sample_column(layer, roof_w, 0u, column), roof, cached.y);
+                    }
                 }
                 // In rain, distinguish thick overhead columns from open
                 // fringes even when the direct beam is fully occluded.

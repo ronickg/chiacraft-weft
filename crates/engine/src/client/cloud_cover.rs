@@ -14,31 +14,54 @@ pub const SIZE: u32 = 512;
 
 #[derive(Default)]
 pub struct CloudCover {
-    pipe: Option<PipelineId>,
-    target: Option<(TextureId, u32)>,
-    /// The map's bindless index + 1 this frame (`Scene::upscale.y`; 0: none).
-    pub index: f32,
-    /// Its pass, for the app to run before anything that reads it.
+    cover: CloudField,
+    light: CloudField,
     pub passes: CommandList,
 }
 
 impl CloudCover {
-    /// The pipeline from the sky's `shader` anew (a reload), none if the pack has no cloud cover.
     pub fn set_shader(&mut self, gpu: &mut dyn Backend, shader: &Shader) {
+        self.cover.set_shader(gpu, shader, "fs_cloud_cover");
+        self.light.set_shader(gpu, shader, "fs_cloud_light_volume");
+    }
+
+    pub fn destroy(&mut self, gpu: &mut dyn Backend) {
+        self.light.destroy(gpu);
+        self.cover.destroy(gpu);
+    }
+
+    pub fn indices(&self) -> [f32; 2] {
+        [self.cover.index, self.light.index]
+    }
+
+    pub fn frame(&mut self, gpu: &mut dyn Backend, objects: BufferId, scene: BufferId, clouds: Option<u32>, eye_y: f32) {
+        self.passes.clear();
+        self.cover.record(gpu, &mut self.passes, objects, scene, clouds);
+        // Only fill the base pack's local light volume near the lower deck.
+        // Its shader fades back to analytic taps before either altitude limit.
+        let near = clouds.filter(|_| (190.0..410.0).contains(&eye_y) && self.cover.index > 0.0);
+        self.light.record(gpu, &mut self.passes, objects, scene, near);
+    }
+}
+
+#[derive(Default)]
+struct CloudField {
+    pipe: Option<PipelineId>,
+    target: Option<(TextureId, u32)>,
+    index: f32,
+}
+
+impl CloudField {
+    fn set_shader(&mut self, gpu: &mut dyn Backend, shader: &Shader, entry: &'static str) {
         if let Some(p) = self.pipe.take() {
             gpu.destroy_pipeline(p);
         }
-        if !shader
-            .module
-            .entry_points
-            .iter()
-            .any(|e| e.name == "fs_cloud_cover")
-        {
+        if !shader.module.entry_points.iter().any(|e| e.name == entry) {
             return;
         }
-        match gpu.create_pipeline(&super::sky::half_float_pass("cloud cover", shader, "fs_cloud_cover")) {
+        match gpu.create_pipeline(&super::sky::half_float_pass(entry, shader, entry)) {
             Ok(p) => self.pipe = Some(p),
-            Err(e) => log::error!("cloud cover shader: {}", e.0),
+            Err(e) => log::error!("{entry} shader: {}", e.0),
         }
     }
 
@@ -52,10 +75,7 @@ impl CloudCover {
         }
     }
 
-    /// Records this frame's pass with the sky's buffers (`objects`, `scene`) and the soft clouds'
-    /// entry (`clouds`, none without them).
-    pub fn frame(&mut self, gpu: &mut dyn Backend, objects: BufferId, scene: BufferId, clouds: Option<u32>) {
-        self.passes.clear();
+    fn record(&mut self, gpu: &mut dyn Backend, passes: &mut CommandList, objects: BufferId, scene: BufferId, clouds: Option<u32>) {
         let (Some(pipe), Some(clouds)) = (self.pipe, clouds) else {
             self.index = 0.0;
             return;
@@ -68,13 +88,13 @@ impl CloudCover {
             (t, gpu.texture_index(t))
         });
         self.index = index as f32 + 1.0;
-        self.passes
+        passes
             .push(Cmd::BeginPass { motion: None, color: Some((Target::Texture(t), Some([0.0; 4]))), depth: None });
-        self.passes.pipeline(pipe);
-        self.passes.bind(bind::sky::OBJECTS, objects);
-        self.passes.bind(bind::sky::SCENE, scene);
-        self.passes
+        passes.pipeline(pipe);
+        passes.bind(bind::sky::OBJECTS, objects);
+        passes.bind(bind::sky::SCENE, scene);
+        passes
             .push(Cmd::Draw { vertices: 3, instances: 1, first_vertex: 0, first_instance: clouds });
-        self.passes.push(Cmd::EndPass);
+        passes.push(Cmd::EndPass);
     }
 }

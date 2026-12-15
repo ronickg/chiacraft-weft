@@ -5068,7 +5068,7 @@ fn fs_lod(v: LodVaryings) -> @location(0) vec4<f32> {
         discard;
     }
     look_init();
-    return pass_tint(lod_color(lod_material(in)), vec3(0.15, 1.0, 0.15), false);
+    return pass_tint(lod_color(lod_material(in), false), vec3(0.15, 1.0, 0.15), false);
 }
 
 // chiacraft (farcost, 12-04): `fs_lod`'s depth alone, cut where it cuts, laid before the world's
@@ -5090,7 +5090,7 @@ fn fs_lod_open(v: LodVaryings) -> @location(0) vec4<f32> {
     let in = lod_surface(v);
     look_init();
     // (No `lod_faded` here either: a tile fading between detail levels is drawn whole for its moment.)
-    return pass_tint(lod_color(lod_material(in)), vec3(0.15, 1.0, 0.15), false);
+    return pass_tint(lod_color(lod_material(in), false), vec3(0.15, 1.0, 0.15), false);
 }
 
 // The tiles reaching toward where distant terrain ends (the engine's `lod_end_pipe`, past
@@ -5123,7 +5123,7 @@ fn fs_lod_end(v: LodVaryings) -> @location(0) vec4<f32> {
         discard;
     }
     look_init();
-    return pass_tint(lod_color(lod_material(in)), vec3(0.15, 1.0, 0.15), false);
+    return pass_tint(lod_color(lod_material(in), false), vec3(0.15, 1.0, 0.15), false);
 }
 
 // chiacraft (farcost): `fs_lod_end`'s depth alone (as `fs_lod_depth`).
@@ -5155,15 +5155,11 @@ fn fs_lod_surface(v: LodVaryings) -> @location(0) vec4<f32> {
         far_bed_seen(in);
     }
     let surface = lod_material(in);
-    let c = lod_color(surface);
+    let c = lod_color(surface, true);
     if in.kind.x == TINT_WATER {
         return pass_tint(vec4(c.rgb + far_below_veiled(in), 1.0), vec3(0.1, 1.0, 1.0), false);
     }
-    var a = textureSampleLevel(textures[surface.layer], linear_mipped, vec2(0.5), 16.0).a;
-    if surface.blend > 0.0 {
-        a = mix(a, textureSampleLevel(textures[surface.layer2], linear_mipped, vec2(0.5), 16.0).a, surface.blend);
-    }
-    return pass_tint(vec4(c.rgb, a), vec3(0.1, 1.0, 1.0), false);
+    return pass_tint(c, vec3(0.1, 1.0, 1.0), false);
 }
 
 // The coarsest far tiles (the engine's `vs_lod_far`): faces of a colour each, one tile per draw.
@@ -5553,12 +5549,26 @@ fn lod_material(face: VOut) -> VOut {
     return surface;
 }
 
-fn lod_color(in_lod: VOut) -> vec4<f32> {
+// Carry the average mip's alpha through the translucent pass. Opaque
+// draws reserve alpha for the reflection mask, even on cutout leaves.
+fn lod_average(face: VOut) -> vec4<f32> {
+    let avg = textureSampleLevel(textures[face.layer], linear_mipped, vec2(0.5), 16.0);
+    if face.blend > 0.0 {
+        return mix(avg, textureSampleLevel(textures[face.layer2], linear_mipped, vec2(0.5), 16.0), face.blend);
+    }
+    return avg;
+}
+
+fn lod_color(in_lod: VOut, translucent: bool) -> vec4<f32> {
     // `look_crown_test` 2048: `vs_lod`'s face classes (debug): cell green, fine leaf cyan, plant
     // yellow, grass wall orange, other covered blue, other grey; the coarsest tiles magenta.
     if in_lod.kind.w >= 10u {
         let cls = array<vec3<f32>, 6>(vec3(0.1, 0.9, 0.1), vec3(0.1, 0.9, 0.9), vec3(0.95, 0.9, 0.1), vec3(1.0, 0.5, 0.05), vec3(0.15, 0.25, 1.0), vec3(0.5));
-        return vec4(cls[min(in_lod.kind.w - 10u, 5u)], 1.0);
+        var alpha = 1.0;
+        if translucent && in_lod.kind.x != TINT_WATER {
+            alpha = lod_average(in_lod).a;
+        }
+        return vec4(cls[min(in_lod.kind.w - 10u, 5u)], alpha);
     }
     // What `vs_lod` always sets, set here again as constants: the compiler then drops the lighting
     // paths they rule out (block shaders, glow textures, placed lights, plants), which it cannot see
@@ -5588,10 +5598,7 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
     var avg = vec4(0.0);
     var albedo = vec4(0.0);
     if in.kind.x != TINT_WATER || scene.rt.x > 2.5 {
-        avg = textureSampleLevel(textures[in.layer], linear_mipped, vec2(0.5), 16.0);
-        if in.blend > 0.0 {
-            avg = mix(avg, textureSampleLevel(textures[in.layer2], linear_mipped, vec2(0.5), 16.0), in.blend);
-        }
+        avg = lod_average(in);
         // A mip and a half coarser than the pixels ask, and only the nearer tiles' texture: farther
         // out the terraces' rows of top and wall texels beat into dashes, so it gives way to the
         // average between `LOD_DETAIL` blocks.
@@ -5636,7 +5643,7 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
         }
         let cover = smoothstep(0.1, 0.6, albedo.a);
         let flat_ = vec4(mix(select(albedo.rgb, vec3(1.0), any(in.tint != vec3(1.0))), albedo.rgb, cover), 1.0);
-        return vec4(plain_shade(in, flat_, ao).rgb, SOLID_ALPHA);
+        return vec4(plain_shade(in, flat_, ao).rgb, select(SOLID_ALPHA, avg.a, translucent));
     }
     var pre: vec3<f32>;
     if in.kind.x == TINT_WATER {
@@ -5661,5 +5668,5 @@ fn lod_color(in_lod: VOut) -> vec4<f32> {
         }
         pre = far_land_pre(in, albedo, avg, leaf_cell, cell_crown || cell_blend, share);
     }
-    return vec4(terrain_display(pre, in), SOLID_ALPHA);
+    return vec4(terrain_display(pre, in), select(SOLID_ALPHA, avg.a, translucent));
 }

@@ -1072,7 +1072,7 @@ impl Sky {
         self.screen_shade
             .frame(gpu, frame.width, frame.height, buf, scene);
         let soft = clouds.filter(|&i| self.list[i as usize].ids[0] != u32::MAX);
-        self.cloud_cover.frame(gpu, buf, scene, soft);
+        self.cloud_cover.frame(gpu, buf, scene, soft, cam.pos.y as f32);
         self.sky_map.frame(gpu, buf, scene);
         self.cloud_shadow
             .frame(gpu, self.cloud_shadow_wanted, buf, scene, clouds);
@@ -1197,6 +1197,7 @@ pub(crate) fn warm_descs(shader: &Shader) -> Vec<PipelineDesc<'_>> {
         ("sky map", "fs_sky_map"),
         ("cloud shadow", "fs_cloud_shadow"),
         ("cloud cover", "fs_cloud_cover"),
+        ("cloud light volume", "fs_cloud_light_volume"),
     ] {
         if has(one) {
             descs.push(half_float_pass(label, shader, one));
