@@ -431,6 +431,9 @@ struct Slot {
     spans: usize,
     /// Its size when held.
     bytes: usize,
+    // Keep one representative ground sample resident for the weather map.
+    // Reading a storm must never page terrain in on the render thread.
+    weather: Option<(u16, i16)>,
     mask: Box<[u64; MASK_WORDS]>,
     block: Mutex<Option<Arc<Block>>>,
     used: AtomicU64,
@@ -459,6 +462,10 @@ impl Slot {
             columns: block.records.len(),
             spans: block.spans.len(),
             bytes: block.bytes(),
+            weather: block.index.get((SIDE * (SIDE / 2) + SIDE / 2) as usize)
+                .and_then(|i| i.checked_sub(1))
+                .and_then(|i| block.records.get(i as usize))
+                .and_then(|r| super::lod_tops::light_biome(r.light).map(|b| (b, r.y))),
             mask: block.mask(),
             block: Mutex::new(Some(Arc::new(block))),
             used: AtomicU64::new(
@@ -571,6 +578,21 @@ impl ColumnStore {
         let (b, i) = split(x, z);
         let Some(slot) = self.blocks.get(&b) else { return false };
         slot.has(i) && slot.block().get_into(i, x, z, out)
+    }
+
+    /// Camera visibility must never page a block back in or wait on a worker.
+    /// Read only the ground record, ignoring canopies, buildings and water.
+    pub(crate) fn resident_ground(&self, x: i32, z: i32) -> Option<i32> {
+        let (b, i) = split(x, z);
+        let slot = self.blocks.get(&b)?;
+        let held = slot.block.try_lock().ok()?;
+        let block = held.as_ref()?;
+        let record = block.records.get(block.index.get(i)?.checked_sub(1)? as usize)?;
+        (record.top != 0).then_some(record.y as i32)
+    }
+
+    pub(crate) fn weather_sample(&self, cell: IVec2) -> Option<(u16, i16)> {
+        self.blocks.get(&cell)?.weather
     }
 
     pub fn contains(&self, x: i32, z: i32) -> bool {

@@ -168,7 +168,7 @@ fn levels_at(w: &World, pos: Vec3) -> amb::Levels {
     let air = base_api::air_at(w, pos.to_array(), 0.2, false, 0, |_| {}).celsius;
     let raining = w.raining_at(block);
     let rain = if raining { 1.0 } else { 0.0 };
-    let thunder = if raining && w.weather() == weathers::THUNDER.id() { 1.0 } else { 0.0 };
+    let thunder = if raining && w.weather_at(block) == weathers::THUNDER.id() { 1.0 } else { 0.0 };
     amb::levels(m, hour, sunrise, sunset, air, season, rain, thunder, (block[1] - SEA) as f32)
 }
 

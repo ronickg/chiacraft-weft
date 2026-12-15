@@ -1737,6 +1737,11 @@ impl Server {
             .dims
             .iter()
             .filter_map(|d| {
+                // A preview is transient. Saving only its weather id would
+                // restore uniform thunder across the world.
+                if d.preview_front.is_some() {
+                    return None;
+                }
                 let id = d.weather?;
                 Some((c.dims[d.id as usize].name.clone(), c.game.weathers[id as usize].name.clone(), d.weather_until))
             })
@@ -1943,8 +1948,7 @@ impl Server {
             rate: p.sent_rate,
             day_rate: d.day_rate as f32,
         });
-        p.conn
-            .send(ToClient::Weather { id: d.weather_wire(), only: d.rain_here().map(|o| o.to_vec()) });
+        p.conn.send(d.weather_message());
         p.conn
             .send(ToClient::Air { air: d.air.0.clone(), heading: d.air.1 });
         let (kind, strength) = d.sky_event;

@@ -47,7 +47,8 @@ const BANS_ALPN: &[u8] = b"chiacraft/bans/1";
 /// actions, mob AI), with ours on top. The hello stays ours (it carries a portal's travel ticket),
 /// without Weft's game version after it.
 // chiacraft (farwater-beds, 12-06): 30, `LodColumn` carries its water.
-pub const PROTOCOL: u32 = 30;
+// 31: Weather carries a travelling front's bearing and phase.
+pub const PROTOCOL: u32 = 31;
 pub const MAX_FRAME: usize = 64 << 20;
 
 /// A data package the host's world plays with: id, version, hash (hex), size in bytes, its

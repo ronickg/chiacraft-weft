@@ -21,10 +21,85 @@ pub(crate) struct CloudField {
     pub thunder: u16,
 }
 
+/// Bearing (radians from +Z towards +X) and offset in blocks at tick zero.
+/// Only the two constants travel over the network, including on late join.
+pub(crate) type FrontTrack = (f64, f64);
+
+#[derive(Clone, Copy)]
+pub(crate) struct Front {
+    axis: DVec2,
+    offset: f64,
+}
+
+pub(crate) struct FrontSample {
+    pub deck: f32,
+    pub rain: f32,
+    pub core: f32,
+    pub gust: Vec2,
+}
+
+impl Front {
+    // A 5½ minute interval at 20 TPS. Keep coordinates in doubles until
+    // after wrapping so neighbouring blocks still agree far from spawn.
+    const SPACING: f64 = 2688.0;
+    const SPEED: f64 = 8.0 / crate::world::TPS as f64;
+
+    pub fn seasonal(seed: u64, dim: u32, heading: f32) -> FrontTrack {
+        let bearing = std::f64::consts::PI - f64::from(heading).to_radians();
+        let phase = weft_noise::unit(weft_noise::hash(seed, i64::from(dim), 0, 0)) * Self::SPACING;
+        (bearing, phase)
+    }
+
+    fn new((bearing, phase): FrontTrack, ticks: f64) -> Self {
+        let (x, z) = bearing.sin_cos();
+        Self { axis: DVec2::new(x, z), offset: (phase - ticks * Self::SPEED).rem_euclid(Self::SPACING) }
+    }
+
+    // The leading edge bows and breaks up along the front. Both the bend
+    // and the variation in width travel rigidly with the air mass.
+    fn coordinate(self, p: DVec2) -> (f64, f64) {
+        let across = self.axis.perp_dot(p);
+        let bend = 102.0 * (across / 275.0).sin() + 33.0 * (across / 78.0).sin();
+        let width = 1.0 + 0.13 * (across / 157.0).cos() + 0.06 * (across / 49.0).sin();
+        (self.axis.dot(p) + bend, width)
+    }
+
+    /// Start the preview upwind of the command issuer, approaching from
+    /// the direction they face. The centre crosses them in 140 seconds.
+    pub fn approaching(eye: DVec3, yaw: f32, tick: u64) -> FrontTrack {
+        let bearing = f64::from(yaw);
+        let (position, _) = Self::new((bearing, 0.0), 0.0).coordinate(DVec2::new(eye.x, eye.z));
+        (bearing, (1120.0 - position + tick as f64 * Self::SPEED).rem_euclid(Self::SPACING))
+    }
+
+    pub fn sample(self, pos: DVec2) -> FrontSample {
+        let (position, width) = self.coordinate(pos);
+        let half = Self::SPACING * 0.5;
+        let along = ((position + self.offset + half).rem_euclid(Self::SPACING) - half) / width;
+        // A broad shelf arrives before the first drops. A more gradual
+        // trailing edge keeps the deck grey after the rain passes.
+        let band = |inner: f64, outer: f64| {
+            let t = ((outer - along.abs()) / (outer - inner)).clamp(0.0, 1.0);
+            (t * t * (3.0 - 2.0 * t)) as f32
+        };
+        let deck = band(490.0, if along < 0.0 { 945.0 } else { 840.0 });
+        let rain = band(220.0, if along < 0.0 { 620.0 } else { 510.0 });
+        // Cool outflow ahead of the rain, easing back inside the storm.
+        let outflow = if along > 0.0 { deck * (1.0 - rain) } else { 0.0 };
+        FrontSample {
+            deck,
+            rain,
+            core: band(150.0, 395.0),
+            gust: self.axis.as_vec2() * (4.0 * outflow + 1.5 * rain),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct WeatherField {
     pub clouds: Option<CloudField>,
     pub forced: Option<u16>,
+    pub front: Option<Front>,
 }
 
 impl WeatherField {
@@ -36,7 +111,7 @@ impl WeatherField {
                 .rev()
                 .find(|s| s.kind == weft_abi::sky_kind::CLOUDS)
         }) else {
-            return Self { clouds: None, forced };
+            return Self { clouds: None, forced, front: None };
         };
         let seed = seed ^ weft_abi::fnv(d.name.as_bytes());
         let variants = weft_noise::hash(seed, ticks as i64 / 24000, 0, 0);
@@ -74,18 +149,28 @@ impl WeatherField {
                 thunder,
             }),
             forced,
+            front: None,
         }
+    }
+
+    pub fn with_front(mut self, track: Option<FrontTrack>, ticks: f64) -> Self {
+        self.front = track.map(|track| Front::new(track, ticks));
+        self
     }
 
     pub fn at(self, xz: DVec2) -> u16 {
         if let Some(id) = self.forced {
+            // The simulated ground becomes wet just inside the visible fringe.
+            if self.front.is_some_and(|front| front.sample(xz).rain < 0.05) {
+                return 0;
+            }
             return id;
         }
         self.clouds.map_or(0, |cloud| cloud.at(xz))
     }
 
     pub fn at_pos(self, pos: DVec3) -> u16 {
-        if self.forced.is_none() && self.clouds.is_some_and(|cloud| pos.y >= cloud.height) {
+        if (self.forced.is_none() || self.front.is_some()) && self.clouds.is_some_and(|cloud| pos.y >= cloud.height) {
             return 0;
         }
         self.at(DVec2::new(pos.x, pos.z))
@@ -202,7 +287,7 @@ mod tests {
     #[test]
     fn moving_weather_leaves_holes_and_stays_below_the_cloud_layer() {
         let cloud = CloudField { seed: 42, drift: 24.0, height: 200.0, rain: 1, thunder: 2 };
-        let field = WeatherField { clouds: Some(cloud), forced: None };
+        let field = WeatherField { clouds: Some(cloud), ..Default::default() };
         let mut seen = [false; 3];
         for z in -32..32 {
             for x in -32..32 {

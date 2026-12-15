@@ -75,15 +75,77 @@ pub fn enabled(run_dir: &Path, ids: &[String]) -> Vec<PathBuf> {
     found
 }
 
-static SHADER_PACK: RwLock<Option<PathBuf>> = RwLock::new(None);
+struct Pack {
+    dir: PathBuf,
+    flags: Vec<String>,
+    snow_line_sea_level: Option<f32>,
+    options: Vec<String>,
+    ids: Vec<Option<u32>>,
+    catalog: usize,
+    bake: Vec<usize>,
+    stamp: Option<std::time::SystemTime>,
+    checked: std::time::Instant,
+}
+
+static SHADER_PACK: RwLock<Option<Pack>> = RwLock::new(None);
+
+fn catalog_key() -> usize {
+    crate::content::try_content().map_or(0, |c| std::ptr::from_ref(c) as usize)
+}
+
+impl Pack {
+    fn load(dir: PathBuf) -> Self {
+        let path = dir.join("pack.cfg");
+        let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let (options, bake) = parse_options(&text);
+        let flags = text.lines().filter_map(|line| {
+            let (name, value) = line.split_once('=')?;
+            (value.trim() == "true").then(|| name.trim().to_string())
+        }).collect();
+        let ids = options.iter().map(|n| crate::config::try_by_name(n)).collect();
+        let snow_line_sea_level = text.lines().find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            if key.trim() != "snow_line_sea_level" {
+                return None;
+            }
+            value.trim().parse::<f32>().ok().filter(|y| y.is_finite())
+        });
+        Self { dir, flags, snow_line_sea_level, options, ids, catalog: catalog_key(), bake, stamp, checked: std::time::Instant::now() }
+    }
+
+    fn value(&self, i: usize) -> f64 {
+        self.ids[i].map_or(0.0, crate::config::get)
+    }
+}
+
+/// Preserve live edits. Check once per half second, never in individual draw calls.
+/// Explicit reloads (including reselecting the same directory) take effect immediately.
+pub fn refresh_config() {
+    let pack = SHADER_PACK.read().unwrap();
+    let Some(p) = pack.as_ref() else { return };
+    if p.catalog == catalog_key() && p.checked.elapsed().as_millis() < 500 {
+        return;
+    }
+    drop(pack);
+    let mut pack = SHADER_PACK.write().unwrap();
+    if let Some(p) = pack.as_mut() {
+        p.checked = std::time::Instant::now();
+        let stamp = std::fs::metadata(p.dir.join("pack.cfg")).and_then(|m| m.modified()).ok();
+        if stamp != p.stamp || p.catalog != catalog_key() {
+            *p = Pack::load(p.dir.clone());
+        }
+    }
+}
 
 pub fn set_shader_pack(dir: Option<PathBuf>) {
-    *SHADER_PACK.write().unwrap() = dir;
+    let pack = dir.map(Pack::load);
+    *SHADER_PACK.write().unwrap() = pack;
 }
 
 /// chiacraft: the shader pack in use now (None while one is held back or left out).
 pub fn shader_pack_in_use() -> Option<PathBuf> {
-    SHADER_PACK.read().unwrap().clone()
+    SHADER_PACK.read().unwrap().as_ref().map(|p| p.dir.clone())
 }
 
 /// chiacraft: a pack (or the built-in shaders) was clicked in the Shader Packs screen, even the one
@@ -98,6 +160,13 @@ pub static RECOMPILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// a crash compiling it (`Running::set_pack_held`, `Running::pack_crashed`). The screen effects
 /// mods ask for with it wait meanwhile (`Client::update_environment`).
 pub static CHOSEN_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Packs that turn rain into snow over a twelve-block band specify
+/// the world Y from which their shader measures the snow line.
+/// Other packs and the plain renderer use only the biome phase.
+pub(crate) fn snow_line_sea_level() -> Option<f32> {
+    SHADER_PACK.read().unwrap().as_ref().and_then(|p| p.snow_line_sea_level)
+}
 
 /// chiacraft: whether a shader pack is in use now (none while one is held back to compile,
 /// `Running::hold_pack_if_warming`).
@@ -149,10 +218,6 @@ pub fn merge_effects() -> bool {
     pack_flag("merge_effects")
 }
 
-/// The `pack.cfg` the options were read from, when it was written, the names in it, and the slots
-/// of those it bakes (`bake`).
-type OptionsRead = Option<(PathBuf, Option<std::time::SystemTime>, Vec<String>, Vec<usize>)>;
-
 /// The most settings a pack's `options` line can name (`Scene::options`, four to a row).
 pub const MAX_OPTIONS: usize = 192;
 
@@ -162,7 +227,16 @@ pub const MAX_OPTIONS: usize = 192;
 /// pack's look can be tuned in the game's settings and swept with `--config` without editing
 /// shaders. Read again when the file changes.
 pub fn pack_options() -> Vec<String> {
-    options_read().0
+    SHADER_PACK.read().unwrap().as_ref().map(|p| p.options.clone()).unwrap_or_default()
+}
+
+/// IDs are stable within a content catalog. Values remain live atomic reads.
+pub fn for_each_option(mut visit: impl FnMut(usize, f64)) {
+    if let Some(p) = SHADER_PACK.read().unwrap().as_ref() {
+        for i in 0..p.ids.len() {
+            visit(i, p.value(i));
+        }
+    }
 }
 
 /// chiacraft: the slots in `pack_options` of the settings the chosen pack bakes into its world
@@ -173,21 +247,10 @@ pub fn pack_options() -> Vec<String> {
 /// `base:look_chain` and `base:look_sky_phys` as uniforms left 1.05 M live words in the 3060
 /// laptop's translucent shader, as constants 0.43 M (first-compile-3, 12-04).
 pub fn bake_slots() -> Vec<usize> {
-    options_read().1
+    SHADER_PACK.read().unwrap().as_ref().map(|p| p.bake.clone()).unwrap_or_default()
 }
 
-fn options_read() -> (Vec<String>, Vec<usize>) {
-    static CACHE: RwLock<OptionsRead> = RwLock::new(None);
-    let Some(dir) = SHADER_PACK.read().unwrap().clone() else { return (Vec::new(), Vec::new()) };
-    let path = dir.join("pack.cfg");
-    let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-    if let Some((d, t, names, bake)) = &*CACHE.read().unwrap()
-        && *d == dir
-        && *t == stamp
-    {
-        return (names.clone(), bake.clone());
-    }
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
+pub fn parse_options(text: &str) -> (Vec<String>, Vec<usize>) {
     let list = |key: &str| -> Vec<String> {
         text.lines()
             .filter_map(|l| l.split_once('='))
@@ -217,17 +280,20 @@ fn options_read() -> (Vec<String>, Vec<usize>) {
             None => log::error!("shader pack: bakes {b}, which is not in its options"),
         }
     }
-    *CACHE.write().unwrap() = Some((dir, stamp, names.clone(), bake.clone()));
     (names, bake)
 }
 
 /// chiacraft: the values the chosen pack's baked options have now (`bake_slots`), by slot.
 pub fn bake_options() -> Vec<(usize, f32)> {
-    let (names, slots) = options_read();
-    slots
-        .into_iter()
-        .map(|i| (i, crate::config::by_name(&names[i]).map_or(0.0, |id| crate::config::get(id) as f32)))
-        .collect()
+    let pack = SHADER_PACK.read().unwrap();
+    let Some(p) = pack.as_ref() else { return Vec::new() };
+    p.bake.iter().map(|&i| (i, p.value(i) as f32)).collect()
+}
+
+pub fn bake_matches(opts: &[(usize, f32)]) -> bool {
+    let pack = SHADER_PACK.read().unwrap();
+    let Some(p) = pack.as_ref() else { return opts.is_empty() };
+    p.bake.iter().map(|&i| (i, p.value(i) as f32)).eq(opts.iter().copied())
 }
 
 /// chiacraft: what the world shader composed now bakes (`gpu_layout::set_bake_prelude`): the HDR
@@ -239,12 +305,7 @@ pub fn bake_wanted() -> crate::gpu_layout::Bake {
 
 /// `name = true` in the chosen shader pack's `pack.cfg`.
 fn pack_flag(name: &str) -> bool {
-    let Some(dir) = SHADER_PACK.read().unwrap().clone() else { return false };
-    let want = format!("{name}=true");
-    std::fs::read_to_string(dir.join("pack.cfg"))
-        .unwrap_or_default()
-        .lines()
-        .any(|l| l.replace(' ', "") == want)
+    SHADER_PACK.read().unwrap().as_ref().is_some_and(|p| p.flags.iter().any(|f| f == name))
 }
 
 /// The chosen pack's `name` mentions `what` (features the engine only pays for when used).
@@ -253,7 +314,7 @@ pub fn pack_uses(name: &str, what: &str) -> bool {
 }
 
 pub(crate) fn pack_source(name: &str) -> Option<String> {
-    let path = SHADER_PACK.read().unwrap().as_ref().map(|d| d.join(name))?;
+    let path = SHADER_PACK.read().unwrap().as_ref().map(|p| p.dir.join(name))?;
     std::fs::read_to_string(path)
         .ok()
         .map(|s| without_bom(&s).to_string())
@@ -285,7 +346,15 @@ pub fn engine_shader(assets: &Assets, name: &str, prelude: &str) -> Result<Shade
 /// What every engine shader starts with: its prelude (structs, bindings, constants) and
 /// `common.wgsl` (the lightmap, fog, the structs snippets get), so a shader only writes functions.
 fn with_common(assets: &Assets, name: &str, src: &str) -> String {
-    format!("{}{src}", crate::gpu_layout::prelude(name, &engine_source(assets, "common.wgsl")))
+    assemble(name, &engine_source(assets, "common.wgsl"), "", src, &bake_slots())
+}
+
+/// Same inputs and ordering for live pipelines and offline shader validation.
+pub fn assemble(name: &str, common: &str, extra: &str, src: &str, slots: &[usize]) -> String {
+    let mut source = crate::gpu_layout::prelude_with_slots(name, common, slots);
+    source.push_str(extra);
+    source.push_str(without_bom(src));
+    source
 }
 
 /// `name` from the shader pack if it has a valid one, else the engine's.
@@ -303,8 +372,8 @@ pub fn shader(assets: &Assets, name: &str) -> Result<Shader, ShaderError> {
 /// (the path tracer, `pathtrace.wgsl`); None when the pack has no such file.
 pub fn world_side_shader(assets: &Assets, name: &str, extra: &str) -> Option<Result<Shader, ShaderError>> {
     let src = pack_source(name)?;
-    let prelude = crate::gpu_layout::prelude("world.wgsl", &engine_source(assets, "common.wgsl"));
-    Some(Shader::from_wgsl(name, &format!("{prelude}{extra}{src}")))
+    let common = engine_source(assets, "common.wgsl");
+    Some(Shader::from_wgsl(name, &assemble("world.wgsl", &common, extra, &src, &bake_slots())))
 }
 
 /// `shader` for engine shaders that take mod snippets (`shaders::compose`).
@@ -344,11 +413,14 @@ pub fn compose_src(assets: &Assets, name: &str) -> ComposeSrc {
 /// `compose_calm`'s source (`ComposeSrc`): None where the pack's `name` doesn't use them.
 pub fn compose_calm_src(assets: &Assets, name: &str, dry: bool) -> Option<ComposeSrc> {
     let src = pack_source(name).filter(|s| s.contains("CALM") && (!dry || s.contains("DRY")))?;
-    let mut calm = with_common(assets, name, &src).replacen(crate::gpu_layout::CALM_OFF, crate::gpu_layout::CALM_ON, 1);
-    if dry {
-        calm = calm.replacen(crate::gpu_layout::DRY_OFF, crate::gpu_layout::DRY_ON, 1);
-    }
+    let calm = calm_variant(&with_common(assets, name, &src), dry);
     Some(ComposeSrc { name: name.to_string(), pack: Some(calm), engine: None })
+}
+
+pub fn calm_variant(source: &str, dry: bool) -> String {
+    use crate::gpu_layout::{CALM_OFF, CALM_ON, DRY_OFF, DRY_ON};
+    let calm = source.replacen(CALM_OFF, CALM_ON, 1);
+    if dry { calm.replacen(DRY_OFF, DRY_ON, 1) } else { calm }
 }
 
 impl ComposeSrc {

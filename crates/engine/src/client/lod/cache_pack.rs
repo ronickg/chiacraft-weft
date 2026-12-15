@@ -77,7 +77,7 @@ struct State {
     shared: bool,
 }
 
-const STATS: usize = 12;
+const STATS: usize = 16;
 
 /// chiacraft (pack-parts, 12-09): what a look in the pack found, as `cache::Entry` judged it.
 pub(super) enum Outcome {
@@ -300,18 +300,29 @@ impl Pack {
         };
     }
 
+    /// Keep CPU input hits separate from the ordinary mesh hit rate.
+    pub(super) fn note_input(&self, groves: bool, hit: bool) {
+        let index = 12 + 2 * usize::from(groves) + usize::from(!hit);
+        self.stats[index].fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Tile `address`'s bytes to write behind; loads see them at once.
     pub(super) fn store(&self, address: u64, bytes: Vec<u8>) {
         let mut s = self.state.lock();
         if s.broken || s.shared {
             return;
         }
+        let before = s.pending_bytes;
         s.pending_bytes += bytes.len();
         if let Some(old) = s.pending.insert(address, Arc::new(bytes)) {
             s.pending_bytes -= old.len();
         }
-        drop(s);
-        self.wake.notify_one();
+        // The writer already wakes periodically. Avoid one wake and one
+        // write per tile during steady refinement. A flush always wakes it.
+        let crossed = |limit| before < limit && s.pending_bytes >= limit;
+        if crossed(1 << 20) || crossed(HELD_MAX) {
+            self.wake.notify_one();
+        }
     }
 
     fn flush(&self, limit: Duration) {
@@ -426,6 +437,10 @@ impl Pack {
                     .iter()
                     .map(|a| a.swap(0, Ordering::Relaxed))
                     .collect();
+                if st[12..].iter().any(|&n| n > 0) {
+                    log::info!(target: "load", "far inputs: heights {} hits {} misses, groves {} hits {} misses",
+                        st[12], st[13], st[14], st[15]);
+                }
                 if st.iter().any(|&n| n > 0) {
                     run[0] += st[3];
                     run[1] += st[4];

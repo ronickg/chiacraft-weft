@@ -39,6 +39,10 @@ pub static FX_DOF: Config<i32> = Config::named("fx_dof");
 /// Depth of field's strength (`base:dof_strength`, pack slot 172, which `dof.wgsl` and the
 /// sharpening's back-off read): its circle of confusion as a multiple, 1 (100 %) as made.
 static DOF_STRENGTH: Config<f32> = Config::named("dof_strength");
+static FOCUS_DISTANCE: Config<i32> = Config::named("focus_distance");
+static CINEMATIC_BOKEH: Config<bool> = Config::named("cinematic_bokeh");
+static LAMP_SHADOWS: Config<bool> = Config::named("lamp_shadows");
+static LAMP_MIST: Config<bool> = Config::named("lamp_mist");
 pub static FX_BLOOM: Config<i32> = Config::named("fx_bloom");
 /// The lens rows (Shader settings, new-settings 12-05; Ronald: "Lets ad 1 to 7"): the pack's
 /// `motion_blur`, `chromatic`, `vignette` and `film_grain` effects, 0 off (the default: today's look
@@ -193,6 +197,8 @@ static RT_REFLECTIONS: Config<bool> = Config::named("core:rt_reflections");
 static PT_DENOISER: Config<i32> = Config::named("core:pt_denoiser");
 /// Path-traced lighting (the sun, the sky, a bounce and the lamps traced: the pack's pathtrace.wgsl).
 static PATH_TRACED: Config<bool> = Config::named("core:path_traced");
+static RADIANCE_DISTANCE: Config<i32> = Config::named("core:radiance_distance");
+static RADIANCE_CASCADES: Config<bool> = Config::named("core:radiance_cascades");
 /// The traced shaders compiled at start while tracing is off (`core:rt_prewarm`; turned on in a world it starts then).
 static RT_PREWARM: Config<bool> = Config::named("core:rt_prewarm");
 /// The path tracer's lamps: their own light, falling off with distance, at this strength
@@ -537,7 +543,8 @@ const ROWS: [Row; 7] = [
     },
     Row {
         key: "lod",
-        values: &[0.0, 64.0, 128.0, 192.0, 256.0, 512.0],
+        // Opt-in panoramas. Presets keep their existing distances and full cubes use VIEW.
+        values: &[0.0, 64.0, 128.0, 192.0, 256.0, 512.0, 1024.0, 2048.0],
         get: || LOD.get() as f64,
         set: |v| LOD.set(v as i32),
         shown: |v| if v == 0.0 { word("off") } else { number(v) },
@@ -777,7 +784,7 @@ fn step_leaves(i: usize, dir: i32) {
 
 /// A row whose look the Minecraft look leaves out: the effects (the shader pack's) and ray tracing.
 fn looks_off(key: &str) -> bool {
-    FEATURES.iter().any(|f| f.key == key) || ["rt_shadows", "rt_reflections", "rt_path_traced"].contains(&key)
+    FEATURES.iter().any(|f| f.key == key) || ["rt_shadows", "rt_reflections", "rt_path_traced", "radiance_cascades", "radiance_distance"].contains(&key)
 }
 
 /// A row only chiacraft's shader pack draws (Ronald via Manager, 12-02: "some settings go into the
@@ -794,15 +801,15 @@ fn in_pack(key: &str) -> bool {
 /// The Shader settings page's groups: a heading, then its parts (`PARTS` rows) under the group's
 /// effect (`FEATURES`, the step a preset sets), if it has one.
 const SHADER_PARTS: [(&str, &[&str], Option<&str>); 7] = [
-    ("shadows", &["shadow_far", "far_tree_shadows"], Some("shadow_quality")),
-    ("shade", &["leaf_holes", "leaf_light"], Some("shade_quality")),
-    ("air", &["mist_banks", "cloud_shadows", "fog_strength"], Some("air_quality")),
+    ("shadows", &["shadow_far", "far_tree_shadows", "lamp_shadows"], Some("shadow_quality")),
+    ("shade", &["leaf_holes", "leaf_light", "radiance_cascades", "radiance_distance"], Some("shade_quality")),
+    ("air", &["mist_banks", "cloud_shadows", "fog_strength", "lamp_mist"], Some("air_quality")),
     ("water", &["wet_mirror"], Some("reflect_quality")),
     ("picture", &["hdr"], Some("bloom_quality")),
     ("materials", &[], Some("material_quality")),
     // The camera's lens: each its own row (new-settings, 12-05), all off in every preset (the depth
     // of field too since 12-05, with its strength).
-    ("lens", &["dof", "dof_strength", "motion_blur", "chromatic", "vignette", "film_grain"], None),
+    ("lens", &["dof", "dof_strength", "focus_distance", "cinematic_bokeh", "motion_blur", "chromatic", "vignette", "film_grain"], None),
 ];
 
 /// The fantasy rows the pack draws (the rest, World life on Graphics, are the game's own:
@@ -951,9 +958,13 @@ fn step_feature(i: usize, dir: i32) {
 }
 
 /// A row one value along, stopping at its ends (a wrap took the A22's view distance from 4 to 32,
-/// which Android's low-memory killer ended, 12-04); the view row only to `view_cap`.
+/// which Android's low-memory killer ended, 12-04); keep the phone's original distance choices.
 fn step_row(row: &Row, dir: i32) {
-    let cap = if row.key == "view" { view_cap() } else { f64::INFINITY };
+    let cap = match row.key {
+        "view" => view_cap(),
+        "lod" if on_phone() => 512.0,
+        _ => f64::INFINITY,
+    };
     let values: Vec<f64> = row.values.iter().copied().filter(|&v| v <= cap).collect();
     let Some(&last) = values.last() else {
         return;
@@ -1262,7 +1273,7 @@ fn row_ui(ui: &mut Ui, t: f32, rows: &'static [Row], i: usize, step: fn(usize, i
 /// The Graphics page's detail rows (new-settings, 12-05): the engine's own, with the pack on or off.
 const DETAIL_ROWS: [&str; 5] = ["entity_distance", "particles", "weather_density", "mip_levels", "anisotropy"];
 
-const PARTS: [Row; 55] = [
+const PARTS: [Row; 61] = [
     Row {
         key: "shadows",
         values: &[0.0, 1.0, 2.0],
@@ -1335,6 +1346,34 @@ const PARTS: [Row; 55] = [
         get: || DOF_STRENGTH.get() as f64,
         set: |v| DOF_STRENGTH.set(v as f32),
         shown: percent,
+    },
+    Row {
+        key: "focus_distance",
+        values: &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 12.0, 16.0, 24.0, 40.0, 64.0, 128.0, 256.0],
+        get: || FOCUS_DISTANCE.get() as f64,
+        set: |v| FOCUS_DISTANCE.set(v as i32),
+        shown: |v| if v == 0.0 { word("auto") } else { ("blocks".into(), v as i64) },
+    },
+    Row {
+        key: "cinematic_bokeh",
+        values: &[0.0, 1.0],
+        get: || CINEMATIC_BOKEH.get() as u8 as f64,
+        set: |v| CINEMATIC_BOKEH.set(v > 0.0),
+        shown: off_on,
+    },
+    Row {
+        key: "lamp_shadows",
+        values: &[0.0, 1.0],
+        get: || LAMP_SHADOWS.get() as u8 as f64,
+        set: |v| LAMP_SHADOWS.set(v > 0.0),
+        shown: off_on,
+    },
+    Row {
+        key: "lamp_mist",
+        values: &[0.0, 1.0],
+        get: || LAMP_MIST.get() as u8 as f64,
+        set: |v| LAMP_MIST.set(v > 0.0),
+        shown: off_on,
     },
     // The lens rows (new-settings, 12-05): off unless the player turns them on.
     Row {
@@ -1461,6 +1500,20 @@ const PARTS: [Row; 55] = [
         get: || (crate::look::LOOK_LEAF_LIGHT.get() > 0.5) as u8 as f64,
         set: |v| crate::look::LOOK_LEAF_LIGHT.set(if v > 0.0 { 1.0 } else { 0.0 }),
         shown: off_on,
+    },
+    Row {
+        key: "radiance_cascades",
+        values: &[0.0, 1.0],
+        get: || RADIANCE_CASCADES.get() as u8 as f64,
+        set: |v| RADIANCE_CASCADES.set(v > 0.0),
+        shown: off_on,
+    },
+    Row {
+        key: "radiance_distance",
+        values: &[9.0, 13.0, 17.0, 21.0, 25.0, 29.0, 33.0],
+        get: || RADIANCE_DISTANCE.get() as f64,
+        set: |v| RADIANCE_DISTANCE.set(v as i32),
+        shown: number,
     },
     // Material maps (`look.rs` MAT_*): normal maps with their AO, the specular map's shine, and
     // parallax occlusion off, low, high or ultra.
@@ -1690,7 +1743,7 @@ pub(crate) fn traced_measurable(key: &str) -> Option<bool> {
 /// Ultra then traced shadows on read Custom).
 fn step_part(i: usize, dir: i32) {
     step_row(&PARTS[i], dir);
-    if !PARTS[i].key.starts_with("rt_") {
+    if !PARTS[i].key.starts_with("rt_") && !matches!(PARTS[i].key, "radiance_cascades" | "radiance_distance") {
         QUALITY.set(4);
     }
 }
@@ -2016,6 +2069,10 @@ pub fn register(r: &mut Registry) {
     crate::developer::video(r.config(&FX_SHAFTS).int(1, 0, 2));
     crate::developer::video(r.config(&FX_DOF).int(0, 0, 2));
     crate::developer::video(r.config(&DOF_STRENGTH).float(1.0, 0.25, 2.0));
+    crate::developer::video(r.config(&FOCUS_DISTANCE).int(0, 0, 256));
+    crate::developer::video(r.config(&CINEMATIC_BOKEH).bool(false));
+    crate::developer::video(r.config(&LAMP_SHADOWS).bool(false));
+    crate::developer::video(r.config(&LAMP_MIST).bool(false));
     crate::developer::video(r.config(&FX_MOTION_BLUR).int(0, 0, 2));
     crate::developer::video(r.config(&FX_CHROMATIC).int(0, 0, 2));
     crate::developer::video(r.config(&FX_VIGNETTE).int(0, 0, 2));

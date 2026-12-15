@@ -106,6 +106,27 @@ fn small_mips(mips: &[Vec<u8>], size: u32) -> Vec<Vec<u8>> {
         .collect()
 }
 
+// Match Cover::new's alpha-weighted sRGB mean of the 4x4 mip.
+// Plant records already include this colour. Use only resident mips so
+// updating the texture table never decodes an image or allocates pixels.
+fn cover_mean(size: u32, small: &[Vec<u8>]) -> u32 {
+    let level = size.min(SMALL).max(1).ilog2().saturating_sub(2);
+    let Some(mip) = small.get(level as usize) else { return 0 };
+    let mut total = [0u32; 3];
+    let mut weight = 0;
+    for pixel in mip.chunks_exact(4) {
+        let alpha = u32::from(pixel[3]);
+        weight += alpha;
+        for i in 0..3 {
+            total[i] += u32::from(pixel[i]) * alpha;
+        }
+    }
+    if weight == 0 {
+        return 0;
+    }
+    total.into_iter().fold(0, |rgb, sum| rgb << 8 | ((sum + weight / 2) / weight))
+}
+
 pub struct GameTextures {
     inner: RefCell<Inner>,
     /// Fully transparent, drawn for a texture until it has loaded.
@@ -577,8 +598,8 @@ impl GameTextures {
 
     /// The world shader's tables, per texture id. `info`: four words, nothing read past them or
     /// worked out from the table's length (on macOS, MoltenVK, `arrayLength` came back longer
-    /// than it, and every block drew in one flat color): static -> (index, 0, size, 0), animated
-    /// -> (offset into `frames`, count | total ticks << 16 | interpolate << 31, size, 0).
+    /// than it, and every block drew in one flat color): static -> (index, 0, size, mean), animated
+    /// -> (offset into `frames`, count | total ticks << 16 | interpolate << 31, size, mean). The mean is RGB888 or zero when unavailable.
     /// `frames`: animation frames (index | ticks << 16).
     pub fn world_tables(&self) -> (Vec<u32>, Vec<u32>) {
         let i = self.inner.borrow();
@@ -587,17 +608,18 @@ impl GameTextures {
         for &e in &i.ids {
             let en = &i.entries[e as usize];
             let size = if en.frames.is_empty() { 16 } else { en.size.max(1) };
+            let mean = cover_mean(size, &en.small);
             match (&en.anim, en.frames.is_empty()) {
                 (Some(a), false) if !a.frames.is_empty() => {
                     let total: u32 = a.frames.iter().map(|f| f.1).sum::<u32>().min(0x7FFF);
-                    info.extend([frames.len() as u32, a.frames.len() as u32 | total << 16 | (a.interpolate as u32) << 31, size, 0]);
+                    info.extend([frames.len() as u32, a.frames.len() as u32 | total << 16 | (a.interpolate as u32) << 31, size, mean]);
                     frames.extend(
                         a.frames
                             .iter()
                             .map(|&(f, ticks)| en.frames[f as usize % en.frames.len()] | ticks.min(0xFFFF) << 16),
                     );
                 }
-                (_, false) => info.extend([en.frames[0], 0, size, 0]),
+                (_, false) => info.extend([en.frames[0], 0, size, mean]),
                 (_, true) => info.extend([self.blank.1, 0, size, 0]),
             }
         }
@@ -659,6 +681,9 @@ impl GameTextures {
                         oe.stamp,
                         oe.size,
                     );
+                    // Keep the CPU mips with the unchanged GPU images. The far
+                    // terrain atlases can reuse them immediately after a reload.
+                    ne.small = std::mem::take(&mut oe.small);
                     let pairs: Vec<(u32, u32)> = ne
                         .frames
                         .iter()
@@ -732,6 +757,9 @@ pub fn layered(assets: &Assets, parts: &[(String, u32)]) -> assets::LoadedTextur
 const MAT_RELIEF: u32 = 1 << 31;
 /// Set with it where the height is drawn in steps (`MatMips::stepped`), read by `mat_stepped`.
 const MAT_STEPPED: u32 = 1 << 30;
+/// Bits 28–29 of the normal word, decoded by `mat_grain` in the shader prelude.
+const MAT_GRAIN_U: u32 = 1 << 28;
+const MAT_GRAIN_V: u32 = 2 << 28;
 
 fn set_mat(map: &mut Vec<u32>, color: u32, mat: [u32; 3]) {
     let at = color as usize * 3;
@@ -868,7 +896,13 @@ fn upload(gpu: &mut dyn Backend, i: &mut Inner, l: Loaded) {
                     return [u32::MAX, u32::MAX, sss];
                 }
                 let (s, n) = (upload(&mips.spec), upload(&mips.normal));
-                [s, if mips.relief { n | MAT_RELIEF | if mips.stepped { MAT_STEPPED } else { 0 } } else { n }, sss]
+                let grain = match m.grain {
+                    Some(assets::Grain::U) => MAT_GRAIN_U,
+                    Some(assets::Grain::V) => MAT_GRAIN_V,
+                    None => 0,
+                };
+                let relief = if mips.relief { MAT_RELIEF | if mips.stepped { MAT_STEPPED } else { 0 } } else { 0 };
+                [s, n | relief | grain, sss]
             });
         set_mat(&mut i.mat_map, index, m);
         frames.push(index);

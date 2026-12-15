@@ -44,6 +44,8 @@ pub struct Capture {
     active: Option<Active>,
     /// `--capture` was read (it starts once, with the first frame).
     launched: bool,
+    /// Timestamp used for simulation, before the variable cost of drawing the world.
+    frame_time: Option<Instant>,
 }
 
 /// Captures finishing their files in the background; the renderer waits for them at exit.
@@ -123,7 +125,8 @@ impl Capture {
 
     /// At a frame's start: `--capture` begins with the first; a fixed-clock capture waits so the
     /// game never runs ahead of real time.
-    pub fn frame_start(&mut self, gpu: &mut dyn Backend, run_dir: &std::path::Path) {
+    pub fn frame_start(&mut self, gpu: &mut dyn Backend, run_dir: &std::path::Path, now: Instant) {
+        self.frame_time = Some(now);
         if !self.launched {
             self.launched = true;
             if option("capture").is_some() {
@@ -212,11 +215,26 @@ impl Capture {
             }
             a.frames
         } else {
-            let i = (a.started.elapsed().as_secs_f64() * a.rec.fps as f64) as u64;
-            if a.asked.is_some_and(|last| i <= last) {
-                return;
+            // Anchor the clip to its first simulated frame, even for a mid-frame start.
+            // Stay on successive ticks through minor scheduling jitter at the capture
+            // rate. Beyond 3/4 tick, resync to wall time so real stalls stay visible.
+            let now = self.frame_time.unwrap_or(a.started);
+            if let Some(last) = a.asked {
+                let tick = now.duration_since(a.started).as_secs_f64() * a.rec.fps as f64;
+                let next = last + 1;
+                if (tick - next as f64).abs() <= 0.75 {
+                    next
+                } else {
+                    let index = tick.round() as u64;
+                    if index <= last {
+                        return;
+                    }
+                    index
+                }
+            } else {
+                a.started = now;
+                0
             }
-            i
         };
         a.asked = Some(index);
         gpu.stream_frame(index);

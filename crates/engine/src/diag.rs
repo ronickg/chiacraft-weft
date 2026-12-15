@@ -896,10 +896,8 @@ pub struct FrameSample<'a> {
     /// one's): its CPU steps, and the time between its end and this frame's start.
     pub last_cpu: &'a [f32; 5],
     pub gap_ms: f32,
-    pub gpu: &'a [f32],
-    /// chiacraft (12-04): the frame list's marks (None) and probes (`Cmd::Probe`), in order,
-    /// for `core:gpu_probes` times in the frame log (as `bench::Bench::sample` folds them).
-    pub stamps: &'a [Option<&'static str>],
+    pub cpu_id: u64,
+    pub profile: Option<&'a weft_render::GpuProfile>,
     pub client_cubes: usize,
     pub client_entities: usize,
     pub pending_meshes: usize,
@@ -1085,6 +1083,10 @@ impl Reporter {
         // chiacraft (lod-ab): a frame over 30 ms, its whole timeline: its CPU steps and the wait
         // after it until the next frame started, the GPU parts of the last frame the GPU finished,
         // and its update parts over 0.5 ms.
+        let profile = s.profile.filter(|p| p.parts.len() == crate::bench::GPU_N);
+        let gpu = profile.map_or(&[][..], |p| p.parts.as_slice());
+        let labels = profile.map_or(&[][..], |p| p.probes.as_slice());
+        let gpu_id = profile.map_or(0, |p| p.id);
         if s.frame_ms > 30.0 && on(Channel::Frame, Level::Debug) {
             let cpu: Vec<String> = crate::bench::CPU_PARTS
                 .iter()
@@ -1093,7 +1095,7 @@ impl Reporter {
                 .collect();
             let gpu: Vec<String> = crate::bench::GPU_PARTS
                 .iter()
-                .zip(s.gpu)
+                .zip(gpu)
                 .filter(|(_, v)| **v >= 0.1)
                 .map(|(k, v)| format!("{k} {v:.1}"))
                 .collect();
@@ -1103,15 +1105,11 @@ impl Reporter {
                 .collect();
             // chiacraft (turn-stutter, 12-06): with `core:gpu_probes`, that GPU frame's probes over
             // 2 ms each, the steps inside its parts (a turn's 45 ms "pre_world": which step).
-            let probes: Vec<String> = if s.stamps.iter().any(|t| t.is_some()) && s.gpu.len() == s.stamps.len() + 2 {
-                s.stamps
-                    .iter()
-                    .zip(&s.gpu[1..])
-                    .filter_map(|(t, &v)| t.filter(|_| v >= 2.0).map(|n| format!("{n} {v:.1}")))
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let probes: Vec<String> = labels
+                .iter()
+                .filter(|(_, v)| *v >= 2.0)
+                .map(|(n, v)| format!("{n} {v:.1}"))
+                .collect();
             // chiacraft (lod-redesign, 12-10): the frame thread's own CPU over the frame and the page faults (the
             // 35-75 ms hitches land in a different step each time: busy, or off its core?).
             let thread = match (last_clock, clock) {
@@ -1125,7 +1123,7 @@ impl Reporter {
             };
             // chiacraft (wd1, 12-11, `core:stall_probe`): what freed memory just before (WD1's world-draw stalls).
             let stall = stall_probe_text();
-            log::debug!(target: "frame", "slow frame {:.1} ms: cpu {}, between frames {:.1} | gpu {} | update {}{}{thread}{stall}", s.frame_ms, cpu.join(", "), s.gap_ms, gpu.join(", "), parts.join(", "), if probes.is_empty() { String::new() } else { format!(" | probes {}", probes.join(", ")) });
+            log::debug!(target: "frame", "slow frame {:.1} ms: cpu {}, between frames {:.1} | gpu {} | update {}{}{thread}{stall} | cpu_id {} gpu_id {gpu_id}", s.frame_ms, cpu.join(", "), s.gap_ms, gpu.join(", "), parts.join(", "), if probes.is_empty() { String::new() } else { format!(" | probes {}", probes.join(", ")) }, s.cpu_id);
         }
         self.frames += 1;
         self.frame_sum += s.frame_ms as f64;
@@ -1133,26 +1131,12 @@ impl Reporter {
         for (a, v) in self.cpu.iter_mut().zip(s.cpu) {
             *a += *v as f64;
         }
-        // With probes, the times fold into the parts the marks end, each probe's also its own.
-        let mut folded = [0f32; crate::bench::GPU_N];
-        let gpu: &[f32] = if s.stamps.iter().any(|t| t.is_some()) && s.gpu.len() == s.stamps.len() + 2 {
-            folded[0] = s.gpu[0];
-            let mut part = 1;
-            for (t, &v) in s.stamps.iter().zip(&s.gpu[1..]) {
-                folded[part.min(crate::bench::GPU_N - 1)] += v;
-                match t {
-                    Some(n) => match self.probes.iter_mut().find(|p| p.0 == *n) {
-                        Some(p) => (p.1, p.2) = (p.1 + v as f64, p.2 + 1),
-                        None => self.probes.push((n, v as f64, 1)),
-                    },
-                    None => part += 1,
-                }
+        for &(n, v) in labels {
+            match self.probes.iter_mut().find(|p| p.0 == n) {
+                Some(p) => (p.1, p.2) = (p.1 + v as f64, p.2 + 1),
+                None => self.probes.push((n, v as f64, 1)),
             }
-            folded[crate::bench::GPU_N - 1] += s.gpu[s.gpu.len() - 1];
-            &folded
-        } else {
-            s.gpu
-        };
+        }
         if gpu.len() >= crate::bench::GPU_N {
             for (a, v) in self.gpu.iter_mut().zip(gpu) {
                 *a += *v as f64;
@@ -1817,10 +1801,24 @@ fn frame_parts(min: f32) -> Vec<(&'static str, f32)> {
     v
 }
 
+/// Correlate CPU spikes with FLIGHT1 even when debug logging is off. These
+/// scopes can nest. Use the previous update, just like the elapsed frame.
+pub(crate) fn trace_update(id: u64, frame_s: f64, update_ms: f32) {
+    if frame_s < 1.0 / 60.0 && update_ms < 6.0 {
+        return;
+    }
+    let parts = frame_parts(0.25);
+    log::info!(target: "frame", "UPDATE1 {id} {parts:.3?}");
+}
+
 /// Ends a frame for `part`: each part's time this frame goes into its sum and maximum.
 pub fn end_parts() {
     PARTS.with(|p| {
-        LAST_PARTS.with(|l| *l.borrow_mut() = p.borrow().iter().map(|e| (e.0, e.3)).collect());
+        LAST_PARTS.with(|l| {
+            let mut last = l.borrow_mut();
+            last.clear();
+            last.extend(p.borrow().iter().map(|e| (e.0, e.3)));
+        });
         for e in p.borrow_mut().iter_mut() {
             (e.1, e.2, e.3) = (e.1 + e.3 as f64, e.2.max(e.3), 0.0);
         }
@@ -1885,10 +1883,11 @@ const SLOW_RECORD_MS: f32 = 20.0;
 /// `--log frame=debug`, a "ui" part over `SLOW_RECORD_MS` logs its timed steps ("main/...", and
 /// any span the client's update left), slowest first; the record's own spans start after.
 pub fn slow_main(ui_ms: f32) {
-    let mut spans = SPANS.with(|s| std::mem::take(&mut *s.borrow_mut()));
     if ui_ms < SLOW_RECORD_MS {
+        SPANS.with(|s| s.borrow_mut().clear());
         return;
     }
+    let mut spans = SPANS.with(|s| std::mem::take(&mut *s.borrow_mut()));
     spans.sort_by(|a, b| b.1.total_cmp(&a.1));
     let steps: Vec<String> = spans
         .iter()
@@ -1938,17 +1937,30 @@ fn record_means(record_ms: f32, spans: &[(&'static str, f32)]) {
 /// Ends a frame's record: with `--log frame=debug`, one that took `record_ms` over
 /// `SLOW_RECORD_MS` logs its timed steps, slowest first. The hitches standing still in Ronald's
 /// window (11-04: 25-77 ms frames about once a second, nothing loading) were all in "record".
-pub fn slow_record(record_ms: f32) {
-    let mut spans = SPANS.with(|s| std::mem::take(&mut *s.borrow_mut()));
-    record_means(record_ms, &spans);
-    if record_ms < SLOW_RECORD_MS {
-        return;
-    }
+/// With frame tracing, also report sub-budget stalls against the submitted frame ID.
+pub fn slow_record(record_ms: f32, frame_id: u64) {
+    let trace = record_ms >= 8.0 && crate::app::api::launch_options().contains_key("frame-trace");
+    let spans = SPANS.with(|s| {
+        let mut spans = s.borrow_mut();
+        record_means(record_ms, &spans);
+        if trace || record_ms >= SLOW_RECORD_MS {
+            Some(std::mem::take(&mut *spans))
+        } else {
+            spans.clear();
+            None
+        }
+    });
+    let Some(mut spans) = spans else { return };
     spans.sort_by(|a, b| b.1.total_cmp(&a.1));
     let steps: Vec<String> = spans
         .iter()
         .filter(|s| s.1 >= 0.05)
         .map(|(name, ms)| format!("{name} {ms:.2}"))
         .collect();
-    log::debug!(target: "frame", "slow record {record_ms:.1} ms: {}", steps.join(", "));
+    if trace {
+        log::info!(target: "frame", "RECORD1 {frame_id} {record_ms:.3} {}", steps.join(", "));
+    }
+    if record_ms >= SLOW_RECORD_MS {
+        log::debug!(target: "frame", "slow record {record_ms:.1} ms: {}", steps.join(", "));
+    }
 }

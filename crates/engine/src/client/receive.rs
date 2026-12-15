@@ -494,7 +494,10 @@ impl Client {
             ToClient::Tints { tints } => self.world.set_tints(tints),
             // The weather's id comes in `Clock` (`weather_override`); this says where it falls
             // (chiacraft: a mod's rain by biome).
-            ToClient::Weather { id: _, only } => self.world.rain_in = only,
+            ToClient::Weather { id: _, only, front } => {
+                self.world.rain_in = only;
+                self.front = front;
+            }
 
             ToClient::EntitySwing { id, off } => {
                 let arriving = self.arriving_tick();
@@ -512,11 +515,7 @@ impl Client {
             // (`take_lod_columns`): a big world's join sent every saved far column at once (92
             // million on the imported world), all taken in one frame, 8.6 s before the entry (lc9).
             ToClient::LodColumns { dim, all, part, cols } => self.lod_inbox.push_back((dim, all, part, cols, 0, Instant::now(), None)),
-            // chiacraft, test only: an imported world's far grid; upstream's distant terrain
-            // doesn't read it (yet, `notes/ENGINE_CHANGES.md`).
-            // chiacraft (lod-ab fb1): its grid isn't read (yet), but a far grid at all says the
-            // dimension's world is an imported one (`lod::imported`).
-            ToClient::LodFar { dim, grid } => self.lod.set_imported(dim, !grid.is_empty()),
+            ToClient::LodFar { dim, grid } => self.lod.set_imported(dim, grid),
             // chiacraft (import-hold, 12-08): taken at once; the columns' own regions are marked in as
             // they are taken from `lod_inbox`.
             ToClient::LodRegions { dim, pending, done } => self.lod.set_regions(dim, &pending, &done),
@@ -771,7 +770,8 @@ impl Client {
         // chiacraft (lod-flight, `core:end_batch_budget`): cubes earlier batches left to make
         // ready go first, then new batches carry theirs over too.
         let carry = end_batch_budget();
-        if carry {
+        // Drain outstanding work even if the player just disabled the budget.
+        if self.world.has_pending_batch() {
             let _p = crate::diag::part("end batch: settle");
             self.world
                 .settle(self.budget.saturating_sub(start.elapsed()).max(SETTLE_MIN));
@@ -863,8 +863,7 @@ impl Client {
 }
 
 /// chiacraft (lod-flight, 12-07): a loading batch's cubes are made ready a budget at a time
-/// (`ClientWorld::settle`), not all in the frame the batch ends (`core:end_batch_budget`, off
-/// until measured), live.
+/// (`ClientWorld::settle`), not all in the frame the batch ends (`core:end_batch_budget`), live.
 fn end_batch_budget() -> bool {
     crate::config::by_name("core:end_batch_budget").is_some_and(|id| crate::config::get(id) != 0.0)
 }

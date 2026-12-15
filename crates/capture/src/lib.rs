@@ -522,16 +522,21 @@ impl Video {
     /// the first frames wait here.
     fn run(self, rx: Receiver<(u64, FrameGrab)>, st: Arc<Stats>, hint: (u32, u32), queue: usize) {
         let (tx, wrx) = sync_channel::<Raw>(queue.max(2));
+        // At 4K each packed frame is ~32 MiB. Hand the previous frame's
+        // allocation back once the writer no longer needs it to fill gaps.
+        // Never wait for a spare while holding a renderer readback buffer.
+        let (recycle, spares) = sync_channel(2);
         let wst = st.clone();
         let writer = std::thread::Builder::new()
             .name("capture ffmpeg".into())
-            .spawn(move || self.write(wrx, &wst, hint));
+            .spawn(move || self.write(wrx, &wst, hint, recycle));
         let Ok(writer) = writer else {
             st.failed.store(true, Ordering::Relaxed);
             return;
         };
         while let Ok((index, g)) = rx.recv() {
-            let raw = Raw { index, w: g.width, h: g.height, bgra: g.bgra, px: packed(&g) };
+            let px = packed(&g, spares.try_recv().unwrap_or_default());
+            let raw = Raw { index, w: g.width, h: g.height, bgra: g.bgra, px };
             // The readback buffer back to the ring at once.
             drop(g);
             if tx.send(raw).is_err() {
@@ -542,7 +547,7 @@ impl Video {
         let _ = writer.join();
     }
 
-    fn write(self, rx: Receiver<Raw>, st: &Stats, hint: (u32, u32)) {
+    fn write(self, rx: Receiver<Raw>, st: &Stats, hint: (u32, u32), recycle: SyncSender<Vec<u8>>) {
         let (mut encoder, software) = choose_encoder(&self.exe, &self.codec);
         let mut ff: Option<(Child, ChildStdin)> = None;
         // The swapchain is blue first nearly everywhere; the first frame says for sure.
@@ -629,7 +634,9 @@ impl Video {
                 .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
             st.written.fetch_add(1, Ordering::Relaxed);
             next += 1;
-            last = Some(f);
+            if let Some(prev) = last.replace(f) {
+                let _ = recycle.try_send(prev.px);
+            }
         }
         if let Some((mut child, stdin)) = ff {
             drop(stdin);
@@ -656,13 +663,15 @@ struct Raw {
 }
 
 /// The frame's rows packed tightly, in its own order.
-fn packed(g: &FrameGrab) -> Vec<u8> {
+fn packed(g: &FrameGrab, mut out: Vec<u8>) -> Vec<u8> {
+    out.clear();
     let row = g.width as usize * 4;
     let b = g.bytes();
     if g.stride as usize == row {
-        return b[..row * g.height as usize].to_vec();
+        out.extend_from_slice(&b[..row * g.height as usize]);
+        return out;
     }
-    let mut out = Vec::with_capacity(row * g.height as usize);
+    out.reserve(row * g.height as usize);
     for y in 0..g.height as usize {
         out.extend_from_slice(&b[y * g.stride as usize..][..row]);
     }

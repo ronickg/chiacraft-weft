@@ -4986,6 +4986,14 @@ impl Dim {
         }
     }
 
+    /// Position queries must use the same biome gate as rain on the ground.
+    pub fn local_weather(&self, pos: DVec3) -> u16 {
+        let p = pos.floor().as_ivec3();
+        let biome = self.space.cubes.get(&crate::world::cube_of(p))
+            .map_or(0, |c| c.biome((p.x & 15) as usize, (p.z & 15) as usize));
+        self.weather_in(u32::from(biome), pos)
+    }
+
     /// The weather at `pos` (in biome `biome`) now: the dimension's, but clear outside the biomes
     /// a mod's weather falls in (`DimSet::set_rain`).
     pub fn weather_in(&self, biome: u32, pos: DVec3) -> u16 {

@@ -1,0 +1,24 @@
+# Run from a saved viewpoint with --script mods/testkit/scripts/lod_zoom.txt
+# and a distinct --shot-dir for each visit. Use --hide-hud for clean frames.
+# This leaves the world, camera direction and graphics settings as supplied.
+loaded
+where
+facing overview
+wait 5
+shot lod-wide.png
+# Z and two wheel inputs. The base camera starts at 5x and caps at 50x.
+hold base:zoom 45 nowait
+wait 6
+shot lod-5x.png
+scroll 14
+wait 8
+shot lod-20x.png
+scroll 12
+wait 1
+shot lod-50x-early.png
+wait 13
+shot lod-50x.png
+# Include the return to the ordinary lens. Give asynchronous shots time to finish.
+wait 19
+shot lod-released.png
+wait 2

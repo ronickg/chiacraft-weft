@@ -9,9 +9,10 @@ reaches players, and the bugs other packs shipped, so ours does not. Research be
 - **Validate with naga** the way the engine composes each file (prelude, `look.wgsl`, the file,
   snippet dispatch): any parse or validation error makes the engine fall back to its own shader.
 - **Compile the result for Metal** (`xcrun metal -std=metal3.0`): the Mac runs it through MoltenVK.
-- The checker used so far composes the six pack files and the screen pass with the light shafts,
-  writes MSL and leaves the `.metal` files to compile; it lives outside the repo (a small crate on
-  `weft_engine::gpu_layout::prelude`). Adding it as a `vitals`-style bin is a follow-up.
+- From the checkout root run `python3 tools/checks/shaders.py --no-msl` for offline validation.
+  On a Mac with the Metal toolchain omit `--no-msl` for the Metal pass. For one shader add
+  `--only world.wgsl`. See [the graphics workflow](../../../../tools/checks/graphics.md)
+  for installed packs and before/after flights.
 
 ## 2. In the game: `edge-cases.txt`
 

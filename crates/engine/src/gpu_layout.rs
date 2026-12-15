@@ -1103,7 +1103,8 @@ gpu_struct! {
         pub cloud: GpuSky,
         /// Width and height of the current depth copy. Zero if using the texture cloud path.
         pub atmosphere_extent: [u32; 4],
-        /// Start and end of the fade from voxel clouds to their projected footprint.
+        /// xy start and end of the fade from voxel clouds to their projected footprint.
+        /// zw world XZ origin of the wrapped eye, for non-periodic atmospheric noise.
         pub cloud_lod: [f32; 4],
         /// Current and previous origins of the world-space cloud cache, in voxel columns.
         pub cloud_cache: [i32; 4],
@@ -1130,14 +1131,26 @@ gpu_struct! {
         /// each side, kept between frames; `shadow_mid` all zeros while off.
         pub shadow_mid_view_proj: [[f32; 4]; 4],
         pub shadow_mid: [f32; 4],
-        /// chiacraft (living fire, `client::flames`): x how many of `flames` hold one (0 to
-        /// `FLAMES`), yzw unused.
+        /// x flickering count at the start, y steady count at the end.
+        /// Bit i of z marks a steady source in the nearest five by distance.
+        /// w holds four six-bit rain mist occlusion values in distance order.
+        /// Zero preserves the original clear path for older packs and engines.
         pub flame_info: [f32; 4],
         /// The flames nearest the camera (blocks whose light is a flame's, `abi::comp::FLAME`, and
         /// warm lights in hand or on bodies), nearest first: xyz the middle of its cell, camera
         /// relative; w its light level (its brightest channel, 1..15) plus, in the fraction, a
         /// number of its own (0..0.96, by its cell), so each flickers on its own.
         pub flames: [[f32; 4]; crate::client::flames::FLAMES],
+        /// Local diffuse probes. x is the atlas index + 1 (zero off), yzw the camera-relative
+        /// corner of the volume in blocks. See client::radiance and the pack's world shader.
+        pub radiance_cascades: [f32; 4],
+        /// Local weather texture + 1 (zero when clear), width in blocks (negative for dust or mist only)
+        /// and the map corner relative to the eye.
+        pub storm_map: [f32; 4],
+        /// Min xz, max xz of thunderheads relative to the storm map corner, in blocks.
+        pub storm_bounds: [f32; 4],
+        /// Integrated wind displacement in x,z, local precipitation, lingering liquid spray.
+        pub weather_flow: [f32; 4],
     }
 }
 
@@ -1411,7 +1424,10 @@ pub struct FarEntry {
     pub cover: [i32; 4],
     /// `lod::Counts`: quads by part (always, beside cubes, surface, plants, forest) and direction rank.
     pub counts: [[u32; 6]; 5],
-    pub pad: [u32; 2],
+    pub cluster_stride: u32,
+    pub pad: u32,
+    /// Eight contiguous slices. Each axis packs its low and high block coordinates.
+    pub clusters: [[u32; 3]; 8],
 }
 
 /// `FarEntry::flags`: behind nearer far land (the horizon cull's set).
@@ -1459,13 +1475,17 @@ pub const FAR_FOREST: u32 = 16;
 pub const FAR_HORIZON_DROP: u32 = 32;
 /// `core:far_gpu_table_check`: no depth test, so the records match the CPU's.
 pub const FAR_CHECK: u32 = 64;
+/// Refine partially overlapped Hi-Z cells on settled terrain.
+pub const FAR_REFINE: u32 = 256;
+/// Permit sub-tile culling of dense, settled open ground.
+pub const FAR_CLUSTERS: u32 = 512;
 /// `fade_from` holds (the cubes fade out from there); without it every cover's distance passes.
 pub const FAR_FADE_FROM: u32 = 128;
 /// Buckets a page has: ground kinds 3, 6 and 7, then forest (layer 1) and see-through (layer 2), kind 3.
 pub const FAR_BUCKETS: u32 = 5;
 /// `far_cull.wgsl`'s `sums` words: drawn quads by level (8), by ground kind (3), behind nearer far land
-/// (1), then per bucket records and quads.
-pub const FAR_SUMS_BUCKETS: u32 = 12;
+/// (1), cluster candidates and rejections (2), then per bucket records and quads.
+pub const FAR_SUMS_BUCKETS: u32 = 14;
 
 /// `particle_sim.wgsl`'s push constants.
 #[repr(C)]
@@ -1524,6 +1544,9 @@ gpu_struct! {
         /// x texture index, y light of the column (as `GpuParticle`), z a number of its own, w how
         /// much of the picture shows (0..255).
         pub data: [u32; 4],
+        /// Light 4, 8 and 16 blocks up, then the base kind. 0 means clipped in air,
+        /// 1 an exposed full cube for impacts and 2 any other actual surface.
+        pub air: [u32; 4],
     }
 }
 
@@ -1826,18 +1849,30 @@ bindings! {
 /// within about 112 blocks of the camera; false beyond, for unloaded cubes and while no shader
 /// pack asks (`client::world_render::Solid`).
 const SOLID_AT: &str = "
-fn solid_at(p: vec3<i32>) -> bool {
+// Zero marks an absent cube. The bitsets start after all 4096 tags.
+// Keep the tag check separate so a ray can reuse it within a cube.
+fn solid_cube_base(c: vec3<i32>) -> u32 {
     if arrayLength(&solid) < 4096u * 132u {
-        return false;
+        return 0u;
     }
-    let c = p >> vec3(4u);
     let s = u32(c.y & 15) * 256u + u32(c.z & 15) * 16u + u32(c.x & 15);
-    if solid[s * 4u + 3u] == 0u || bitcast<i32>(solid[s * 4u]) != c.x || bitcast<i32>(solid[s * 4u + 1u]) != c.y || bitcast<i32>(solid[s * 4u + 2u]) != c.z {
+    let tag = s * 4u;
+    let coords = vec3(solid[tag], solid[tag + 1u], solid[tag + 2u]);
+    let valid = all(coords == bitcast<vec3<u32>>(c)) & (solid[tag + 3u] != 0u);
+    return select(0u, 4096u * 4u + s * 128u, valid);
+}
+
+fn solid_at_base(p: vec3<i32>, base: u32) -> bool {
+    if base == 0u {
         return false;
     }
     let l = p & vec3(15);
     let i = u32((l.y * 16 + l.z) * 16 + l.x);
-    return ((solid[4096u * 4u + s * 128u + i / 32u] >> (i % 32u)) & 1u) != 0u;
+    return ((solid[base + i / 32u] >> (i % 32u)) & 1u) != 0u;
+}
+
+fn solid_at(p: vec3<i32>) -> bool {
+    return solid_at_base(p, solid_cube_base(p >> vec3(4u)));
 }
 ";
 
@@ -1885,6 +1920,18 @@ fn mat_metal_f0(id: u32, albedo: vec3<f32>) -> vec3<f32> {
     }
 }
 
+// The high nibble holds relief, stepped height and the grain axis.
+const MAT_NORMAL_INDEX: u32 = 0x0fffffffu;
+
+// 0 for isotropic materials, 1 along u (boards), 2 along v (bark).
+fn mat_grain(layer: u32) -> u32 {
+    if layer * 3u + 2u >= arrayLength(&mat_map) {
+        return 0u;
+    }
+    let word = mat_map[layer * 3u + 1u];
+    return select((word >> 28u) & 3u, 0u, word == 0xffffffffu);
+}
+
 fn mat_at(layer: u32, uv: vec2<f32>, albedo: vec3<f32>) -> Mat {
     return mat_at_lod(layer, uv, 0.0, albedo);
 }
@@ -1899,7 +1946,7 @@ fn mat_at_lod(layer: u32, uv: vec2<f32>, lod: f32, albedo: vec3<f32>) -> Mat {
         return m;
     }
     let si = mat_map[layer * 3u];
-    let ni = mat_map[layer * 3u + 1u] & 0x3fffffffu;
+    let ni = mat_map[layer * 3u + 1u] & MAT_NORMAL_INDEX;
     if si == 0xffffffffu {
         return m;
     }
@@ -1917,7 +1964,7 @@ fn mat_at_lod(layer: u32, uv: vec2<f32>, lod: f32, albedo: vec3<f32>) -> Mat {
     let b = sp.b * 255.0;
     m.porosity = select(0.0, b / 64.0, b <= 64.5);
     m.sss = select(0.0, (b - 65.0) / 190.0, b > 64.5);
-    if ni != 0x3fffffffu {
+    if ni != MAT_NORMAL_INDEX {
         let nt = textureSampleLevel(textures[ni], linear_mipped, uv, lod);
         let xy = nt.rg * 2.0 - 1.0;
         m.n = vec3(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
@@ -1939,7 +1986,7 @@ fn mat_relief(layer: u32) -> u32 {
         return 0xffffffffu;
     }
     let ni = mat_map[layer * 3u + 1u];
-    return select(0xffffffffu, ni & 0x3fffffffu, ni != 0xffffffffu && (ni & 0x80000000u) != 0u);
+    return select(0xffffffffu, ni & MAT_NORMAL_INDEX, ni != 0xffffffffu && (ni & 0x80000000u) != 0u);
 }
 
 // Whether `layer`'s height is drawn in steps (pixel-art pits and cracks, not smooth bevels): bit 30
@@ -2020,6 +2067,10 @@ fn structs() -> String {
 /// GPU struct, the shader's bindings, then `common` (lighting, fog, samplers and the structs
 /// snippets get).
 pub fn prelude(shader: &str, common: &str) -> String {
+    prelude_with_slots(shader, common, &crate::packs::bake_slots())
+}
+
+pub fn prelude_with_slots(shader: &str, common: &str, slots: &[usize]) -> String {
     let mut s = wgsl();
     s.push_str(&records());
     s.push_str(&structs());
@@ -2049,7 +2100,7 @@ pub fn prelude(shader: &str, common: &str) -> String {
     s.push_str(CALM_OFF);
     s.push_str(DRY_OFF);
     s.push_str(if METAL_PRELUDE.load(std::sync::atomic::Ordering::Relaxed) { METAL_ON } else { METAL_OFF });
-    s.push_str(&bake_consts(shader));
+    s.push_str(&bake_consts(shader, slots));
     s.push_str(common);
     s.push('\n');
     let has_cloud_cache = matches!(shader, "sky.wgsl" | "world.wgsl");
@@ -2116,7 +2167,7 @@ pub fn set_post_bake(bake: PostBake) {
     *POST_BAKE.write().unwrap() = Some(bake);
 }
 
-fn bake_consts(shader: &str) -> String {
+fn bake_consts(shader: &str, slots: &[usize]) -> String {
     let post = (shader == "post.wgsl").then(|| POST_BAKE.read().unwrap().clone().unwrap_or_default());
     let (baked, bake) = match &post {
         Some(PostBake { bake: Some(b), .. }) => (true, b.clone()),
@@ -2131,7 +2182,7 @@ fn bake_consts(shader: &str) -> String {
     );
     // The names from the pack's list itself, so a shader composed before any world (the sky at
     // the title) has them too.
-    for slot in crate::packs::bake_slots() {
+    for &slot in slots {
         let v = bake.opts.iter().find(|o| o.0 == slot).map_or(0.0, |o| o.1);
         s.push_str(&format!("const BAKE_OPT_{slot}: f32 = {v:?};\n"));
     }
@@ -2995,7 +3046,7 @@ const OCCLUSION_VIEW: &str = "struct View {\n    prev: mat4x4<f32>,\n    planes:
 pub fn far_cull_prelude() -> String {
     let mut s = String::from(OCCLUSION_VIEW);
     s.push_str(
-        "struct FarEntry {\n    org: vec4<i32>,\n    size: i32,\n    spill: i32,\n    level: u32,\n    page: u32,\n    offset: u32,\n    flags: u32,\n    margin: i32,\n    data: i32,\n    cover: vec4<i32>,\n    counts: array<array<u32, 6>, 5>,\n    pad: vec2<u32>,\n}\nstruct FarParams {\n    cam_col: vec2<i32>,\n    mask_half: i32,\n    window: i32,\n    masked: vec2<i32>,\n    cubes_end: f32,\n    fade_from: f32,\n    end_from: f32,\n    flags: u32,\n    skip_kinds: u32,\n    count: u32,\n    pages: u32,\n    pad0: u32,\n    pad1: u32,\n    pad2: u32,\n}\nstruct Bucket {\n    count: atomic<u32>,\n    base: u32,\n}\n",
+        "struct FarEntry {\n    org: vec4<i32>,\n    size: i32,\n    spill: i32,\n    level: u32,\n    page: u32,\n    offset: u32,\n    flags: u32,\n    margin: i32,\n    data: i32,\n    cover: vec4<i32>,\n    counts: array<array<u32, 6>, 5>,\n    cluster_stride: u32,\n    pad: u32,\n    clusters: array<array<u32, 3>, 8>,\n}\nstruct FarParams {\n    cam_col: vec2<i32>,\n    mask_half: i32,\n    window: i32,\n    masked: vec2<i32>,\n    cubes_end: f32,\n    fade_from: f32,\n    end_from: f32,\n    flags: u32,\n    skip_kinds: u32,\n    count: u32,\n    pages: u32,\n    pad0: u32,\n    pad1: u32,\n    pad2: u32,\n}\nstruct Bucket {\n    count: atomic<u32>,\n    base: u32,\n}\n",
     );
     for (i, (name, ty)) in bindings("far_cull.wgsl").iter().enumerate() {
         let access = if matches!(*name, "view" | "far" | "table" | "places") { "read" } else { "read_write" };
@@ -3014,6 +3065,8 @@ pub fn far_cull_prelude() -> String {
         ("FAR_FOREST", FAR_FOREST),
         ("FAR_HORIZON_DROP", FAR_HORIZON_DROP),
         ("FAR_CHECK", FAR_CHECK),
+        ("FAR_REFINE", FAR_REFINE),
+        ("FAR_CLUSTERS", FAR_CLUSTERS),
         ("FAR_FADE_FROM", FAR_FADE_FROM),
         ("FAR_BUCKETS", FAR_BUCKETS),
         ("FAR_SUMS_BUCKETS", FAR_SUMS_BUCKETS),

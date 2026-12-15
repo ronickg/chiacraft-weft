@@ -494,6 +494,11 @@ pub fn gpu_probes() -> bool {
     number("core:gpu_probes") > 0.5
 }
 
+/// Only explicitly requested split timings may change the submitted work.
+pub fn gpu_probe_split() -> bool {
+    gpu_probes() && number("core:gpu_probe_split") > 0.5
+}
+
 /// The frame look kept while what it reads stands (`core:frame_look_keep`), live.
 pub fn frame_look_keep() -> bool {
     number("core:frame_look_keep") > 0.5

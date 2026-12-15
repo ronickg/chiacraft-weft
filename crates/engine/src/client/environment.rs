@@ -267,8 +267,7 @@ impl Client {
         weather.values.cloud_dark = self.look.cloud_dark;
         env.contribute("weather".into(), weather, 1.0);
 
-        let preset = &c.game.weathers[self.weather_id as usize];
-        if preset.falls() && preset.look.falls > 0.0 {
+        if self.rain() > 0.0 {
             let eye = cam.pos.floor().as_ivec3();
             let precipitation = self
                 .world
@@ -286,12 +285,12 @@ impl Client {
                 mist.priority = -890;
                 mist.fade_in = 1.5;
                 mist.fade_out = 2.5;
-                let distance: f32 = if preset.lightning() { 110.0 } else { 170.0 };
+                let distance = 170.0 - 60.0 * self.thunder();
                 mist.values.fog_end = distance.min(view_distance);
                 mist.values.fog_start = mist.values.fog_end * 0.12;
                 let gray = fog.dot(Vec3::new(0.30, 0.59, 0.11));
                 mist.values.fog_color = fog.lerp(Vec3::splat(gray), 0.8).powf(2.2).to_array();
-                env.contribute(RAIN_MIST.into(), mist, 1.0);
+                env.contribute(RAIN_MIST.into(), mist, self.rain());
             }
         }
         let weather_layers = env.layers(c, abi::entry_kind::WEATHER as usize, self.weather_id as u32);

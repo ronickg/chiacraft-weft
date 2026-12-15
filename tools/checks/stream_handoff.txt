@@ -1,0 +1,46 @@
+# Use fresh copies of the same island save with --view 4 and --view 16. Use separate --shot-dir paths.
+chat /tk mode spectator
+loaded
+until warmed within 600
+chat /rule core:mob_spawning 0
+chat /rule base:mc_leaf_colours on
+chat /season summer 8
+chat /tk mode spectator
+set_config core:fov 70
+set_config core:mc_leaves 1
+set_config core:fps_limit 0
+set_config core:vsync 0
+set_config core:render_scale 1
+set_config base:fx_dof 0
+chat /weather clear 99999
+chat /tp 1780.5 202 22.5
+wait 1
+loaded
+look 270 -36
+lod_settled 100
+wait 2
+chat /time set 7000
+wait 0.2
+shot handoff-valley.png
+wait 0.5
+chat /tp 3185.5 276 22.5
+wait 1
+loaded
+look 270 -44
+lod_settled 100
+wait 2
+chat /time set 7000
+wait 0.2
+shot handoff-ridge.png
+wait 0.5
+chat /tp 1240.5 188 22.5
+wait 1
+loaded
+look 270 -42
+lod_settled 100
+wait 2
+chat /time set 7000
+wait 0.2
+shot handoff-pine.png
+wait 0.5
+quit

@@ -53,39 +53,7 @@ pub(crate) fn turn_on() {
 
 const LOOK: &str = include_str!("../shaderpack/look.wgsl");
 
-/// Numbers the pack shares with the game's own code, written in front of every file so there is
-/// one value of each (`vitals`).
-fn shared_numbers() -> String {
-    format!(
-        "// From vitals::air (mods/base/src/shaderpack.rs).\nconst MIST_TOP: f32 = {:.1};\n\
-         // The snow lying by height per biome (`seasons::SNOW_LINE`, `vitals::air::SnowProfile::pack`): its tint kind.\n\
-         const TINT_SNOW: u32 = {}u;\n",
-        vitals::air::MIST_TOP,
-        crate::seasons::SNOW_LINE.id() + 1
-    )
-}
-
-const FILES: [(&str, &str); 8] = [
-    ("world.wgsl", include_str!("../shaderpack/world.wgsl")),
-    ("sky.wgsl", include_str!("../shaderpack/sky.wgsl")),
-    ("model.wgsl", include_str!("../shaderpack/model.wgsl")),
-    ("entity.wgsl", include_str!("../shaderpack/entity.wgsl")),
-    ("particle.wgsl", include_str!("../shaderpack/particle.wgsl")),
-    ("weather.wgsl", include_str!("../shaderpack/weather.wgsl")),
-    ("post.wgsl", include_str!("../shaderpack/post.wgsl")),
-    // Path traced lighting (`core:path_traced`), composed by the engine with the world's prelude.
-    ("pathtrace.wgsl", include_str!("../shaderpack/pathtrace.wgsl")),
-];
-
-// Water writes depth, so the reflections effect finds its surface.
-// The settings the pack reads (`look.rs`), in its order: `scene.options` in the shaders.
-fn cfg() -> String {
-    format!(
-        "name = chiacraft\ndescription = Sun and shadows, sky, haze and water\ntranslucent_depth = true\nsun_shadows = true\nwater_behind = true\nmerge_effects = true\nmoon_opposite_sun = true\nshadow_warp = true\noptions = {}\nbake = {}\n",
-        crate::look::OPTIONS,
-        crate::look::BAKE
-    )
-}
+use crate::pack_recipe::{FILES, cfg, source};
 
 /// Only `--shader-pack <id>` (a script checking a look; tests reset packs when they start, so
 /// it is turned on after that), `--shader-pack-after <secs>` seconds into the run (0 by
@@ -215,7 +183,7 @@ fn install(c: &Client) {
     let mut files_changed = false;
     let files = FILES
         .iter()
-        .map(|(name, src)| (*name, format!("{}{LOOK}\n{src}", shared_numbers())))
+        .map(|(name, src)| (*name, source(LOOK, src, crate::seasons::SNOW_LINE.id() + 1)))
         .chain(std::iter::once(("pack.cfg", cfg())));
     for (name, text) in files {
         let path = dir.join(name);

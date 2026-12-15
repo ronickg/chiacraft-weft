@@ -15,6 +15,10 @@ struct Tile {
     covered: bool,
     behind: bool,
     hidden: bool,
+    first: u32,
+    count: u32,
+    stride: u32,
+    skip: u32,
 }
 
 fn slot_of(kind: u32, layer: u32) -> u32 {
@@ -63,6 +67,43 @@ fn draw(t: Tile, layer: u32, s: u32, len: u32, plants: bool) {
     if t.hidden {
         return;
     }
+    if t.stride != 0u && layer == 0u && !plants && s < t.first + t.count {
+        atomicAdd(&sums[12u], min(len, t.first + t.count - s));
+    }
+    if t.skip == 0u || layer != 0u || plants || s >= t.first + t.count {
+        emit_run(t, layer, kind, s, len);
+        return;
+    }
+    // Subtract hidden intervals only from ALWAYS. Coalesce the remaining
+    // adjacent quads, even across a cluster boundary. Preserve any tail
+    // belonging to BESIDE_CUBES in the last run.
+    let end = s + len;
+    var cursor = s;
+    var mask = t.skip;
+    var removed = 0u;
+    while mask != 0u {
+        let j = firstTrailingBit(mask);
+        mask &= mask - 1u;
+        let start = max(s, t.first + j * t.stride);
+        let stop = min(end, t.first + min(t.count, (j + 1u) * t.stride));
+        if stop <= start {
+            continue;
+        }
+        if start > cursor {
+            emit_run(t, layer, kind, cursor, start - cursor);
+        }
+        removed += stop - start;
+        cursor = stop;
+    }
+    if cursor < end {
+        emit_run(t, layer, kind, cursor, end - cursor);
+    }
+    if removed > 0u {
+        atomicAdd(&sums[13u], removed);
+    }
+}
+
+fn emit_run(t: Tile, layer: u32, kind: u32, s: u32, len: u32) {
     let bucket = t.page * FAR_BUCKETS + slot_of(kind, layer);
     let at = buckets[bucket].base + atomicAdd(&buckets[bucket].count, 1u);
     let d = at * 5u;
@@ -74,6 +115,28 @@ fn draw(t: Tile, layer: u32, s: u32, len: u32, plants: bool) {
     out_origins[at] = t.origin;
     atomicAdd(&sums[FAR_SUMS_BUCKETS + 2u * bucket], 1u);
     atomicAdd(&sums[FAR_SUMS_BUCKETS + 2u * bucket + 1u], len);
+}
+
+// The boxes contain the whole generating solid. Expand again for the
+// 1/8-block bias, jitter and roundoff. Depth tests retain camera motion
+// padding and abandon off-screen or near-plane crossings as for tiles.
+fn cluster_hidden(i: u32, j: u32, base: vec3<i32>, frac: vec3<f32>, refine: bool) -> bool {
+    let packed = table[i].clusters[j];
+    let w = vec3(packed[0], packed[1], packed[2]);
+    let a = bitcast<vec3<i32>>(w << vec3(16u)) >> vec3(16u);
+    let b = bitcast<vec3<i32>>(w) >> vec3(16u);
+    let lo = vec3<f32>(base + a) - frac;
+    let hi = vec3<f32>(base + b) - frac;
+    let center = (lo + hi) * 0.5;
+    let half = (hi - lo) * 0.5;
+    let guard = 1.0 + 0.005 * (length(center) + length(half));
+    for (var p = 0u; p < 4u; p++) {
+        let plane = view.planes[p];
+        if dot(plane, vec4(center, 1.0)) < -dot(abs(plane.xyz), half) - guard {
+            return true;
+        }
+    }
+    return hidden_box(lo - vec3(1.0), hi + vec3(1.0), refine);
 }
 
 fn floor_div16(v: i32) -> i32 {
@@ -101,12 +164,20 @@ fn far_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     // Camera-relative in whole blocks first, then the camera's fraction: no f32 world positions.
     let lo = vec3<i32>(o.x - cc.x * 16, y0 - cc.y * 16, o.y - cc.z * 16);
     let center = vec3<f32>(lo) + half - frac;
-    // A little past `tile`'s bound (0.05 blocks): where the CPU's and this float test could round a tile on
-    // the bound differently, this one keeps it (drawn, unseen: the bound is a sphere round the tile), never
-    // drops one the CPU draws.
+    // Add 0.05 blocks to the CPU sphere so that rounding at the edge
+    // keeps the tile in the parity check. Normal draws can tighten it below.
     let reach = length(half + vec3<f32>(f32(spill), 0.0, f32(spill))) + 0.05;
+    // For settled ground, also test the tile box against each current view
+    // plane. Its support radius is tighter than a sphere for tall cliffs.
+    // Keep the sphere for the CPU parity check and free-facing vegetation.
+    // Pad for the vertical bias, projection jitter and rounding at distance.
+    let box_ok = (far.flags & FAR_CHECK) == 0u && e.counts[3][0] == 0u && e.counts[4][0] == 0u;
+    let bound = half + vec3<f32>(f32(spill), 0.0, f32(spill));
+    let guard = 1.0 + (length(center) + reach) * 0.005;
     for (var p = 0u; p < 4u; p++) {
-        if !(dot(view.planes[p], vec4<f32>(center, 1.0)) > -reach) {
+        let plane = view.planes[p];
+        let radius = select(reach, min(reach, dot(abs(plane.xyz), bound) + guard), box_ok);
+        if !(dot(plane, vec4<f32>(center, 1.0)) > -radius) {
             return;
         }
     }
@@ -164,7 +235,34 @@ fn far_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     t.ground = ground;
     t.covered = covered;
     t.behind = (e.flags & FAR_ENTRY_BEHIND) != 0u;
-    t.hidden = (far.flags & FAR_CHECK) == 0u && hidden(vec3<f32>(b_lo) - frac, vec3<f32>(b_hi) - frac);
+    // Restrict finer queries to settled, unmasked terrain without billboards.
+    // The regular box test still handles the near handoff and moving foliage.
+    let refine = box_ok && ground == 6u && (far.flags & FAR_REFINE) != 0u;
+    t.hidden = (far.flags & FAR_CHECK) == 0u && hidden_box(vec3<f32>(b_lo) - frac, vec3<f32>(b_hi) - frac, refine);
+    if !t.hidden && !covered && ground == 6u && e.cluster_stride > 0u && (far.flags & FAR_CLUSTERS) != 0u {
+        t.first = e.offset;
+        t.stride = e.cluster_stride;
+        // Descend only into children intersecting a drawable side.
+        // A range spanning two sides stays live if either side is seen.
+        var candidates = 0u;
+        for (var r = 0u; r < 6u; r++) {
+            let n = table[i].counts[0][r];
+            if seen[r] && n > 0u {
+                let first = t.count / t.stride;
+                let last = (t.count + n - 1u) / t.stride;
+                candidates |= ((2u << last) - (1u << first));
+            }
+            t.count += n;
+        }
+        let base = vec3(lo.x, -cc.y * 16, lo.z);
+        while candidates != 0u {
+            let j = firstTrailingBit(candidates);
+            candidates &= candidates - 1u;
+            if cluster_hidden(i, j, base, frac, refine) {
+                t.skip |= 1u << j;
+            }
+        }
+    }
     // Its ground: `ALWAYS` by side then `BESIDE_CUBES` by side (seen there only near the cubes), runs of
     // neighbours drawn one draw (`runs`).
     var off = e.offset;

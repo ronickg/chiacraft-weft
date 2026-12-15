@@ -375,7 +375,7 @@ pub struct Sky {
     buffers: Vec<(BufferId, u32)>,
     /// Pictures as they were first drawn, `None` for missing ones.
     pictures: FxHashMap<String, Option<Picture>>,
-    assets: Assets,
+    pub(super) assets: std::sync::Arc<Assets>,
     list: Vec<GpuSky>,
     /// The fog color of each liquid, linear.
     block_colors: std::cell::RefCell<FxHashMap<u32, Vec3>>,
@@ -423,8 +423,8 @@ pub struct Overlay {
     pub show_without_hud: bool,
 }
 
-/// The average color of a liquid's first frame, its tint in.
-fn average_color(assets: &Assets, state: u32) -> Vec3 {
+/// Average sRGB of the first frame of a block's first face, including its default tint.
+pub(super) fn average_color(assets: &Assets, state: u32) -> Vec3 {
     let c = content();
     let st = &c.states[state as usize];
     let img = c
@@ -459,7 +459,7 @@ impl Sky {
             slots: Vec::new(),
             buffers: Vec::new(),
             pictures: FxHashMap::default(),
-            assets: assets.clone(),
+            assets: std::sync::Arc::new(assets.clone()),
             list: Vec::new(),
             block_colors: Default::default(),
             overlay: None,
@@ -483,7 +483,7 @@ impl Sky {
 
     /// Recompiles the shader with the snippets mods and packs have now, and reads pictures anew.
     pub fn reload(&mut self, gpu: &mut dyn Backend, assets: &Assets) {
-        self.assets = assets.clone();
+        self.assets = std::sync::Arc::new(assets.clone());
         self.drop_pictures(gpu);
         self.block_colors.get_mut().clear();
         let made = compose_sky(assets).and_then(|(shader, mut slots)| {

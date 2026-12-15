@@ -56,7 +56,7 @@ fn reflect_layer(p: vec2<f32>, t: f32, k: f32, cell: vec2<f32>, amp: f32) -> f32
 }
 
 fn reflect_height(p: vec2<f32>, t: f32, dir: vec2<f32>) -> f32 {
-    let q = mat2x2<f32>(dir.x, -dir.y, dir.y, dir.x) * p;
+    let q = mat2x2<f32>(dir.x, -dir.y, dir.y, dir.x) * (p - scene.weather_flow.xy * 0.08);
     return reflect_layer(q, t, 0.0, vec2(6.0, 1.6), 0.10) + reflect_layer(q, t, 1.0, vec2(1.6, 6.0), 0.08)
         + reflect_layer(q, t, 2.0, vec2(3.2, 3.2), 0.07);
 }
@@ -64,7 +64,7 @@ fn reflect_height(p: vec2<f32>, t: f32, dir: vec2<f32>) -> f32 {
 fn reflect_swell(p: vec2<f32>, t: f32, dist: f32, glance: f32) -> vec3<f32> {
     let w = scene.weather.xy;
     let speed = length(w);
-    let dir = select(vec2(0.8, 0.6), w / max(speed, 1e-4), speed > 0.3);
+    let dir = vec2(0.8, 0.6);
     let calm = 0.7 + 0.3 * smoothstep(1.0, 8.0, speed);
     let e = 0.12 + min(dist / 200.0, 3.0);
     let h = reflect_height(p, t, dir);
@@ -91,25 +91,48 @@ fn reflect_bc_b(q_in: vec2<f32>, cell: f32) -> f32 {
     let b = mix(reflect_hash3(vec3(i + vec2(0, 1), 11)), reflect_hash3(vec3(i + vec2(1, 1), 11)), u.x);
     return clamp(0.5 + (mix(a, b, u.y) - 0.5) * 0.843, 0.0, 1.0);
 }
-fn reflect_bliss_height(p_in: vec2<f32>, t: f32) -> f32 {
+// Same three wavelengths and evaluation order as wave_taps in look.wgsl.
+fn reflect_wave_taps(p: vec2<f32>, t: f32, large: f32) -> f32 {
     let cell = 23.4 / 512.0;
-    let large = max(reflect_bc_b(p_in / 600.0, cell), 0.1);
-    let a = 2.39996;
-    let rot = mat2x2<f32>(cos(a), sin(a), -sin(a), cos(a));
-    var p = p_in;
-    var sum = 0.0;
-    let tiles = array<vec2<f32>, 3>(vec2(48.0, 12.0), vec2(12.0, 48.0), vec2(32.0, 32.0));
-    for (var i = 0; i < 3; i++) {
-        p = rot * p;
-        sum += reflect_bc_b(p / tiles[i] + vec2(large * 0.5 + t * 0.035), cell);
-    }
+    let angle = 2.39996;
+    let rot = mat2x2<f32>(cos(angle), sin(angle), -sin(angle), cos(angle));
+    let phase = vec2(large * 0.5 + t * 0.035);
+    let p1 = rot * p;
+    let p2 = rot * p1;
+    let p3 = rot * p2;
+    let sum = reflect_bc_b(p1 / vec2(48.0, 12.0) + phase, cell)
+            + reflect_bc_b(p2 / vec2(12.0, 48.0) + phase, cell)
+            + reflect_bc_b(p3 / 32.0 + phase, cell);
     return sum / 60.0 * large;
 }
-fn reflect_bliss_normal(p: vec2<f32>, t: f32, dist: f32) -> vec3<f32> {
+
+// The parallax lookup and both differences usually lie in the same large
+// modulation cell. Share its four corners, even across the parallax shift.
+// When a point crosses a boundary evaluate the original noise at that point.
+fn reflect_modulation(p: vec2<f32>, origin: vec2<i32>, corners: vec4<f32>) -> f32 {
+    let cell = 23.4 / 512.0;
+    let q = p / 600.0 / cell;
+    if any(vec2<i32>(floor(q)) != origin) {
+        return max(reflect_bc_b(p / 600.0, cell), 0.1);
+    }
+    let f = fract(q);
+    let u = f * f * (3.0 - 2.0 * f);
+    let rows = mix(corners.xz, corners.yw, vec2(u.x));
+    return clamp(0.5 + (mix(rows.x, rows.y, u.y) - 0.5) * 0.843, 0.1, 1.0);
+}
+
+fn reflect_bliss_normal(at: vec2<f32>, view: vec2<f32>, t: f32, dist: f32) -> vec3<f32> {
+    let i = vec2<i32>(floor(at / 600.0 / (23.4 / 512.0)));
+    let corners = vec4(reflect_hash3(vec3(i, 11)), reflect_hash3(vec3(i + vec2(1, 0), 11)),
+                       reflect_hash3(vec3(i + vec2(0, 1), 11)), reflect_hash3(vec3(i + vec2(1, 1), 11)));
+    let height = reflect_wave_taps(at, t, reflect_modulation(at, i, corners));
+    let p = at - 2.0 * height * view * 16.5;
     let e = min(dist / 224.0, 3.0) + 0.15;
-    let h = reflect_bliss_height(p, t);
-    let dx = (reflect_bliss_height(p + vec2(e, 0.0), t) - h) / e;
-    let dz = (reflect_bliss_height(p + vec2(0.0, e), t) - h) / e;
+    let x = p + vec2(e, 0.0);
+    let z = p + vec2(0.0, e);
+    let h = reflect_wave_taps(p, t, reflect_modulation(p, i, corners));
+    let dx = (reflect_wave_taps(x, t, reflect_modulation(x, i, corners)) - h) / e;
+    let dz = (reflect_wave_taps(z, t, reflect_modulation(z, i, corners)) - h) / e;
     let w = normalize(vec3(dx, dz, 1.0 - pow(abs(dx + dz), 2.0)));
     let b = w * 10.0 + vec3(0.0, 0.0, -9.0);
     return normalize(vec3(-b.x, b.z, -b.y));
@@ -140,9 +163,8 @@ fn reflect_map_sky(dir: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(textures[u32(scene.sky_map.x) - 1u], linear_clamp, uv, 0.0).rgb;
 }
 
-// Where `rel` (camera relative) lands on the screen, and its depth there.
-fn reflect_project(rel: vec3<f32>) -> vec4<f32> {
-    let c = scene.view_proj * vec4(rel, 1.0);
+// Homogeneous clip coordinates to screen position and reverse depth.
+fn reflect_project(c: vec4<f32>) -> vec4<f32> {
     if c.w <= 0.0 {
         return vec4(-1.0);
     }
@@ -165,6 +187,13 @@ fn reflect_reach(pos: vec3<f32>) -> f32 {
     return 1.0 - smoothstep(end - 72.0, end - 24.0, max(abs(pos.x), abs(pos.z)));
 }
 
+// Reconstruct from the depth the intersection test already read. The
+// screen-space ray and refinement use the same UV and reversed depth.
+fn reflect_position(uv: vec2<f32>, depth: f32) -> vec3<f32> {
+    let w = scene.inv_view_proj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, max(depth, 1e-7), 1.0);
+    return w.xyz / w.w;
+}
+
 // What the water mirrors at this pixel, premultiplied by how much (rgb), and how much (a): 0 where
 // it mirrors nothing. Premultiplied, a shore's half-size texels average to less mirror, not to black.
 fn reflect_result(p: PostPixel) -> vec4<f32> {
@@ -182,11 +211,21 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
     if (water < 0.02 && !solid) || abs(scene.params.x - 0.6 * scene.params.y) > 0.5 {
         return vec4(0.0);
     }
-    if post_depth(p, p.uv) <= 0.0 {
+    let depth = post_depth(p, p.uv);
+    if depth <= 0.0 {
         return vec4(0.0);
     }
-    let pos = post_position(p, p.uv);
-    // The surface's slope from its neighbours' depth: only what lies flat, below the eye.
+    let pos = reflect_position(p.uv, depth);
+    // Reject zero coverage before rebuilding normals and sampling waves.
+    // The mask depends only on the original position and material.
+    let cheap = p.strength < 0.75;
+    // Fade in across the trace cutoff. A binary switch made a faint
+    // reflection of a bright lamp flash as the camera tilted.
+    let weight = mirror * smoothstep(0.02, 0.045, mirror);
+    let mask = select(smoothstep(0.02, 0.3, water), weight, solid) * select(min(p.strength, 1.0), 1.0, cheap) * reflect_reach(pos);
+    if mask <= 0.0 {
+        return vec4(0.0);
+    }
     let px = 1.0 / p.size;
     var right = post_position(p, p.uv + vec2(px.x, 0.0)) - pos;
     var down = post_position(p, p.uv + vec2(0.0, px.y)) - pos;
@@ -216,10 +255,12 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
         if reflect_bliss_path() {
             // With Bliss's one-step parallax, as the pack's water (`wave_bliss_parallax`).
             let at = pos.xz + scene.eye.xz;
-            let h = reflect_bliss_height(at, scene.params.w) * 2.0;
-            n = reflect_bliss_normal(at - h * v.xz * 16.5, scene.params.w, length(pos));
+            let swell = reflect_bliss_normal(at, v.xz, scene.params.w, length(pos));
+            n = water_ripple_normal(swell, at, -v, length(pos),
+                scene.weather.xy, scene.weather_flow.xyz, scene.params.w);
         } else {
             n = reflect_swell(pos.xz + scene.eye.xz, scene.params.w, length(pos), -v.y);
+            n = weather_chop(n, pos.xz + scene.eye.xz, length(pos), scene.weather.xy, scene.weather_flow.xy);
         }
     }
     var r = reflect(v, n);
@@ -228,43 +269,46 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
         n = vec3(0.0, 1.0, 0.0);
         r = reflect(v, n);
     }
-    let fresnel = select(reflect_fresnel(dot(-v, n)), 1.0, solid);
+    let fresnel = select(reflect_fresnel(max(dot(-v, n), 0.02)), 1.0, solid);
     // Strength under 0.75 (the Low setting): as strong, in 16 longer steps that reach as far.
-    let cheap = p.strength < 0.75;
-    let mask = select(smoothstep(0.02, 0.3, water), mirror, solid) * select(min(p.strength, 1.0), 1.0, cheap) * reflect_reach(pos);
-    if mask <= 0.0 {
-        return vec4(0.0);
-    }
-    // Walk out along it, the steps growing, from a random start against banding. Past something
-    // thin without a clean hit it keeps going; a hit is narrowed down between the last two steps.
     let steps = select(REFLECT_STEPS, 16, cheap);
     let grow = select(1.245, 1.5, cheap);
+    // Walk out along it, the steps growing, from a random start against banding. Past something
+    // thin without a clean hit it keeps going; a hit is narrowed down between the last two steps.
+    // Projection is linear before the divide. Project the origin and
+    // direction once for both the coarse walk and fine hit search.
+    let origin = scene.view_proj * vec4(pos, 1.0);
+    let direction = scene.view_proj * vec4(r, 0.0);
     var step = 0.5;
     var dist = step * (0.5 + reflect_hash(p.uv * p.size));
     var before = 0.0;
     var hit = vec2(-1.0);
     var travelled = 0.0;
     for (var i = 0; i < steps; i++) {
-        let at = pos + r * dist;
-        let s = reflect_project(at);
+        // Once even the near end is past the fade, no later hit can
+        // contribute. Only the map path leaves a miss untouched as well.
+        if before >= 700.0 && reflect_map_on() && !solid {
+            return vec4(0.0);
+        }
+        let s = reflect_project(origin + direction * dist);
         if s.w < 0.0 || s.x < 0.0 || s.x > 1.0 || s.y < 0.0 || s.y > 1.0 {
             break;
         }
         let d = post_depth(p, s.xy);
         // Reverse Z: what is drawn there is nearer than the ray's point, so the ray went behind it.
-        if d > s.z && d > 0.0 && length(at) - length(post_position(p, s.xy)) < step * 2.5 + 1.0 {
+        if d > s.z && d > 0.0 && length(pos + r * dist) - length(reflect_position(s.xy, d)) < step * 2.5 + 1.0 {
             var lo = before;
             var hi = dist;
             for (var k = 0; k < 5; k++) {
                 let mid = (lo + hi) * 0.5;
-                let m = reflect_project(pos + r * mid);
+                let m = reflect_project(origin + direction * mid);
                 if post_depth(p, m.xy) > m.z {
                     hi = mid;
                 } else {
                     lo = mid;
                 }
             }
-            hit = reflect_project(pos + r * hi).xy;
+            hit = reflect_project(origin + direction * hi).xy;
             travelled = hi;
             break;
         }
@@ -279,7 +323,7 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
     if hit.x < 0.0 {
         // Nothing in the way: the sky that way, from the screen where it shows there (its clouds,
         // the sun), so the water is not a flat painted blue.
-        let far = reflect_project(r * 4096.0);
+        let far = reflect_project(scene.view_proj[3] + direction * 4096.0);
         if far.w < 0.0 || far.x < 0.0 || far.x > 1.0 || far.y < 0.0 || far.y > 1.0 {
             return vec4(0.0);
         }
@@ -310,6 +354,15 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
     // over a bright sky into a hard black-and-white mosaic looking down at a lake (Tester 2).
     // A polished solid blurs less than rippled water.
     let spread = select(clamp(travelled * 0.0006, 0.002, 0.014), clamp(travelled * 0.0003, 0.001, 0.006), solid) * vec2(p.size.y / p.size.x, 1.0);
+    // Less toward the screen's edges and far along the ray; as much as the water mirrors at that
+    // angle (Fresnel: little looking down, nearly all at a glancing look), the sky's share of
+    // which the water already shows.
+    let edge = smoothstep(0.0, select(0.12, 0.17, solid), min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y)));
+    // Hills across a lake are hundreds of blocks off: only the very far fades.
+    let near = 1.0 - smoothstep(300.0, 700.0, travelled);
+    if near <= 0.0 || edge <= 0.0 {
+        return vec4(0.0);
+    }
     var mirrored = textureSampleLevel(textures[render_target(p.scene)], linear_clamp, hit, 0.0).rgb;
     // Bliss's water takes the hit's one sample, unblurred (its SSR in all_translucent): on its path
     // (the sky map) the same; elsewhere blurred.
@@ -321,12 +374,6 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
         mirrored += textureSampleLevel(textures[render_target(p.scene)], linear_clamp, clamp(hit - vec2(0.0, spread.y), vec2(0.0), vec2(1.0)), 0.0).rgb;
         mirrored /= 6.0;
     }
-    // Less toward the screen's edges and far along the ray; as much as the water mirrors at that
-    // angle (Fresnel: little looking down, nearly all at a glancing look), the sky's share of
-    // which the water already shows.
-    let edge = smoothstep(0.0, 0.12, min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y)));
-    // Hills across a lake are hundreds of blocks off: only the very far fades.
-    let near = 1.0 - smoothstep(300.0, 700.0, travelled);
     // The mask is the water's own opacity: low only in clear shallows seen from above. A little more
     // than the Fresnel share: the water's own body under it is dark, so what it mirrors carries.
     // That extra fades looking steeply down, where the water shows its body more than what it mirrors.
@@ -335,7 +382,10 @@ fn reflect_result(p: PostPixel) -> vec4<f32> {
         // What the water shows of the sky that way swapped for what the screen shows (alpha 0:
         // added, `apply`).
         let swap = clamp(fresnel, 0.0, 0.97) * mask * edge * near;
-        return vec4((mirrored - reflect_map_sky(normalize(vec3(r.x, max(r.y, 0.03), r.z)))) * swap, 0.0);
+        // Subtract the same sky direction used in the surface pass.
+        let lift = mix(0.85, 1.0, reflect_bliss());
+        let sky_ray = normalize(vec3(r.x, max(r.y * lift, 0.03), r.z));
+        return vec4((mirrored - reflect_map_sky(sky_ray)) * swap, 0.0);
     }
     let amount = clamp(fresnel + select(0.15 * (1.0 - steep) * (1.0 - reflect_bliss()), 0.0, solid), 0.0, 0.97) * mask * edge * near;
     return vec4(mirrored * amount, amount);

@@ -1207,6 +1207,16 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // Named GPU timestamps inside the parts (`Cmd::Probe`, `diag::probe`): a bench line then
         // also lists each one's ms (the path tracer's passes, the upscaler). Live; off by default.
         number("core:gpu_probes", ck::BOOL, 0.0, 0.0, 1.0, 1.0),
+        // Optional invasive breakdown: CPU terrain traversal and scissored sky draws.
+        number("core:gpu_probe_split", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // Spatial order is chosen at tile upload. The water switch is live.
+        number("core:far_spatial", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        number("core:water_specialize", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        number("core:rc_reuse_cells", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // Finer visibility inside dense, rigid terrain runs on indirect-count backends.
+        number("core:far_clusters", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // Refine ambiguous depth cells for settled terrain only.
+        number("core:far_hiz_refine", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // The opaque and cutout cubes' depth laid first while the world's shader traces, so it
         // shades (and traces) each of their pixels once (`WorldRenderer::depth_prepass`). The same
         // picture. Live; on by default, 0 to compare.
@@ -1348,11 +1358,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (wd1, 12-11): each slow frame line adds the far let-gos and pool gives of the 3 s before
         // and mimalloc's purged bytes since its last reading (a diagnostic; off; no menu row).
         number("core:stall_probe", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
-        // chiacraft (wd1, 12-11): the far let-gos and the region pool's gives on the paced thread, each step
-        // ~32 MB and then purged at once, and for 1.5 s after the last a purge every 25 ms: mimalloc's
-        // 1 s purge never hands a GB back in one pass (implies `core:lod_let_go_paced`; off until proven;
-        // read when a let-go starts; no menu row).
-        number("core:purge_paced", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // Windows can decommit hundreds of MB on the frame thread after a region
+        // unload. Use the background worker's ~32 MB steps and purge tail there.
+        // This implies lod_let_go_paced. The separate join_pump stays opt-in.
+        number("core:purge_paced", ck::BOOL, if cfg!(windows) { 1.0 } else { 0.0 }, 0.0, 1.0, 0.0),
         // A check of the path tracer's denoiser on today's frame, before the path tracer exists
         // (`denoise::test_on`; checks only, no menu row): today's picture as the albedo, a noisy light.
         number("core:pt_denoise_test", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
@@ -1374,6 +1383,9 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // The ground's height about the camera for packs (`client::ground_map`; chiacraft's mist
         // banks turn it on with them), live.
         number("core:ground_map", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // Experimental local diffuse light for raster shader packs. No preset enables it.
+        number("core:radiance_cascades", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        number("core:radiance_distance", ck::INT, 17.0, 9.0, 33.0, 4.0),
         // chiacraft (lod-ab 11-29, fast flight; no page, for A/B runs): far tiles asked nearest first,
         // and tiles not made yet split on the height envelope (`client::lod`), live.
         number("core:lod_near_first", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
@@ -1424,14 +1436,24 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // off keeps the guess drawn till then (an imported world's 20x flight: our formula's peaks).
         number("core:drop_saved_guesses", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (saved-guess near, 12-07): a wrong guess this many columns (square) from the view's
-        // centre stays drawn till the server's cube comes: the far land leaves the columns near the
-        // player out, so a drop there was a hole (laptop near_smooth, lodall la1/la2: 1 of 49). 0 drops them all.
+        // centre stays drawn until the server cube arrives. Native worlds also keep the inner
+        // half-view where the renderer can omit far tiles entirely.
         number("core:saved_keep_near", ck::INT, 3.0, 0.0, 16.0, 1.0),
         // chiacraft (saved-guess, 12-07): how many cubes past a player's view the server tells it which
         // cubes it has saved (`server::load::send_far`), so the client doesn't make them itself first; 0 as before.
         number("core:saved_ahead", ck::INT, 2.0, 0.0, 2.0, 1.0),
         // How far ahead (ms of the flight) the loading queues look (`client::lod::ahead`; 0: none), live.
         number("core:load_ahead_ms", ck::INT, 400.0, 0.0, 1000.0, 50.0),
+        // Near GPU generation. 0 = legacy, 1 = measure proposed limits only, 2 = enforce.
+        number("core:stream_admission", ck::INT, 2.0, 0.0, 2.0, 1.0),
+        // Per-frame soft cap for fast-flight bursts. Zero keeps the outstanding-job limit alone.
+        number("core:stream_burst", ck::INT, 384.0, 0.0, 4096.0, 128.0),
+        number("core:stream_predict", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // Optional uploads only. Critical edits, first near meshes and slot invalidations bypass these.
+        number("core:stream_uploads", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        number("core:stream_tint_ms", ck::FLOAT, 0.5, 0.05, 5.0, 0.05),
+        number("core:stream_tint_kib", ck::INT, 256.0, 16.0, 4096.0, 16.0),
+        number("core:stream_mesh_kib", ck::INT, 2048.0, 64.0, 32768.0, 64.0),
         // chiacraft (mesh-once, 12-06): a cube already drawn and marked again for a new mesh waits until
         // no mark came for this long (at most four times it), so neighbours arriving one by one
         // make one new mesh (`client::world` `settling`; 0: at once, as before), live.
@@ -1624,6 +1646,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:lod_keep_spares", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (farevict): far-tile face memory in MiB; 0 by the GPU (`world_render::lod_face_bytes`:
         // a sixteenth of its memory, 192 MiB to 2 GiB; 512 where unknown; 192 on a phone).
+        // Automatic mode also reserves up to 256 MiB for revisiting tiles on 4-8 GiB discrete GPUs.
         number("core:lod_face_mb", ck::INT, 0.0, 0.0, 8192.0, 64.0),
         // chiacraft (lod-block-ring): blocks past the cubes' end within which distant terrain is
         // level 0, 1-block cells (`client::lod` `block_ring`); 0 off. Off on a phone (android-shaders,
@@ -1634,7 +1657,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (lod-ab, 12-01): a far tile shown within this long is not dropped as a spare (`trim`); 0: as before.
         number("core:lod_trim_recent_ms", ck::INT, 3000.0, 0.0, 10000.0, 500.0),
         // Those fades' dither moving each frame (`Scene::taa_frame` w), so the temporal blend
-        // averages it into a cross-fade; off, a fixed 4x4 pattern as before, live.
+        // averages it into a cross-fade; off, keep each pixel’s threshold fixed.
         number("core:lod_fade_moving", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-ab, 12-01): the fades' dither moves only where frames are gathered (TAA on, no
         // upscaler); 0: moving whenever `core:lod_fade_moving` says, as before.
@@ -1738,8 +1761,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // display's refresh, not a fixed 16 ms (`client::frame_target`), live.
         number("core:frame_target_auto", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-flight, 12-07): a loading batch's cubes are made ready a budget at a time, not all
-        // at its end (`client::world::ClientWorld::settle`); off until measured, live.
-        number("core:end_batch_budget", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // at its end (`client::world::ClientWorld::settle`), live.
+        number("core:end_batch_budget", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // How long a made near cube waits for a neighbour still to come before it is shown without
         // it, the neighbour's side drawn as open for now (`client::terrain` `release_held`; 0: waits
         // until it comes), live.

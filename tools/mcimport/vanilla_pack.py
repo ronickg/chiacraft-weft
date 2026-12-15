@@ -59,6 +59,11 @@ UNTINTED = {"liana": (0x30, 0xBB, 0x0B)}
 
 
 def renamed(name):
+    # STONE_BRICKS selects a separate tile per face (mods/base/src/blocks.rs).
+    # Resolve before copying so --pbr uses the same source for each sidecar.
+    if name in ("stonebrick_top", "stonebrick_bottom", "stonebrick_side_1",
+                "stonebrick_side_2", "stonebrick_side_3", "stonebrick_side_4"):
+        return "stone_bricks"
     for ours, theirs in STAND_INS.items():
         if ours in name.split("_"):
             name = "_".join(theirs if w == ours else w for w in name.split("_"))

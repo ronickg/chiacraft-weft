@@ -686,6 +686,7 @@ pub fn register(r: &mut Registry) {
         .spacing(12)
         .reach(3)
         .density(&BOULDERS)
+        .impostor()
         .plan(boulder);
     // Shrubs where a biome has them (`SHRUBS`): a low clump of leaves per 4 x 4 cell, only in
     // thickets (a noise some 24 blocks across), so they stand in groups with open ground between.
@@ -694,6 +695,7 @@ pub fn register(r: &mut Registry) {
         .reach(1)
         .density(&SHRUBS)
         .thin(Expr::fbm(0x5B2B, 24.0, 1).ramp(0.0, 0.0).not(), 0)
+        .impostor()
         .plan(shrub);
     // Young trees where light comes in: in clearings and at the stands' edges, none deep in a
     // stand (`stand_over`).

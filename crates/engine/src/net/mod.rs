@@ -542,7 +542,8 @@ messages! {
         /// The dimension's weather now (`registry::WeatherDef` by id, as in `Clock`); `only`: the
         /// biomes it falls in (a mod's weather by place, chiacraft, `DimSet::set_rain`); `None`:
         /// wherever the weather field says.
-        Weather { id: u32, only: Option<Vec<u32>> },
+        /// A moving front supplies its constant bearing and phase once.
+        Weather { id: u32, only: Option<Vec<u32>>, front: Option<(f64, f64)> },
         /// The air in the dimension's biomes (a mod's, `set_air`): (biome, fog 0..1, wind m/s,
         /// snow lying 0..1, `air_flags`), and where the wind blows to, degrees clockwise from
         /// north (-z).

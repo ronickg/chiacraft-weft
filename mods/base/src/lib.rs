@@ -65,6 +65,7 @@ pub mod remix_clouds;
 mod ruins;
 mod seasons;
 mod settings_ui;
+mod pack_recipe;
 mod shaderpack;
 mod showcase;
 mod skills;

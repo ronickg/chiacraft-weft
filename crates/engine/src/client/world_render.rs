@@ -18,6 +18,13 @@ mod horizon;
 mod rt;
 pub use crate::gpu_layout::Globals;
 
+/// Initial atlas upload. Keep partially filled texture indices out of tile
+/// records and the GPU terrain description, even if a world reload interrupts it.
+struct ForestUpload {
+    remaining: std::vec::IntoIter<Vec<Vec<u8>>>,
+    textures: Vec<(TextureId, u32)>,
+}
+
 const FACE_WORDS: u32 = 4;
 const QUAD_WORDS: u32 = 8;
 const PAGE_BYTES: u64 = 64 << 20;
@@ -30,7 +37,7 @@ const LOD_FACE_BYTES: usize = 192 << 20;
 /// Pages are taken as tiles need them, so a bigger cap costs memory only when the view asks for more.
 /// Upstream's 192 MiB for every GPU held far detail down (far_detail 6 and 8 dropped, 11-xx) and freed
 /// land the camera would fly back over.
-pub(super) fn lod_face_bytes() -> usize {
+fn lod_selection_bytes() -> usize {
     let read = |name: &str| crate::config::try_by_name(name).map_or(0.0, crate::config::get);
     let set = read("core:lod_face_mb");
     if set > 0.0 {
@@ -44,6 +51,27 @@ pub(super) fn lod_face_bytes() -> usize {
         mb => ((mb / 16) << 20).clamp(LOD_FACE_BYTES, 2048 << 20),
     }
 }
+/// Keep extra space for tiles that were just visible, without spending it on
+/// finer picks. On a 6 GiB GPU a 512-chunk turn can otherwise evict the
+/// previous view before its replacement even finishes uploading.
+pub(super) fn lod_face_bytes() -> usize {
+    let selected = lod_selection_bytes();
+    let read = |name: &str| crate::config::try_by_name(name).map_or(0.0, crate::config::get);
+    if !cfg!(target_os = "android")
+        && read("core:lod_face_mb") == 0.0
+        && read("core:gpu_class") == 2.0
+        && (4096..=8192).contains(&(read("core:gpu_memory_mb") as usize))
+    {
+        selected + (selected * 2 / 3).min(256 << 20)
+    } else {
+        selected
+    }
+}
+
+pub(super) fn lod_selection_quads() -> usize {
+    lod_selection_bytes() / (FACE_WORDS as usize * 4)
+}
+
 /// chiacraft (ringbudget): the far-tile budget in quads, for lod.rs's log.
 pub(super) fn lod_budget_quads() -> usize {
     lod_face_bytes() / (FACE_WORDS as usize * 4)
@@ -629,7 +657,7 @@ impl FarChunk {
 
 /// chiacraft (frame-passes): the near cascade's see-through records for the tint pass: the
 /// `draw_shadow` call that made them, its light's bits, camera cube and leaning count.
-type ShadowShare = (u64, [u32; 16], IVec3, usize, Vec<DrawRecord>);
+type ShadowShare = (u64, [u32; 16], IVec3, usize);
 
 /// A mapped buffer written from every core, each record by one.
 #[derive(Clone, Copy)]
@@ -681,7 +709,10 @@ fn fades_settled(mask: &[u32], half: i32, first: IVec2, last: IVec2) -> bool {
     let w = 2 * half + 1;
     let header = 2 * ((w * w) as usize).div_ceil(32);
     let Some(&stride) = mask.get(header + 1) else { return false };
-    let fades = header + 2 + (w * w) as usize * stride as usize;
+    // The high bit selects per-cube handover. Counting it as layer words
+    // puts the fade bytes past the buffer, so even fully covered tiles draw.
+    let layers = (stride & !crate::client::lod::PER_CUBE) as usize;
+    let fades = header + 2 + (w * w) as usize * layers;
     (first.y..=last.y).all(|z| {
         (first.x..=last.x).all(|x| {
             let i = (z.rem_euclid(w) * w + x.rem_euclid(w)) as usize;
@@ -748,12 +779,6 @@ fn camera_sides(lo: Vec3) -> [bool; 6] {
     seen_sides(lo, lo + Vec3::splat(16.0))
 }
 
-/// A mesh's draws, with only the faces whose direction `seen` keeps (by rank, see
-/// `camera_sides`); `center` is its middle from the camera. With `first_layer` 2 (the view's
-/// draws of the world) only the translucent layer: the rest, upper layers too, is `CubeTable`'s;
-/// with 0 (a structure's, and the sun-shadow passes) all layers, or terrain would cast no
-/// shadows (chiacraft).
-#[allow(clippy::too_many_arguments)]
 /// chiacraft (v64-speed): whether a region (or a far tile, by its origin and level) is in share
 /// `part.0` of `part.1` of a shadow map drawn over several frames (`Client::render_far_shadows`):
 /// spread by a hash, so each share is a scatter over the whole map and costs about as much.
@@ -765,6 +790,8 @@ fn in_part(x: i32, y: i32, z: i32, part: (u32, u32)) -> bool {
     (h.wrapping_mul(0x27D4_EB2F) >> 16) % part.1 == part.0
 }
 
+/// Only emit the requested layers. Offsets still include all preceding layers.
+#[allow(clippy::too_many_arguments)]
 fn mesh_draws(
     m: &GpuMesh,
     key: MeshKey,
@@ -772,10 +799,9 @@ fn mesh_draws(
     k: i32,
     cam_cube: IVec3,
     seen: [bool; 6],
-    first_layer: usize,
+    layers: std::ops::Range<usize>,
     out: &mut Vec<DrawRecord>,
 ) -> u64 {
-    let drawn = |layer: usize| first_layer == 0 || layer == 2;
     let rel = if k == 0 { key.1 - cam_cube } else { key.1 };
     let origin = [rel.x, rel.y, rel.z, k];
     let mut faces = 0u64;
@@ -790,7 +816,7 @@ fn mesh_draws(
         let mut off = a.offset;
         for layer in 0..4 {
             let counts = m.face_counts[layer];
-            if drawn(layer) {
+            if layers.contains(&layer) {
                 runs(off, counts.iter().zip(seen), |s, len| {
                     faces += len as u64;
                     out.push((0, layer as u8, a.page, args(s, len), origin, center, m.bounds[layer]));
@@ -803,7 +829,7 @@ fn mesh_draws(
         let mut off = a.offset;
         for layer in 0..4 {
             let n = m.quad_counts[layer];
-            if n > 0 && drawn(layer) {
+            if n > 0 && layers.contains(&layer) {
                 out.push((1, layer as u8, a.page, args(off, n), origin, center, m.bounds[layer]));
             }
             off += n;
@@ -817,6 +843,7 @@ pub type MeshKey = (u64, IVec3);
 
 /// A cube's translucent quads and where they are on the GPU.
 struct SortedQuads {
+    water_only: bool,
     page: u32,
     offset: u32,
     quads: Vec<[u32; 8]>,
@@ -883,6 +910,7 @@ struct ColorPipes {
     face: [PipelineId; 4],
     quad: [PipelineId; 4],
     lod: PipelineId,
+    water: Option<PipelineId>,
     lod_open: Option<PipelineId>,
     lod_end: Option<PipelineId>,
     lod_on_depth: Option<[PipelineId; 3]>,
@@ -912,6 +940,11 @@ const WORLD_ENTRIES: &[&str] = &[
     "vs_face",
     "vs_quad",
     "vs_lod",
+    "vs_lod_depth_open",
+    "vs_lod_depth_mask",
+    "vs_lod_depth_edge",
+    "vs_face_depth",
+    "vs_face_coverage",
     "vs_forest",
     "vs_lod_far",
     "vs_forest_shadow",
@@ -920,6 +953,7 @@ const WORLD_ENTRIES: &[&str] = &[
     "fs_cutout",
     "fs_translucent",
     "fs_layers",
+    "fs_water_quads",
     "fs_lod",
     "fs_lod_open",
     "fs_lod_end",
@@ -964,6 +998,7 @@ const CALM_ENTRIES: &[&str] = &[
     "fs_cutout",
     "fs_translucent",
     "fs_layers",
+    "fs_water_quads",
     "fs_lod",
     "fs_lod_open",
     "fs_lod_end",
@@ -1137,6 +1172,7 @@ pub struct WorldRenderer {
     /// By mesh layer: opaque, cutout, translucent, upper layers of faces.
     face_pipes: [PipelineId; 4],
     quad_pipes: [PipelineId; 4],
+    water_pipe: Option<PipelineId>,
     lod_pipe: PipelineId,
     /// Distant terrain's tiles that lie wholly outside the cubes' mask (`lod_half`), when the pack's
     /// `world.wgsl` has `fs_lod_open`: no `discard`, which can't happen there anyway, so a tiled GPU
@@ -1255,6 +1291,7 @@ pub struct WorldRenderer {
     /// this frame and their fade; and the columns whose cubes show
     /// their ground (`Lod::mask`, half its width), where their pixels are left to the cubes.
     lod: FarTiles,
+    lod_clusters: FxHashMap<super::lod::TileKey, super::far_table::Clusters>,
     lod_quads: usize,
     pub lod_draw: Vec<(super::lod::TileKey, f32)>,
     /// chiacraft (masked parent, `core:lod_masked_parent`): parents drawn beside `lod_draw` over part of themselves:
@@ -1264,13 +1301,14 @@ pub struct WorldRenderer {
     /// (`Lod::morph_grid`), written after each frame's draws in `origins` (`lod_draw` MORPH).
     pub lod_morph: FxHashMap<super::lod::TileKey, std::sync::Arc<[i32]>>,
     /// upstream Weft's: the coarsest tiles made and drawn on the GPU alone (`far_lod`), the
-    /// forest atlases (`set_forest`), and its sun-shadow tiles (unused here: our packs' cascades
+    /// forest atlases (`upload_forest`), and its sun-shadow tiles (unused here: our packs' cascades
     /// draw `lod_draw`).
     pub(super) far_lod: far_lod::FarLod,
     /// chiacraft (far-slab, 12-07): this frame's view for the far tiles' frustum test
     /// (`core:far_slab`), set in `draw` for `draw_translucent` too.
     far_cull: Option<far_lod::FarCull>,
     forest_textures: Vec<(TextureId, u32)>,
+    forest_upload: Option<ForestUpload>,
     pub(super) lod_shadow_tiles: Vec<(super::lod::TileKey, f32)>,
     pub(super) lod_shadow_hole: i32,
     /// Distant forests and see-through surfaces (upstream Weft's `vs_forest`/`fs_forest`,
@@ -1324,6 +1362,9 @@ pub struct WorldRenderer {
     /// (`core:shadow_list_share`).
     shadow_calls: u64,
     shadow_share: Option<ShadowShare>,
+    // Reuse capacity, never visibility, between frames. The tint list may also
+    // be passed to the immediately following draw if shadow_share matches.
+    shadow_draws: [Vec<DrawRecord>; 2],
     /// Draws of each region seen, kept between frames.
     parts: Vec<Vec<DrawRecord>>,
     /// Of the last `draw`: where its translucent draws start in `scratch.2`, and the buffers
@@ -1337,6 +1378,8 @@ pub struct WorldRenderer {
     tint_tiles: u32,
     tint_clock: std::time::Instant,
     water_tints: Vec<Option<(IVec2, [u32; 256])>>,
+    // Direct-mapped by GPU slot. Collisions only lose a chance to skip a write.
+    tint_cache: Vec<Option<(IVec2, Box<[u32]>)>>,
     tex_info: BufferId,
     anim: BufferId,
     /// Block shader slot per texture id (`shader_table`).
@@ -1365,6 +1408,8 @@ pub struct WorldRenderer {
     rt_wanted: bool,
     /// The shader pack's `world.wgsl` calls `rt_sun` (as of the last composing).
     rt_pack: bool,
+    /// Only maintain a probe atlas for packs that sample it.
+    pub(super) uses_radiance: bool,
     /// What the scene is traced for: sun shadows, reflections (`set_rt_modes`).
     rt_modes: (bool, bool),
     /// The path tracer (`rt.rs` `path_trace`, the pack's `pathtrace.wgsl`): its compute and its
@@ -1631,6 +1676,7 @@ impl WorldRenderer {
             shadow_offsets: Default::default(),
             face_pipes,
             quad_pipes,
+            water_pipe: Self::water_pipeline(gpu, &shader),
             lod_pipe,
             lod_open_pipe,
             lod_end_pipe,
@@ -1661,6 +1707,7 @@ impl WorldRenderer {
             lod_hidden_gen: 0,
             lod_far_globals: None,
             lod: FxHashMap::default(),
+            lod_clusters: FxHashMap::default(),
             lod_quads: 0,
             lod_draw: Vec::new(),
             lod_masked: Vec::new(),
@@ -1668,6 +1715,7 @@ impl WorldRenderer {
             far_lod,
             far_cull: None,
             forest_textures: Vec::new(),
+            forest_upload: None,
             lod_shadow_tiles: Vec::new(),
             lod_shadow_hole: 0,
             lod_extra,
@@ -1698,6 +1746,7 @@ impl WorldRenderer {
             trans_put: FxHashMap::default(),
             shadow_calls: 0,
             shadow_share: None,
+            shadow_draws: Default::default(),
             translucent: 0,
             buffers: None,
             biomes,
@@ -1705,6 +1754,7 @@ impl WorldRenderer {
             tint_tiles: 0,
             tint_clock: std::time::Instant::now(),
             water_tints: Vec::new(),
+            tint_cache: Vec::new(),
             tex_info,
             anim,
             glow: textures.glow_buffer(),
@@ -1724,6 +1774,7 @@ impl WorldRenderer {
             rt_compiled,
             rt_wanted: rt_expand.is_some() && rt::rt_setting(),
             rt_pack,
+            uses_radiance: crate::packs::pack_uses("world.wgsl", "scene.radiance_cascades"),
             rt_modes: (false, false),
             pt_pipes: if rt_compiled && rt::pt_setting() {
                 wait_compiled(gpu);
@@ -1828,6 +1879,7 @@ impl WorldRenderer {
             face,
             quad,
             lod,
+            water: Self::water_pipeline(gpu, s),
             lod_open: Self::lod_open_pipeline(gpu, s, "fs_lod_open"),
             lod_end: Self::lod_open_pipeline(gpu, s, "fs_lod_end"),
             lod_on_depth: Self::lod_depth_pipelines(gpu, s, true),
@@ -1896,6 +1948,9 @@ impl WorldRenderer {
                 descs.push(desc(s, vs, Some(layers), true, layer_depth, Blend::Alpha, true));
             }
             descs.push(desc(s, "vs_lod", Some("fs_lod"), true, depth_write, Blend::None, true));
+            if s.module.entry_points.iter().any(|e| e.name == "fs_water_quads") {
+                descs.push(desc(s, "vs_quad", Some("fs_water_quads"), true, depth_read, Blend::Alpha, true));
+            }
             for entry in ["fs_lod_open", "fs_lod_end"] {
                 if lod_open_entry(s, entry) && !(entry == "fs_lod_end" && cfg!(target_os = "android")) {
                     descs.push(desc(s, "vs_lod", Some(entry), true, depth_write, Blend::None, true));
@@ -1982,12 +2037,14 @@ impl WorldRenderer {
             }
             // And distant terrain's depth alone (`lod_depth_pipelines`, chiacraft farcost).
             if lod_split() {
-                for fragment in [Some("fs_lod_depth"), None, Some("fs_lod_end_depth")] {
-                    descs.push(desc(shader, "vs_lod", fragment, false, depth_write, Blend::None, true));
+                for (slot, fragment) in [Some("fs_lod_depth"), None, Some("fs_lod_end_depth")].into_iter().enumerate() {
+                    let vertex = lod_ground_vertex(shader, slot, false);
+                    descs.push(desc(shader, vertex, fragment, false, depth_write, Blend::None, true));
                 }
             }
             if crate::packs::pack_uses("world.wgsl", "fs_lod_shadow") {
-                descs.push(desc(shader, "vs_lod", Some("fs_lod_shadow"), false, depth_write, Blend::None, false));
+                let vertex = lod_ground_vertex(shader, 2, false);
+                descs.push(desc(shader, vertex, Some("fs_lod_shadow"), false, depth_write, Blend::None, false));
             }
         }
         // Traced: what `finish_reload_now` makes after these for the path tracer and the depth
@@ -2067,11 +2124,16 @@ impl WorldRenderer {
     /// server had already let the player in (Ronald's first start of a CI build, 11-29). The
     /// opening world waits for the ticket (`Backend::warming`) with frames still drawn.
     /// The plain shader only: `new` opens with it, the traced one compiling behind after.
-    pub fn warm_ahead(gpu: &mut dyn Backend, assets: &crate::assets::Assets) -> Option<u64> {
+    pub fn warm_ahead(
+        gpu: &mut dyn Backend,
+        assets: &crate::assets::Assets,
+        in_world: bool,
+    ) -> Option<(u64, crate::gpu_layout::Bake)> {
         let rt = false;
         crate::gpu_layout::set_rt_prelude(rt);
         crate::gpu_layout::set_ground_prelude(crate::settings::ground_map());
-        crate::gpu_layout::set_bake_prelude(crate::packs::bake_wanted());
+        let bake = crate::packs::bake_wanted();
+        crate::gpu_layout::set_bake_prelude(bake.clone());
         // chiacraft (joinclient, 12-05): the shaders below parsed at once, each on a thread of its
         // own (the preludes they read are set above, process-wide). One after another they were
         // most of a join's reload on the main thread: jc_e (laptop) ~0.40 s for a pack's and ~0.25 s
@@ -2085,7 +2147,12 @@ impl WorldRenderer {
             let particles = s.spawn(|| super::particles::warm_shader(assets));
             let weather = s.spawn(|| super::weather::warm_shader(assets));
             let sky = s.spawn(|| super::sky::warm_shader(assets));
-            let post = crate::post::warm_shader(assets);
+            // The live world may still use the fallback pack. Warm post
+            // with this incoming world's HDR and grading switches.
+            let post = crate::post::warm_shader(assets, crate::gpu_layout::PostBake {
+                bake: Some(bake.clone()),
+                low_only: crate::settings::post_low(),
+            });
             let join = |h: std::thread::ScopedJoinHandle<'_, Option<Shader>>| h.join().ok().flatten();
             (world.join(), join(models), join(entities), join(particles), join(weather), join(sky), post)
         });
@@ -2138,7 +2205,12 @@ impl WorldRenderer {
                 .map(super::entity_render::warm_entity_descs)
                 .unwrap_or_default(),
         );
-        Some(Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), others, true, false))
+        // A new world can defer the cube prepass until after join. An
+        // in-game pack switch installs it immediately in finish_reload_now,
+        // so include both depth-tested face pipelines in the same ticket.
+        let prepass = in_world && pre_raster_warm();
+        let ticket = Self::warm(gpu, &[&shader], Some(&shader), rt, pt.as_ref(), others, true, prepass);
+        Some((ticket, bake))
     }
 
     /// The calm shaders' pipelines warmed behind (`calm_pending`, `warm`) made into their sets
@@ -2272,6 +2344,7 @@ impl WorldRenderer {
         std::mem::swap(&mut self.face_pipes, &mut set.face);
         std::mem::swap(&mut self.quad_pipes, &mut set.quad);
         std::mem::swap(&mut self.lod_pipe, &mut set.lod);
+        std::mem::swap(&mut self.water_pipe, &mut set.water);
         std::mem::swap(&mut self.lod_open_pipe, &mut set.lod_open);
         std::mem::swap(&mut self.lod_end_pipe, &mut set.lod_end);
         std::mem::swap(&mut self.lod_on_depth, &mut set.lod_on_depth);
@@ -2315,6 +2388,7 @@ impl WorldRenderer {
                 .into_iter()
                 .chain(set.quad)
                 .chain([set.lod])
+                .chain(set.water)
                 .chain(set.lod_open)
                 .chain(set.lod_end)
                 .chain(set.lod_on_depth.into_iter().flatten())
@@ -2460,6 +2534,28 @@ impl WorldRenderer {
         Some([forest, surfaces])
     }
 
+    /// Optional pack entry for world quads whose entire draw has water tint.
+    /// Match the ordinary translucent pipeline's attachments and depth exactly.
+    fn water_pipeline(gpu: &mut dyn Backend, shader: &Shader) -> Option<PipelineId> {
+        if !shader.module.entry_points.iter().any(|e| e.name == "fs_water_quads") {
+            return None;
+        }
+        gpu.create_pipeline(&PipelineDesc {
+            label: "water quads",
+            shader,
+            vertex: "vs_quad",
+            fragment: Some("fs_water_quads"),
+            color: Some(crate::post::world_format()),
+            depth: Some(DepthState { write: crate::packs::translucent_depth(), compare: Compare::GreaterEqual }),
+            blend: Blend::Alpha,
+            cull_back: true,
+            topology: Topology::Triangles,
+            motion: crate::post::motion(),
+        })
+        .map_err(|e| log::warn!("water quads using mixed shader: {}", e.0))
+        .ok()
+    }
+
     /// `lod_open_pipe` (`entry` "fs_lod_open") or `lod_end_pipe` ("fs_lod_end"): None when the
     /// pack lacks the entry, or it fails.
     fn lod_open_pipeline(gpu: &mut dyn Backend, shader: &Shader, entry: &str) -> Option<PipelineId> {
@@ -2510,12 +2606,11 @@ impl WorldRenderer {
         let mut made = Vec::with_capacity(3);
         // chiacraft (prepass-cost, 12-05): the tiles in the cubes' mask (slot 0) with the pack's
         // `vs_lod_cut` where it has one: their faces the cubes stand in for whole get no triangle.
-        let cut = fade_entry(shader, "vs_lod_cut", "vs_lod");
         for (slot, fragment) in fragments.into_iter().enumerate() {
             let desc = PipelineDesc {
                 label,
                 shader,
-                vertex: if slot == 0 { cut } else { "vs_lod" },
+                vertex: lod_ground_vertex(shader, slot, on_depth),
                 fragment,
                 color: on_depth.then(crate::post::world_format),
                 depth: Some(depth),
@@ -2602,6 +2697,11 @@ impl WorldRenderer {
     /// The two passes of a run of `kind` (0 faces, 1 quads) and `layer` (1 cutout) when cutout
     /// blocks are split (`cutout_split`): depth, then shade.
     fn split_of(&self, kind: u8, layer: u8) -> Option<(PipelineId, PipelineId)> {
+        // The cube prepass already covers both faces and quads. Keep
+        // the Equal draw in that case, including the coplanar alpha test.
+        if self.prepass_now {
+            return None;
+        }
         let s = self.cutout_split?;
         (layer == 1 && kind < 2).then(|| (s[kind as usize * 2], s[kind as usize * 2 + 1]))
     }
@@ -2702,7 +2802,7 @@ impl WorldRenderer {
         gpu.create_pipeline(&PipelineDesc {
             label: "distant terrain shadow",
             shader,
-            vertex: "vs_lod",
+            vertex: lod_ground_vertex(shader, 2, false),
             fragment: Some("fs_lod_shadow"),
             color: None,
             depth: Some(DepthState { write: true, compare: Compare::GreaterEqual }),
@@ -2842,7 +2942,7 @@ impl WorldRenderer {
             (1, _) => "rec: shadow far list",
             _ => "rec: shadow mid list",
         });
-        let mut draws: Vec<DrawRecord> = Vec::new();
+        let mut draws = std::mem::take(&mut self.shadow_draws[tint as usize]);
         self.shadow_calls += 1;
         let light_bits = light.to_cols_array().map(f32::to_bits);
         let share = self.shadow_share.take().filter(|s| {
@@ -2854,9 +2954,11 @@ impl WorldRenderer {
                 && s.3 == leaning.len()
         });
         let walked = share.is_none();
-        if let Some(s) = share {
-            draws = s.4;
+        if walked {
+            draws.clear();
         }
+        let share_tint = cascade == 0 && !tint && tint_pipes.is_some() && part == (0, 1) && shadow_list_share();
+        let layers = if tint { 2..3 } else if share_tint { 0..3 } else { 0..2 };
         for (&(f, r), meshes) in self.regions.iter().filter(|_| walked) {
             if f != 0 || !in_part(r.x, r.y, r.z, part) {
                 continue;
@@ -2875,7 +2977,7 @@ impl WorldRenderer {
                 let lo = (key.1 - cam_cube).as_vec3() * 16.0 - cam_frac;
                 let c = lo + Vec3::splat(8.0);
                 if planes.iter().all(|pl| pl.dot(c.extend(1.0)) > -13.86) {
-                    mesh_draws(&m, key, c, 0, cam_cube, sides, 0, &mut draws);
+                    mesh_draws(&m, key, c, 0, cam_cube, sides, layers.clone(), &mut draws);
                 }
             }
         }
@@ -2899,7 +3001,7 @@ impl WorldRenderer {
                 let lo = (pos - cam_cube).as_vec3() * 16.0 - cam_frac;
                 let c = lo + Vec3::splat(8.0);
                 if planes.iter().all(|pl| pl.dot(c.extend(1.0)) > -13.86) {
-                    mesh_draws(m, key, c, 0, cam_cube, sides, 0, &mut draws);
+                    mesh_draws(m, key, c, 0, cam_cube, sides, layers.clone(), &mut draws);
                 }
             }
         }
@@ -2913,7 +3015,7 @@ impl WorldRenderer {
                 for &(key, m) in meshes {
                     if key.0 == id {
                         let lo = at + key.1.as_vec3() * 16.0 - cam_frac;
-                        mesh_draws(&m, key, lo + Vec3::splat(8.0), i as i32 + 1, cam_cube, [true; 6], 0, &mut draws);
+                        mesh_draws(&m, key, lo + Vec3::splat(8.0), i as i32 + 1, cam_cube, [true; 6], layers.clone(), &mut draws);
                     }
                 }
             }
@@ -2921,19 +3023,28 @@ impl WorldRenderer {
         // chiacraft (frame-passes): the near cascade keeps its see-through records for the tint pass
         // drawn next with the same light (`mod.rs` `draw_shadows`): it was a second walk of every
         // region for them (`shadow_share`, checked above).
-        if cascade == 0 && !tint && part == (0, 1) && shadow_list_share() {
-            let see_through: Vec<DrawRecord> = draws.iter().filter(|d| d.1 == 2).copied().collect();
-            self.shadow_share = Some((self.shadow_calls, light_bits, cam_cube, leaning.len(), see_through));
+        if share_tint {
+            let translucent = &mut self.shadow_draws[1];
+            translucent.clear();
+            draws.retain(|d| {
+                if d.1 == 2 {
+                    translucent.push(*d);
+                    return false;
+                }
+                true
+            });
+            self.shadow_share = Some((self.shadow_calls, light_bits, cam_cube, leaning.len()));
         }
-        // Solid and cutout layers only, in runs of one pipeline and page; the tint pass the
-        // see-through layer alone.
-        draws.retain(|d| if tint { d.1 == 2 } else { d.1 < 2 });
         // The far cascade: the distant terrain's tiles shown (`lod_draw`) within the light's box,
         // behind the camera too (their shadows fall into view), as `draw` makes their records.
         if cascade == 1 && self.lod_shadow_pipe.is_some() {
             use super::lod::{ALWAYS, BESIDE_CUBES, FOREST, PLANTS, SURFACE};
             let trees = self.forest_shadows();
-            self.far_forest_quads = 0;
+            // The diagnostic is read at the start of the next refresh.
+            // Count every share of this map, including the first after a restart.
+            if part.0 == 0 {
+                self.far_forest_quads = 0;
+            }
             // chiacraft (masked parent, `core:lod_masked_parent`): the parents drawn over part of themselves cast
             // over that part (`lod_masked`; the pack's `fs_lod_shadow` cuts the rest), their crowns left out.
             let tiles = self
@@ -2942,11 +3053,11 @@ impl WorldRenderer {
                 .map(|&(key, _)| (key, 0u8))
                 .chain(self.lod_masked.iter().map(|&(key, quads, _)| (key, quads)));
             for (key, quads) in tiles {
-                let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
                 let o = key.origin();
                 if !in_part(o.x, key.level as i32, o.y, part) {
                     continue;
                 }
+                let Some(&(a, counts, (y0, y1), spill)) = self.lod.get(&key) else { continue };
                 let half = Vec3::new(key.size() as f32, (y1 - y0) as f32, key.size() as f32) / 2.0;
                 let center = Vec3::new(o.x as f32, y0 as f32, o.y as f32) + half - (cam_cube * 16).as_vec3() - cam_frac;
                 if !planes
@@ -2989,6 +3100,8 @@ impl WorldRenderer {
         }
         draws.sort_unstable_by_key(|d| (d.0, d.1, d.2));
         drop(list_part);
+        self.shadow_draws[tint as usize] = draws;
+        let draws = &self.shadow_draws[tint as usize];
         let n = draws.len() as u32;
         if n == 0 {
             return;
@@ -3137,7 +3250,7 @@ impl WorldRenderer {
     }
 
     pub fn bake_switch(&self) -> bool {
-        crate::packs::bake_options() != self.bake_compiled.opts
+        !crate::packs::bake_matches(&self.bake_compiled.opts)
     }
 
     /// Recompiles the world shader; keeps the old pipelines when the new source has errors.
@@ -3170,6 +3283,7 @@ impl WorldRenderer {
     fn reload_with(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, assets: &crate::assets::Assets, behind: bool, switch: bool) {
         // Traced only with the scene there to bind (`set_rt` makes it first).
         self.rt_pack = crate::packs::pack_uses("world.wgsl", "rt_sun");
+        self.uses_radiance = crate::packs::pack_uses("world.wgsl", "scene.radiance_cascades");
         // chiacraft: an asset reload (the held shader pack put in) never makes a traced shader not
         // in use already: `set_rt` asks for it next frame (`rt_switch`), compiled behind, or here
         // on the main thread for a scripted run without `WEFT_COMPILE_BEHIND` (it waits, as
@@ -3422,6 +3536,7 @@ impl WorldRenderer {
                     .chain(self.lod_shadow_pipe.take())
                     .chain(self.forest_shadow_pipe.take())
                     .chain(self.shadow_tint_pipes.take().into_iter().flatten())
+                    .chain(self.water_pipe.take())
                     .chain(self.lod_open_pipe.take())
                     .chain(self.lod_end_pipe.take())
                     .chain(self.lod_depth_pipes.take().into_iter().flatten())
@@ -3434,6 +3549,7 @@ impl WorldRenderer {
                 {
                     let s = &shader;
                     self.fade_pipes = Self::fade_pipelines(gpu, s);
+                    self.water_pipe = Self::water_pipeline(gpu, s);
                     self.lod_open_pipe = Self::lod_open_pipeline(gpu, s, "fs_lod_open");
                     self.lod_end_pipe = Self::lod_open_pipeline(gpu, s, "fs_lod_end");
                     self.lod_depth_pipes = Self::lod_depth_pipelines(gpu, s, false);
@@ -3475,6 +3591,8 @@ impl WorldRenderer {
         let words = 256 * crate::content::content().tint_kinds.len();
         let size = (self.biome_table.len() + (tiles * tiles) as usize * (words + 259)) * 4;
         self.water_tints = vec![None; (tiles * tiles) as usize];
+        let entries = (4 * 1024 * 1024 / (words.max(1) * 4)).max(1);
+        self.tint_cache = vec![None; entries.min(self.water_tints.len())];
         self.biomes = gpu.create_buffer(size as u64, usage::STORAGE, "biomes");
         gpu.write_buffer(self.biomes, 0, bytemuck::cast_slice(&self.biome_table));
         // Zero marks a block without blended colors yet.
@@ -3493,21 +3611,70 @@ impl WorldRenderer {
         self.biome_table = table;
     }
 
-    pub fn upload_tints(&mut self, gpu: &mut dyn Backend, col: glam::IVec2, tints: &super::world::ColumnTints) {
+    fn tint_slot(&self, col: IVec2) -> usize {
         let t = self.tint_tiles as i32;
-        let slot = (col.x.rem_euclid(t) + col.y.rem_euclid(t) * t) as usize;
-        gpu.write_buffer(self.biomes, ((self.biome_table.len() + slot * tints.len()) * 4) as u64, bytemuck::cast_slice(tints));
+        (col.x.rem_euclid(t) + col.y.rem_euclid(t) * t) as usize
+    }
+
+    // Clear before accepting blends, even when optional uploads are over budget.
+    // None means the slot was zeroed at allocation or by a previous clear.
+    // Zero colour words make old history inaccessible until the next blend
+    // writes a fresh owner, clock and history, including for an all-zero water row.
+    pub(super) fn clear_tints(&mut self, gpu: &mut dyn Backend, cols: Vec<IVec2>, stats: &mut super::streaming::Uploads) {
+        stats.clear_columns += cols.len();
+        let mut slots: Vec<_> = cols.into_iter().map(|col| self.tint_slot(col)).collect();
+        slots.retain(|&slot| {
+            if self.water_tints[slot].take().is_none() {
+                stats.skipped += 1;
+                return false;
+            }
+            let index = slot % self.tint_cache.len();
+            self.tint_cache[index] = None;
+            true
+        });
+        if slots.is_empty() {
+            return;
+        }
+        slots.sort_unstable();
+        let words = 256 * crate::content::content().tint_kinds.len();
+        let mut zeros = Vec::<u32>::new();
+        for run in slots.chunk_by(|a, b| *b == *a + 1) {
+            let offset = (self.biome_table.len() + run[0] * words) * 4;
+            // Bound temporary storage even after a teleport.
+            let mut at = offset;
+            for chunk in run.chunks(32) {
+                zeros.resize(chunk.len() * words, 0);
+                gpu.write_buffer(self.biomes, at as u64, bytemuck::cast_slice(&zeros));
+                at += zeros.len() * 4;
+                stats.clear_writes += 1;
+            }
+            stats.bytes += at - offset;
+        }
+    }
+
+    pub(super) fn upload_tints(&mut self, gpu: &mut dyn Backend, col: IVec2, tints: Box<[u32]>, cache: bool) -> usize {
+        let t = self.tint_tiles as i32;
+        let slot = self.tint_slot(col);
+        let index = slot % self.tint_cache.len();
+        let cached = &mut self.tint_cache[index];
+        if cache && cached.as_ref().is_some_and(|(owner, prev)| *owner == col && prev == &tints) {
+            return 0;
+        }
+        let bytes = tints.len() * 4;
+        gpu.write_buffer(self.biomes, ((self.biome_table.len() + slot * tints.len()) * 4) as u64, bytemuck::cast_slice(&tints));
         // Neighbours arriving can change the blend after a column is visible.
         // Repeated identical uploads must not restart the fade. A cleared or
         // reassigned slot starts from the face's own tint, never its old owner.
         let kinds = tints.len() / 256;
         let water = std::array::from_fn(|i| if kinds >= 3 { tints[i * kinds + 2] } else { 0 });
+        let words = tints.len();
+        *cached = cache.then_some((col, tints));
         let last = &mut self.water_tints[slot];
         let mut history = [0u32; 259];
         if let Some((owner, old)) = last {
             if *owner == col {
                 if *old == water {
-                    return;
+                    return bytes;
                 }
                 history[3..].copy_from_slice(old);
             }
@@ -3516,8 +3683,9 @@ impl WorldRenderer {
         history[0] = col.x as u32;
         history[1] = col.y as u32;
         history[2] = self.tint_clock.elapsed().as_millis() as u32;
-        let at = self.biome_table.len() + (t * t) as usize * tints.len() + slot * history.len();
+        let at = self.biome_table.len() + (t * t) as usize * words + slot * history.len();
         gpu.write_buffer(self.biomes, (at * 4) as u64, bytemuck::cast_slice(&history));
+        bytes + history.len() * 4
     }
 
     /// (chiacraft) The light-giving blocks of one drawn world cube, as its mesh lists them
@@ -3657,10 +3825,11 @@ impl WorldRenderer {
         self.table_only_regions.clear();
         self.table.destroy(gpu);
         self.far_table.destroy(gpu);
-        self.set_forest(gpu, Vec::new());
+        self.clear_forest(gpu);
         // chiacraft (farsig): every far tile goes (`FarSignals::changed`).
         self.lod_far_changed.extend(self.lod.keys().copied());
         self.lod.clear();
+        self.lod_clusters.clear();
         self.far_lod.destroy(gpu);
         self.lod_quads = 0;
         for p in self.lod_extra.take().into_iter().flatten() {
@@ -3709,6 +3878,7 @@ impl WorldRenderer {
             .chain(self.shadow_pipes.take().into_iter().flatten())
             .chain(self.lod_shadow_pipe.take())
             .chain(self.forest_shadow_pipe.take())
+            .chain(self.water_pipe.take())
             .chain(self.lod_open_pipe.take())
             .chain(self.lod_end_pipe.take())
             .chain(self.lod_depth_pipes.take().into_iter().flatten())
@@ -3782,11 +3952,34 @@ impl WorldRenderer {
         }
     }
 
-    pub(super) fn set_forest(&mut self, gpu: &mut dyn Backend, atlases: Vec<Vec<Vec<u8>>>) {
+    pub(super) fn clear_forest(&mut self, gpu: &mut dyn Backend) {
+        if let Some(upload) = self.forest_upload.take() {
+            for (tex, _) in upload.textures {
+                gpu.destroy_texture(tex);
+            }
+        }
         for (tex, _) in self.forest_textures.drain(..) {
             gpu.destroy_texture(tex);
         }
-        for mips in atlases {
+        self.far_lod.invalidate_description(gpu);
+    }
+
+    /// Start with the bake result, then advance on subsequent frames. Limit
+    /// both CPU recording time and bytes queued for submission. The caller
+    /// keeps completed terrain tiles waiting until all atlas indices are ready.
+    pub(super) fn upload_forest(&mut self, gpu: &mut dyn Backend, images: Option<Vec<Vec<Vec<u8>>>>) -> bool {
+        if let Some(images) = images {
+            self.clear_forest(gpu);
+            self.forest_upload = Some(ForestUpload {
+                textures: Vec::with_capacity(images.len()),
+                remaining: images.into_iter(),
+            });
+        }
+        let Some(upload) = &mut self.forest_upload else { return false };
+        let _part = crate::diag::span("forest upload");
+        let start = std::time::Instant::now();
+        // Up to 32 atlases (roughly 9 MiB with the 32-pixel views).
+        for mips in upload.remaining.by_ref().take(32) {
             let size = crate::gpu_layout::forest::VIEWS * crate::gpu_layout::forest::FRAME;
             let tex = gpu.create_texture(
                 &TextureDesc {
@@ -3801,11 +3994,18 @@ impl WorldRenderer {
             for (level, pixels) in mips.iter().enumerate() {
                 gpu.write_texture(tex, level as u32, pixels);
             }
-            self.forest_textures.push((tex, gpu.texture_index(tex)));
+            upload.textures.push((tex, gpu.texture_index(tex)));
+            if start.elapsed() >= std::time::Duration::from_micros(1500) {
+                break;
+            }
         }
-        // chiacraft (far-tree-cover #9): the coarse tiles' tree layer names them by texture index
-        // in the far description (`forest_texture_indices`): made again for the next tiles.
+        if !upload.remaining.as_slice().is_empty() {
+            return false;
+        }
+        self.forest_textures = std::mem::take(&mut upload.textures);
+        self.forest_upload = None;
         self.far_lod.invalidate_description(gpu);
+        true
     }
 
     /// chiacraft (far-tree-cover #9, 12-07): each forest atlas's texture index, by model, for the
@@ -3849,9 +4049,16 @@ impl WorldRenderer {
             land.iter()
                 .flat_map(|q| std::iter::once(q[1] & crate::gpu_layout::face::TEX_MASK).chain(crate::gpu_layout::lod_cover_pattern(q))),
         );
+        let indirect = INDIRECT_COUNT && gpu.draw_count();
+        let ordered = if indirect && crate::config::try_by_name("core:far_spatial").is_some_and(|id| crate::config::get(id) > 0.5) {
+            super::far_table::spatial_land(key, land, &counts[super::lod::ALWAYS])
+        } else {
+            None
+        };
+        let uploaded = ordered.as_deref().unwrap_or(land);
         let buf = self.faces.buffer(a.page);
         if !land.is_empty() {
-            gpu.write_buffer(buf, a.offset as u64 * 16, bytemuck::cast_slice(land));
+            gpu.write_buffer(buf, a.offset as u64 * 16, bytemuck::cast_slice(uploaded));
         }
         if !forest.is_empty() {
             // Disk tiles store stable prototype numbers. Bindless handles belong to this device.
@@ -3902,6 +4109,11 @@ impl WorldRenderer {
             if let Some(j) = &mut self.lod_job {
                 j.touched.push(key);
             }
+        }
+        if indirect && always <= uploaded.len()
+            && let Some(clusters) = super::far_table::clusters(key, &uploaded[..always])
+        {
+            self.lod_clusters.insert(key, clusters);
         }
         self.lod.insert(key, (a, counts, y, spill));
         self.lod_far_changed.push(key);
@@ -4043,6 +4255,7 @@ impl WorldRenderer {
             self.drop_hidden();
             self.lod_occ_epoch += 1;
         }
+        self.lod_clusters.remove(&key);
         if let Some((a, _, _, _)) = self.lod.remove(&key) {
             self.lod_far_changed.push(key);
             self.lod_quads -= a.len as usize;
@@ -4138,7 +4351,7 @@ impl WorldRenderer {
     /// sources: torches, which are block entities, and lights in hand).
     /// chiacraft (living fire): the flames nearest the camera at `cam` for the pack
     /// (`Scene::flames`, `client::flames::near`).
-    pub fn flames_near(&self, cam: glam::DVec3) -> (usize, [[f32; 4]; super::flames::FLAMES]) {
+    pub fn flames_near(&self, cam: glam::DVec3) -> super::flames::Nearby {
         super::flames::near([&self.cube_lights, &self.body_lights], cam)
     }
 
@@ -4272,6 +4485,11 @@ impl WorldRenderer {
                 self.sorted.insert(
                     key,
                     SortedQuads {
+                        // Same four tint bits as vs_quad. Sorting cannot change this predicate.
+                        water_only: mesh.quads[2].iter().all(|q| {
+                            use crate::gpu_layout::{quad, tint};
+                            (q[5] >> quad::TINT_SHIFT) & tint::MASK == 3
+                        }),
                         page: a.page,
                         offset: a.offset + quad_counts[0] + quad_counts[1],
                         quads: mesh.quads[2].clone(),
@@ -4441,7 +4659,7 @@ impl WorldRenderer {
                     // A leaning structure's cubes are elsewhere than their place: drawn
                     // whole, every face (chiacraft).
                     if leans.contains_key(&key.0) {
-                        faces += mesh_draws(&m, key, center, pick, cam_cube, [true; 6], 0, out);
+                        faces += mesh_draws(&m, key, center, pick, cam_cube, [true; 6], 0..4, out);
                         continue;
                     }
                     ((at - place.to_local(cam.pos)).as_vec3(), center, pick)
@@ -4472,7 +4690,7 @@ impl WorldRenderer {
                 }
                 if planes.iter().all(|pl| pl.dot(center.extend(1.0)) > -13.86) {
                     let from = out.len();
-                    faces += mesh_draws(&m, key, center, k, cam_cube, camera_sides(lo), if k == 0 { 2 } else { 0 }, out);
+                    faces += mesh_draws(&m, key, center, k, cam_cube, camera_sides(lo), if k == 0 { 2..3 } else { 0..4 }, out);
                     if fading {
                         for d in out[from..].iter_mut() {
                             d.0 |= 2;
@@ -4488,6 +4706,8 @@ impl WorldRenderer {
             crate::frame_par_mut(&mut parts[..seen.len()], &cull_one)
                 .into_iter()
                 .sum()
+        } else if split == usize::MAX {
+            parts[..seen.len()].iter_mut().enumerate().map(|(i, out)| cull_one(i, out)).sum()
         } else {
             parts[..seen.len()]
                 .par_iter_mut()
@@ -4506,7 +4726,12 @@ impl WorldRenderer {
         // Opaque, cutout and upper layers' runs (a structure's: the world's are `CubeTable`'s),
         // then the same fading (kind 2 and 3, `fade_pipes`); translucent ones are sorted far to
         // near over all of them.
-        let nb = 16 * pages;
+        // CubeTable owns ordinary opaque world draws. Only structures can
+        // add non-translucent records to these lists. When none are visible,
+        // avoid building, prefixing and writing a zero histogram per region.
+        let span = crate::diag::span("world/near runs");
+        let structures = !frames.is_empty() && seen_parts.iter().any(|p| p.iter().any(|d| d.1 != 2));
+        let nb = if structures { 16 * pages } else { 0 };
         let bucket = |d: &DrawRecord| ((d.0 as usize >> 1) * 8 + d.1 as usize * 2 + (d.0 & 1) as usize) * pages + d.2 as usize;
         let count = |p: &Vec<DrawRecord>| {
             let mut c = vec![0u32; nb];
@@ -4515,8 +4740,12 @@ impl WorldRenderer {
             }
             c
         };
-        let counts: Vec<Vec<u32>> = if helpers {
+        let mut starts: Vec<Vec<u32>> = if !structures {
+            Vec::new()
+        } else if helpers {
             crate::frame_par(seen_parts.len(), &|i| count(&seen_parts[i]))
+        } else if split == usize::MAX {
+            seen_parts.iter().map(count).collect()
         } else {
             seen_parts
                 .par_iter()
@@ -4525,7 +4754,7 @@ impl WorldRenderer {
                 .collect()
         };
         let mut totals = vec![0u32; nb];
-        for c in &counts {
+        for c in &starts {
             for (t, v) in totals.iter_mut().zip(c) {
                 *t += v;
             }
@@ -4536,18 +4765,24 @@ impl WorldRenderer {
             next.push(opaque);
             opaque += t;
         }
-        let mut starts: Vec<Vec<u32>> = Vec::with_capacity(counts.len());
-        for c in &counts {
-            starts.push(next.clone());
-            for (n, v) in next.iter_mut().zip(c) {
-                *n += v;
+        // Reuse each count row for its exclusive offsets, in region order.
+        for row in &mut starts {
+            for (n, v) in next.iter_mut().zip(row) {
+                let count = *v;
+                *v = *n;
+                *n += count;
             }
         }
         let mut trans = std::mem::take(&mut self.trans);
         trans.clear();
         for p in seen_parts {
-            trans.extend(p.iter().filter(|d| d.1 == 2));
+            if structures {
+                trans.extend(p.iter().filter(|d| d.1 == 2));
+            } else {
+                trans.extend_from_slice(p);
+            }
         }
+        drop(span);
         // Far first; distances are positive, so their bits order like them. Inside a cube
         // `sort_translucent` has seen to it.
         // chiacraft (lod-redesign, 12-10): on the frame thread with `core:trans_sort_frame` (on). Past 2000
@@ -4583,7 +4818,7 @@ impl WorldRenderer {
         self.lod_horizon_quads = 0;
         self.lod_mask_level = [0; 8];
         self.lod_coverable_level = [0; 8];
-        let split_probe = crate::settings::gpu_probes();
+        let split_probe = crate::settings::gpu_probe_split();
         let skip_kinds = crate::settings::lod_skip_kinds();
         // chiacraft (far ground cull, 12-06): see `covered` below.
         let cull_covered = crate::settings::lod_cull_covered();
@@ -4826,8 +5061,8 @@ impl WorldRenderer {
         }
         // chiacraft (far-gpu-table, R4, `core:far_gpu_table`): the settled tiles the table holds are drawn
         // from it (`far_cull.wgsl`, dispatched after the cubes' cull); the loop below walks only the rest
-        // (`far_walk`: fading, morphing, new or changed tiles), in `lod_draw`'s order. Not with the GPU
-        // probes or the cover check (they want every tile walked), nor without the cover cache (the table's
+        // (`far_walk`: fading, morphing, new or changed tiles), in `lod_draw`'s order. Not with the explicit
+        // split or the cover check (they want every tile walked), nor without the cover cache (the table's
         // covers are its entries). `core:far_gpu_table_check`: the held tiles walked too, into a chunk of
         // their own whose per-bucket counts the GPU's are compared with; only the CPU's are drawn.
         let table_check = super::far_table::far_gpu_table_check();
@@ -4897,6 +5132,7 @@ impl WorldRenderer {
                 (self.lod_extra.is_some(), crate::gpu_layout::FAR_FOREST),
                 (horizon_mode == 1, crate::gpu_layout::FAR_HORIZON_DROP),
                 (table_check, crate::gpu_layout::FAR_CHECK),
+                (crate::config::try_by_name("core:far_hiz_refine").is_some_and(|id| crate::config::get(id) > 0.5), crate::gpu_layout::FAR_REFINE),
                 (fade_from.is_some(), crate::gpu_layout::FAR_FADE_FROM),
             ] {
                 if on {
@@ -5301,8 +5537,20 @@ impl WorldRenderer {
         let (buckets, morphs, sums) = FarChunk::join(chunks, parallel);
         drop(span);
         let span = crate::diag::span("world/far cover");
+        let probe = (crate::diag::watchdog_on() && !cover_new.is_empty()).then(|| {
+            (std::time::Instant::now(), cover_new.len(), self.lod_cover.listed,
+                self.lod_cover.entries.capacity(), self.lod_cover.index.capacity())
+        });
         for (key, e) in cover_new {
             self.lod_cover.insert(key, e);
+        }
+        if let Some((start, tiles, listed, entries, cols)) = probe
+            && start.elapsed().as_millis() >= 4
+        {
+            log::info!(target: "load",
+                "slow far cover: {:.2} ms, {tiles} tiles, {} links, capacities {entries} -> {}, {cols} -> {}",
+                start.elapsed().as_secs_f64() * 1000.0, self.lod_cover.listed - listed,
+                self.lod_cover.entries.capacity(), self.lod_cover.index.capacity());
         }
         drop(span);
         // chiacraft (far-gpu-table): walked tiles done fading go into the table, their camera-free facts
@@ -5311,6 +5559,10 @@ impl WorldRenderer {
         // `FAR_TABLE_PUTS` a frame: turning it on spreads the scans over a few frames.
         if table_on {
             let span = crate::diag::span("world/far table put");
+            // These draws were emitted by the CPU above. Promoting them into
+            // the GPU table is optional work for future frames. Avoid rebuilding
+            // the whole table in a single frame after a mask invalidation.
+            let start = std::time::Instant::now();
             let mut room = FAR_TABLE_PUTS;
             for &(key, fade) in &far_walk {
                 if room == 0 {
@@ -5353,10 +5605,14 @@ impl WorldRenderer {
                         behind: st.behind,
                         cover,
                         counts: st.counts,
+                        clusters: self.lod_clusters.get(&key).copied().unwrap_or_default(),
                         data: crate::gpu_layout::lod_draw_data(key.level, 2.0),
                     },
                 );
                 room -= 1;
+                if room % 32 == 0 && start.elapsed() >= std::time::Duration::from_micros(450) {
+                    break;
+                }
             }
             drop(span);
         }
@@ -5530,7 +5786,11 @@ impl WorldRenderer {
                 at[b] += 1;
             }
         };
-        if helpers {
+        if !structures || split == usize::MAX {
+            for (p, at) in seen_parts.iter().zip(&mut starts) {
+                write_one(p, at);
+            }
+        } else if helpers {
             crate::frame_par_mut(&mut starts, &|i, at| write_one(&seen_parts[i], at));
         } else {
             seen_parts
@@ -5614,13 +5874,30 @@ impl WorldRenderer {
             runs.push((kind, layer, page, opaque + from, b.1.len() as u32));
         }
         self.translucent = surfaces.unwrap_or(runs.len());
+        let specialize = self.water_pipe.is_some()
+            && crate::config::try_by_name("core:water_specialize").is_some_and(|id| crate::config::get(id) > 0.5);
+        let mut water_draws = 0usize;
         for (j, d) in trans.iter().enumerate() {
             // Fading ones (kind 2 and 3) run as kinds 4 and 5, like the opaque ones.
-            let kind = if d.0 & 2 != 0 { 4 + (d.0 & 1) } else { d.0 };
+            // Keep the sorted sequence and the indirect offsets. Fading,
+            // moving and mixed batches always take their original pipeline.
+            let kind = if d.0 & 2 != 0 {
+                4 + (d.0 & 1)
+            } else if specialize && d.0 == 1 && d.4[3] == 0
+                && self.sorted.get(&(0, cam_cube + IVec3::new(d.4[0], d.4[1], d.4[2]))).is_some_and(|q| q.water_only)
+            {
+                water_draws += 1;
+                8
+            } else {
+                d.0
+            };
             match runs.last_mut() {
                 Some(r) if r.1 == 2 && (r.0, r.1, r.2) == (kind, d.1, d.2) => r.4 += 1,
                 _ => runs.push((kind, d.1, d.2, opaque + lods + j as u32, 1)),
             }
+        }
+        if specialize && crate::settings::gpu_probes() {
+            log::debug!(target: "frame", "water pipeline: {water_draws} of {} near draws", trans.len());
         }
         (self.parts, self.trans, self.runs) = (parts, trans, runs);
         self.buffers = Some((gbuf, obuf, ibuf, fbuf, scene, rbuf, dry_buf));
@@ -5664,9 +5941,15 @@ impl WorldRenderer {
         }
         // chiacraft (far-gpu-table): the held far tiles' draws, against the same view and depth.
         self.far_table_draw = false;
-        if let Some(params) = far_params
+        if let Some(mut params) = far_params
             && let Some(pipe) = self.occlusion.far_cull_pipe()
         {
+            // Never split if the backend estimates counts from an older frame.
+            if INDIRECT_COUNT && gpu.draw_count() && !debug_no_draw_count() && !table_check
+                && crate::config::try_by_name("core:far_clusters").is_some_and(|id| crate::config::get(id) > 0.5)
+            {
+                params.flags |= crate::gpu_layout::FAR_CLUSTERS;
+            }
             let span = crate::diag::span("world/far table cull");
             self.far_table
                 .cull(gpu, early, frame.slot, pipe, vbuf, depths, params);
@@ -5774,6 +6057,9 @@ impl WorldRenderer {
             let (_, layer, _, id, base, max) = groups[i];
             if layer > 0 && !cpu_opaque_drawn {
                 self.emit(list, 0..firsts);
+                // The table is layer-major. Split the expensive foreground
+                // shading once at this boundary, never per page or mesh.
+                crate::diag::probe(list, "cube_opaque");
                 cpu_opaque_drawn = true;
             }
             self.bind_run(list, pipe, buf, self.table.out.as_ref().map_or(obuf, |o| o.origins));
@@ -5824,6 +6110,9 @@ impl WorldRenderer {
         self.far_table.cap_miss.log("far table");
         if !cpu_opaque_drawn {
             self.emit(list, 0..firsts);
+            crate::diag::probe(list, "cube_opaque");
+        } else if !old_order() {
+            crate::diag::probe(list, "table_cutout");
         }
         self.emit(list, firsts..self.translucent);
         self.emit_far_table(list, false);
@@ -5854,10 +6143,13 @@ impl WorldRenderer {
                     self.bind_run(list, pipe, records, origins)
                 });
         }
+        // Fixed boundary, including on frames with no CPU-side LOD glass.
+        crate::diag::probe(list, "late_slab");
         let n = self.runs.len();
         if self.buffers.is_some() && self.translucent < n {
             self.emit(list, self.translucent..n);
         }
+        crate::diag::probe(list, "late_surfaces");
         self.emit_far_table(list, true);
     }
 
@@ -5868,6 +6160,11 @@ impl WorldRenderer {
             return;
         }
         let Some((draws, origins, counts)) = self.far_table.out(self.far_table_slot) else { return };
+        // Keep the page-major order. Splitting or sorting each page by material
+        // changes the workload and can exhaust the timestamp pool.
+        if !see_through {
+            crate::diag::probe(list, "world_before_table");
+        }
         for (kind, layer, page, bucket, base, room) in self.far_table.groups() {
             if (layer == 2) != see_through {
                 continue;
@@ -5883,6 +6180,7 @@ impl WorldRenderer {
                 max: self.far_table_max(bucket, room),
             });
         }
+        crate::diag::probe(list, if see_through { "table_glass" } else { "table_land" });
     }
 
     /// The draws a far table bucket issues: all its room, or capped (`far_table_capped`) to what its slot's
@@ -5936,6 +6234,7 @@ impl WorldRenderer {
     /// 5 faces and quads fading where the cubes end (`fade_pipes`, the plain ones without them).
     fn pipe_of(&self, kind: u8, layer: u8, page: u32) -> (PipelineId, BufferId) {
         match (kind, self.fade_pipes) {
+            (8, _) => (self.water_pipe.unwrap_or(self.quad_pipes[2]), self.quads.buffer(page)),
             (0, _) => (self.face_pipes[layer as usize], self.faces.buffer(page)),
             // upstream Weft's distant forest (1) and see-through surfaces (2).
             (3 | 6 | 7, _) if layer > 0 => (
@@ -7470,6 +7769,19 @@ fn warm_order<'a>(descs: impl Iterator<Item = &'a PipelineDesc<'a>>) -> Vec<usiz
     first.into_iter().map(|(_, i)| i).chain(again).collect()
 }
 
+/// Keep warm-up and draw pipelines identical. Masked depth needs the same
+/// face culling as colour. Edge and shadow depth both need uncut positions.
+/// Older packs keep the original vertex entry for each pass.
+fn lod_ground_vertex(shader: &Shader, slot: usize, color: bool) -> &'static str {
+    match slot {
+        0 if !color => fade_entry(shader, "vs_lod_depth_mask", fade_entry(shader, "vs_lod_cut", "vs_lod")),
+        0 => fade_entry(shader, "vs_lod_cut", "vs_lod"),
+        1 if !color => fade_entry(shader, "vs_lod_depth_open", "vs_lod"),
+        2 if !color => fade_entry(shader, "vs_lod_depth_edge", "vs_lod"),
+        _ => "vs_lod",
+    }
+}
+
 /// chiacraft: whether `shader` has distant terrain's `entry` without a discard (`fs_lod_open`) or
 /// faded at its end (`fs_lod_end`). Asked of the shader itself: the engine's own has `fs_lod_open`
 /// too since 12-04 (shaders off took `fs_lod`'s discard everywhere: ~23 ms on a Mali-G57), where
@@ -7486,7 +7798,7 @@ fn lod_open_entry(shader: &Shader, entry: &str) -> bool {
 /// Shadows and depth-only ones are small. Other renderers' and traced pipelines go in between.
 fn warm_rank(fragment: Option<&str>) -> u8 {
     match fragment {
-        Some("fs_translucent" | "fs_translucent_fade") => 0,
+        Some("fs_translucent" | "fs_translucent_fade" | "fs_water_quads") => 0,
         Some("fs_layers") => 1,
         Some("fs_opaque" | "fs_opaque_face" | "fs_opaque_fade") => 2,
         Some("fs_cutout" | "fs_cutout_fade") => 3,

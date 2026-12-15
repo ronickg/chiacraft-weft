@@ -179,3 +179,150 @@ impl GroundMap {
         }
     }
 }
+
+/// A 2 km wide field of local weather, aligned to the saved terrain grid.
+/// Red encodes dust (+) or mist (-), green precipitation, blue the storm deck and alpha terrain height. Keep the
+/// transition history in world cells so a moving camera does not drag it.
+#[derive(Default)]
+pub(super) struct StormMap {
+    texture: Option<(TextureId, u32)>,
+    history: Vec<(glam::IVec2, glam::Vec3)>,
+    origin: Option<(u32, glam::IVec2)>,
+    elapsed: f32,
+    active: bool,
+    wet: bool,
+    /// Bounds of charged cells in blocks from the map corner, padded
+    /// for bilinear filtering. Empty bounds skip the extra cloud slab.
+    pub charged: [f32; 4],
+    pub scene: [f32; 4],
+}
+
+impl StormMap {
+    pub fn destroy(&mut self, gpu: &mut dyn Backend) {
+        if let Some((t, _)) = self.texture.take() {
+            gpu.destroy_texture(t);
+        }
+        *self = Self::default();
+    }
+
+    pub fn frame(
+        &mut self,
+        gpu: &mut dyn Backend,
+        on: bool,
+        cam: DVec3,
+        world: &ClientWorld,
+        lod: &super::lod::Lod,
+        field: crate::weather::WeatherField,
+        sun: [f32; 4],
+        dt: f32,
+    ) {
+        use glam::{DVec2, IVec2, Vec3};
+        const N: i32 = 32;
+        const STEP: i32 = crate::server::lod_store::BLOCK_SIDE;
+        const WIDTH: i32 = STEP * N;
+        const CELL_COUNT: usize = (N * N) as usize;
+        if !on || !content().dims[world.dim as usize].has_weather() {
+            self.destroy(gpu);
+            return;
+        }
+        let eye = cam.floor().as_ivec3();
+        let origin = IVec2::new(eye.x, eye.z).div_euclid(IVec2::splat(STEP)) - IVec2::splat(N / 2);
+        let fresh = self.origin.is_none_or(|(dim, _)| dim != world.dim);
+        self.elapsed += dt;
+        if self.elapsed >= 0.1 || self.origin != Some((world.dim, origin)) {
+            let mut bytes = [0u8; CELL_COUNT * 4];
+            // A global change of preset still needs a front to gather and disperse.
+            // Dust stays responsive to the smaller, wind-driven biome patches.
+            let dust_k = 1.0 - (-self.elapsed / 4.0).exp();
+            let lag = if field.front.is_some() { 1.5 } else { 12.0 };
+            let rain_k = 1.0 - (-self.elapsed / lag).exp();
+            // Follow the actual sun, including the seasonal tilt. The
+            // mod supplies the local humidity-dependent morning fog.
+            let morning = super::smoothstep(0.0, 0.25, sun[0])
+                * super::smoothstep(-0.38, -0.08, sun[1])
+                * (1.0 - super::smoothstep(0.12, 0.48, sun[1]));
+            let blend = Vec3::new(dust_k, rain_k, rain_k);
+            self.wet = false;
+            self.charged = [WIDTH as f32, WIDTH as f32, 0.0, 0.0];
+            self.history.resize(CELL_COUNT, (IVec2::MAX, Vec3::ZERO));
+            self.active = false;
+            let defs = &content().game.weathers;
+            for i in 0..CELL_COUNT {
+                let cell = origin + IVec2::new(i as i32 % N, i as i32 / N);
+                let p = cell * STEP + IVec2::splat(STEP / 2);
+                let sample = lod.weather_sample(world.dim, cell);
+                let biome = world.biome_at(IVec3::new(p.x, eye.y, p.y)).or_else(|| sample.map(|s| s.0));
+                let air = biome.and_then(|b| world.air.0.binary_search_by_key(&u32::from(b), |a| a.0).ok());
+                let h = sample.map_or(63, |s| s.1.clamp(0, 510));
+                let banks = air.map_or(0.0, |j| {
+                    let a = world.air.0[j];
+                    if a.4 & weft_abi::air_flags::DUST != 0 {
+                        return a.1;
+                    }
+                    // Calm lowlands and water retain a thin inversion.
+                    // Exposed slopes and windy biomes clear first.
+                    let calm = 1.0 - super::smoothstep(3.5, 7.0, a.2);
+                    let basin = 1.0 - super::smoothstep(70.0, 165.0, h as f32);
+                    -morning * calm * basin * (a.1 * 10.0).clamp(0.0, 1.0)
+                });
+                let wet = world.rain_in.as_ref().is_none_or(|ids| biome.is_some_and(|b| ids.binary_search(&u32::from(b)).is_ok()));
+                let xz = DVec2::new(p.x as f64, p.y as f64);
+                let w = &defs[field.forced.unwrap_or_else(|| field.at(xz)) as usize];
+                let (rain, deck) = if wet && w.falls() {
+                    let strength = w.look.falls;
+                    if let Some(front) = field.front {
+                        let f = front.sample(xz);
+                        let charge = if w.lightning() { 0.4 * f.core } else { 0.0 };
+                        (strength * f.rain, strength * (0.6 * f.deck + charge))
+                    } else {
+                        (strength, if w.lightning() { strength } else { 0.0 })
+                    }
+                } else {
+                    (0.0, 0.0)
+                };
+                let target = Vec3::new(banks * (1.0 - rain), rain, deck);
+                let slot = (cell.y.rem_euclid(N) * N + cell.x.rem_euclid(N)) as usize;
+                let (key, previous) = self.history[slot];
+                let value = if fresh || key != cell { target } else { previous + (target - previous) * blend };
+                self.history[slot] = (cell, value);
+                let rgb = (value.clamp(Vec3::ZERO, Vec3::ONE) * 255.0).round().as_uvec3();
+                // Exact zero at byte 128. Linear filtering also softens
+                // the boundary between dry and humid biomes.
+                let bank = (128.0 + 127.0 * value.x.clamp(-1.0, 1.0)).round() as u8;
+                self.wet |= rgb.y != 0 || rgb.z != 0;
+                // 153 / 255 is the highest uncharged shelf (bc_coverage).
+                if rgb.z > 153 {
+                    let q = ((cell - origin) * STEP).as_vec2();
+                    self.charged[0] = self.charged[0].min(q.x - STEP as f32);
+                    self.charged[1] = self.charged[1].min(q.y - STEP as f32);
+                    self.charged[2] = self.charged[2].max(q.x + 2.0 * STEP as f32);
+                    self.charged[3] = self.charged[3].max(q.y + 2.0 * STEP as f32);
+                }
+                self.active |= bank != 128 || self.wet;
+                bytes[i * 4..i * 4 + 4].copy_from_slice(&[bank, rgb.y as u8, rgb.z as u8, (h / 2) as u8]);
+            }
+            if self.active {
+                let (tex, _) = *self.texture.get_or_insert_with(|| {
+                    let t = gpu.create_texture(
+                        &TextureDesc { width: N as u32, height: N as u32, mips: 1, format: Format::Rgba8Unorm, render_target: false },
+                        "storm map",
+                    );
+                    (t, gpu.texture_index(t))
+                });
+                gpu.write_texture(tex, 0, &bytes);
+            }
+            self.origin = Some((world.dim, origin));
+            self.elapsed = 0.0;
+        }
+        self.scene = match self.texture {
+            Some((_, index)) if self.active => [
+                index as f32 + 1.0,
+                // Dust and morning mist alone do not change cloud shadows.
+                if self.wet { WIDTH as f32 } else { -(WIDTH as f32) },
+                (origin.x as f64 * STEP as f64 - cam.x) as f32,
+                (origin.y as f64 * STEP as f64 - cam.z) as f32,
+            ],
+            _ => [0.0; 4],
+        };
+    }
+}

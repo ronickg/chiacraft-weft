@@ -74,6 +74,64 @@ fn cloud_noise(seed: u32, origin: vec2<i32>, at: vec2<f32>, frequency: vec2<i32>
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
+// World-space gusts sampled by precipitation, vegetation and both water
+// passes. Integrated displacement keeps the phase continuous through turns.
+fn weather_band(at: vec2<f32>, drift: vec2<f32>) -> f32 {
+    return 2.0 * cloud_noise(51u, vec2(0), (at - drift) * 0.12, vec2(1)) - 1.0;
+}
+
+fn weather_gust(at: vec2<f32>, drift: vec2<f32>, wind: vec2<f32>) -> vec2<f32> {
+    let band = weather_band(at, drift);
+    let eddy = 2.0 * cloud_noise(77u, vec2(0), (at - 0.68 * drift) * 0.31, vec2(1)) - 1.0;
+    return wind * (1.0 + 0.56 * band + 0.15 * eddy) + vec2(-wind.y, wind.x) * (0.21 * eddy);
+}
+
+// Only modulate the short waves. A change in wind must never rotate the
+// whole ocean around the world origin. Keep the reflection ray in step.
+fn weather_chop(n: vec3<f32>, at: vec2<f32>, dist: f32, wind: vec2<f32>, drift: vec2<f32>) -> vec3<f32> {
+    let amount = smoothstep(1.0, 9.0, length(wind)) * (1.0 - smoothstep(20.0, 52.0, dist));
+    if amount <= 0.0 {
+        return n;
+    }
+    let gain = 1.0 + amount * (0.15 + 0.32 * weather_band(at, drift));
+    return normalize(vec3(n.x * gain, n.y, n.z * gain));
+}
+
+// The water pass and its screen-space reflection must trace the same
+// surface. The large waves are supplied by the pack. Add shorter waves
+// in world space, advected by accumulated drift rather than wind * time.
+fn water_ripple_normal(swell: vec3<f32>, at: vec2<f32>, to_eye: vec3<f32>, dist: f32,
+                       wind: vec2<f32>, flow: vec3<f32>, time: f32) -> vec3<f32> {
+    let glance = abs(to_eye.y);
+    let drift = flow.xy;
+    let rain = clamp(flow.z, 0.0, 1.0);
+    // Long swells set the mean slope. Short crossing wave packets break
+    // up the reflection without rotating the surface when the wind turns.
+    let gain = mix(0.23, 0.48, smoothstep(0.04, 0.65, glance));
+    var slope = swell.xz * (gain / max(swell.y, 0.25));
+    let stretch = dist / max(glance, 0.08);
+    if stretch < 105.0 {
+        let p = at - 0.08 * drift;
+        let envelope = sin(vec2(dot(p, vec2(1.13, 0.77)), dot(p, vec2(-0.68, 1.75)))
+            - time * vec2(1.31, 1.64));
+        let a = vec2(0.8, 0.6);
+        let b = vec2(-0.28, 0.96);
+        let c = vec2(0.96, -0.28);
+        let phase = vec3(dot(p, a), dot(p, b), dot(p, c)) * vec3(12.4, 20.3, 31.2)
+            - time * vec3(5.6, 7.3, 9.1) + vec3(envelope.y, envelope.x, envelope.x - envelope.y);
+        // Remove each frequency before its projected wavelength aliases.
+        let fade = vec3(1.0) - smoothstep(vec3(38.0, 18.0, 10.0), vec3(105.0, 62.0, 35.0), vec3(stretch));
+        let waves = cos(phase) * fade * vec3(1.0 + 0.28 * envelope.x, 0.74, 0.46);
+        slope += (a * waves.x + b * waves.y + c * waves.z) * (0.019 + 0.012 * rain);
+    }
+    let n = weather_chop(normalize(vec3(slope.x, 1.0, slope.y)), at, dist, wind, drift);
+    // Limit slopes facing away from the eye smoothly at grazing angles.
+    // A sudden fallback to a flat normal makes the shore reflection snap.
+    let away = max(-dot(n.xz, to_eye.xz), 0.0);
+    let ratio = away / max(0.45 * glance * n.y, 1e-4);
+    return normalize(vec3(n.x, n.y * sqrt(1.0 + ratio * ratio), n.z));
+}
+
 // Match weather.rs. Each square column has one footprint and weather type.
 const CLOUD_COLUMNS: f32 = 24.0;
 
