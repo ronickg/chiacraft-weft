@@ -290,8 +290,17 @@ impl LiquidSampler<'_> {
 struct Column {
     biomes: Option<crate::world::cube::Biomes>,
     cubes: u32,
+    // Exact occupancy near the first cube. A tall column can extend past this window.
+    base_y: i32,
+    present: u64,
     /// chiacraft (lod-redesign part G, `core:ho_column`): its cubes not drawn yet (`Slot::shown`).
     unshown: u32,
+}
+
+impl Column {
+    fn bit(&self, y: i32) -> u64 {
+        1u64.checked_shl(y.wrapping_sub(self.base_y) as u32).unwrap_or(0)
+    }
 }
 
 /// Biome colors are averaged over (2 BLEND + 1)^2 blocks.
@@ -866,10 +875,39 @@ impl ClientWorld {
         let def = &content().dims[self.dim as usize];
         // Not waited for: what the terrain thread says is not coming, or is sky for now.
         let hidden = self.cubes.get(&p).map_or(0, |s| s.hidden | s.sky);
-        (0..27).all(|i| {
+        // around() numbers the three layers nine bits apart. Check a vertical triple
+        // with one column lookup. Missing columns, hidden neighbours and dimension
+        // boundaries still follow the same rules as the per-cube lookup.
+        let mut required = ALL_AROUND & !(hidden | (1 << 13));
+        for layer in 0..3 {
+            let y = p.y + (layer - 1);
+            if y < def.min_cube_y || y > def.max_cube_y {
+                required &= !(0x1ff << (layer * 9));
+            }
+        }
+        for i in 0..9 {
+            let bits = (required >> i) & (1 | (1 << 9) | (1 << 18));
+            if bits == 0 {
+                continue;
+            }
             let n = p + crate::world::cube::around(i);
-            i == 13 || hidden & (1 << i) != 0 || n.y < def.min_cube_y || n.y > def.max_cube_y || self.cubes.contains_key(&n)
-        })
+            let Some(col) = self.columns.get(&IVec2::new(n.x, n.z)) else { return false };
+            let first = n.y.wrapping_sub(col.base_y) as u32;
+            if first <= 61 {
+                let need = (bits | bits >> 8 | bits >> 16) & 7;
+                if (col.present >> first) & u64::from(need) != u64::from(need) {
+                    return false;
+                }
+            } else {
+                // Outside the window never wrap a height onto an unrelated cube.
+                for dy in 0..3 {
+                    if bits & (1 << (dy * 9)) != 0 && !self.cubes.contains_key(&(n + IVec3::Y * dy)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// Updates whether `p` is meshable now.
@@ -1055,28 +1093,42 @@ impl ClientWorld {
         !self.settle.is_empty()
     }
 
-    /// Makes queued cubes ready (`settle`) for `budget`, a slice at a time; true once none wait.
+    /// Make queued cubes ready for up to `budget`, returning whether the queue drained.
     pub fn settle(&mut self, budget: Duration) -> bool {
-        const SLICE: usize = 128;
+        self.settle_budgeted(Instant::now(), budget, &mut Default::default());
+        !self.has_pending_batch()
+    }
+
+    /// Drain FIFO work against the same deadline as incoming terrain. This path never
+    /// changes cube residency, so a readiness check may be applied immediately.
+    pub(super) fn settle_budgeted(
+        &mut self,
+        frame_start: Instant,
+        budget: Duration,
+        stats: &mut super::streaming::SettleStats,
+    ) {
         let start = Instant::now();
-        while !self.settle.is_empty() && start.elapsed() < budget {
-            let n = SLICE.min(self.settle.len());
-            let slice: Vec<(IVec3, bool)> = self
-                .settle
-                .drain(..n)
-                .filter_map(|p| self.batch_settling.remove(&p).map(|air| (p, air)))
-                .filter(|(p, _)| self.cubes.contains_key(p))
-                .collect();
-            for (p, known) in self.knowns(slice) {
-                let Some(known) = known else {
+        let mut now = start;
+        while now - frame_start < budget && !self.settle.is_empty() {
+            let before = now;
+            for _ in 0..32 {
+                let Some(p) = self.settle.pop_front() else { break };
+                // Removal and immediate edits can leave cancelled positions in the queue.
+                let Some(air) = self.batch_settling.remove(&p) else { continue };
+                stats.cubes += 1;
+                if air {
                     self.mark_shown(p);
-                    continue;
-                };
-                cause(4, || self.bump(p));
-                self.set_ready(p, known);
+                } else {
+                    let known = self.neighbors_known(p);
+                    cause(4, || self.bump(p));
+                    self.set_ready(p, known);
+                }
             }
+            now = Instant::now();
+            stats.longest = stats.longest.max(now - before);
         }
-        self.settle.is_empty()
+        stats.elapsed += now - start;
+        stats.pending = self.batch_settling.len();
     }
 
     /// Versions come from one counter so a mesh job of a removed cube can never match a new cube
@@ -1134,7 +1186,7 @@ impl ClientWorld {
         let mut fresh = false;
         let column = self.columns.entry(col).or_insert_with(|| {
             fresh = true;
-            Column { biomes: None, cubes: 0, unshown: 0 }
+            Column { biomes: None, cubes: 0, unshown: 0, base_y: pos.y.saturating_sub(32), present: 0 }
         });
         if fresh && tints_cleared() {
             self.tints_new.push(col);
@@ -1161,6 +1213,7 @@ impl ClientWorld {
                     b.fresh.push(pos);
                 }
                 let c = self.columns.get_mut(&col).unwrap();
+                c.present |= c.bit(pos.y);
                 c.cubes += 1;
                 c.unshown += 1;
                 cause(1, || self.touch(pos, ALL_AROUND));
@@ -1250,6 +1303,7 @@ impl ClientWorld {
             self.unloaded.push(slot);
             let col = IVec2::new(pos.x, pos.z);
             if let Some(c) = self.columns.get_mut(&col) {
+                c.present &= !c.bit(pos.y);
                 c.cubes -= 1;
                 c.unshown = c.unshown.saturating_sub(u32::from(!was_shown));
                 if c.cubes == 0 {

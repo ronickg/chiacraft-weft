@@ -770,11 +770,14 @@ impl Client {
         // chiacraft (lod-flight, `core:end_batch_budget`): cubes earlier batches left to make
         // ready go first, then new batches carry theirs over too.
         let carry = end_batch_budget();
+        // Old work goes first. A late batch can wait until the next frame instead
+        // of repeatedly extending this frame's terrain budget.
+        self.stream_settle = Default::default();
         // Drain outstanding work even if the player just disabled the budget.
         if self.world.has_pending_batch() {
             let _p = crate::diag::part("end batch: settle");
             self.world
-                .settle(self.budget.saturating_sub(start.elapsed()).max(SETTLE_MIN));
+                .settle_budgeted(start, self.budget, &mut self.stream_settle);
         }
         while start.elapsed() < self.budget {
             let batch = match self.terrain_left.take() {
@@ -809,10 +812,10 @@ impl Client {
             // A batch a landing waits for is made ready now (`finish_landings` reads it).
             self.world.end_batch(carry && landings.is_empty());
             drop(_p);
-            if carry {
+            if carry && self.world.has_pending_batch() {
                 let _p = crate::diag::part("end batch: settle");
                 self.world
-                    .settle(self.budget.saturating_sub(start.elapsed()).max(SETTLE_MIN));
+                    .settle_budgeted(start, self.budget, &mut self.stream_settle);
             }
             for frame in landings {
                 if let Some(landing) = self.landings.get_mut(&frame) {
@@ -867,6 +870,3 @@ impl Client {
 fn end_batch_budget() -> bool {
     crate::config::by_name("core:end_batch_budget").is_some_and(|id| crate::config::get(id) != 0.0)
 }
-
-/// What settling gets a frame even when taking terrain used the budget up: the queue keeps moving.
-const SETTLE_MIN: std::time::Duration = std::time::Duration::from_micros(500);

@@ -1123,6 +1123,7 @@ pub struct Client {
     pub terrain: terrain::TerrainHandle,
     pub gpu_terrain: terrain_gpu::GpuTerrain,
     stream_uploads: streaming::Uploads,
+    stream_settle: streaming::SettleStats,
     /// Distant terrain beyond the view.
     pub(crate) lod: lod::Lod,
     seed: u64,
@@ -1680,6 +1681,7 @@ impl Client {
             lod: lod::Lod::new(gpu_terrain.lod_tx.clone(), cache_dir.join("lod"), gpu_terrain.lod_shader),
             gpu_terrain,
             stream_uploads: Default::default(),
+            stream_settle: Default::default(),
             seed: 0,
             terrain_resets: 0,
             terrain_view: (IVec3::MAX, 0),
@@ -3343,7 +3345,9 @@ impl Client {
 
     pub(crate) fn trace_streaming(&self, id: u64) {
         let cover = self.lod.trace_cover(&self.render_camera(), self.view_radius);
-        self.gpu_terrain.admission.trace(id, &self.stream_uploads, self.meshes.len(), self.col_wait.len(), cover);
+        self.gpu_terrain.admission.trace(
+            id, &self.stream_uploads, &self.stream_settle, self.meshes.len(), self.col_wait.len(), cover,
+        );
     }
 
     fn upload_meshes(&mut self, gpu: &mut dyn Backend, textures: &GameTextures) {

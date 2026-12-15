@@ -7872,6 +7872,7 @@ impl Lod {
             render.invalidate_lod_sun();
             render.clear_forest(gpu);
         }
+        let setup = crate::diag::part("lod resources");
         render.far_lod.collect(gpu);
         if reach == 0 {
             // chiacraft: no mask left behind, so `plain_fog` (world.wgsl) is vanilla's again; with
@@ -7956,6 +7957,7 @@ impl Lod {
         self.merged.set_versions(merge_versions());
         // chiacraft (rf1 D): tiles a whole list held, made again once it passed them.
         self.release_list_holds();
+        drop(setup);
         if self.terrain.is_none() {
             // A reload can discard a settled view. The normal readiness update
             // below won't run until the replacement terrain exists.
@@ -7998,6 +8000,7 @@ impl Lod {
                 *last = (Some(Instant::now()), 0.0, 0, (0, false), [0.0; 6], 0.0);
             }
         }
+        let crossing = crate::diag::part("lod near crossings");
         self.flight_tick(cam, view);
         // chiacraft (lod-ab step 2): a setting that changes far tiles' meshes (`core:lod_merge`,
         // `core:lod_crowns`, `core:lod_leaf_table`) makes every tile again on its own; before, `lod_merge` took effect only
@@ -8074,6 +8077,8 @@ impl Lod {
         if stand_in() {
             self.swap_stand_ins(render);
         }
+        drop(crossing);
+        let ground = crate::diag::part("lod ground and hide");
         let land = self.land_height(c, cam);
         // chiacraft (farcost): `core:lod_show` 0 hides them too (kept, not drawn), to measure their cost.
         let shown = config::try_by_name("core:lod_show").is_none_or(|id| config::get(id) != 0.0);
@@ -8114,6 +8119,8 @@ impl Lod {
                 self.tp_at = None;
             }
         }
+        drop(ground);
+        let trees = crate::diag::part("lod grove arrivals");
         let upload_start = Instant::now();
         // An eased FOV can settle a few float steps below its target at high frame rates.
         let zooming = camera.fov < normal_fov - 0.01;
@@ -8230,6 +8237,8 @@ impl Lod {
         // needed first (shown or wanted now, then near the camera, then coarse), not in the order
         // workers finished: flying fast, tiles for places already behind came first and used the
         // frame's upload budget while holes in view waited.
+        drop(trees);
+        let sort = crate::diag::part("lod inbox ranking");
         trace::camera(glam::DVec2::new(cam.x, cam.z));
         grove_view(camera);
         if self.baking.is_none() {
@@ -8265,6 +8274,8 @@ impl Lod {
                 self.inbox = inbox;
             }
         }
+        drop(sort);
+        let uploads = crate::diag::part("lod tile uploads");
         while self.baking.is_none()
             && let Some(result) = self.inbox.pop()
         {
@@ -8488,6 +8499,7 @@ impl Lod {
                 break;
             }
         }
+        drop(uploads);
         timing::report(self.pending.len(), self.inbox.len());
         if !self.pending.is_empty() {
             trace::slots(self.pending.iter(), &self.asked_at, glam::DVec2::new(cam.x, cam.z), &self.slot_trace);
