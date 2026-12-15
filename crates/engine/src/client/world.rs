@@ -1134,11 +1134,13 @@ impl ClientWorld {
         if fresh && tints_cleared() {
             self.tints_new.push(col);
         }
-        // A cube the server sent sets the column's biomes over one this client made (in an
-        // imported world they differ: chiacraft::mc_import; elsewhere both are the generator's).
-        let theirs = around.from_server && cube.biomes.is_some() && column.biomes != cube.biomes;
-        if fresh || theirs || column.biomes.is_none() && cube.biomes.is_some() {
-            column.biomes = if theirs { cube.biomes.clone() } else { column.biomes.take().or_else(|| cube.biomes.clone()) };
+        // A server cube supersedes a client guess. Outside an import's vertical range even
+        // server cubes use generated biomes. Allow those as a fallback only, so flying up
+        // and back down cannot recolour a whole column as its sky cubes arrive.
+        let authoritative = around.from_server
+            && (crate::chiacraft::mc_import::in_import_height(pos.y) || !super::lod::imported(self.dim));
+        if fresh || (cube.biomes.is_some() && (column.biomes.is_none() || authoritative && column.biomes != cube.biomes)) {
+            column.biomes = cube.biomes.clone();
             for dz in -1..=1 {
                 for dx in -1..=1 {
                     self.tints_dirty.insert(col + IVec2::new(dx, dz));

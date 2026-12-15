@@ -476,6 +476,12 @@ fn far_square(c: &Content, chunk: &anvil::Chunk, cubes: &[(IVec3, Cube)], names:
 const MC_LOW: i32 = -4;
 const MC_HIGH: i32 = 19;
 
+/// Only these cube layers carry the imported surface biomes. Outside them the server
+/// may send generated terrain or air with the generator's biome for the same column.
+pub(crate) fn in_import_height(cube_y: i32) -> bool {
+    (MC_LOW..=MC_HIGH).contains(&cube_y)
+}
+
 /// The column new players start on: the vista of the Bliss + DH shots (x, z).
 const SPAWN: [i32; 2] = [165, 168];
 /// The file in the world's folder that says where they start: `<dimension> x y z`.

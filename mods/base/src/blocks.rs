@@ -358,7 +358,13 @@ pub(crate) fn leaves(r: &mut Registry, handle: &'static Block, tex: &str, saplin
     let b = tree_leaves(r.block(handle).sound_group("grass").texture(tex));
     // Its tint by how it turns in autumn (`vitals::wild::LEAVES`), but for leaves drawn in their
     // own colours (the tropical canopy's, `vitals::wild::OWN_COLOURS`).
-    let kind = (!vitals::wild::OWN_COLOURS.contains(&handle.name())).then(|| base_api::trees::leaf_tint(vitals::wild::turn(handle.name())));
+    let kind = if std::ptr::eq(handle, &SPRUCE_LEAVES) {
+        Some(&crate::seasons::SPRUCE_TINT)
+    } else if vitals::wild::OWN_COLOURS.contains(&handle.name()) {
+        None
+    } else {
+        Some(base_api::trees::leaf_tint(vitals::wild::turn(handle.name())))
+    };
     let b = bloom(b, handle.name(), leak(format!("{tex}_bloom")), leak(tex.to_string()), kind)
         .hardness(0.2)
         .cutout()
