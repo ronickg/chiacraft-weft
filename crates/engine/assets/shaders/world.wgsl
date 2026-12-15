@@ -208,18 +208,30 @@ fn finish(local: vec3<f32>, origin: vec4<i32>) -> vec4<f32> {
     return vec4(pos, 1.0);
 }
 
-// chiacraft (`core:mc_leaves`, Ronald 12-04 "near only"): how far from the eye, in blocks, the
-// faces between leaves of the same block are drawn as Minecraft's fancy leaves; past it they are
-// left out and the faces behind fill their holes with the leaves' dark average (`BACKED`), as with
-// the switch off. A face goes whole by its block's centre.
-const MC_LEAVES_NEAR: f32 = 48.0;
+// Resolve backed holes progressively around the former 48-block boundary.
+// Keep the next interior face alive until even the last exterior texel has
+// closed. Its centre can be one block farther from the eye.
+const LEAF_FILL_START: f32 = 40.0;
+const LEAF_FILL_END: f32 = 56.0;
+const MC_LEAVES_NEAR: f32 = LEAF_FILL_END + 1.0;
 
 fn mc_leaves_on() -> bool {
     return (g.extra.w & (1u << 23u)) != 0u;
 }
 
-fn mc_leaves_near(centre: vec3<f32>, origin: vec4<i32>) -> bool {
-    return length(finish(centre, origin).xyz) < MC_LEAVES_NEAR;
+// Only cutout faces use these high bits of backed. Zero and one retain
+// their cheap fully open and fully backed meanings outside the band.
+// The low 15 bits of w0 identify a face within a cube, independent of
+// lighting, camera origin and draw order.
+fn leaf_backing(w0: u32, distance: f32) -> u32 {
+    if distance <= LEAF_FILL_START {
+        return 0u;
+    }
+    if distance >= LEAF_FILL_END {
+        return 1u;
+    }
+    let fill = smoothstep(LEAF_FILL_START, LEAF_FILL_END, distance);
+    return ((w0 & 0x7fffu) << 16u) | (u32(round(255.0 * fill)) << 8u);
 }
 
 @vertex
@@ -240,23 +252,23 @@ fn vs_face(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let local = face_pos(w0) + CORNERS[dir * 4u + c];
     let pos = finish(local, origins[ii]);
     var out: VOut;
-    // chiacraft (`core:mc_leaves`, near only): a face into the same leaf block past
-    // `MC_LEAVES_NEAR` is left out; the faces behind fill their holes there.
-    // chiacraft (phone vs_face, 12-06): only a face it can change asks (a leaf face into the same
-    // leaf block, or a backed one with `core:mc_leaves`): the rest skip its distance (5 loads).
-    var near_leaf = false;
-    if (w0 & FACE_SAME_LEAF) != 0u || ((w0 & FACE_BACKED) != 0u && mc_leaves_on()) {
-        near_leaf = mc_leaves_near(face_pos(w0) + vec3(0.5), origins[ii]);
-    }
-    if (w0 & FACE_SAME_LEAF) != 0u && !near_leaf {
-        out.clip = vec4(0.0, 0.0, -1.0, 1.0);
-        return out;
+    let interior = (w0 & FACE_SAME_LEAF) != 0u;
+    let backed = (w0 & FACE_BACKED) != 0u;
+    out.backed = select(0u, 1u, backed);
+    if interior || (backed && mc_leaves_on()) {
+        let distance = length(finish(face_pos(w0) + vec3(0.5), origins[ii]).xyz);
+        if interior && distance >= MC_LEAVES_NEAR {
+            out.clip = vec4(0.0, 0.0, -1.0, 1.0);
+            return out;
+        }
+        if backed && mc_leaves_on() {
+            out.backed = leaf_backing(w0, distance);
+        }
     }
     out.clip = scene.view_proj * pos;
     out.rel = pos.xyz;
     out.flags = 0u;
     out.uv = UVS[(c + 4u - ((w0 >> FACE_TURN_SHIFT) & FACE_TURN_MASK)) % 4u];
-    out.backed = select(0u, 1u, (w0 & FACE_BACKED) != 0u && !(mc_leaves_on() && near_leaf));
     if ((w0 >> FACE_TINT_SHIFT) & TINT_MASK) == WATER_TINT {
         out.backed |= 2u;
     }
@@ -609,6 +621,20 @@ fn sample_cutout(in: VOut, nuv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>, vegetat
     return a;
 }
 
+// Give each missing texture texel a stable switch distance. Using a
+// screen-space threshold here would make holes sparkle as the eye turns.
+// Depth and colour must agree on which texels see the inner leaves.
+fn fill_cutout_hole(in: VOut) -> bool {
+    let fill = (in.backed >> 8u) & 255u;
+    if fill == 0u {
+        return (in.backed & 1u) != 0u;
+    }
+    let texel = vec2<u32>(floor(in.uv * in.size));
+    let key = (in.backed >> 16u) ^ (texel.x * 0x9e3779b9u) ^ (texel.y * 0x85ebca6bu);
+    let hash = (key ^ (key >> 16u)) * 0x7feb352du;
+    return (hash >> 24u) < fill || fill == 255u;
+}
+
 // What a hole in a face with the same block behind it shows (`FACE_BACKED`): that block's leaves
 // deeper in, its texture's own colour (the smallest mip, opaque texels only) in their shade, as
 // Minecraft's fancy leaves draw the faces between leaves. Holes of the crown's outer shell opened
@@ -633,7 +659,7 @@ fn fs_cutout_depth(in: VOut) {
     let dv = dpdy(in.uv);
     let nuv = nearest_uv(in.size, in.uv, du, dv);
     clip_dry_liquid(in);
-    if sample_cutout(in, nuv, du, dv, (in.backed & VEGETATION_CUTOUT) != 0u).a <= 0.1 && (in.backed & 1u) == 0u {
+    if sample_cutout(in, nuv, du, dv, (in.backed & VEGETATION_CUTOUT) != 0u).a <= 0.1 && !fill_cutout_hole(in) {
         discard;
     }
 }
@@ -658,7 +684,7 @@ fn cutout_color(in: VOut) -> vec4<f32> {
     clip_dry_liquid(in);
     // Vanilla's alpha test (GL_GREATER 0.1).
     if albedo.a <= 0.1 {
-        if (in.backed & 1u) == 0u {
+        if !fill_cutout_hole(in) {
             discard;
         }
         albedo = backed_hole(in, nuv);
@@ -1459,9 +1485,22 @@ fn forest_vertex(f: u32, c: u32, cube: vec3<i32>, scale: f32, fade: f32) -> VOut
 }
 
 fn forest_view(layer: u32, local: vec2<f32>, frame: vec2<u32>, level: f32) -> vec4<f32> {
+    // A view has no padding in the atlas. Clamping both mips to the
+    // coarser inset moves the finer sample abruptly at each integer LOD.
+    // Keep hardware trilinear filtering where neither footprint crosses
+    // the view boundary. At the border, clamp and blend the two separately.
+    let grid = vec2(f32(FOREST_VIEWS), f32(FOREST_ELEVATIONS));
+    let origin = vec2<f32>(frame);
     let edge = 0.5 * exp2(ceil(level)) / f32(FOREST_FRAME);
-    let uv = (vec2<f32>(frame) + clamp(local, vec2(edge), vec2(1.0 - edge))) / vec2(f32(FOREST_VIEWS), f32(FOREST_ELEVATIONS));
-    let p = textureSampleLevel(textures[layer], linear_mipped, uv, level);
+    let coarse = clamp(local, vec2(edge), vec2(1.0 - edge));
+    if fract(level) > 0.0 && any(local != coarse) {
+        let fine = clamp(local, vec2(0.5 * edge), vec2(1.0 - 0.5 * edge));
+        let a = textureSampleLevel(textures[layer], linear_mipped, (origin + fine) / grid, floor(level));
+        let b = textureSampleLevel(textures[layer], linear_mipped, (origin + coarse) / grid, ceil(level));
+        let blended = mix(a, b, fract(level));
+        return vec4(blended.rgb * blended.a, blended.a);
+    }
+    let p = textureSampleLevel(textures[layer], linear_mipped, (origin + coarse) / grid, level);
     return vec4(p.rgb * p.a, p.a);
 }
 
