@@ -34,6 +34,7 @@ mod canyons;
 pub mod caves;
 mod craters;
 pub mod erosion;
+pub mod geothermal;
 pub mod gpu;
 mod karst;
 pub mod landmarks;
@@ -95,6 +96,8 @@ pub mod salt {
     pub const VOLCANOES: u64 = 0x701C;
     pub const VOLCANIC: u64 = 0x701D;
     pub const VOLCANO_FLOWS: u64 = 0x701E;
+    pub const GEOTHERMAL: u64 = 0x701F;
+    pub const VENTS: u64 = 0x7020;
 }
 
 /// One factor of where a feature applies: 0 at `from`, 1 at `to` (Q12 after `q12`).
@@ -627,6 +630,45 @@ pub const VOLCANO_FLOW_LINE: f64 = 0.92;
 pub const VOLCANO_FLOW_HOT: f64 = 0.86;
 pub const VOLCANO_CRATER_RISE: i32 = 20;
 
+/// Geothermal basins (`geothermal`; `notes/LAND_WONDERS.md`, step 2): in the band just outside the
+/// volcanic province (`GEO_AREA`: the province's noise from 0.16 to 0.28, where Yellowstone's
+/// basins sit round its caldera), on land, one site per `GEO_SPACING` square kept with
+/// `GEO_CHANCE`, `GEO_RADIUS` times 0.5 to 1.5 big, kept where the band holds whole at its middle
+/// and round it. Inside a basin's field over `GEO_KEEP`, vents: the engine's sites again, one per
+/// `VENT_SPACING` square kept with `VENT_CHANCE`, `VENT_RADIUS` (times 0.5 to 1.5) big; their kinds
+/// in the shares `VENT_KINDS` (geyser, hot pool, fumarole, mud pot). The surface
+/// (`GEO_FIELD`, `VENT_FIELD`; rules in `mods/base/src/land.rs`): white sinter over the basin from
+/// `GEO_SINTER_FROM`, round a vent its pool (from `VENT_POOL_FROM`) then orange and yellow mats
+/// (`VENT_ORANGE_FROM`, `VENT_YELLOW_FROM`), Grand Prismatic's rings, read from the air.
+pub const GEO_AREA: Area = Area {
+    all: &[
+        Ramp::Noise { salt: salt::VOLCANIC, scale: VOLCANO_PROVINCE, from: 0.16, to: 0.18 },
+        Ramp::Noise { salt: salt::VOLCANIC, scale: VOLCANO_PROVINCE, from: 0.28, to: 0.26 },
+        Ramp::Continent(0.02, 0.05),
+    ],
+    not: false,
+};
+pub const GEO_SPACING: f64 = 384.0;
+pub const GEO_CHANCE: f64 = 0.6;
+pub const GEO_RADIUS: f64 = 60.0;
+pub const GEO_KEEP: f64 = 0.35;
+pub const GEO_SINTER_FROM: f64 = 0.35;
+pub const VENT_SPACING: f64 = 20.0;
+pub const VENT_CHANCE: f64 = 0.45;
+pub const VENT_RADIUS: f64 = 3.0;
+pub const VENT_KINDS: [f64; 4] = [0.25, 0.45, 0.15, 0.15];
+pub const VENT_POOL_FROM: f64 = 0.85;
+pub const VENT_ORANGE_FROM: f64 = 0.55;
+pub const VENT_YELLOW_FROM: f64 = 0.3;
+pub const GEO_FIELD: &str = "base:geothermal";
+pub const VENT_FIELD: &str = "base:vents";
+/// Geyser eruptions (the client, `mods/base/src/geothermal.rs`): one each `GEYSER_EVERY` game
+/// seconds (Old Faithful 54 to 118 min; ours shortened to be seen), `GEYSER_LASTS` long, the column
+/// `GEYSER_HIGH` blocks (Old Faithful 30 to 55 m).
+pub const GEYSER_EVERY: (f64, f64) = (180.0, 480.0);
+pub const GEYSER_LASTS: (f64, f64) = (20.0, 40.0);
+pub const GEYSER_HIGH: (f64, f64) = (20.0, 40.0);
+
 /// Old craters keep what fell (Research round 17, addendum 1, approved by Ronald 11-06): this
 /// share of them holds `CRATER_METEORITES` meteorite blocks, `CRATER_METEORITE_DEPTH` blocks
 /// under the floor, within `CRATER_METEORITE_SPREAD` radii of the middle, for a daytime player
@@ -1082,6 +1124,8 @@ pub fn rule_fields() -> Vec<(&'static str, Expr)> {
         (CYPRESS_FIELD, CYPRESS_AREA.mask()),
         (VOLCANO_FIELD, volcano_field()),
         (VOLCANO_FLOW_FIELD, Expr::ridge(salt::VOLCANO_FLOWS, VOLCANO_FLOW_SIZE)),
+        (GEO_FIELD, geo_field()),
+        (VENT_FIELD, vent_field()),
         (RIDGE_FIELDS[0], rs),
         (RIDGE_FIELDS[1], rn),
         (RIDGE_FIELDS[2], re),
@@ -1104,6 +1148,20 @@ pub fn volcano_field() -> Expr {
     Expr::sites(salt::VOLCANOES, VOLCANO_SPACING, VOLCANO_CHANCE, VOLCANO_RADIUS)
         .ramp(2.0, 0.0)
         .and(VOLCANO_AREA.mask())
+}
+
+/// `GEO_FIELD`: 1 at a basin site's middle, 1 - s^2 out to its foot, times the band.
+pub fn geo_field() -> Expr {
+    Expr::sites(salt::GEOTHERMAL, GEO_SPACING, GEO_CHANCE, GEO_RADIUS)
+        .ramp(2.0, 0.0)
+        .and(GEO_AREA.mask())
+}
+
+/// `VENT_FIELD`: 1 at a vent's middle, 1 - s^2 out to its foot, inside a basin only.
+pub fn vent_field() -> Expr {
+    Expr::sites(salt::VENTS, VENT_SPACING, VENT_CHANCE, VENT_RADIUS)
+        .ramp(2.0, 0.0)
+        .and(geo_field().ramp(GEO_KEEP - 0.01, GEO_KEEP))
 }
 
 /// The mountain ranges as an expression: ridge lines `MOUNTAINS.1` apart with rough hills on top,
@@ -3172,6 +3230,41 @@ mod tests {
         let flat = volcano_height(&f, sites[0].x * 16, sites[0].z * 16);
         volcanoes::set_on(true);
         assert!(none.is_empty() && flat == 0, "volcanoes off, still {} and {flat}", none.len());
+    }
+
+    /// Geothermal basins ring the volcanic province (the band of its noise just outside, on land),
+    /// never inside it; their vents sit on the engine's own sites (`VENT_FIELD`, the rings the rules
+    /// colour) inside a basin's sinter, all four kinds turn up, and off takes them away.
+    #[test]
+    fn geothermal_basins_ring_the_province() {
+        let f = fields(1);
+        let basins = geothermal::basins_near(&f, 0, 0, 12_000);
+        assert!(basins.len() >= 3, "{} geothermal basins in 24 km", basins.len());
+        let volcanoes = volcanoes_near(&f, 0, 0, 14_000);
+        let mut kinds = [0; 4];
+        for b in &basins {
+            let (x, z) = (b.x, b.z);
+            assert_eq!(GEO_AREA.value(&f, x * 16, z * 16), ONE, "basin at {x} {z}: outside its band");
+            assert_eq!(VOLCANO_AREA.value(&f, x * 16, z * 16), 0, "basin at {x} {z}: inside the province");
+            // By the province: a volcano within a province's width.
+            assert!(
+                volcanoes.iter().any(|v| ((v.x - x) as f64).hypot((v.z - z) as f64) < VOLCANO_PROVINCE),
+                "basin at {x} {z}: no volcano near"
+            );
+            let vents = geothermal::vents_in(&f, x - b.foot, z - b.foot, x + b.foot, z + b.foot);
+            assert!(!vents.is_empty(), "basin at {x} {z}: no vents");
+            let seed = fixed::seed32(f.seed, salt::VENTS);
+            for v in &vents {
+                kinds[v.kind as usize] += 1;
+                let site = fixed::site(seed, v.x * 16, v.z * 16, q4(VENT_SPACING), q12(VENT_CHANCE), q4(VENT_RADIUS));
+                assert_eq!(site, 0, "vent at {} {}: not on the engine's site", v.x, v.z);
+            }
+        }
+        assert!(kinds.iter().all(|&k| k > 0), "vent kinds {kinds:?}");
+        geothermal::set_on(false);
+        let none = geothermal::basins_near(&f, 0, 0, 12_000);
+        geothermal::set_on(true);
+        assert!(none.is_empty(), "geothermal off, still {}", none.len());
     }
 
     /// The volcanoes' twin on the GPU reads the same sites: their table words.

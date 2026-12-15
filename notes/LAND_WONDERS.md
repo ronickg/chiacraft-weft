@@ -85,6 +85,15 @@ worldgen check tied to the climate fields, each shown on the 5090 from the air b
 
 ### 2. Geysers, hot springs, fumaroles, sinter terraces (step 2)
 
+**Built (12-15, code only, not run):** basins in the band just outside the province (its noise
+0.16-0.28, on land), one per 384-block cell kept 60%, 30-90 blocks across, white sinter (calcite
+for now); vents on their own 20-block sites inside the sinter: geysers 25% (sinter cone, water
+throat), hot pools 45% (cyan bed, orange then yellow mat rings), fumaroles 15% (yellow crust,
+open hole), mud pots 15%. No height change (vents are a few blocks), so no GPU twin: the far
+view gets the rings from the rule surface. Steam within 160 blocks (nearest 24 vents), geysers
+within 600 on their timers. Settings `base:geothermal` (world), `fx_geysers`, `fx_geyser_erupt`.
+Still to do: the terraces down slopes, own textures, warmth by hot water, game runs.
+
 - **Where**: geothermal basins at the volcanic province's edges (province 0.3-0.5) and on old
   calderas, one basin per ~1.5 km cell; 4-10 vents in a basin.
 - **Shape**: low sinter mounds (2-4 blocks) and cones around vents, terraced travertine/sinter

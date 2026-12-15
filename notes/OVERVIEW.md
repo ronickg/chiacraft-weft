@@ -4,7 +4,7 @@ Written by `notes/overview/build.py` from `notes/overview/pieces.json`; edit tha
 
 **The goal.** Players open their own worlds, find other people's without any central service, link them with portals and walk between them; missing mods download on the way; identity and achievements live on Chia. The game in those worlds: survival in the Valheim spirit with real temperatures and seasons, and animals to tame, breed and raise, from real facts.
 
-■ built and seen working: 96 · ◧ partly built: 94 · □ not built yet: 11 · ◌ planned for later: 16
+■ built and seen working: 96 · ◧ partly built: 95 · □ not built yet: 11 · ◌ planned for later: 15
 
 ## Core next
 
@@ -290,7 +290,7 @@ How the overworld's land, water, snow and forests are laid out, judged by what a
 | ◌ | Coasts by rock and shelf | Cliffs on hard rock, beaches at river mouths, fjords. Docs: `reports/terrain-2026-12-02.md`. |
 | ◌ | Far view gets the post-terrain steps | Tarn water, glaciers, coast sand, flood water in far tiles; wide rivers kept at coarse LOD. Docs: `reports/terrain-2026-12-02.md`. |
 | ◧ | Volcanoes | LAND_WONDERS step 1 (12-15, branch claude/volcanoes): stratovolcanoes and shields in a volcanic province (its own 2400-block noise, land and shallow sea), on the engine's own sites so the surface rules (field base:volcano: magma crater, ash, basalt, flows) match the cones made in the base ground (base_api::land::volcanoes, GPU twin bl_volcanoes). A level crater floor with a still lava lake (decoration), radial ribs down the flanks, rivers run off them. Eruptions on the client: lava bombs and a smoke plume in episodes from each site (base:fx_volcano 0-2). World setting base:volcanoes. Check volcanoes_follow_the_province. Not yet: 5090 air shots, own scoria/ash textures, radial lava flows, calderas and cinder fields. Docs: `notes/LAND_WONDERS.md`. |
-| ◌ | Geysers and hot springs | LAND_WONDERS step 2: geothermal basins at the volcanic province's edge, sinter terraces, coloured pools, geysers on a timer, steam. Docs: `notes/LAND_WONDERS.md`. |
+| ◧ | Geysers and hot springs | LAND_WONDERS step 2 (12-15, branch claude/volcanoes, code only, not run yet): geothermal basins in the band just outside the volcanic province (base_api::land::geothermal, engine sites), white sinter flats with vents on their own sites: geysers (sinter cone, water throat), hot pools ringed orange and yellow (Grand Prismatic from the air), fumaroles, mud pots (rule surfaces on base:geothermal and base:vents, decoration in mods/base/src/geothermal.rs). Steam and geyser eruptions on the client, timed from each site (base:fx_geysers 0-2). World setting base:geothermal. Check geothermal_basins_ring_the_province. Not yet: game runs, sinter terraces down slopes, own sinter/mat textures, hot-water warmth for the survival temperature. Docs: `notes/LAND_WONDERS.md`. |
 | ◌ | Flowing glaciers | LAND_WONDERS step 3: ice tongues as height down the valleys under the snow line, crevasses, moraines, meltwater; drawn far. Docs: `notes/LAND_WONDERS.md`. |
 | ◌ | Stream-power erosion on the coarse grid | Valleys and rivers from one drainage, after the trunk rivers. Docs: `reports/terrain-2026-12-02.md`. |
 

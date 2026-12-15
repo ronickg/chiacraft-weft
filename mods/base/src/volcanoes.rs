@@ -124,11 +124,14 @@ fn lava_lakes(g: &mut Gen) {
     }
 }
 
+/// A volcano the client erupts: its lake's middle, crater radius and site.
+type Fountain = ([f64; 3], f64, u32);
+
 /// The client's fountains: the volcanoes erupting round it, kept a moment.
 struct Fountains {
     last: Option<Instant>,
     /// When the list was made, where, and the volcanoes in it (middle, summit, crater radius).
-    found: Option<(Instant, [i32; 2], Vec<([f64; 3], f64, u32)>)>,
+    found: Option<(Instant, [i32; 2], Vec<Fountain>)>,
     owed_bombs: f32,
     owed_puffs: f32,
     rng: u64,

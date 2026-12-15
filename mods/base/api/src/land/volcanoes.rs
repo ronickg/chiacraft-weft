@@ -142,7 +142,7 @@ pub fn volcano(f: &fixed::Fields, cx: i32, cz: i32) -> Option<Volcano> {
         // Height from the foot (its steepness), jittered.
         let jitter = ONE - q12(VOLCANO_JITTER) + ((k_bits(h2, 4) as i32 * 2 * q12(VOLCANO_JITTER)) >> 12);
         let height = ((((foot as i64 * q12(VOLCANO_HEIGHT[k]) as i64) >> 12) * jitter as i64) >> 12) as i32;
-        let crater = (foot as i64 * q12(VOLCANO_CRATER[k]) as i64 >> 12) as i32;
+        let crater = ((foot as i64 * q12(VOLCANO_CRATER[k]) as i64) >> 12) as i32;
         let rim = (height * profile(kind, crater * ONE / foot.max(1))) >> 12;
         let depth = q4(VOLCANO_DEPTH[k].1 as f64)
             .min(((crater as i64 * q12(VOLCANO_DEPTH[k].0) as i64) >> 12) as i32)
@@ -154,7 +154,7 @@ pub fn volcano(f: &fixed::Fields, cx: i32, cz: i32) -> Option<Volcano> {
             let a = (bits & 1023) as f64 / 1024.0 * std::f64::consts::TAU;
             (q12(a.cos()), q12(a.sin()))
         };
-        let (c1, s1) = wave(k_bits(h2, 16) as u32);
+        let (c1, s1) = wave(k_bits(h2, 16));
         let (c2, s2) = wave(fixed::fmix(h2 ^ 0x2B) >> 4);
         let k1 = 6 + (fixed::fmix(h2 ^ 0x31) % 5) as i32;
         let k2 = k1 + 3 + (fixed::fmix(h2 ^ 0x32) % 4) as i32;

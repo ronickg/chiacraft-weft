@@ -31,6 +31,7 @@ mod felling;
 pub mod fences;
 mod firebed;
 mod fireflies;
+mod geothermal;
 mod first;
 mod first_clock;
 mod gems;
@@ -196,6 +197,7 @@ fn init(r: &mut Registry) {
     farming::register(r);
     fireflies::register(r);
     volcanoes::register(r);
+    geothermal::register(r);
     wind_life::register(r);
     ley::register(r);
     waystones::register(r);

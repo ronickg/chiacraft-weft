@@ -283,6 +283,24 @@ fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
         .rule(flows("volcano_flow", l::VOLCANO_BASALT_FROM, l::VOLCANO_FLOW_HOT, "blackstone", "smooth_basalt"))
         .rule(volcano("volcano_ash", l::VOLCANO_ASH_FROM, "tuff", "smooth_basalt", 4))
         .rule(volcano("volcano_basalt", l::VOLCANO_BASALT_FROM, "smooth_basalt", "smooth_basalt", 4));
+    // Geothermal basins (`base_api::land::geothermal`): round each vent (`VENT_FIELD`) its pool's
+    // bed, then the orange and the yellow mats, Grand Prismatic's rings; the basin's white sinter
+    // flat (`GEO_FIELD`) round them; the land's own biome past it. The decoration
+    // (`crate::volcanoes`) digs the pools and builds the cones and mud pots on the same vents.
+    let geo = |name: &str, field: &'static str, from: f64, top: &str, filler: &str| {
+        BiomeRule::new("mountains")
+            .named(name)
+            .height(SEA + 1..)
+            .field(field, from..)
+            .field(l::GEO_FIELD, l::GEO_KEEP..)
+            .surface(top, filler, 2)
+            .bare_above(i32::MAX)
+    };
+    t = t
+        .rule(geo("vent_pool", l::VENT_FIELD, l::VENT_POOL_FROM, "cyan_terracotta", "calcite"))
+        .rule(geo("vent_orange_mat", l::VENT_FIELD, l::VENT_ORANGE_FROM, "orange_terracotta", "calcite"))
+        .rule(geo("vent_yellow_mat", l::VENT_FIELD, l::VENT_YELLOW_FROM, "yellow_terracotta", "calcite"))
+        .rule(geo("geothermal_sinter", l::GEO_FIELD, l::GEO_SINTER_FROM, "calcite", "calcite"));
     // The mountains' bands on the same cooled field as the snow (terrain-wins step 2): bare rock
     // `ROCK_BELOW` under the snow line, alpine ground from the treeline `TREELINE_BELOW` under it
     // (its trees taken away by the scatters' `thin_by_height`); under the treeline, the climate's

@@ -54,6 +54,12 @@ pub fn register(r: &mut Registry) {
         .bool(true)
         .world();
     base_api::land::volcanoes::in_game();
+    // Geothermal basins (step 2): geysers, hot pools, fumaroles and mud pots round the province's
+    // edge, on by default; off takes the vents away (the sinter flats' colour stays).
+    r.config(&base_api::land::geothermal::GEOTHERMAL)
+        .bool(true)
+        .world();
+    base_api::land::geothermal::in_game();
     // Tags say what a biome is (spawning, decoration and mods ask these, not names).
     let (grass, foliage, water) = (&tints::GRASS, &tints::FOLIAGE, &tints::WATER);
     r.biome(&PLAINS)
