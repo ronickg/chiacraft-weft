@@ -1131,7 +1131,7 @@ pub struct Client {
     terrain_resets: u64,
     terrain_view: (IVec3, i32),
     /// The rest of a batch from the terrain thread cut at the frame's budget.
-    terrain_left: Option<terrain::Batch>,
+    terrain_left: Option<receive::PendingTerrain>,
     /// Time each of taking terrain and uploading meshes may take this frame (`FRAME_TARGET`),
     /// and how long they took in the last one.
     budget: std::time::Duration,

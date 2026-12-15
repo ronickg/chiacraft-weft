@@ -316,6 +316,7 @@ const TINTS_PER_FRAME: usize = 256;
 /// and get a core (milliseconds on a busy Mac). `start_jobs` runs three times a frame, mostly
 /// with a handful of cubes.
 const PAR_MIN: usize = 128;
+pub(super) const LOAD_SLICE: usize = 4 * PAR_MIN;
 
 /// chiacraft (tint-stall, 12-06): a column to blend: its place, the generation it was sent in, its
 /// biomes and its 8 neighbours' (row by row, it in the middle), and the biomes' tints (None: the
@@ -394,29 +395,12 @@ impl ClientWorld {
             return;
         }
         self.light_census_at = Some(std::time::Instant::now());
-        let mut c = crate::world::cube::LightCensus::default();
-        for slot in self.cubes.values() {
-            c.add(&slot.cube);
+        // Counting every loaded cube and unique biome array can take a
+        // frame at Ultra distances. Keep the constant-time mesh counters
+        // available independently of the opt-in memory census.
+        if crate::log::on(crate::log::Channel::Light, log::Level::Debug) {
+            self.report_light_memory();
         }
-        // The columns' biomes (tints, rain) count too: before biome-share each was its own copy.
-        for b in self.columns.values().filter_map(|col| col.biomes.as_ref()) {
-            c.biome_cubes += 1;
-            c.biome_arrays.insert(std::sync::Arc::as_ptr(b) as usize);
-        }
-        let mib = |b: usize| b as f64 / (1024.0 * 1024.0);
-        log::info!(
-            "light memory: {} cubes (uniform {}, sky {}, nibbles {}, full {}), light {:.1} MiB (32-bit words: {:.1} MiB); biomes {:.2} MiB in {} arrays (a copy each: {:.2} MiB)",
-            self.cubes.len(),
-            c.forms[0],
-            c.forms[1],
-            c.forms[2],
-            c.forms[3],
-            mib(c.bytes),
-            mib(c.wide_bytes()),
-            mib(c.biome_arrays.len() * 512),
-            c.biome_arrays.len(),
-            mib(c.biome_cubes as usize * 512),
-        );
         use std::sync::atomic::Ordering::Relaxed;
         let marks: Vec<String> = (0..10)
             .filter(|&k| MARKS[k].load(Relaxed) > 0)
@@ -442,6 +426,32 @@ impl ClientWorld {
             SAME[0].load(Relaxed),
             SAME[1].load(Relaxed),
             SAME[2].load(Relaxed),
+        );
+    }
+
+    fn report_light_memory(&self) {
+        let mut c = crate::world::cube::LightCensus::default();
+        for slot in self.cubes.values() {
+            c.add(&slot.cube);
+        }
+        // The columns' biomes (tints, rain) count too: before biome-share each was its own copy.
+        for b in self.columns.values().filter_map(|col| col.biomes.as_ref()) {
+            c.biome_cubes += 1;
+            c.biome_arrays.insert(std::sync::Arc::as_ptr(b) as usize);
+        }
+        let mib = |b: usize| b as f64 / (1024.0 * 1024.0);
+        log::debug!(target: "light",
+            "light memory: {} cubes (uniform {}, sky {}, nibbles {}, full {}), light {:.1} MiB (32-bit words: {:.1} MiB); biomes {:.2} MiB in {} arrays (a copy each: {:.2} MiB)",
+            self.cubes.len(),
+            c.forms[0],
+            c.forms[1],
+            c.forms[2],
+            c.forms[3],
+            mib(c.bytes),
+            mib(c.wide_bytes()),
+            mib(c.biome_arrays.len() * 512),
+            c.biome_arrays.len(),
+            mib(c.biome_cubes as usize * 512),
         );
     }
 
@@ -1009,7 +1019,7 @@ impl ClientWorld {
         // stages local for these streaming batches, including sorting and
         // tagging, so they cannot queue behind background world generation.
         let carry = carry && !(b.update && b.whole);
-        let local = carry && resent.len() + b.touched.len() + b.fresh.len() <= 8 * PAR_MIN;
+        let local = carry && resent.len() + b.touched.len() + b.fresh.len() <= 2 * LOAD_SLICE;
         let changed = |(p, old): &(IVec3, Arc<Cube>)| {
             let now = &cubes.get(p)?.cube;
             now.changed_around(old)
@@ -2355,7 +2365,8 @@ pub fn take_bumps() -> ([u64; 13], [Option<IVec3>; 13]) {
 }
 
 /// Streaming a slab of cubes touches up to 27 overlapping neighbours each.
-/// Use a 64-bit z row for each (x, y), bounded to 32 KiB even across a
+/// A view of 32 plus its border can span more than 64 cubes on any axis.
+/// Use one 128-bit z row per (x, y), bounded to 256 KiB even across a
 /// teleport. Small, scattered and partial updates use the general path.
 fn compact_neighbors(touched: &[(IVec3, u32)]) -> Option<Vec<IVec3>> {
     if touched.len() < 32 {
@@ -2372,15 +2383,15 @@ fn compact_neighbors(touched: &[(IVec3, u32)]) -> Option<Vec<IVec3>> {
     // Include the one-cube border on both sides. Check bounds before
     // subtraction so a wide batch can't overflow a signed coordinate.
     if lo.min_element() == i32::MIN || hi.max_element() == i32::MAX
-        || hi.x.abs_diff(lo.x) > 61 || hi.y.abs_diff(lo.y) > 61 || hi.z.abs_diff(lo.z) > 61
+        || hi.x.abs_diff(lo.x) > 125 || hi.y.abs_diff(lo.y) > 125 || hi.z.abs_diff(lo.z) > 125
     {
         return None;
     }
     let height = (hi.y - lo.y + 3) as usize;
-    let mut rows = vec![0u64; (hi.x - lo.x + 3) as usize * height];
+    let mut rows = vec![0u128; (hi.x - lo.x + 3) as usize * height];
     for &(p, _) in touched {
         let d = p - lo;
-        let mask = 7u64 << d.z;
+        let mask = 7u128 << d.z;
         let base = d.x as usize * height + d.y as usize;
         for x in 0..3 {
             let at = base + x * height;

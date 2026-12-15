@@ -1353,17 +1353,6 @@ impl WorldRenderer {
         self.rt.as_ref().map(|r| r.last)
     }
 
-    fn mesh_of(&self, key: MeshKey) -> Option<&GpuMesh> {
-        if let Some((m, _)) = self.table_only.get(&key) {
-            return Some(m);
-        }
-        let i = *self.meshes.get(&key)?;
-        self.regions
-            .get(&region_of(key))
-            .and_then(|l| l.get(i))
-            .map(|e| &e.1)
-    }
-
     /// What a queued item is now: its plan, or None when it has nothing to cast (gone, empty).
     fn rt_plan(&self, item: Item) -> Option<Plan> {
         match item {

@@ -325,6 +325,36 @@ impl Camera {
 /// tested by it, `core:tight_cull`).
 type DrawRecord = (u8, u8, u32, DrawIndexedArgs, [i32; 4], Vec3, super::mesher::Bounds);
 
+// Shadow records need only the indirect arguments and per-draw origin.
+// Group them as they are emitted instead of sorting full world records,
+// including centers and mesh bounds, for each cascade.
+#[derive(Default)]
+struct ShadowBatches {
+    pages: Vec<Vec<(DrawIndexedArgs, [i32; 4])>>,
+    stride: usize,
+    len: u32,
+}
+
+impl ShadowBatches {
+    fn reset(&mut self, stride: usize) {
+        for bucket in &mut self.pages {
+            bucket.clear();
+        }
+        self.stride = stride.max(1);
+        self.len = 0;
+    }
+
+    fn push(&mut self, kind: u8, layer: u8, page: u32, args: DrawIndexedArgs, origin: [i32; 4]) {
+        debug_assert!(page < self.stride as u32 && layer < 3);
+        let i = (kind as usize * 3 + layer as usize) * self.stride + page as usize;
+        if i >= self.pages.len() {
+            self.pages.resize_with(i + 1, Vec::new);
+        }
+        self.pages[i].push((args, origin));
+        self.len += 1;
+    }
+}
+
 /// chiacraft (farrec, 12-07): a run of far draw records: (see-through, kind, layer, page), the order
 /// `draw` puts them in (opaque first), and its records with their boxes.
 type FarKey = (bool, u8, u8, u32);
@@ -779,7 +809,7 @@ fn mesh_draws(
     cam_cube: IVec3,
     seen: [bool; 6],
     layers: std::ops::Range<usize>,
-    out: &mut Vec<DrawRecord>,
+    mut emit: impl FnMut(DrawRecord),
 ) -> u64 {
     let rel = if k == 0 { key.1 - cam_cube } else { key.1 };
     let origin = [rel.x, rel.y, rel.z, k];
@@ -798,7 +828,7 @@ fn mesh_draws(
             if layers.contains(&layer) {
                 runs(off, counts.iter().zip(seen), |s, len| {
                     faces += len as u64;
-                    out.push((0, layer as u8, a.page, args(s, len), origin, center, m.bounds[layer]));
+                    emit((0, layer as u8, a.page, args(s, len), origin, center, m.bounds[layer]));
                 });
             }
             off += counts.iter().sum::<u32>();
@@ -809,7 +839,7 @@ fn mesh_draws(
         for layer in 0..4 {
             let n = m.quad_counts[layer];
             if n > 0 && layers.contains(&layer) {
-                out.push((1, layer as u8, a.page, args(off, n), origin, center, m.bounds[layer]));
+                emit((1, layer as u8, a.page, args(off, n), origin, center, m.bounds[layer]));
             }
             off += n;
         }
@@ -1305,11 +1335,11 @@ pub struct WorldRenderer {
     regions: FxHashMap<(u64, IVec3), Vec<(MeshKey, GpuMesh)>>,
     /// Meshes the CPU has nothing to do for each frame, there being no translucent draws: they are
     /// in `table` and not in `regions`.
-    table_only: FxHashMap<MeshKey, (GpuMesh, u32)>,
-    /// chiacraft (v64-speed): `table_only`'s cubes by region (with each one's index in its list
-    /// beside it there), so the sun-shadow passes cull regions first: they went through every
-    /// mesh in the world each frame, 20-50 ms at view 64.
-    table_only_regions: FxHashMap<IVec3, Vec<IVec3>>,
+    table_only: FxHashMap<MeshKey, usize>,
+    /// Keep opaque meshes together in shadow traversal order. Only edits and
+    /// point queries need to hash a cube key, once per mesh instead of once
+    /// per visible cascade. The map above holds the swap-remove indices.
+    table_only_regions: FxHashMap<IVec3, Vec<(IVec3, GpuMesh)>>,
     table: CubeTable,
     globals: Vec<BufferId>,
     /// The sun-shadow passes' own (`draw_shadow`, no fade): they are recorded after the world's,
@@ -1345,7 +1375,8 @@ pub struct WorldRenderer {
     shadow_share: Option<ShadowShare>,
     // Reuse capacity, never visibility, between frames. The tint list may also
     // be passed to the immediately following draw if shadow_share matches.
-    shadow_draws: [Vec<DrawRecord>; 2],
+    shadow_tint_draws: Vec<DrawRecord>,
+    shadow_batches: ShadowBatches,
     /// Draws of each region seen, kept between frames.
     parts: Vec<Vec<DrawRecord>>,
     /// Of the last `draw`: where its translucent draws start in `scratch.2`, and the buffers
@@ -1729,7 +1760,8 @@ impl WorldRenderer {
             trans_put: FxHashMap::default(),
             shadow_calls: 0,
             shadow_share: None,
-            shadow_draws: Default::default(),
+            shadow_tint_draws: Vec::new(),
+            shadow_batches: ShadowBatches::default(),
             translucent: 0,
             buffers: None,
             biomes,
@@ -2925,7 +2957,9 @@ impl WorldRenderer {
             (1, _) => "rec: shadow far list",
             _ => "rec: shadow mid list",
         });
-        let mut draws = std::mem::take(&mut self.shadow_draws[tint as usize]);
+        let mut batches = std::mem::take(&mut self.shadow_batches);
+        batches.reset(self.faces.pages.len().max(self.quads.pages.len()));
+        let mut translucent = std::mem::take(&mut self.shadow_tint_draws);
         self.shadow_calls += 1;
         let light_bits = light.to_cols_array().map(f32::to_bits);
         let share = self.shadow_share.take().filter(|s| {
@@ -2938,10 +2972,17 @@ impl WorldRenderer {
         });
         let walked = share.is_none();
         if walked {
-            draws.clear();
+            translucent.clear();
         }
         let share_tint = cascade == 0 && !tint && tint_pipes.is_some() && part == (0, 1) && shadow_list_share();
         let layers = if tint { 2..3 } else if share_tint { 0..3 } else { 0..2 };
+        let mut emit = |d: DrawRecord| {
+            if d.1 == 2 {
+                translucent.push(d);
+            } else {
+                batches.push(d.0, d.1, d.2, d.3, d.4);
+            }
+        };
         for (&(f, r), meshes) in self.regions.iter().filter(|_| walked) {
             if f != 0 || !in_part(r.x, r.y, r.z, part) {
                 continue;
@@ -2960,14 +3001,14 @@ impl WorldRenderer {
                 let lo = (key.1 - cam_cube).as_vec3() * 16.0 - cam_frac;
                 let c = lo + Vec3::splat(8.0);
                 if planes.iter().all(|pl| pl.dot(c.extend(1.0)) > -13.86) {
-                    mesh_draws(&m, key, c, 0, cam_cube, sides, layers.clone(), &mut draws);
+                    mesh_draws(&m, key, c, 0, cam_cube, sides, layers.clone(), &mut emit);
                 }
             }
         }
         // The world's meshes with nothing translucent are kept only for `CubeTable` (`table_only`),
         // not in `regions`: they cast too (chiacraft's sun shadows), or most terrain would cast none.
         // By region, culled as a whole first (chiacraft, v64-speed).
-        for (&r, cubes) in self.table_only_regions.iter().filter(|_| walked) {
+        for (&r, cubes) in self.table_only_regions.iter().filter(|_| walked && !tint) {
             if !in_part(r.x, r.y, r.z, part) {
                 continue;
             }
@@ -2978,13 +3019,13 @@ impl WorldRenderer {
             {
                 continue;
             }
-            for &pos in cubes {
+            for (pos, m) in cubes {
+                let pos = *pos;
                 let key = (0, pos);
-                let Some((m, _)) = self.table_only.get(&key) else { continue };
                 let lo = (pos - cam_cube).as_vec3() * 16.0 - cam_frac;
                 let c = lo + Vec3::splat(8.0);
                 if planes.iter().all(|pl| pl.dot(c.extend(1.0)) > -13.86) {
-                    mesh_draws(m, key, c, 0, cam_cube, sides, layers.clone(), &mut draws);
+                    mesh_draws(m, key, c, 0, cam_cube, sides, layers.clone(), &mut emit);
                 }
             }
         }
@@ -2998,7 +3039,7 @@ impl WorldRenderer {
                 for &(key, m) in meshes {
                     if key.0 == id {
                         let lo = at + key.1.as_vec3() * 16.0 - cam_frac;
-                        mesh_draws(&m, key, lo + Vec3::splat(8.0), i as i32 + 1, cam_cube, [true; 6], layers.clone(), &mut draws);
+                        mesh_draws(&m, key, lo + Vec3::splat(8.0), i as i32 + 1, cam_cube, [true; 6], layers.clone(), &mut emit);
                     }
                 }
             }
@@ -3007,15 +3048,6 @@ impl WorldRenderer {
         // drawn next with the same light (`mod.rs` `draw_shadows`): it was a second walk of every
         // region for them (`shadow_share`, checked above).
         if share_tint {
-            let translucent = &mut self.shadow_draws[1];
-            translucent.clear();
-            draws.retain(|d| {
-                if d.1 == 2 {
-                    translucent.push(*d);
-                    return false;
-                }
-                true
-            });
             self.shadow_share = Some((self.shadow_calls, light_bits, cam_cube, leaning.len()));
         }
         // The far cascade: the distant terrain's tiles shown (`lod_draw`) within the light's box,
@@ -3070,22 +3102,29 @@ impl WorldRenderer {
                     first_instance: 0,
                 };
                 if count > 0 {
-                    draws.push((3, 0, a.page, args(a.offset, count), origin, center, super::mesher::WHOLE_CUBE));
+                    batches.push(3, 0, a.page, args(a.offset, count), origin);
                 }
                 // chiacraft (lod-ab, 11-28): its trees (`core:shadow_far_trees`), after its ground,
                 // walls, surfaces and plants, as `draw` finds them.
                 if trees && quads == 0 && counts[FOREST][0] > 0 {
                     let at = a.offset + count + counts[SURFACE].iter().sum::<u32>() + counts[PLANTS][0];
-                    draws.push((8, 0, a.page, args(at, counts[FOREST][0]), origin, center, super::mesher::WHOLE_CUBE));
+                    batches.push(8, 0, a.page, args(at, counts[FOREST][0]), origin);
                     self.far_forest_quads += counts[FOREST][0] as u64;
                 }
             }
         }
-        draws.sort_unstable_by_key(|d| (d.0, d.1, d.2));
+        if tint {
+            // Preserve the old order for blended casters, including ties.
+            translucent.sort_unstable_by_key(|d| (d.0, d.1, d.2));
+            for d in &translucent {
+                batches.push(d.0, d.1, d.2, d.3, d.4);
+            }
+        }
+        self.shadow_tint_draws = translucent;
+        self.shadow_batches = batches;
+        let batches = &self.shadow_batches;
+        let n = batches.len;
         drop(list_part);
-        self.shadow_draws[tint as usize] = draws;
-        let draws = &self.shadow_draws[tint as usize];
-        let n = draws.len() as u32;
         if n == 0 {
             return;
         }
@@ -3130,26 +3169,28 @@ impl WorldRenderer {
         }
         {
             let origins = gpu.mapped(obuf);
-            for (k, d) in draws.iter().enumerate() {
-                origins[k * 16..k * 16 + 16].copy_from_slice(bytemuck::bytes_of(&d.4));
+            for (k, d) in batches.pages.iter().flatten().enumerate() {
+                origins[k * 16..k * 16 + 16].copy_from_slice(bytemuck::bytes_of(&d.1));
             }
         }
         {
             let indirect = gpu.mapped(ibuf);
-            for (k, d) in draws.iter().enumerate() {
-                let mut a = d.3;
+            for (k, d) in batches.pages.iter().flatten().enumerate() {
+                let mut a = d.0;
                 a.first_instance = k as u32;
                 indirect[k * 20..k * 20 + 20].copy_from_slice(bytemuck::bytes_of(&a));
             }
         }
         list.push(Cmd::IndexBuffer(self.quad_index));
         let mut start = 0usize;
-        while start < draws.len() {
-            let (kind, layer, page) = (draws[start].0, draws[start].1, draws[start].2);
-            let mut end = start;
-            while end < draws.len() && draws[end].0 == kind && draws[end].1 == layer && draws[end].2 == page {
-                end += 1;
+        for (i, bucket) in batches.pages.iter().enumerate() {
+            if bucket.is_empty() {
+                continue;
             }
+            let kind = i / batches.stride / 3;
+            let layer = i / batches.stride % 3;
+            let page = (i % batches.stride) as u32;
+            let end = start + bucket.len();
             let cutout = layer as usize;
             let (pipe, buf) = if let (true, Some(t)) = (tint, tint_pipes) {
                 if kind == 0 { (t[0], self.faces.buffer(page)) } else { (t[1], self.quads.buffer(page)) }
@@ -3733,6 +3774,17 @@ impl WorldRenderer {
         std::mem::take(&mut self.light_changes)
     }
 
+    fn mesh_of(&self, key: MeshKey) -> Option<&GpuMesh> {
+        if let Some(&i) = self.table_only.get(&key) {
+            return self.table_only_regions.get(&(key.1 >> REGION))?.get(i).map(|e| &e.1);
+        }
+        let i = *self.meshes.get(&key)?;
+        self.regions
+            .get(&region_of(key))
+            .and_then(|l| l.get(i))
+            .map(|e| &e.1)
+    }
+
     /// chiacraft (lod-ab, 12-01, `core:pit_log`'s audit): a world cube's mesh, if it has one: its solid
     /// records (faces and quads of every layer but the see-through one), its see-through (water,
     /// glass: layer 2), its places in the cube table and whether it is listed for `draw` (`regions`:
@@ -3740,13 +3792,7 @@ impl WorldRenderer {
     pub fn cube_mesh(&self, pos: IVec3) -> Option<(u32, u32, u32, bool)> {
         let key = (0, pos);
         let listed = self.meshes.contains_key(&key);
-        let m = self.table_only.get(&key).map(|(m, _)| m).or_else(|| {
-            let i = *self.meshes.get(&key)?;
-            self.regions
-                .get(&region_of(key))
-                .and_then(|l| l.get(i))
-                .map(|(_, m)| m)
-        })?;
+        let m = self.mesh_of(key)?;
         let layer = |l: usize| m.face_counts[l].iter().sum::<u32>() + m.quad_counts[l];
         Some((layer(0) + layer(1) + layer(3), layer(2), m.slots.iter().filter(|s| **s != u32::MAX).count() as u32, listed))
     }
@@ -3761,18 +3807,16 @@ impl WorldRenderer {
         if let Some(rt) = &mut self.rt {
             rt.mesh_changed(key);
         }
-        let m = if let Some((m, i)) = self.table_only.remove(&key) {
+        let m = if let Some(i) = self.table_only.remove(&key) {
             let r = key.1 >> REGION;
-            if let Some(list) = self.table_only_regions.get_mut(&r) {
-                list.swap_remove(i as usize);
-                if let Some(&moved) = list.get(i as usize) {
-                    if let Some(e) = self.table_only.get_mut(&(0, moved)) {
-                        e.1 = i;
-                    }
-                }
-                if list.is_empty() {
-                    self.table_only_regions.remove(&r);
-                }
+            let list = self.table_only_regions.get_mut(&r).expect("opaque mesh region");
+            let (pos, m) = list.swap_remove(i);
+            debug_assert_eq!(pos, key.1);
+            if let Some((moved, _)) = list.get(i) {
+                *self.table_only.get_mut(&(0, *moved)).expect("opaque mesh index") = i;
+            }
+            if list.is_empty() {
+                self.table_only_regions.remove(&r);
             }
             m
         } else {
@@ -4568,8 +4612,8 @@ impl WorldRenderer {
         if key.0 == 0 && face_counts[2].iter().sum::<u32>() + quad_counts[2] == 0 {
             // (`remove` above took any old one out of its region's list.)
             let list = self.table_only_regions.entry(key.1 >> REGION).or_default();
-            self.table_only.insert(key, (mesh, list.len() as u32));
-            list.push(key.1);
+            self.table_only.insert(key, list.len());
+            list.push((key.1, mesh));
             return;
         }
         let list = self.regions.entry(region_of(key)).or_default();
@@ -4713,7 +4757,7 @@ impl WorldRenderer {
                     // A leaning structure's cubes are elsewhere than their place: drawn
                     // whole, every face (chiacraft).
                     if leans.contains_key(&key.0) {
-                        faces += mesh_draws(&m, key, center, pick, cam_cube, [true; 6], 0..4, out);
+                        faces += mesh_draws(&m, key, center, pick, cam_cube, [true; 6], 0..4, |d| out.push(d));
                         continue;
                     }
                     ((at - place.to_local(cam.pos)).as_vec3(), center, pick)
@@ -4744,7 +4788,7 @@ impl WorldRenderer {
                 }
                 if planes.iter().all(|pl| pl.dot(center.extend(1.0)) > -13.86) {
                     let from = out.len();
-                    faces += mesh_draws(&m, key, center, k, cam_cube, camera_sides(lo), if k == 0 { 2..3 } else { 0..4 }, out);
+                    faces += mesh_draws(&m, key, center, k, cam_cube, camera_sides(lo), if k == 0 { 2..3 } else { 0..4 }, |d| out.push(d));
                     if fading {
                         for d in out[from..].iter_mut() {
                             d.0 |= 2;

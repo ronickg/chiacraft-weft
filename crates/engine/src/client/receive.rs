@@ -7,6 +7,14 @@ fn entity_rotation(rotation: Option<[f32; 4]>) -> glam::DQuat {
     rotation.map_or(glam::DQuat::IDENTITY, |q| glam::Quat::from_array(q).as_dquat().normalize())
 }
 
+/// An interrupted loading batch. Keep the iterator so slicing a large
+/// unload never moves the entire remaining tail on the render thread.
+pub(super) struct PendingTerrain {
+    resets: u64,
+    items: std::vec::IntoIter<terrain::Out>,
+    landings: Vec<u64>,
+}
+
 pub(super) struct Landing {
     destination: u64,
     cubes: Vec<IVec3>,
@@ -780,30 +788,33 @@ impl Client {
                 .settle_budgeted(start, self.budget, &mut self.stream_settle);
         }
         while start.elapsed() < self.budget {
-            let batch = match self.terrain_left.take() {
-                Some(b) => b,
+            let (resets, whole, mut items, mut landings) = match self.terrain_left.take() {
+                Some(b) => (b.resets, false, b.items, b.landings),
                 None => match self.terrain.rx.try_recv() {
-                    Ok(b) => b,
+                    Ok(b) => (b.resets, b.whole, b.out.into_iter(), b.landings),
                     Err(_) => break,
                 },
             };
-            if batch.resets != self.terrain_resets {
+            if resets != self.terrain_resets {
                 continue;
             }
-            let (resets, whole) = (batch.resets, batch.whole);
-            let mut landings = batch.landings;
+            // end_batch expands each touched position to up to 27 neighbors
+            // outside the deadline. Bound a slice to fit the local path
+            // (a new cube counts as both touched and fresh). Check the same
+            // deadline again after settling. Never split an atomic edit.
+            let slice = carry && !whole && landings.is_empty();
+            let mut applied = 0;
             self.world.begin_batch(whole);
-            let mut items = batch.out.into_iter();
             while let Some(o) = items.next() {
                 if counting && matches!(o, terrain::Out::Cube { .. }) {
                     cubes += 1;
                 }
                 self.world.apply_update(o);
-                if !whole && start.elapsed() >= self.budget {
-                    let out: Vec<terrain::Out> = items.collect();
-                    if !out.is_empty() {
+                applied += 1;
+                if !whole && ((slice && applied >= world::LOAD_SLICE) || start.elapsed() >= self.budget) {
+                    if items.len() != 0 {
                         cut += 1;
-                        self.terrain_left = Some(terrain::Batch { resets, whole, out, landings: std::mem::take(&mut landings) });
+                        self.terrain_left = Some(PendingTerrain { resets, items, landings: std::mem::take(&mut landings) });
                     }
                     break;
                 }
