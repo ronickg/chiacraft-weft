@@ -1818,7 +1818,7 @@ impl ClientWorld {
             (self.order_center, self.order_size, self.order_points) = (center, self.ready.len(), points);
         }
         let mut take = max_in_flight - self.in_flight.len();
-        let mut start = Vec::with_capacity(take);
+        let mut start = Vec::with_capacity(take.min(self.ready.len()));
         let settle = remesh_settle();
         let now = std::time::Instant::now();
         // Drawn cubes marked again wait in `held`, apart from the order: kept in it they never let
@@ -1916,11 +1916,36 @@ impl ClientWorld {
         // Structures (`bounded`) are meshed around their own origin: their own order, as before.
         let lead = mesh_lead_order() && !self.bounded;
         let points = if lead && !urgent { super::lod::ahead::points() } else { Default::default() };
+        let _dispatch = crate::diag::part("schedule meshing: dispatch");
+        let pool = if urgent { crate::meshing_urgent() } else { crate::meshing() };
+        let tiles = super::ctm::current();
+        // Publish small groups under one lock. Worker pops and rescoring
+        // take that same lock. Never wake a worker while holding it.
+        const GROUP: usize = 32;
+        let mut pending = Vec::new();
+        let publish = |pending: &mut Vec<MeshQueued>| {
+            let n = pending.len();
+            if n == 0 {
+                return;
+            }
+            MESH_QUEUE.lock().unwrap().extend(pending.drain(..));
+            for _ in 0..n {
+                pool.spawn(|| {
+                    let job = {
+                        let mut heap = MESH_QUEUE.lock().unwrap();
+                        super::terrain_gpu::rescore(&mut heap, &MESH_SCORED, |m| m.pos, |m| &mut m.score);
+                        heap.pop()
+                    };
+                    if let Some(job) = job {
+                        (job.run)();
+                    }
+                });
+            }
+        };
         for (pos, around, version, hidden, glow) in jobs {
             let tx = self.tx.clone();
             let filler = self.filler;
-            let ctm = super::ctm::current();
-            let pool = if urgent { crate::meshing_urgent() } else { crate::meshing() };
+            let ctm = tiles.clone();
             let busy = if urgent { super::cube_times::MESH_URGENT } else { super::cube_times::MESH };
             let again = self.cubes.get(&pos).is_some_and(|s| s.shown);
             let run = move || {
@@ -1954,22 +1979,13 @@ impl ClientWorld {
             } else {
                 let seq = MESH_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let score = super::terrain_gpu::cube_score(pos, points);
-                MESH_QUEUE
-                    .lock()
-                    .unwrap()
-                    .push(MeshQueued { score, seq, pos, run: Box::new(run) });
-                pool.spawn(|| {
-                    let job = {
-                        let mut heap = MESH_QUEUE.lock().unwrap();
-                        super::terrain_gpu::rescore(&mut heap, &MESH_SCORED, |m| m.pos, |m| &mut m.score);
-                        heap.pop()
-                    };
-                    if let Some(job) = job {
-                        (job.run)();
-                    }
-                });
+                pending.push(MeshQueued { score, seq, pos, run: Box::new(run) });
+                if pending.len() == GROUP {
+                    publish(&mut pending);
+                }
             }
         }
+        publish(&mut pending);
     }
 
     /// Finished meshes that are still current, those of a batch once it is complete: the ones

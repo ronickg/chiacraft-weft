@@ -1801,6 +1801,16 @@ fn frame_parts(min: f32) -> Vec<(&'static str, f32)> {
     v
 }
 
+/// Correlate CPU spikes with FLIGHT1 even when debug logging is off. These
+/// scopes can nest. Use the previous update, just like the elapsed frame.
+pub(crate) fn trace_update(id: u64, frame_s: f64, update_ms: f32) {
+    if frame_s < 1.0 / 60.0 && update_ms < 6.0 {
+        return;
+    }
+    let parts = frame_parts(0.25);
+    log::info!(target: "frame", "UPDATE1 {id} {parts:.3?}");
+}
+
 /// Ends a frame for `part`: each part's time this frame goes into its sum and maximum.
 pub fn end_parts() {
     PARTS.with(|p| {

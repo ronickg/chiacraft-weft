@@ -72,6 +72,15 @@ time for the preceding one. SLOT1 attributes the host wait to the submission
 reusing the slot. Its previous field is the resolved prior GPU ID, or zero if
 unavailable. Fence time includes any host scheduling delay inside the wait.
 
+For frames at or above 16.67 ms or client updates at or above 6 ms,
+`--frame-trace` also logs `UPDATE1` with the matching FLIGHT1 CPU ID.
+It lists scopes taking over 0.25 ms, longest first. Scopes can nest
+and include command recording. Compare them individually. For example,
+`schedule meshing: dispatch` is included in `schedule meshing`. A large
+elapsed time can include preemption or waiting for another thread.
+Compare the same point in each leg with capture off before attributing
+a delay to recording or a particular terrain feature.
+
 * limit counts near cubes between GPU admission and CPU retirement. Up to
   128 extra credits protect the three-column neighbourhood. queued is sampled
   before pruning. late_rank counts ranks during re-sorts, not unique cubes.

@@ -5789,6 +5789,7 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
         let profile = r.gpu.gpu_profile();
         if tracing {
             crate::bench::trace(r.frame_no, dt, &r.prof_last, profile);
+            crate::diag::trace_update(r.frame_no, dt, r.prof_last[0]);
             // The client just recorded the next submission. FLIGHT1's elapsed
             // CPU phases refer to the previous one and arrive one row later.
             g.client.trace_streaming(r.list.frame_id);
