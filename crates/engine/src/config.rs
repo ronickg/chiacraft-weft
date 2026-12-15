@@ -1447,7 +1447,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // Near GPU generation. 0 = legacy, 1 = measure proposed limits only, 2 = enforce.
         number("core:stream_admission", ck::INT, 2.0, 0.0, 2.0, 1.0),
         // Per-frame soft cap for fast-flight bursts. Zero keeps the outstanding-job limit alone.
-        number("core:stream_burst", ck::INT, 768.0, 0.0, 4096.0, 128.0),
+        number("core:stream_burst", ck::INT, 384.0, 0.0, 4096.0, 128.0),
         number("core:stream_predict", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // Optional uploads only. Critical edits, first near meshes and slot invalidations bypass these.
         number("core:stream_uploads", ck::BOOL, 1.0, 0.0, 1.0, 0.0),

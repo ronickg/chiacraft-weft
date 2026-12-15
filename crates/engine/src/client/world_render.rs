@@ -4670,6 +4670,8 @@ impl WorldRenderer {
             crate::frame_par_mut(&mut parts[..seen.len()], &cull_one)
                 .into_iter()
                 .sum()
+        } else if split == usize::MAX {
+            parts[..seen.len()].iter_mut().enumerate().map(|(i, out)| cull_one(i, out)).sum()
         } else {
             parts[..seen.len()]
                 .par_iter_mut()
@@ -4688,7 +4690,12 @@ impl WorldRenderer {
         // Opaque, cutout and upper layers' runs (a structure's: the world's are `CubeTable`'s),
         // then the same fading (kind 2 and 3, `fade_pipes`); translucent ones are sorted far to
         // near over all of them.
-        let nb = 16 * pages;
+        // CubeTable owns ordinary opaque world draws. Only structures can
+        // add non-translucent records to these lists. When none are visible,
+        // avoid building, prefixing and writing a zero histogram per region.
+        let span = crate::diag::span("world/near runs");
+        let structures = !frames.is_empty() && seen_parts.iter().any(|p| p.iter().any(|d| d.1 != 2));
+        let nb = if structures { 16 * pages } else { 0 };
         let bucket = |d: &DrawRecord| ((d.0 as usize >> 1) * 8 + d.1 as usize * 2 + (d.0 & 1) as usize) * pages + d.2 as usize;
         let count = |p: &Vec<DrawRecord>| {
             let mut c = vec![0u32; nb];
@@ -4697,8 +4704,12 @@ impl WorldRenderer {
             }
             c
         };
-        let counts: Vec<Vec<u32>> = if helpers {
+        let mut starts: Vec<Vec<u32>> = if !structures {
+            Vec::new()
+        } else if helpers {
             crate::frame_par(seen_parts.len(), &|i| count(&seen_parts[i]))
+        } else if split == usize::MAX {
+            seen_parts.iter().map(count).collect()
         } else {
             seen_parts
                 .par_iter()
@@ -4707,7 +4718,7 @@ impl WorldRenderer {
                 .collect()
         };
         let mut totals = vec![0u32; nb];
-        for c in &counts {
+        for c in &starts {
             for (t, v) in totals.iter_mut().zip(c) {
                 *t += v;
             }
@@ -4718,18 +4729,24 @@ impl WorldRenderer {
             next.push(opaque);
             opaque += t;
         }
-        let mut starts: Vec<Vec<u32>> = Vec::with_capacity(counts.len());
-        for c in &counts {
-            starts.push(next.clone());
-            for (n, v) in next.iter_mut().zip(c) {
-                *n += v;
+        // Reuse each count row for its exclusive offsets, in region order.
+        for row in &mut starts {
+            for (n, v) in next.iter_mut().zip(row) {
+                let count = *v;
+                *v = *n;
+                *n += count;
             }
         }
         let mut trans = std::mem::take(&mut self.trans);
         trans.clear();
         for p in seen_parts {
-            trans.extend(p.iter().filter(|d| d.1 == 2));
+            if structures {
+                trans.extend(p.iter().filter(|d| d.1 == 2));
+            } else {
+                trans.extend_from_slice(p);
+            }
         }
+        drop(span);
         // Far first; distances are positive, so their bits order like them. Inside a cube
         // `sort_translucent` has seen to it.
         // chiacraft (lod-redesign, 12-10): on the frame thread with `core:trans_sort_frame` (on). Past 2000
@@ -5733,7 +5750,11 @@ impl WorldRenderer {
                 at[b] += 1;
             }
         };
-        if helpers {
+        if !structures || split == usize::MAX {
+            for (p, at) in seen_parts.iter().zip(&mut starts) {
+                write_one(p, at);
+            }
+        } else if helpers {
             crate::frame_par_mut(&mut starts, &|i, at| write_one(&seen_parts[i], at));
         } else {
             seen_parts

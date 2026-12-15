@@ -4457,8 +4457,8 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
         r.game_ui
             .tally("game ui", 10.0, rebuilt, quads_ms, r.prof[1], r.prof[3], r.screens.len());
     }
-    crate::diag::slow_record(r.prof[3]);
     r.list.frame_id = r.frame_no + 1;
+    crate::diag::slow_record(r.prof[3], r.list.frame_id);
     r.capture.before_present(&mut *r.gpu);
     if r.gpu.end_frame(&r.list) {
         crate::diag::renderer_started();

@@ -142,13 +142,13 @@ impl Admission {
             DVec2::ZERO
         };
         // On fast flights a chunk boundary can enqueue over a thousand cubes
-        // at once. Split that burst only when retirements are fast and the
-        // backlog fits in the existing window. Keep the urgent reserve and
-        // let a slow or overloaded queue use the entire window to catch up.
+        // at once. Zero is an idle window with no retirements yet, so
+        // pace the first moving batch too. Slow or overloaded queues can
+        // still catch up, and urgent jobs retain their separate reserve.
         let active = self.frame.mode != 0 && view.1 > 0 && super::terrain::cube_queue_near();
         let enforce = active && self.frame.mode == 2;
-        let burst = if enforce && predict && (1..=64).contains(&self.p90) && queued <= self.limit {
-            setting("core:stream_burst", 768.0) as usize
+        let burst = if enforce && predict && self.p90 <= 64 && queued <= self.limit {
+            setting("core:stream_burst", 384.0) as usize
         } else {
             0
         };

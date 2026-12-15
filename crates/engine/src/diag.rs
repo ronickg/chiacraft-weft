@@ -1814,7 +1814,11 @@ pub(crate) fn trace_update(id: u64, frame_s: f64, update_ms: f32) {
 /// Ends a frame for `part`: each part's time this frame goes into its sum and maximum.
 pub fn end_parts() {
     PARTS.with(|p| {
-        LAST_PARTS.with(|l| *l.borrow_mut() = p.borrow().iter().map(|e| (e.0, e.3)).collect());
+        LAST_PARTS.with(|l| {
+            let mut last = l.borrow_mut();
+            last.clear();
+            last.extend(p.borrow().iter().map(|e| (e.0, e.3)));
+        });
         for e in p.borrow_mut().iter_mut() {
             (e.1, e.2, e.3) = (e.1 + e.3 as f64, e.2.max(e.3), 0.0);
         }
@@ -1879,10 +1883,11 @@ const SLOW_RECORD_MS: f32 = 20.0;
 /// `--log frame=debug`, a "ui" part over `SLOW_RECORD_MS` logs its timed steps ("main/...", and
 /// any span the client's update left), slowest first; the record's own spans start after.
 pub fn slow_main(ui_ms: f32) {
-    let mut spans = SPANS.with(|s| std::mem::take(&mut *s.borrow_mut()));
     if ui_ms < SLOW_RECORD_MS {
+        SPANS.with(|s| s.borrow_mut().clear());
         return;
     }
+    let mut spans = SPANS.with(|s| std::mem::take(&mut *s.borrow_mut()));
     spans.sort_by(|a, b| b.1.total_cmp(&a.1));
     let steps: Vec<String> = spans
         .iter()
@@ -1932,17 +1937,30 @@ fn record_means(record_ms: f32, spans: &[(&'static str, f32)]) {
 /// Ends a frame's record: with `--log frame=debug`, one that took `record_ms` over
 /// `SLOW_RECORD_MS` logs its timed steps, slowest first. The hitches standing still in Ronald's
 /// window (11-04: 25-77 ms frames about once a second, nothing loading) were all in "record".
-pub fn slow_record(record_ms: f32) {
-    let mut spans = SPANS.with(|s| std::mem::take(&mut *s.borrow_mut()));
-    record_means(record_ms, &spans);
-    if record_ms < SLOW_RECORD_MS {
-        return;
-    }
+/// With frame tracing, also report sub-budget stalls against the submitted frame ID.
+pub fn slow_record(record_ms: f32, frame_id: u64) {
+    let trace = record_ms >= 8.0 && crate::app::api::launch_options().contains_key("frame-trace");
+    let spans = SPANS.with(|s| {
+        let mut spans = s.borrow_mut();
+        record_means(record_ms, &spans);
+        if trace || record_ms >= SLOW_RECORD_MS {
+            Some(std::mem::take(&mut *spans))
+        } else {
+            spans.clear();
+            None
+        }
+    });
+    let Some(mut spans) = spans else { return };
     spans.sort_by(|a, b| b.1.total_cmp(&a.1));
     let steps: Vec<String> = spans
         .iter()
         .filter(|s| s.1 >= 0.05)
         .map(|(name, ms)| format!("{name} {ms:.2}"))
         .collect();
-    log::debug!(target: "frame", "slow record {record_ms:.1} ms: {}", steps.join(", "));
+    if trace {
+        log::info!(target: "frame", "RECORD1 {frame_id} {record_ms:.3} {}", steps.join(", "));
+    }
+    if record_ms >= SLOW_RECORD_MS {
+        log::debug!(target: "frame", "slow record {record_ms:.1} ms: {}", steps.join(", "));
+    }
 }
