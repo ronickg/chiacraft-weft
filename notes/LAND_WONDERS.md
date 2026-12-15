@@ -180,6 +180,15 @@ Waterfalls off the rims, as the sea cliffs' (one 128-block cell in 1/0.6, a spri
 the rim falling to the foot). In `base_ground`, `customs` and the GPU twin `bl_tepui`; setting
 `base:tepuis`.
 
+### 7. Salt flats (built 12-15, code only, not run)
+
+Dry lake beds in the hot, dry inland deserts, as Uyuni and Bonneville: a 1400-block noise over
+0.2 picks them, its ramp to 0.32 their shore (smoothed), where the land is drawn down (or filled
+up) toward one level 8 over the sea; inside, the ground is that level exactly, a white calcite
+crust over sand. Low ridges a block high run along two 9-block noises' zero lines: from the air a
+net of polygons. In `base_ground`, `customs` and the GPU twin `bl_salt_flat`; setting
+`base:salt_flats`. Later: a sheet of water in the rains (the mirror), a salt block of our own.
+
 ## Order and checks
 
 1. Volcano height + surface + crater lava + fountain/plume, settings; check

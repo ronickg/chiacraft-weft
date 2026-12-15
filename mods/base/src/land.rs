@@ -339,6 +339,15 @@ fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
     t = t
         .rule(lava("lava_field_aa", "blackstone").field(l::LAVA_ROUGH_FIELD, 0.0..))
         .rule(lava("lava_field_pahoehoe", "smooth_basalt"));
+    // A salt flat's crust (`base_api::land::salt_flats`): white over sand, only at its level, so
+    // with the salt flats off the desert keeps its sand.
+    t = t.rule(
+        BiomeRule::new("desert")
+            .named("salt_flat")
+            .height(..=SEA + l::SALT_LEVEL + 1)
+            .field(l::SALT_FIELD, 0.85..)
+            .surface("calcite", "sand", 2),
+    );
     // A tepui's top (`base_api::land::tepuis`): bog and shrubs on the rock, a savanna's sparse
     // growth; its walls the steep faces' striped rock. Only high over the lowland, so with the
     // tepuis off their patches keep the forest's ground.

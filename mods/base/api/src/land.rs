@@ -36,6 +36,7 @@ mod craters;
 pub mod erosion;
 pub mod fjords;
 pub mod tepuis;
+pub mod salt_flats;
 pub mod geothermal;
 pub mod glaciers;
 pub mod gpu;
@@ -114,6 +115,9 @@ pub mod salt {
     pub const TEPUI_TALL: u64 = 0x702B;
     pub const TEPUI_TOP: u64 = 0x702C;
     pub const TEPUI_FALLS: u64 = 0x702D;
+    pub const SALT_AREA: u64 = 0x702E;
+    pub const SALT_CRACKS: u64 = 0x702F;
+    pub const SALT_CRACKS_2: u64 = 0x7030;
 }
 
 /// One factor of where a feature applies: 0 at `from`, 1 at `to` (Q12 after `q12`).
@@ -888,6 +892,27 @@ pub const TEPUI_FIELD: &str = "base:tepui";
 pub const TEPUI_FALL_CELL: i32 = 128;
 pub const TEPUI_FALL_CHANCE: f64 = 0.6;
 pub const TEPUI_FALL_CLIFF: i32 = 30;
+/// Salt flats (`salt_flats`; `notes/LAND_WONDERS.md`, step 7): dry lake beds in the hot, dry
+/// inland deserts (`SALT_AREA`: a noise `SALT_SIZE` across over `SALT_FROM`, its shore the ramp
+/// to `SALT_FROM + SALT_SHORE`), the land drawn to one flat level `SALT_LEVEL` over the sea: a
+/// white crust (`SALT_FIELD`) crossed by ridges a block high where either of two noises
+/// (`SALT_CRACK_SIZE` across) is within `SALT_CRACK` of zero: a net of polygons.
+pub const SALT_SIZE: f64 = 1400.0;
+pub const SALT_FROM: f64 = 0.2;
+pub const SALT_SHORE: f64 = 0.12;
+pub const SALT_AREA: Area = Area {
+    all: &[
+        Ramp::Temperature(0.12, 0.18),
+        Ramp::Humidity(-0.04, -0.12),
+        Ramp::Continent(0.14, 0.24),
+        Ramp::Noise { salt: salt::SALT_AREA, scale: SALT_SIZE, from: SALT_FROM, to: SALT_FROM + SALT_SHORE },
+    ],
+    not: false,
+};
+pub const SALT_LEVEL: i32 = 8;
+pub const SALT_CRACK: f64 = 0.035;
+pub const SALT_CRACK_SIZE: f64 = 9.0;
+pub const SALT_FIELD: &str = "base:salt_flat";
 
 /// The tropical forest's water (Ronald, 11-04: "A + C's giants + some B"; Plants' sheet): still
 /// water at the sea's level, the level the rivers and the sea hold, so it stays put: the ground
@@ -1217,6 +1242,7 @@ pub fn features() -> Vec<Landform> {
                 glaciers::refresh();
                 fjords::refresh();
                 tepuis::refresh();
+                salt_flats::refresh();
                 customs(f, x, z)
             },
             |f, xs, zs, out| {
@@ -1225,6 +1251,7 @@ pub fn features() -> Vec<Landform> {
                 glaciers::refresh();
                 fjords::refresh();
                 tepuis::refresh();
+                salt_flats::refresh();
                 customs_batch(f, xs, zs, out)
             },
         )
@@ -1234,6 +1261,7 @@ pub fn features() -> Vec<Landform> {
             glaciers::refresh();
             fjords::refresh();
             tepuis::refresh();
+            salt_flats::refresh();
             match ask {
                 GpuAsk::Area(area) => gpu::tables(f, area, out),
                 GpuAsk::Groups(groups) => gpu::tables_groups(f, groups, out),
@@ -1319,6 +1347,7 @@ pub fn rule_fields() -> Vec<(&'static str, Expr)> {
         (GLACIER_COLD_FIELD, Expr::temperature()),
         (CREVASSE_FIELD, Expr::fbm(salt::CREVASSES, GLACIER_CREVASSE_SCALE, 2).abs()),
         (MORAINE_FIELD, moraine_field()),
+        (SALT_FIELD, SALT_AREA.mask()),
         (
             TEPUI_FIELD,
             TEPUI_AREA
@@ -1606,9 +1635,11 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     // The glaciers fill the valleys over it too (rivers run on from their snouts).
     let glacier = glaciers::add(&h, under, erosion);
     let tepui = tepuis::add(&h);
+    // The salt flats draw it all to their level (deserts: no glaciers there, nor fjords).
+    let salt = salt_flats::flatten(&h, || under() + erosion + volcano + glacier + tepui);
     // The fjords cut through all of it to their floor under the sea (a glacier ends at them).
-    let fjord = fjords::cut(&h, || under() + erosion + volcano + glacier + tepui);
-    let base = || *base.get_or_init(|| under() + erosion + volcano + glacier + tepui + fjord);
+    let fjord = fjords::cut(&h, || under() + erosion + volcano + glacier + tepui + salt);
+    let base = || *base.get_or_init(|| under() + erosion + volcano + glacier + tepui + salt + fjord);
     let land = || *land.get_or_init(|| land_on(&h, base()));
     let mesa = mesa_at(&h) + erosion;
     let canyons = if !canyons::near(&h) { 0 } else { canyons::cut(&h, base()) };
@@ -1621,7 +1652,7 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let before = || *before.get_or_init(|| land() + rivers + craters);
     let tarns = tarns::cut(f, x, z, &before, &|x, z| before_tarns(f, x * 16, z * 16) >> 4);
     let streams = stream_cut(f, x, z, || before() + tarns);
-    mesa + volcano + glacier + tepui + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
+    mesa + volcano + glacier + tepui + salt + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
 }
 
 /// `customs` at each (`xs[i]`, `zs[i]`) (Q4) into `out[i]`: the engine asks a near cube column's
@@ -1639,12 +1670,13 @@ pub fn customs_batch(f: &Fields, xs: &[i32], zs: &[i32], out: &mut [i32]) {
 }
 
 /// The ground before the karst towers (which stand on it, or rise out of the water over it):
-/// with the volcanoes, the glaciers, the tepuis and the fjords.
+/// with the volcanoes, the glaciers, the tepuis, the salt flats and the fjords.
 fn base_ground(h: &Here) -> i32 {
     let under = base_under(h);
     let erosion = erosion::erode(h, || under);
     let flat = under + erosion;
     let raised = flat + volcanoes::add(h, || flat) + glaciers::add(h, || under, erosion) + tepuis::add(h);
+    let raised = raised + salt_flats::flatten(h, || raised);
     raised + fjords::cut(h, || raised)
 }
 
@@ -3765,6 +3797,47 @@ mod tests {
         assert!(cliffs >= 1, "no tepui wall found beside {tops} tops");
         let wgsl = gpu::source();
         assert!(wgsl.contains("fn bl_tepui") && wgsl.contains("BLS_TEPUIS_ON"), "no tepui twin on the GPU");
+    }
+
+    /// Salt flats lie in the hot, dry inland deserts: dead flat at their level where the area is
+    /// whole (or a block over it on a ridge), somewhere in 20 km; off takes them away. The GPU
+    /// twin is in the land's shader.
+    #[test]
+    fn salt_flats_lie_flat() {
+        let f = fields(1);
+        let (mut whole, mut ridges) = (0, 0);
+        for gz in -160..=160 {
+            for gx in -160..=160 {
+                let (x, z) = (gx * 64 * 16, gz * 64 * 16);
+                let h = Here::new(&f, x, z);
+                let a = SALT_AREA.at(&h);
+                if a == 0 {
+                    continue;
+                }
+                assert!(h.temperature() >= q12(0.12), "salt flat at {} {} where it is not hot", x >> 4, z >> 4);
+                if a < ONE {
+                    continue;
+                }
+                let ground = base_ground(&h);
+                assert!(
+                    ground == salt_flats::level() || ground == salt_flats::level() + 16,
+                    "salt flat at {} {}: ground {} off its level",
+                    x >> 4,
+                    z >> 4,
+                    ground >> 4
+                );
+                whole += 1;
+                ridges += (ground > salt_flats::level()) as i32;
+                salt_flats::set_on(false);
+                let off = base_ground(&h);
+                salt_flats::set_on(true);
+                assert!(off != ground || off == salt_flats::level(), "salt flat at {} {}: the same when off", x >> 4, z >> 4);
+            }
+        }
+        assert!(whole >= 5, "{whole} whole salt flat columns in 20 km");
+        assert!(ridges < whole, "every salt flat column a ridge ({ridges})");
+        let wgsl = gpu::source();
+        assert!(wgsl.contains("fn bl_salt_flat") && wgsl.contains("BLS_SALT_FLATS_ON"), "no salt flat twin on the GPU");
     }
 
     /// The volcanoes' twin on the GPU reads the same sites: their table words.

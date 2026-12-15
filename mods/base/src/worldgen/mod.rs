@@ -76,6 +76,11 @@ pub fn register(r: &mut Registry) {
         .bool(true)
         .world();
     base_api::land::tepuis::in_game();
+    // Salt flats (step 7): dead flat white dry lake beds in the hot inland deserts, on by default.
+    r.config(&base_api::land::salt_flats::SALT_FLATS)
+        .bool(true)
+        .world();
+    base_api::land::salt_flats::in_game();
     // Tags say what a biome is (spawning, decoration and mods ask these, not names).
     let (grass, foliage, water) = (&tints::GRASS, &tints::FOLIAGE, &tints::WATER);
     r.biome(&PLAINS)
