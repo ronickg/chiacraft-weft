@@ -146,3 +146,86 @@ On Windows, `column_cycles` counts render-thread cycles for the same
 loop during a trace. Zero can mean unavailable. Compare similar workloads
 on the same machine. The cycle count alone cannot identify a scheduler
 interruption or measure elapsed seconds.
+
+## Controlled desktop preset comparison
+
+The desktop quality steps come from `mods/base/video_presets.csv`. The base
+mod embeds the steps at build time. The profile generator reads the same file.
+Keep Phone and Custom separate. Ray tracing stays opt-in across all desktop
+tiers. A player selecting a preset can get Auto scaling, a cap, DLAA or a
+restart prompt. Measure that experience separately from this native comparison.
+
+Use the Vulkan Windows launcher with a fresh disposable copy of the same
+island world and warmed caches for each flight. Keep the build, resource packs,
+driver and launch flags identical. Install the shader pack under the same name.
+Start a fresh process per tier so the shadow map and sampler options take effect.
+The following command prints a JSON argument array for that launcher.
+
+    python3 tools/checks/stream_profile.py high-raster --pack chiacraft --manifest high.json --capture high.txt
+
+Append that array to the executable, world, packages, run directory and
+`--shot-dir` arguments. Do not append another `--config`. Hash the deployed
+build with repeated `--artifact FILE` arguments when available. Put the
+manifest, script and three screenshots in the output folder. Repeat for
+`low-raster`, `medium-raster`, `max-raster` and `ultra-raster`.
+
+| Tier | Nearby chunks | LOD chunks | Shadow size | Cloud width | Parallax |
+| --- | ---: | ---: | ---: | --- | --- |
+| Low | 6 | 128 | 1024 | half | off |
+| Medium | 8 | 128 | 1024 | half | off |
+| High | 12 | 192 | 2048 | half | low |
+| Max | 16 | 256 | 4096 | full | high |
+| Ultra | 32 | 512 | 4096 | full | ultra |
+
+Native TAA, full render scale, uncapped IMMEDIATE presentation, Reflex,
+wind, lamp effects and 33-block Radiance Cascades are pinned for the five
+shaded tiers. Hardware tracing, DLSS and frame generation are disabled.
+Changing a tier varies both distance and shading. Use `--view 16` or
+`--view 32` on the *same* tier to isolate the near radius. Use
+`--rc-distance 0`, `17` or `33` to isolate local bounce lighting.
+Repeat `--disable` for clouds, fog, shafts, shadows or reflections.
+`raster-baseline` omits the pack and disables clouds and air fog.
+`extreme-distance` asks for 2048 LOD chunks. `experimental-rtx` is a
+separate path-tracing profile with RC off.
+
+    python3 tools/checks/stream_compare.py --run high.json high.log --run ultra.json ultra.log --frames --output .
+    python3 tools/checks/stream_view.py . --device "RTX 5090"
+    python3 tools/checks/stream_compare.py --images high-ridge.png ultra-ridge.png --output .
+
+Open `index.html` locally. The optional image command needs Pillow and
+NumPy. It reports mean absolute RGB change, the percentage of pixels that
+changed by more than 16 in any channel and block luma SSIM. Camera pose and
+time are controlled but the sky, wind and exposure can drift. Compare a
+tier against its own repeated reference before setting regression limits.
+
+Scores pool frames over the seven marked legs, excluding load, settling
+and capture. Average FPS divides frame count by elapsed frame time. For the
+1% low use 1000 divided by the average of the slowest ceil(N/100) frame
+durations in ms. Do not average per-leg FPS. Alternate order and repeat
+runs before treating small changes as improvements.
+
+`GRAPHICS1` joins on the STREAM1 submission ID. It records the world target,
+near radius, configured LOD distance, cap, VSync, pack state, runtime tracing,
+RC request, eligible reach, bound volume, frame generation and DLSS settings.
+The last two are configuration values. The report also verifies the launch
+pins and final Vulkan swapchain. A bound volume is a shader input. No
+nearby surfaces, a pending rebuild or moving too far from the last volume
+can all leave it unbound. No inference about per-pixel correctness follows.
+
+### Separate diagnostics
+
+Use only disposable worlds. The room script writes blocks, records a fast
+flight with local bounce disabled, then compares Off, 17, 33 and Off again under the same roof.
+Supply a writable `--capture-dir`, `--ffmpeg` and `--shot-dir` in the launcher.
+
+    python3 tools/checks/stream_profile.py ultra-raster --pack chiacraft --room --manifest room.json
+    python3 tools/checks/stream_diagnostics.py room.json room.log --output diag
+    python3 tools/checks/stream_profile.py ultra-raster --pack chiacraft --sweep sweep.txt --manifest sweep.json
+    python3 tools/checks/stream_diagnostics.py sweep.json sweep.log --output diag
+
+The sweep crosses two view radii with three RC settings and ends with fixed
+camera cloud and sun-shadow switches. Keep these GPU probe runs separate.
+The per-second intervals exclude the first partially overlapping sample
+of every leg. Changes to shadow and cloud controls can affect downstream
+work too. The repeated controls provide a check on drift. Use fresh full
+flights for performance decisions.

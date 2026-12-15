@@ -1,0 +1,84 @@
+# Disposable island save ONLY. Writes a small enclosed lighting scene.
+chat /tk mode spectator
+loaded
+until warmed within 600
+chat /rule core:mob_spawning 0
+chat /rule base:mc_leaf_colours on
+chat /season summer 8
+chat /tk mode spectator
+set_config core:fov 70
+set_config core:radiance_cascades 0
+chat /weather clear 99999
+chat /tp 942.5 258 22.5
+wait 1
+loaded
+look 270 -15
+chat /time set 7000
+lod_settled 260
+wait 2
+# Capture separately from the scored flights. Run with --capture-dir and --ffmpeg.
+capture start coverage 30
+wait 1
+via 1602.5 206 22.5 270 -23
+via 2262.5 211 22.5 270 -7
+via 2922.5 299 22.5 270 -35
+via 3582.5 202 22.5 270 -17
+rec coverage outbound begin
+travel 12 linear
+rec coverage outbound end
+glide 90 -9 2
+wait 1
+capture stop
+wait 2
+chat /tp 944.5 258 25.5
+wait 1
+loaded
+lod_settled 180
+op fill 938 257 15 950 257 28 base:stone_bricks
+op fill 938 263 15 950 263 28 base:stone_bricks
+op fill 938 258 15 938 262 28 base:stone_bricks
+op fill 950 258 15 950 262 28 base:stone_bricks
+op fill 939 258 15 949 262 15 base:stone_bricks
+op fill 939 258 28 949 262 28 base:stone_bricks
+op fill 939 258 16 939 262 27 base:oak_planks
+op fill 940 258 16 948 262 16 base:oak_planks
+op fill 941 258 19 941 259 19 base:stone_bricks
+op set 941 260 19 base:bronze_lantern
+op fill 947 258 19 947 259 19 base:stone_bricks
+op set 947 260 19 base:bronze_lantern
+op fill 944 258 17 944 261 17 base:stone_bricks
+op set 944 259 16 base:glowstone
+op fill 946 258 22 947 258 23 base:oak_planks
+op fill 940 258 21 940 258 22 base:stone_bricks
+chat /time set 18000
+look 0 -9
+until warmed within 600
+wait 3
+# Keep the same room and camera. Revisit Off to measure drift.
+set_config core:radiance_cascades 0
+wait 3
+rec lamp off begin
+wait 4
+rec lamp off end
+shot lamp-off.png
+set_config core:radiance_distance 17
+set_config core:radiance_cascades 1
+wait 4
+rec lamp near begin
+wait 4
+rec lamp near end
+shot lamp-near.png
+set_config core:radiance_distance 33
+wait 4
+rec lamp far begin
+wait 4
+rec lamp far end
+shot lamp-far.png
+set_config core:radiance_cascades 0
+wait 3
+rec lamp repeat begin
+wait 4
+rec lamp repeat end
+shot lamp-repeat.png
+wait 1
+quit

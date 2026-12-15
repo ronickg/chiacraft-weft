@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chiacraft · Preset flights</title>
+<style>
+*{box-sizing:border-box}body{background:#0d161a;color:#f2f4ee;font:16px/1.45 system-ui,sans-serif;max-width:1320px;margin:auto;padding:34px 4vw 75px}
+h1,h2{line-height:1.1;letter-spacing:-.035em}h1{font-size:clamp(31px,4vw,52px);margin:8px 0}
+h2{margin:36px 0 14px;font-size:25px}p{color:#aec1c8;margin:8px 0 18px;max-width:88ch}
+small{color:#80d4c8;font-weight:600;letter-spacing:.12em}a{color:#8dded2;text-underline-offset:3px}
+.wrap{overflow:auto}table{width:100%;text-align:right;font-variant-numeric:tabular-nums;border-collapse:collapse;white-space:nowrap}
+td,th{border-bottom:1px solid #29383f;padding:12px 10px}th{color:#a3bcc6;font-weight:500;font-size:14px}
+td:first-child,th:first-child{text-align:left;padding-left:0}.bar{min-width:178px;position:relative}
+.bar span{display:inline-block;height:8px;position:absolute;left:6px;top:calc(50% - 4px);width:var(--val);background:#84d4c6}
+.bar:before{content:"";position:absolute;left:var(--goal);height:22px;top:calc(50% - 11px);border-left:1px dashed #fff9;z-index:1}
+.soft{color:#ffbf87}nav,.links{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin:14px 0}
+label{color:#aec1c8}select,button{font:inherit;color:#eaf1ed;background:#1c2c33;border:1px solid #475961;border-radius:6px;padding:7px}
+button{cursor:pointer}input{width:100%;accent-color:#ade9d6;cursor:ew-resize}
+#stage{position:relative;aspect-ratio:16/9;background:#182429;overflow:hidden;touch-action:pan-y;cursor:ew-resize}
+img{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#left{clip-path:inset(0 calc(100% - var(--x)) 0 0)}#rule{position:absolute;height:100%;width:2px;left:var(--x);background:#fff}
+#stage.zoom img{width:400%;height:400%;left:-65%;top:-97%}.links{justify-content:space-between}
+</style></head><body>
+<small>CHIACRAFT &nbsp; / &nbsp; __DEVICE__</small>
+<h1>Preset flights at native 4K</h1>
+<p>Uncapped · VSync off · Frame generation off · Native TAA · Seven timed legs per flight</p>
+<div class="wrap"><table><thead><tr><th>Preset</th><th>Near / far</th><th>Avg FPS</th><th>1% low FPS</th><th>p99 ms</th><th>Worst ms</th><th>Over 16.67 ms</th><th>GPU ms</th></tr></thead><tbody id="scores"></tbody></table></div>
+<p>The dashed line marks 60 FPS. The 1% low is 1,000 divided by the mean frame time of the slowest 1%. Click a preset for its launch settings. Distances are in chunks.</p>
+<section id="pictures">
+<h2>Compare the same camera</h2>
+<nav><label>Left <select id="a"></select></label><label>Right <select id="b"></select></label>
+<label>Scene <select id="scene"><option value="ridge">Ridge</option><option value="valley">Valley</option><option value="pine">Forest</option></select></label>
+<button id="zoom">Zoom 4×</button><button id="swap">Swap</button></nav>
+<div id="stage"><img id="right" alt="Right preset"><img id="left" alt="Left preset"><div id="rule"></div></div>
+<input id="split" type="range" value="50" min="0" max="100" aria-label="Image divider">
+<div class="links"><a id="originalA">Left PNG</a><a id="originalB">Right PNG</a></div>
+<p>Drag the divider or use the arrow keys. Captures follow the flight after terrain settles. Weather and time are reset, but foliage, water and exposure can still vary between launches.</p>
+</section>
+<h2>What was ready during flight</h2>
+<div class="wrap"><table><thead><tr><th>Preset</th><th>Frames</th><th>RC reach</th><th>Volume bound</th><th>Coverage flags</th><th>Data</th></tr></thead><tbody id="coverage"></tbody></table></div>
+<p>Radiance Cascades (RC) light nearby surfaces. The engine can skip empty air or withhold an outdated volume. A bound volume does not guarantee a visible contribution. Coverage flags count frames where a forward sample lacked both settled ground and a fallback tile. A flag alone cannot establish a visible hole.</p>
+<a href="comparison.csv">All legs and counters (CSV)</a>
+<script>
+const rows=__ROWS__, el=id=>document.getElementById(id);
+const peak=Math.max(60,...rows.map(r=>r.low1_fps)),pct=v=>v/peak*55;
+function add(id,values){const tr=el(id).insertRow();for(const value of values)tr.insertCell().textContent=value;return tr}
+function link(cell,label,url){const a=document.createElement('a');a.href=url;a.textContent=label;cell.replaceChildren(a)}
+for(const r of rows){
+ const tr=add('scores',[r.label,r.view+' / '+r.lod,r.fps.toFixed(1),r.low1_fps.toFixed(1),r.p99_ms.toFixed(2),r.worst_ms.toFixed(2),r.pct_over_60hz.toFixed(2)+'%',r.gpu_avg_ms.toFixed(2)]);
+ link(tr.cells[0],r.label,r.run+'.json');
+ const bar=tr.cells[3];bar.className='bar'+(r.low1_fps<60?' soft':'');bar.style.setProperty('--val',pct(r.low1_fps)+'%');
+ bar.style.setProperty('--goal','calc(6px + '+pct(60)+'%)');bar.append(document.createElement('span'));
+ const c=add('coverage',[r.label,r.frames,r.reach||'Off',r.rc_bound_pct.toFixed(2)+'%',r.bare_frames,'']);
+ if(r.frames_file) link(c.cells[5],'Frames',r.run+'-frames.csv');
+}
+const images=rows.filter(r=>Object.keys(r.images).length===3);
+if(!images.length){el('pictures').hidden=true}else{
+ const a=el('a'),b=el('b'),scene=el('scene'),stage=el('stage'),split=el('split');
+ images.forEach((r,i)=>[a,b].forEach(box=>box.add(new Option(r.label,i))));
+ a.value=Math.max(0,images.findIndex(r=>r.label==='High'));b.value=images.length-1;
+ function refresh(){
+   for(const [box,img,url] of [[a,'left','originalA'],[b,'right','originalB']]){
+     const r=images[box.value],src=r.images[scene.value];el(img).src=src;el(url).href=src;el(url).textContent=r.label+' · original PNG';
+   }
+ }
+ for(const box of [a,b,scene])box.onchange=refresh;
+ el('swap').onclick=()=>{[a.value,b.value]=[b.value,a.value];refresh()};
+ el('zoom').onclick=()=>{el('zoom').textContent=stage.classList.toggle('zoom')?'Full frame':'Zoom 4×'};
+ split.oninput=()=>stage.style.setProperty('--x',split.value+'%');
+ function position(e){const rect=stage.getBoundingClientRect();split.value=100*(e.clientX-rect.left)/rect.width;split.oninput()}
+ stage.onpointerdown=e=>{stage.setPointerCapture(e.pointerId);position(e)};
+ stage.onpointermove=e=>{if(stage.hasPointerCapture(e.pointerId))position(e)};
+ split.oninput();refresh();
+}
+</script></body></html>

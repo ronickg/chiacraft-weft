@@ -13,7 +13,8 @@ LEGS = ["outbound", "turn", "return", "pan", "outbound-repeat", "turn-repeat", "
 COUNTERS = "drop_queue drop_unpack drop_finish early made gone issued retired finished".split()
 
 
-def read(path):
+def read(path, *, series="stream", required=LEGS):
+    markers = re.compile(r"REC " + re.escape(series) + r" ([a-z0-9-]+) (begin|end)\b")
     cpu, gpu, stream, slots, setup = {}, {}, {}, {}, {}
     record_spans = {}
     active = None
@@ -25,9 +26,9 @@ def read(path):
             line = ANSI.sub("", line)
             if "testkit: FAIL " in line or "script: lod NOT settled" in line:
                 raise ValueError(line.strip())
-            if "testkit: PASS " in line and list(legs) == LEGS and active is None:
+            if "testkit: PASS " in line and list(legs) == required and active is None:
                 passed = True
-            marker = re.search(r"REC stream ([a-z-]+) (begin|end)\b", line)
+            marker = markers.search(line)
             if marker:
                 name, event = marker.groups()
                 if event == "begin" and active is None and name not in legs:
@@ -66,8 +67,8 @@ def read(path):
                     # Marker occurs in update, STREAM1 records this submission.
                     # FLIGHT1 for the same submission comes on the following frame.
                     legs[active].append(frame)
-    if not passed or active or list(legs) != LEGS:
-        raise ValueError("expected one complete stream_flight route with testkit success")
+    if not passed or active or list(legs) != required:
+        raise ValueError(f"expected one complete {series} route with testkit success")
     for name, ids in legs.items():
         if not ids or ids != list(range(ids[0], ids[-1] + 1)) or ids[0] - 1 not in stream:
             raise ValueError(f"{name} has missing stream samples or baseline")
