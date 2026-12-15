@@ -752,6 +752,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // (`client::lod::water_blend_of`), as the cubes blend theirs; off: one biome's a cell, a hard
         // step between two seas' colours. Far tiles made after a change (far cache cleared, for an A/B).
         number("core:far_water_blend", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // chiacraft (far-water-corners, 12-11): GPU-made far tiles' water tops tinted at each corner by
+        // its own sample's water, blended across the cell, not one colour a cell (hard straight steps by
+        // a biome border). Live with or without the base pack.
+        number("core:far_water_corners", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (far-glass, 12-09): a far tile's windows (glass, stained glass) mixed toward the dim
         // room behind them by their texels' alpha, as the cubes draw them, not opaque and fully lit
         // (the cathedral's rose window a bright blob until its cubes came). Live; 0: as before.
@@ -1953,6 +1957,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // made picked the whole tree again (tlHYac at rest: a pick nearly every frame, 1.5-1.7 ms).
         // Off by default since tlPC1ac/tlPC8ac (near tiles later, 10x coverage worse); refresh_ms 0 to judge.
         number("core:lod_pick_lean", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // Reuse the stationary all-around distance plan on tile arrivals. Residency and cover stay live.
+        number("core:lod_stable_plan", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // chiacraft (pick cost, 12-11): blocks the camera moves before the far tiles are picked again (2: as before;
         // an L0 tile is 32 b). Judged on film: it changes when splits come in motion (`client::lod` `update`).
         number("core:lod_pick_step", ck::INT, 2.0, 1.0, 32.0, 1.0),

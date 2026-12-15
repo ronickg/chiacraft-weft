@@ -433,7 +433,7 @@ impl CoverCache {
 /// chiacraft (farsig, 12-08, for R4's GPU `FarTable`, `core:far_gpu_table`): what changed under the far
 /// tiles since the previous `draw`, made each frame before the far loop (`WorldRenderer::far_signals`).
 /// A tile the table holds goes back to the CPU loop when it shows up in `changed` or `cover_dropped`,
-/// when `hidden_gen` moved and its `behind` differs, or when `cover_all` / `globals_changed` (drop all).
+/// when `hidden_gen` moved and its `behind` differs, or when `globals_changed` (drop all).
 #[derive(Default)]
 #[allow(dead_code)] // read by R4's FarTable
 struct FarSignals {
@@ -441,8 +441,6 @@ struct FarSignals {
     changed: Vec<super::lod::TileKey>,
     /// Tiles whose `CoverEntry` was dropped over the mask columns that changed (`CoverCache::forget`).
     cover_dropped: Vec<super::lod::TileKey>,
-    /// Every `CoverEntry` dropped (a remake, a range shift, the cache off or past its bound).
-    cover_all: bool,
     /// Bumped whenever `lod_hidden` (behind nearer far land) was replaced or dropped. A tile left out of it
     /// on its upload moves nothing here: it is in `changed`.
     hidden_gen: u64,
@@ -1273,6 +1271,7 @@ pub struct WorldRenderer {
     far_table: super::far_table::FarTable,
     far_table_hidden_gen: u64,
     far_walk: Vec<(super::lod::TileKey, f32)>,
+    far_held: Vec<u32>,
     far_table_draw: bool,
     far_table_slot: usize,
     /// chiacraft (far-gpu-table): on a GPU without draw counts, each bucket issues about what its slot's
@@ -1698,6 +1697,7 @@ impl WorldRenderer {
             far_table: Default::default(),
             far_table_hidden_gen: 0,
             far_walk: Vec::new(),
+            far_held: Vec::new(),
             far_table_draw: false,
             far_table_slot: 0,
             far_table_capped: false,
@@ -4190,9 +4190,20 @@ impl WorldRenderer {
     }
 
     pub(super) fn upload_far_lod(&mut self, gpu: &mut dyn Backend, key: super::lod::TileKey, custom: Vec<i32>, cpu_trees: bool) -> bool {
+        self.add_far_lod(gpu, key, custom, cpu_trees, None)
+    }
+
+    fn add_far_lod(
+        &mut self,
+        gpu: &mut dyn Backend,
+        key: super::lod::TileKey,
+        custom: Vec<i32>,
+        cpu_trees: bool,
+        trees: Option<Vec<[u32; 4]>>,
+    ) -> bool {
         // chiacraft (far-tree-cover, 12-07): groves from the CPU need the atlases; before them, the GPU's.
         let cpu_trees = cpu_trees && !self.forest_textures.is_empty();
-        if self.lod_bytes_except(key) + far_lod::TILE_BYTES as usize > lod_face_bytes() || !self.far_lod.add(gpu, key, custom, cpu_trees) {
+        if self.lod_bytes_except(key) + far_lod::TILE_BYTES as usize > lod_face_bytes() || !self.far_lod.add(gpu, key, custom, cpu_trees, trees) {
             return false;
         }
         self.remove_cpu_lod(key);
@@ -4233,9 +4244,8 @@ impl WorldRenderer {
                     .map_or(0, |t| t.1);
                 r[3] = tex & 0xffff | r[3] & 0xffff_0000;
             }
-            self.far_lod.set_next_trees(key, trees);
         }
-        self.upload_far_lod(gpu, key, custom, true)
+        self.add_far_lod(gpu, key, custom, true, Some(trees))
     }
 
     pub fn remove_lod(&mut self, key: super::lod::TileKey) {
@@ -5033,21 +5043,25 @@ impl WorldRenderer {
         let cover_cache = far_cover_cache();
         let cover_check = cover_cache && far_cover_check();
         {
-            let dirty = std::mem::take(&mut self.lod_mask_dirty.0);
+            let _span = crate::diag::span("world/cover invalidation");
+            let dirty = &mut self.lod_mask_dirty.0;
             let all = std::mem::take(&mut self.lod_mask_dirty.1);
             let c = &mut self.lod_cover;
             let sig = &mut self.far_signals;
             sig.changed.clear();
-            sig.changed.append(&mut self.lod_far_changed);
+            std::mem::swap(&mut sig.changed, &mut self.lod_far_changed);
             sig.cover_dropped.clear();
             sig.hidden_gen = self.lod_hidden_gen;
             // Tiles gone and columns not asked about again leave entries behind: start over past a bound.
-            sig.cover_all = !cover_cache || all || c.entries.len() > 2 * self.lod.len() + 4096 || c.listed > 64 * (c.entries.len() + 1024);
-            if sig.cover_all {
+            if !cover_cache || all || c.entries.len() > 2 * self.lod.len() + 4096 || c.listed > 64 * (c.entries.len() + 1024) {
+                // A vertical mask shift invalidates every cover, but distant slots without a
+                // cover have no dependency on it. Every GPU cover comes from this cache.
+                sig.cover_dropped.extend(c.entries.keys().copied());
                 c.clear();
             } else {
-                c.forget(&dirty, &mut sig.cover_dropped);
+                c.forget(dirty, &mut sig.cover_dropped);
             }
+            dirty.clear();
         }
         // chiacraft (farkept): records kept per tile, while the settings they were made under hold.
         let kept = far_records_kept() && !split_probe;
@@ -5071,6 +5085,19 @@ impl WorldRenderer {
             && !split_probe
             && !cover_check
             && self.occlusion.far_cull_pipe().is_some();
+        // A fully covered tile must fit inside the mask even before spill and margin.
+        // Keep the bounds in blocks relative to the mask centre to include negative coordinates.
+        // Unscanned slots carry no cover bit. Revisit them when the moving window reaches them.
+        let may_cover = |key: super::lod::TileKey| {
+            if !cull_covered || mask_cpu.0.is_empty() {
+                return false;
+            }
+            let (center, half) = mask_cpu.1;
+            let size = key.size();
+            let lo = key.origin().as_i64vec2() - center.as_i64vec2() * 16;
+            lo.min_element() >= -i64::from(half) * 16
+                && lo.max_element() + i64::from(size) <= (i64::from(half) + 1) * 16
+        };
         let mut far_walk = std::mem::take(&mut self.far_walk);
         far_walk.clear();
         let mut held_walk: Vec<(super::lod::TileKey, f32)> = Vec::new();
@@ -5081,7 +5108,7 @@ impl WorldRenderer {
             let table = &mut self.far_table;
             // chiacraft (rf2, 12-11): its parts timed, for a slow record's line (208.5 s, 33 ms off the CPU).
             let part = crate::diag::span("far table/forget");
-            if sig.globals_changed || sig.cover_all {
+            if sig.globals_changed {
                 table.clear();
                 self.far_table_behind.clear();
             } else {
@@ -5107,8 +5134,14 @@ impl WorldRenderer {
             }
             drop(part);
             let part = crate::diag::span("far table/held");
-            let mut held = Vec::new();
+            let held = &mut self.far_held;
+            held.clear();
             for &(key, fade) in &self.lod_draw {
+                if fade >= 2.0 && may_cover(key) && !self.lod_cover.entries.contains_key(&key) {
+                    table.remove(key);
+                    far_walk.push((key, fade));
+                    continue;
+                }
                 match table.slot(key).filter(|_| fade >= 2.0) {
                     Some(slot) => {
                         held.push(slot);
@@ -5121,7 +5154,7 @@ impl WorldRenderer {
             }
             drop(part);
             let part = crate::diag::span("far table/active");
-            table.set_active(held);
+            table.set_active(held.iter().copied());
             drop(part);
             let mut flags = 0;
             for (on, flag) in [
@@ -5242,7 +5275,7 @@ impl WorldRenderer {
             // (`CoverCache`); only the window, the copy's centre and the fade distance asked each frame.
             let covered = if !cover_cache {
                 fresh()
-            } else if !(cull_covered && ground_kind == 3 && near_cubes) {
+            } else if !(ground_kind == 3 && near_cubes && may_cover(key)) {
                 false
             } else {
                 use super::lod::Cover;
@@ -5573,7 +5606,7 @@ impl WorldRenderer {
                 }
                 let Some(st) = far_static(&self.lod, self.lod_hidden.as_ref(), Some(&self.lod_cover.entries), key, fade) else { continue };
                 let (y0, y1, spill) = st.ys;
-                let cover = if !cull_covered {
+                let cover = if !may_cover(key) {
                     None
                 } else {
                     use super::lod::Cover;
@@ -5683,6 +5716,7 @@ impl WorldRenderer {
         // chiacraft (lod-morph): then the fading tiles' height grids (`lod_draw` MORPH), from `g.ids.x`.
         let morph_at = n + 2 * lods + trans.len() as u32;
         let morph_vec4s = morphs.len() as u32 * crate::gpu_layout::lod_draw::MORPH_VEC4S;
+        let buffer_span = crate::diag::span("world/draw buffers");
         let obuf =
             crate::gpu_layout::frame_buffer(gpu, &mut self.origins, frame.slot, morph_at + morph_vec4s, 16, usage::STORAGE, "origins");
         {
@@ -5778,6 +5812,7 @@ impl WorldRenderer {
                 std::ptr::copy_nonoverlapping(bytemuck::bytes_of(&a).as_ptr(), indirect.at(k as usize * 20), 20);
             }
         };
+        drop(buffer_span);
         let span = crate::diag::span("world/write");
         let write_one = |p: &Vec<DrawRecord>, at: &mut Vec<u32>| {
             for d in p.iter().filter(|d| d.1 != 2) {

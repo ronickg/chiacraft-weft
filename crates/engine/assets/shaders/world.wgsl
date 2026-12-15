@@ -1451,6 +1451,7 @@ struct ForestOut {
     @location(4) @interpolate(flat) frame: vec2<u32>,
     @location(5) @interpolate(flat) weight: vec2<f32>,
     @location(6) @interpolate(flat) vertical: vec2<f32>,
+    @location(7) polar_uv: vec2<f32>,
 }
 
 @vertex
@@ -1512,6 +1513,13 @@ fn forest_vertex(f: u32, c: u32, cube: vec3<i32>, scale: f32, fade: f32) -> Fore
     let projected = sin(rows * (pi / f32(FOREST_ELEVATIONS - 1u)));
     let correction = smoothstep(0.70710678, 0.8660254, horizontal);
     out.vertical = mix(vec2(1.0), projected / max(horizontal, 0.70710678), correction);
+
+    // At either pole the eight yaw views differ only by rotation. Project
+    // into the bake's yaw-zero basis so the silhouette stays fixed as the
+    // billboard swings under the camera. The bottom row has reversed up.
+    let turn = select(-facing.x, facing.x, normal.y >= 0.0);
+    let uv = out.uv - 0.5;
+    out.polar_uv = 0.5 + facing.y * uv + turn * vec2(uv.y, -uv.x);
     return out;
 }
 
@@ -1553,6 +1561,8 @@ fn forest_row(layer: u32, uv: vec2<f32>, frame: vec2<u32>, weight: f32, level: f
 fn fs_forest(in: ForestOut) -> @location(0) vec4<f32> {
     let du = dpdx(in.uv);
     let dv = dpdy(in.uv);
+    let pole_dx = dpdx(in.polar_uv);
+    let pole_dy = dpdy(in.polar_uv);
     let world = in.rel + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz;
     if !lod_fade_visible(in.fade, in.clip.xy) || cubes_have(world, in.rel, 0u, in.clip.xy) {
         discard;
@@ -1564,14 +1574,27 @@ fn fs_forest(in: ForestOut) -> @location(0) vec4<f32> {
     // Preserve at least four texels across each individual tree view.
     let level = clamp(log2(max(1.0, footprint)), 0.0, max(0.0, log2(size) - 2.0));
     let edge = 0.5 * exp2(ceil(level)) / size;
-    let scale = vec2(1.0, in.vertical.x);
-    let uv = nearest_uv(size, (in.uv - 0.5) * scale + 0.5, du * scale, dv * scale);
-    var p = forest_row(in.layer, uv, in.frame, in.weight.x, level, edge);
+    var p: vec4<f32>;
+    if in.frame.y == 0u || in.frame.y == FOREST_ELEVATIONS - 1u {
+        let uv = nearest_uv(size, in.polar_uv, pole_dx, pole_dy);
+        p = forest_row(in.layer, uv, vec2(0u, in.frame.y), 0.0, level, edge);
+    } else {
+        let scale = vec2(1.0, in.vertical.x);
+        let uv = nearest_uv(size, (in.uv - 0.5) * scale + 0.5, du * scale, dv * scale);
+        p = forest_row(in.layer, uv, in.frame, in.weight.x, level, edge);
+    }
     if in.weight.y > 0.0 {
         let next = in.frame + vec2(0u, 1u);
-        let scale2 = vec2(1.0, in.vertical.y);
-        let uv2 = nearest_uv(size, (in.uv - 0.5) * scale2 + 0.5, du * scale2, dv * scale2);
-        p = mix(p, forest_row(in.layer, uv2, next, in.weight.x, level, edge), in.weight.y);
+        var q: vec4<f32>;
+        if next.y == FOREST_ELEVATIONS - 1u {
+            let uv = nearest_uv(size, in.polar_uv, pole_dx, pole_dy);
+            q = forest_row(in.layer, uv, vec2(0u, next.y), 0.0, level, edge);
+        } else {
+            let scale = vec2(1.0, in.vertical.y);
+            let uv = nearest_uv(size, (in.uv - 0.5) * scale + 0.5, du * scale, dv * scale);
+            q = forest_row(in.layer, uv, next, in.weight.x, level, edge);
+        }
+        p = mix(p, q, in.weight.y);
     }
     if p.a < 0.32 {
         discard;
@@ -1746,6 +1769,10 @@ struct FarOut {
     @location(2) @interpolate(flat) dir: u32,
     // chiacraft (farwater-depth): a water top's depth over its ground (`terrain.wgsl`), 1..15.
     @location(3) @interpolate(flat) depth: u32,
+    // chiacraft (far-water-corners, 12-11, `core:far_water_corners`, `scene.behind.w` bit 4096): a water
+    // top's colour at each corner, its corner sample's water where that is wet, interpolated across the
+    // cell (`fs_lod_far_water`); otherwise the face's own colour.
+    @location(4) wet: vec3<f32>,
 }
 
 @vertex
@@ -1778,7 +1805,17 @@ fn far_vertex(vi: u32) -> FarOut {
     clip.z -= abs(clip.z) * 0.00001;
     let color = vec4<f32>((vec4(rgba) >> vec4(0u, 8u, 16u, 24u)) & vec4(255u)) / 255.0;
     let depth = select(0u, u32(clamp(hi - lo, 0.0, 15.0)), dir == 3u);
-    return FarOut(clip, rel, color, dir, depth);
+    // chiacraft (far-water-corners, 12-11): one colour a water cell, the mean of its wet corners, drew
+    // a biome border as hard straight steps along the cells (16-64 blocks at 300 m and more: the river's
+    // grey-green swamp band, flyFresh2 202 s). Each corner's own water instead, blended across the cell.
+    var wet = color.rgb;
+    if dir == 3u && vi / 6u >= FAR_TILE_SOLID_MAX && (u32(scene.behind.w) & 4096u) != 0u {
+        let w = far_corner_water(far_draw.base, face, corner);
+        if (w >> 24u) != 0u {
+            wet = vec3<f32>((vec3(w) >> vec3(0u, 8u, 16u)) & vec3(255u)) / 255.0;
+        }
+    }
+    return FarOut(clip, rel, color, dir, depth, wet);
 }
 
 fn far_lit(in: FarOut) -> vec4<f32> {
@@ -1804,7 +1841,10 @@ fn fs_lod_far(in: FarOut) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn fs_lod_far_water(in: FarOut) -> @location(0) vec4<f32> {
+fn fs_lod_far_water(in_water: FarOut) -> @location(0) vec4<f32> {
+    // chiacraft (far-water-corners): its colour as blended across the cell (`far_vertex`'s `wet`).
+    var in = in_water;
+    in.color = vec4(in_water.wet, in_water.color.a);
     let p = in.rel + vec3<f32>(g.cam_cube.xyz * 16) + g.cam_frac.xyz - vec3(0.0, 0.25, 0.0);
     if !lod_fade_visible(far_draw.fade, in.clip.xy) || cubes_have(p, in.rel, 1u, in.clip.xy) {
         discard;

@@ -228,6 +228,15 @@ pub(crate) fn glass_cut() -> bool {
     glass_dark() && ho_look()
 }
 
+/// chiacraft (far-water-corners, 12-11): `core:far_water_corners`, a GPU-made far tile's water tops
+/// tinted at each corner by that corner sample's own water and blended across the cell (`world.wgsl`
+/// `far_vertex`), not one mean colour a cell: by a biome border the cells stood in hard straight steps
+/// of the two waters (flyFresh2 202 s, the river's swamp band). Shared by the engine and the base pack.
+/// Live.
+pub(crate) fn water_corners() -> bool {
+    config::try_by_name("core:far_water_corners").is_none_or(|id| config::get(id) != 0.0)
+}
+
 /// chiacraft (far-glass, 12-09): `core:far_glass_dark`, far windows mixed toward the dim room behind
 /// them (`world.wgsl` `lod_face_color`; on by default, live).
 pub(crate) fn glass_dark() -> bool {
@@ -5445,6 +5454,24 @@ struct LodView {
 }
 
 // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+/// Inputs that invalidate a settled distance plan. Per-tile arrival costs deliberately stay out:
+/// pressure recovery changes the share or floor and can invalidate the plan even at the floor.
+#[derive(Clone, Copy, PartialEq)]
+struct SettledPlan {
+    pos: DVec3,
+    reach: i32,
+    hide: i32,
+    ring: i32,
+    scale: f64,
+    rule: (f64, f64, f64),
+    share: f64,
+    budget: usize,
+    floor: u32,
+    drop: bool,
+    real_cost: bool,
+    near_edge: bool,
+}
+
 impl LodView {
     /// chiacraft (pick cost, P2, `core:lod_pick_step`): `similar`, with the camera's step for a new pick in blocks.
     fn similar_step(self, other: Self, step: f64) -> bool {
@@ -5851,12 +5878,11 @@ pub struct Lod {
     bare_ms: Vec<u32>,
     uploaded_without: u32,
     bare_after_cap: u32,
-    /// Far tiles whose groves came before their ground was uploaded (`grove_wait` skips them).
-    groves_early: FxHashSet<TileKey>,
-    /// chiacraft (grove seq, 12-11): groves that came in for a made tile being made again (asked, its ground not back),
-    /// with their job's number, kept for that ground (`BuiltTile::Far`'s number): beside `groves_early`, which notes
-    /// only tiles not made. And how many grounds took theirs, for the `lod remake swap` line.
-    groves_next: FxHashMap<TileKey, (u64, Vec<[u32; 4]>)>,
+    /// The only job allowed to write groves into a resident ground slot.
+    grove_due: FxHashMap<TileKey, u64>,
+    /// Groves that beat their ground to the upload queue, keyed by the same job ID.
+    groves_next: FxHashMap<(TileKey, u64), Vec<[u32; 4]>>,
+    remake_retry: FxHashMap<TileKey, Instant>,
     groves_next_used: u64,
     /// Far tiles shown at the cap without their groves, since when (logged when they come).
     groves_capped: FxHashMap<TileKey, Instant>,
@@ -6107,6 +6133,8 @@ pub struct Lod {
     /// chose it under the rule in force now.
     band: FxHashSet<TileKey>,
     band_rule: Option<(f64, f64, f64)>,
+    /// When set, `band` is the selected topology before temporary stand-ins and residency decisions.
+    settled_plan: Option<SettledPlan>,
     /// chiacraft (saved-guess): dropped guesses' columns without and with far cover
     /// (`check_dropped_cover`), a few uncovered ones for the next log line, and its last time.
     drop_cover: [u64; 2],
@@ -6221,12 +6249,11 @@ impl CoverFlags {
 }
 // tile-key: end skip
 
-/// chiacraft (TP1, 12-11): a shown far tile made again, held till its ground and its groves are both in
-/// (`remake_swap`): the new tile's ground (`custom`, with its `ReadyTile`) and the groves, whichever came first.
-/// No GPU slot is taken till the swap; the old slot stays the shown tile.
+/// Replacement ground waiting for its own groves. The old slot stays visible.
 struct RemakeHold {
-    custom: Option<(Vec<i32>, ReadyTile)>,
-    groves: Option<Vec<[u32; 4]>>,
+    custom: Vec<i32>,
+    tile: ReadyTile,
+    seq: u64,
     since: Instant,
 }
 
@@ -6587,7 +6614,8 @@ impl Lod {
             bare_ms: Vec::new(),
             uploaded_without: 0,
             bare_after_cap: 0,
-            groves_early: FxHashSet::default(),
+            grove_due: FxHashMap::default(),
+            remake_retry: FxHashMap::default(),
             groves_next: FxHashMap::default(),
             groves_next_used: 0,
             groves_capped: FxHashMap::default(),
@@ -6718,6 +6746,7 @@ impl Lod {
             cells_reach: None,
             band: FxHashSet::default(),
             band_rule: None,
+            settled_plan: None,
             drop_cover: [0; 2],
             drop_uncovered: Vec::new(),
             drop_logged: None,
@@ -7774,6 +7803,15 @@ impl Lod {
             self.soft_lifted = None;
             self.cover_held.clear();
             self.refused_at.clear();
+            self.remake_hold.clear();
+            self.remake_retry.clear();
+            self.remake_expired.clear();
+            self.grove_due.clear();
+            self.groves_next.clear();
+            self.grove_wait.clear();
+            self.groves_missing.clear();
+            self.groves_capped.clear();
+            self.bare_since.clear();
             self.freed_shown.clear();
             self.room_freed_at.clear();
             for (key, _) in self.ready.drain() {
@@ -7802,6 +7840,7 @@ impl Lod {
             self.transitions.clear();
             self.solid.clear();
             self.wanted_at = None;
+            self.settled_plan = None;
             self.remembered.clear();
             self.zoom_only.clear();
             self.zooming = false;
@@ -8066,42 +8105,23 @@ impl Lod {
         // Only for tiles still wanted or shown: a tile cut since gets none, and none are kept for it.
         let waiting_before = self.grove_wait.len();
         for (key, seq, trees) in far_groves().1.try_iter() {
-            // Groves often beat their tile's ground through the upload queue: noted, so its upload
-            // doesn't wait for groves already in (ftc13: most of the 52 "the cap" lines).
-            self.groves_missing.remove(&key);
-            // chiacraft (TP1 remake swap, 12-11): groves for a shown tile being made again (asked and not back, or
-            // its ground held): kept for the new tile, never written into the slot shown now; with its ground in,
-            // both swap in now. Not while the slot shown still waits for its own groves (`grove_wait`): those are
-            // its groves. Taken from it (tfallTP1f1: tiles shown in grove wait and asked again by the whole list's
-            // column slices), it stayed a flat canopy-coloured slab and out of the shown set's cover for 10.6 s.
-            if remake_swap()
-                && self.ready.contains_key(&key)
-                && !self.grove_wait.contains_key(&key)
-                && (self.remake_hold.contains_key(&key) || self.frontier.contains(&key) && self.pending.contains(&key))
-            {
-                let hold = self
-                    .remake_hold
-                    .entry(key)
-                    .or_insert_with(|| RemakeHold { custom: None, groves: None, since: Instant::now() });
-                match hold.custom.take() {
-                    Some((custom, tile)) => {
-                        let since = hold.since;
-                        self.remake_hold.remove(&key);
-                        self.remake_swap_now(gpu, render, key, custom, tile, trees, since);
-                    }
-                    None => hold.groves = Some(trees),
+            // Completion order is independent of ground uploads. Never let a delayed
+            // result for a previous job paint the slot currently occupying this key.
+            if self.remake_hold.get(&key).is_some_and(|h| h.seq == seq) {
+                let h = self.remake_hold.remove(&key).unwrap();
+                if self.ready.contains_key(&key) && !self.stale.contains(&key) {
+                    self.remake_swap_now(gpu, render, key, h.custom, h.tile, trees, h.since);
                 }
                 continue;
             }
-            // chiacraft (grove seq, 12-11): a made tile being made again (asked, its ground not back): its new ground's
-            // groves, often in first (~30 ms against the upload queue), are kept for that ground (`groves_next`, by job
-            // number) as well as going into the slot shown, as before.
-            if self.ready.contains_key(&key) && self.pending.contains(&key) {
-                if self.groves_next.len() >= 1024 {
-                    self.groves_next.clear();
+            if self.grove_due.get(&key) != Some(&seq) {
+                if self.pending.contains(&key) {
+                    self.groves_next.insert((key, seq), trees);
                 }
-                self.groves_next.insert(key, (seq, trees.clone()));
+                continue;
             }
+            self.grove_due.remove(&key);
+            self.groves_missing.remove(&key);
             if let Some(since) = self.bare_since.remove(&key) {
                 let ms = since.elapsed().as_millis() as u32;
                 // After the cap a tile stood in for it (a swap held 10 s); otherwise none did (first sight).
@@ -8125,43 +8145,25 @@ impl Lod {
             {
                 log::info!("far trees: tile {key:?} groves in after {} ms (slow)", since.elapsed().as_millis());
             }
-            if waited.is_none() && !self.ready.contains_key(&key) {
-                if self.groves_early.len() >= 4096 {
-                    self.groves_early.clear();
-                }
-                self.groves_early.insert(key);
-            }
-            if self.ready.contains_key(&key) || self.alive.read().contains(&key) {
+            if self.ready.contains_key(&key) {
                 render.set_far_trees(gpu, key, trees);
             }
         }
-        // chiacraft (TP1 remake swap, 12-11): holds whose tile went are dropped; groves held for a remake that came
-        // back as something else (cells, dropped, stale) go to the tile shown, as before; ground held past
-        // `GROVE_WAIT` goes back to the inbox and is uploaded as before (waiting for its groves hidden).
+        // A timed-out replacement keeps its job ID when returned to the inbox.
         if !self.remake_hold.is_empty() {
             let keys: Vec<TileKey> = self.remake_hold.keys().copied().collect();
             for key in keys {
                 let Some(hold) = self.remake_hold.get(&key) else { continue };
-                let (ground, late) = (hold.custom.is_some(), hold.since.elapsed() >= GROVE_WAIT);
-                if !self.ready.contains_key(&key) {
+                if !self.ready.contains_key(&key) || self.stale.contains(&key) {
                     self.remake_hold.remove(&key);
+                    self.dirty = true;
                     self.remake_counts[3] += 1;
-                } else if !ground
-                    && !self.pending.contains(&key)
-                    && let Some(hold) = self.remake_hold.remove(&key)
-                    && let Some(groves) = hold.groves
-                {
-                    self.grove_wait.remove(&key);
-                    render.set_far_trees(gpu, key, groves);
-                } else if ground
-                    && late
-                    && let Some(hold) = self.remake_hold.remove(&key)
-                    && let Some((custom, _)) = hold.custom
-                {
+                } else if hold.since.elapsed() >= GROVE_WAIT && !self.pending.contains(&key) {
+                    let hold = self.remake_hold.remove(&key).unwrap();
                     self.remake_counts[2] += 1;
                     self.remake_expired.insert(key);
                     self.pending.insert(key);
-                    self.inbox.push(Ok(BuiltTile::Far(key, custom, true, 0)));
+                    self.inbox.push(Ok(BuiltTile::Far(key, hold.custom, true, hold.seq)));
                 }
             }
         }
@@ -8253,6 +8255,10 @@ impl Lod {
                 Err(key) => *key,
             };
             self.pending.remove(&key);
+            let early_groves = match &result {
+                Ok(BuiltTile::Far(_, _, true, seq)) => self.groves_next.remove(&(key, *seq)),
+                _ => None,
+            };
             let asked_at = self.asked_at.remove(&key);
             if !self.slot_trace.is_empty() {
                 self.slot_trace.remove(&key);
@@ -8338,6 +8344,9 @@ impl Lod {
                         self.grounds
                             .insert(key, ground_grid(key, &m.quads, &m.counts));
                     }
+                    self.grove_due.remove(&key);
+                    self.grove_wait.remove(&key);
+                    self.groves_missing.remove(&key);
                     ReadyTile { y: m.y, quads: m.quads.len(), last_used: self.generation, far: false }
                 }
                 Ok(BuiltTile::Far(key, custom, trees, seq)) => {
@@ -8345,6 +8354,7 @@ impl Lod {
                     // without its groves: uploaded, it waited for them hidden (`showable`), and its group fell back to
                     // a coarser tile, 64-534 shown tiles at once. The shown slot stays till both are in (`RemakeHold`).
                     let expired = self.remake_expired.remove(&key);
+                    self.remake_hold.remove(&key);
                     // Only over a slot with its groves in: one still waiting has nothing to keep.
                     if trees
                         && !expired
@@ -8357,24 +8367,18 @@ impl Lod {
                         let y = land.unwrap_or(0);
                         let quads = super::world_render::far_lod::TILE_WORDS.div_ceil(4) as usize;
                         let tile = ReadyTile { y: (y.saturating_sub(128), y.saturating_add(128)), quads, last_used: self.generation, far: true };
-                        let hold = self
-                            .remake_hold
-                            .entry(key)
-                            .or_insert_with(|| RemakeHold { custom: None, groves: None, since: Instant::now() });
-                        if let Some(groves) = hold.groves.take() {
-                            let since = hold.since;
-                            self.remake_hold.remove(&key);
+                        let since = Instant::now();
+                        if let Some(groves) = early_groves {
                             far_built += 1;
                             self.remake_swap_now(gpu, render, key, custom, tile, groves, since);
                         } else {
-                            hold.custom = Some((custom, tile));
+                            self.remake_hold.insert(key, RemakeHold { custom, tile, seq, since });
                             self.remake_counts[0] += 1;
                             // Its job dropped while it was cut a moment (`grove_job_taken`): again now.
                             if !grove_jobs().lock().contains_key(&key) && self.terrain.is_some() {
                                 let sites = self.import_sites();
                                 if let Some(terrain) = &self.terrain {
                                     log::info!("far trees: tile {key:?} held for its groves with no grove job: sent again");
-                                    let seq = if seq == 0 { GROVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) } else { seq };
                                     send_groves(terrain.clone(), key, seq, self.alive.clone(), sites);
                                 }
                             }
@@ -8383,52 +8387,46 @@ impl Lod {
                         continue;
                     }
                     far_built += 1;
-                    // chiacraft (grove seq, 12-11): a tile made again whose own groves (this ground's job) came in before
-                    // it: uploaded with them (`groves_next`). They went into the slot shown, and the new slot waited
-                    // hidden for groves already made, its job gone, sent again (CS0/CS1: L6 (3,1) 6 times each).
-                    let next = if trees && seq != 0 {
-                        self.groves_next
-                            .remove(&key)
-                            .filter(|g| g.0 == seq)
-                            .map(|g| g.1)
-                    } else {
-                        None
-                    };
-                    let with_groves = next.is_some();
-                    if with_groves {
-                        self.groves_next_used += 1;
-                        self.grove_wait.remove(&key);
-                    }
-                    if trees && !with_groves && !self.groves_early.contains(&key) {
-                        if self.groves_missing.len() >= 4096 {
-                            self.groves_missing.clear();
-                        }
-                        self.groves_missing.insert(key);
-                        self.uploaded_without += 1;
-                    }
-                    if trees && !with_groves && grove_wait_on() && !self.groves_early.remove(&key) {
-                        self.grove_wait.insert(key, Instant::now());
-                        // Its job dropped while it was cut a moment (`grove_job_taken`): again now.
-                        if !grove_jobs().lock().contains_key(&key) && self.terrain.is_some() {
-                            let sites = self.import_sites();
-                            if let Some(terrain) = &self.terrain {
-                                log::info!("far trees: tile {key:?} uploaded with no grove job: sent again");
-                                let seq = if seq == 0 { GROVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) } else { seq };
-                                send_groves(terrain.clone(), key, seq, self.alive.clone(), sites);
-                            }
-                        }
-                    }
-                    let uploaded = match next {
+                    let with_groves = early_groves.is_some();
+                    let uploaded = match early_groves {
                         Some(groves) => render.upload_far_lod_with_trees(gpu, key, custom, groves),
                         None => render.upload_far_lod(gpu, key, custom, trees),
                     };
                     if !uploaded {
+                        if self.ready.contains_key(&key) {
+                            self.retry_remake(key);
+                        }
                         if memory_soft() {
                             self.memory_soft_fail(key, 0, true, render);
                         } else if self.free_standins(Some(key), render, |r| r.lod_budget_used() <= ROOM_SHARE) == 0 {
                             self.memory_pressure(key, |k| render.remove_lod(k));
                         }
                         break;
+                    }
+                    self.grove_due.remove(&key);
+                    self.grove_wait.remove(&key);
+                    self.groves_missing.remove(&key);
+                    if with_groves {
+                        self.groves_next_used += 1;
+                    }
+                    if trees && !with_groves {
+                        self.grove_due.insert(key, seq);
+                        if self.groves_missing.len() >= 4096 {
+                            self.groves_missing.clear();
+                        }
+                        self.groves_missing.insert(key);
+                        self.uploaded_without += 1;
+                    }
+                    if trees && !with_groves && grove_wait_on() {
+                        self.grove_wait.insert(key, Instant::now());
+                        // Its job dropped while it was cut a moment (`grove_job_taken`): again now.
+                        if !grove_jobs().lock().contains_key(&key) && self.terrain.is_some() {
+                            let sites = self.import_sites();
+                            if let Some(terrain) = &self.terrain {
+                                log::info!("far trees: tile {key:?} uploaded with no grove job: sent again");
+                                send_groves(terrain.clone(), key, seq, self.alive.clone(), sites);
+                            }
+                        }
                     }
                     // The height envelope is only a priority hint. Geometry stays on the GPU.
                     let y = land.unwrap_or(0);
@@ -8496,6 +8494,12 @@ impl Lod {
         // chiacraft (far-job-priority): the far job queue's picks follow this frame's view and lead point.
         let ahead = (ahead::velocity() * (self.arrive_ms / 1000.0)).clamp_length_max(2048.0);
         jobs::set_view(cam, cam + ahead, super::world_render::projection_planes(selection.projection), self.heights_at);
+        if !self.remake_retry.is_empty() {
+            let now = Instant::now();
+            let waiting = self.remake_retry.len();
+            self.remake_retry.retain(|k, at| *at > now && self.ready.contains_key(k));
+            self.dirty |= self.remake_retry.len() != waiting;
+        }
         if self.memory_retry.is_some_and(|t| t <= Instant::now()) {
             self.memory_retry = None;
             self.dirty = true;
@@ -8723,6 +8727,10 @@ impl Lod {
         self.pick_thread_sync();
         self.pick_frame += 1;
         let thread_done = self.pick_thread.as_ref().and_then(|t| t.take());
+        // A settings change can arrive while nothing else is dirty.
+        if self.settled_plan.is_some() && self.settled_plan != self.plan_key(selection, zooming) {
+            self.dirty = true;
+        }
         let wants = self.dirty || self.arrived || owed || released || moved;
         let changed = !turned && wants || thread_done.is_some();
         let now = Instant::now();
@@ -9192,6 +9200,7 @@ impl Lod {
     }
 
     fn memory_pressure(&mut self, key: TileKey, mut remove: impl FnMut(TileKey)) {
+        self.settled_plan = None;
         self.refused_at.insert(key, Instant::now());
         if let Some(r) = self.recorder.as_mut() {
             r.refused(key);
@@ -9238,6 +9247,7 @@ impl Lod {
     /// whatever it costs: the next pick asks for less (`select_share` a step lower), farthest splits
     /// first. The floor (`memory_min_level`) is never raised.
     fn memory_soft_fail(&mut self, key: TileKey, quads: usize, far: bool, render: &mut super::world_render::WorldRenderer) {
+        self.settled_plan = None;
         self.refused_at.insert(key, Instant::now());
         if let Some(r) = self.recorder.as_mut() {
             r.refused(key);
@@ -9430,6 +9440,10 @@ impl Lod {
             }
         }
         self.ready.remove(&k);
+        self.grove_due.remove(&k);
+        self.remake_hold.remove(&k);
+        self.remake_retry.remove(&k);
+        self.grove_wait.remove(&k);
         self.remembered.remove(&k);
         if !self.pending.contains(&k) {
             self.zoom_only.remove(&k);
@@ -12315,6 +12329,34 @@ impl Lod {
         split_now
     }
 
+    fn plan_key(&self, view: LodView, zooming: bool) -> Option<SettledPlan> {
+        if !self.still_pick
+            || zooming
+            || self.pick_thread.is_some()
+            || self.memory_retry.is_some()
+            || self.import_wait.is_some_and(|(d, _)| d == self.dim)
+            || !opt_in("core:lod_stable_plan")
+            || !all_around()
+            || !by_distance()
+        {
+            return None;
+        }
+        Some(SettledPlan {
+            pos: view.pos,
+            reach: view.reach,
+            hide: view.hide,
+            ring: view.ring,
+            scale: view.tiles_per_screen,
+            rule: dist_rule(view.reach as f64, lod_detail()),
+            share: self.select_share,
+            budget: super::world_render::lod_budget_quads(),
+            floor: self.memory_min_level,
+            drop: drop_covered(),
+            real_cost: pick_real_cost(),
+            near_edge: split_near_edge(),
+        })
+    }
+
     fn pick(&mut self, view: LodView, heights: (f64, f64), normal: Option<LodView>) -> FxHashSet<TileKey> {
         self.pick_from(view, heights, normal, None)
     }
@@ -12331,6 +12373,7 @@ impl Lod {
         self.heights_at = heights;
         self.max_level = root_level(view.reach);
         if self.import_wait.is_some_and(|(d, _)| d == self.dim) {
+            self.settled_plan = None;
             self.wanted.clear();
             self.wanted_set.clear();
             return FxHashSet::default();
@@ -12340,7 +12383,11 @@ impl Lod {
         self.still_applied = self.still_pick;
         let part = crate::diag::part("lod pick: select");
         let mut sorted = None;
+        let plan = self.plan_key(view, normal.is_some());
+        let reuse = plan.is_some() && plan == self.settled_plan && !self.band.is_empty() && given.is_none();
         let (mut needed, wide) = match (given, normal) {
+            // Rebuild residency, ordering and coverage below, even when the target tree is unchanged.
+            (None, None) if reuse => (self.band.clone(), None),
             (Some((needed, order)), _) => {
                 sorted = Some(order);
                 (needed, None)
@@ -12352,8 +12399,9 @@ impl Lod {
             (None, _) => (self.select(normal.unwrap_or(view), heights), None),
         };
         // chiacraft (lod-detail-band): what the all-around pick by distance chose, and by which rule.
-        if all_around() && by_distance() {
-            self.band = wide.as_ref().unwrap_or(&needed).clone();
+        self.settled_plan = plan;
+        if !reuse && all_around() && by_distance() {
+            self.band.clone_from(wide.as_ref().unwrap_or(&needed));
             self.band_rule = Some(dist_rule(normal.unwrap_or(view).reach as f64, lod_detail()));
         }
         let p = glam::DVec2::new(view.pos.x, view.pos.z);
@@ -12914,9 +12962,9 @@ impl Lod {
         // ground is no longer on its way are let go of.
         let early = std::mem::take(&mut self.groves_next_used);
         let pending = &self.pending;
-        self.groves_next.retain(|k, _| pending.contains(k));
+        self.groves_next.retain(|(k, _), _| pending.contains(k));
         if c.iter().any(|&n| n > 0) || !self.remake_hold.is_empty() || recent > 0 || merged > 0 || coarse > 0 || capped > 0 || early > 0 {
-            let ground: usize = self.remake_hold.values().filter_map(|h| h.custom.as_ref()).map(|(c, _)| c.len() * 4).sum();
+            let ground: usize = self.remake_hold.values().map(|h| h.custom.len() * 4).sum();
             let oldest = self.remake_hold.values().map(|h| h.since.elapsed().as_millis()).max().unwrap_or(0);
             log::info!(
                 "lod remake swap: in 10 s {} held, {} swapped (longest wait {} ms), {} timed out (uploaded as before), {} dropped; held now {} (oldest {oldest} ms, {} KB of ground on the CPU, 0 extra GPU slots); groups kept as drawn within 2 s {recent} (summed over picks); merge hold: {merged} tiles kept as last drawn under a coarser tile not made yet (summed over picks, most at once {merged_most}){merge_line}; grounds made again uploaded with their groves already in {early}",
@@ -13013,9 +13061,18 @@ impl Lod {
         );
     }
 
+    fn retry_remake(&mut self, key: TileKey) {
+        if !self.pending.contains(&key) {
+            self.stale.insert(key);
+            self.column_stale.remove(&key);
+            self.remake_retry.insert(key, Instant::now() + Duration::from_secs(1));
+            self.dirty = true;
+        }
+    }
+
     /// chiacraft (TP1 remake swap, 12-11): a held remake's ground and groves into a new slot in one `add`; the old
     /// slot is retired in the same frame (`far_lod::add`), so the tile never leaves the picture. A failed upload
-    /// leaves the old slot shown (its groves for the next `add` kept in `far_lod`) and is counted as dropped.
+    /// keeps the old slot and schedules a fresh job if the tile is still wanted.
     #[allow(clippy::too_many_arguments)]
     fn remake_swap_now(
         &mut self,
@@ -13028,6 +13085,7 @@ impl Lod {
         since: Instant,
     ) {
         if render.upload_far_lod_with_trees(gpu, key, custom, groves) {
+            self.grove_due.remove(&key);
             self.remake_counts[1] += 1;
             self.remake_max_ms = self.remake_max_ms.max(since.elapsed().as_millis());
             self.grove_wait.remove(&key);
@@ -13038,7 +13096,8 @@ impl Lod {
             if let Some(r) = self.recorder.as_mut() {
                 r.rejected(key);
             }
-            log::info!("lod remake swap: {key:?} not uploaded (far memory); the shown slot stays");
+            self.retry_remake(key);
+            log::info!("lod remake swap: {key:?} keeping the old slot and retrying if wanted");
         }
     }
 
@@ -13577,6 +13636,9 @@ impl Lod {
             if self.pending.contains(&key) {
                 continue;
             }
+            if self.remake_retry.contains_key(&key) || self.remake_hold.contains_key(&key) {
+                continue;
+            }
             let again = self.stale.contains(&key);
             if self.ready.contains_key(&key) && !again {
                 continue;
@@ -13832,6 +13894,9 @@ impl Lod {
             }
             // Leave the mark: the one in flight still has the old columns.
             if self.pending.contains(&key) || key.level < self.memory_min_level.min(self.max_level) {
+                continue;
+            }
+            if self.remake_retry.contains_key(&key) || self.remake_hold.contains_key(&key) {
                 continue;
             }
             let again = self.stale.contains(&key);

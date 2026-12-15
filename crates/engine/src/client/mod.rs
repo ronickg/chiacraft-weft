@@ -5064,7 +5064,10 @@ impl Client {
                     + 1024 * lod::glass_dark() as u32
                     // chiacraft (lod-redesign, 12-09): bit 2048, far-glass-cut's mix on cut-out cells
                     // (`core:far_glass_dark` and `core:ho_look`).
-                    + 2048 * lod::glass_cut() as u32) as f32,
+                    + 2048 * lod::glass_cut() as u32
+                    // chiacraft (far-water-corners, 12-11): bit 4096, `core:far_water_corners`
+                    // (`world.wgsl` `far_vertex`'s `wet`).
+                    + 4096 * lod::water_corners() as u32) as f32,
             ],
             clouds: self.sky.cloud_shade[0],
             cloud_cells: self.sky.cloud_shade[1],
@@ -5796,6 +5799,7 @@ impl Client {
             let far_budget = self.budget.min(remaining).max(lod_upload_floor());
             let normal_fov = self.base_camera_fov() * self.player.zoom.max(1.0);
             let lod_cam = Camera { fov: self.cameras.lod_fov, ..cam };
+            let _span = crate::diag::span("render/lod update");
             self.lod.update(
                 gpu,
                 &mut self.render,
