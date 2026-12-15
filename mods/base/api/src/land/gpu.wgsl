@@ -805,6 +805,54 @@ fn bl_streams(t: u32, x: i32, z: i32, ground: i32) -> i32 {
 
 // `customs` at (`x`, `z`) (Q4): the engine's sum of the landforms before this one is `below`, so
 // the ground under the mesas (`base_ground`) is `below` plus the mesas and the erosion.
+// ---- glaciers (`glaciers::add`) ----
+
+// `cooled`: a climate value cooled by the height `h` (blocks) over the sea.
+fn bl_cooled(v: i32, h: i32) -> i32 {
+    return v - ((BL_SNOW_K * clamp(h - BL_SEA_BLOCKS, -32767, 32767)) >> 8u);
+}
+
+// 1 at the middle of `a..b`, 0 at its ends and past them (`glaciers::tent`).
+fn bl_tent(v: i32, a: i32, b: i32) -> i32 {
+    let mid = (a + b) / 2;
+    return min(ramp(v, a, mid), ramp(v, b, mid));
+}
+
+// The ice and moraines over the ground `under + erosion` (`under` before the erosion).
+fn bl_glacier(t: u32, x: i32, z: i32, under: i32, erosion: i32) -> i32 {
+    if (bl_seed(t, BLS_GLACIERS_ON) == 0u) {
+        return 0;
+    }
+    let rise = bl_area_rise(t, x, z);
+    if (rise == 0) {
+        return 0;
+    }
+    let cold = bl_cooled(bl_temperature(t, x, z), under >> 4u);
+    if (cold >= BL_GLACIER_MORAINE_END) {
+        return 0;
+    }
+    let r = ONE - min(abs(bl_fbm(t, BLS_MOUNTAINS, x, z, BL_GLACIER_WIDTH, 4u) * 2), ONE);
+    if (r >= BL_GLACIER_SIDE) {
+        return 0;
+    }
+    let ice = ramp(cold, BL_GLACIER_SNOUT, BL_GLACIER_WHOLE);
+    let r2 = (r * r) >> 12u;
+    var thick = 0;
+    if (ice > 0 && r < BL_GLACIER_FILL) {
+        let hills = ((bl_fbm(t, BLS_HILLS, x, z, BL_GLACIER_HILLS, 4u) * BL_GLACIER_HEIGHT) >> 12u) / 7;
+        let top = BL_GLACIER_THICK - ((r2 * BL_GLACIER_THIN) >> 12u);
+        let fill = ((rise * (top - hills)) >> 12u) - erosion;
+        thick = (ice * max(fill, 0)) >> 12u;
+        if (thick > BL_GLACIER_CREVASSE_THICK && abs(bl_fbm(t, BLS_CREVASSES, x, z, BL_GLACIER_CREVASSE_SCALE, 2u)) < BL_GLACIER_CREVASSE_WIDTH) {
+            thick -= BL_GLACIER_CREVASSE_DEPTH;
+        }
+    }
+    let side = (bl_tent(r, BL_GLACIER_FILL, BL_GLACIER_SIDE) * ice) >> 12u;
+    let end = (bl_tent(cold, BL_GLACIER_SNOUT, BL_GLACIER_MORAINE_END) * ramp(r, BL_GLACIER_FILL, (BL_GLACIER_FILL * 3) / 4)) >> 12u;
+    let moraine = (((BL_GLACIER_MORAINE * max(side, end)) >> 12u) * rise) >> 12u;
+    return thick + moraine;
+}
+
 fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let mesa = bl_mesa(t, x, z);
     // terrain-wins: the erosion (`erosion.wgsl`), when the world has it (`BLS_EROSION_ON`).
@@ -814,7 +862,8 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     }
     let flat = below + mesa + erosion;
     let volcano = bl_volcanoes(t, x, z, flat);
-    let base = flat + volcano;
+    let glacier = bl_glacier(t, x, z, below + mesa, erosion);
+    let base = flat + volcano + glacier;
     let canyons = bl_canyon_cut(t, x, z, base);
     var karst = bl_karst_sink(t, x, z, base);
     if (bl_area_karst(t, x, z) != 0) {
@@ -832,5 +881,5 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let before = land + rivers + craters;
     let tarns = bl_tarns(t, x, z, before);
     let streams = bl_streams(t, x, z, before + tarns);
-    return mesa + erosion + volcano + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
+    return mesa + erosion + volcano + glacier + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
 }

@@ -276,6 +276,23 @@ fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
     t = t
         .rule(volcano("volcano_crater", l::VOLCANO_MAGMA_FROM, "magma_block", "blackstone", 3).height(SEA + l::VOLCANO_CRATER_RISE..))
         .rule(flows("volcano_hot_flow", l::VOLCANO_FLOW_HOT, l::VOLCANO_MAGMA_FROM, "magma_block", "blackstone"));
+    // Flowing glaciers (`base_api::land::glaciers`, ice as height): over the snow line the snow
+    // lies on them; crevasses show blue through it. Under the snow line (after the snow) the bare
+    // tongue's glacier ice down to its snout, gravel moraines along its sides and across the
+    // valley under the snout. On the same fields as the ice's shape; the cold from the field cooled
+    // by the column's height (the ice's top), as the snow's.
+    let tongue = l::SNOW_COLD + l::GLACIER_TONGUE * l::SNOW_COOLING;
+    let moraine_end = l::SNOW_COLD + (l::GLACIER_TONGUE + l::GLACIER_MORAINE_OUT) * l::SNOW_COOLING;
+    let glacier = |name: &str, from: f64, top: &str| {
+        BiomeRule::new("mountains")
+            .named(name)
+            .height(SEA + 1..)
+            .field(l::GLACIER_FIELD, from..)
+            .cooled(l::GLACIER_COLD_FIELD, ..tongue, l::SNOW_COOLING, SEA)
+            .surface(top, top, 4)
+            .bare_above(i32::MAX)
+    };
+    t = t.rule(glacier("glacier_crevasse", 0.5, "blue_ice").field(l::CREVASSE_FIELD, ..l::GLACIER_CREVASSE_WIDTH));
     t = t
         .rule(snow("snow", l::SNOW_COLD))
         .rule(snow("snow_drift", l::SNOW_COLD + l::SNOW_DRIFT as f64 * l::SNOW_COOLING).field(l::SNOW_DRIFT_FIELD, l::SNOW_DRIFT_FROM..));
@@ -283,6 +300,26 @@ fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
         .rule(flows("volcano_flow", l::VOLCANO_BASALT_FROM, l::VOLCANO_FLOW_HOT, "blackstone", "smooth_basalt"))
         .rule(volcano("volcano_ash", l::VOLCANO_ASH_FROM, "tuff", "smooth_basalt", 4))
         .rule(volcano("volcano_basalt", l::VOLCANO_BASALT_FROM, "smooth_basalt", "smooth_basalt", 4));
+    t = t
+        .rule(
+            BiomeRule::new("mountains")
+                .named("glacier_side_moraine")
+                .height(SEA + 1..)
+                .field(l::MORAINE_FIELD, 0.3..)
+                .cooled(l::GLACIER_COLD_FIELD, ..tongue, l::SNOW_COOLING, SEA)
+                .surface("gravel", "gravel", 3)
+                .bare_above(i32::MAX),
+        )
+        .rule(glacier("glacier", 0.1, "glacier_ice"))
+        .rule(
+            BiomeRule::new("mountains")
+                .named("glacier_end_moraine")
+                .height(SEA + 1..)
+                .field(l::GLACIER_FIELD, 0.1..)
+                .cooled(l::GLACIER_COLD_FIELD, tongue..moraine_end, l::SNOW_COOLING, SEA)
+                .surface("gravel", "gravel", 3)
+                .bare_above(i32::MAX),
+        );
     // Geothermal basins (`base_api::land::geothermal`): round each vent (`VENT_FIELD`) its pool's
     // bed, then the orange and the yellow mats, Grand Prismatic's rings; the basin's white sinter
     // flat (`GEO_FIELD`) round them; the land's own biome past it. The decoration

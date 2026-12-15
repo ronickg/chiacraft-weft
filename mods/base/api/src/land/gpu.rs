@@ -29,7 +29,7 @@ pub const ENTRY: &str = "bl_land";
 
 /// The noises the WGSL asks for, each one's seed in the table's header (`BLS_<name>`): the
 /// climate fields, the custom features' own, and the areas' (`area_salts`).
-const SALTS: [(&str, u64); 20] = [
+const SALTS: [(&str, u64); 21] = [
     ("CONTINENT", fixed::salt::CONTINENT),
     ("TEMPERATURE", fixed::salt::TEMPERATURE),
     ("HUMIDITY", fixed::salt::HUMIDITY),
@@ -51,6 +51,7 @@ const SALTS: [(&str, u64); 20] = [
     ("EROSION_0", super::erosion::SALT),
     ("EROSION_1", super::erosion::SALT ^ 1),
     ("EROSION_2", super::erosion::SALT ^ 2),
+    ("CREVASSES", salt::CREVASSES),
 ];
 
 /// The areas the WGSL asks for (`bl_area_<name>`).
@@ -103,12 +104,15 @@ pub fn source() -> String {
     }
     // terrain-wins: the world's erosion setting, the word after the seeds (`seeds`).
     let _ = writeln!(s, "const BLS_EROSION_ON: u32 = {}u;", all.len());
+    // The world's glaciers setting, the word after it (`seeds`).
+    let _ = writeln!(s, "const BLS_GLACIERS_ON: u32 = {}u;", all.len() + 1);
     for (i, name) in SECTIONS.iter().enumerate() {
         let _ = writeln!(s, "const BLT_{name}: u32 = {}u;", 1 + i);
     }
     for (name, n) in [("TOWER", TOWER), ("SINK", SINK), ("LAKE", LAKE), ("SEG", SEG), ("CRATER", CRATER), ("TARN", TARN), ("VOLCANO", VOLCANO)] {
         let _ = writeln!(s, "const BLT_{name}: u32 = {n}u;");
     }
+    let g = super::glaciers::shape();
     let lake_reach = LAKE_RADIUS.1 + ((LAKE_RADIUS.1 * q12(LAKE_WOBBLE)) >> 12) + lake_shore_most();
     let consts: &[(&str, i32)] = &[
         ("SEA", q4(SEA as f64)),
@@ -198,6 +202,22 @@ pub fn source() -> String {
         ("TARN_CELL", TARN_CELL),
         ("VOLCANO_FLOOR", q12(super::VOLCANO_FLOOR)),
         ("VOLCANO_RIBS", q12(super::VOLCANO_RIBS)),
+        ("SNOW_K", (super::SNOW_COOLING * (1 << 20) as f64).round().clamp(-65536.0, 65536.0) as i32),
+        ("GLACIER_FILL", g.fill),
+        ("GLACIER_SIDE", g.side),
+        ("GLACIER_THICK", g.thick),
+        ("GLACIER_THIN", g.thin),
+        ("GLACIER_HEIGHT", g.height),
+        ("GLACIER_WIDTH", g.width),
+        ("GLACIER_HILLS", g.hills),
+        ("GLACIER_WHOLE", g.whole),
+        ("GLACIER_SNOUT", g.snout),
+        ("GLACIER_MORAINE_END", g.moraine_end),
+        ("GLACIER_MORAINE", g.moraine),
+        ("GLACIER_CREVASSE_SCALE", g.crevasse_scale),
+        ("GLACIER_CREVASSE_WIDTH", g.crevasse_width),
+        ("GLACIER_CREVASSE_THICK", g.crevasse_thick),
+        ("GLACIER_CREVASSE_DEPTH", g.crevasse_depth),
     ];
     for (name, v) in consts {
         let _ = writeln!(s, "const BL_{name}: i32 = {v};");
@@ -290,12 +310,14 @@ pub fn tables_groups(f: &Fields, groups: &[&[(i32, i32)]], out: &mut Vec<i32>) {
     }
 }
 
-/// The header's seeds (`salts`), then whether the erosion is on (`BLS_EROSION_ON`).
+/// The header's seeds (`salts`), then whether the erosion is on (`BLS_EROSION_ON`) and the
+/// glaciers (`BLS_GLACIERS_ON`).
 fn seeds(f: &Fields, out: &mut Vec<i32>) {
     for s in salts() {
         out.push(fixed::seed32(f.seed, s) as i32);
     }
     out.push(super::erosion::on() as i32);
+    out.push(super::glaciers::on() as i32);
 }
 
 /// The sections of the table at `start` (its header written, each section's start word 0) for

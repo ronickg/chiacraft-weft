@@ -110,6 +110,17 @@ Still to do: the terraces down slopes, own textures, warmth by hot water, game r
 
 ### 3. Glaciers that flow (step 3)
 
+**Built (12-15, code only, not run):** not from the river flow (no drained area pointwise on the
+GPU) but from the ranges' own ridge noise: in a valley (ridge under 0.35) the ice's top is the
+ridge part plus a dome, `A (1 - r^2/F^2)` (24 blocks at the middle), less the hills and the
+erosion, so the top is smooth; whole where the valley's own ground is 18 blocks under the snow
+line or higher, thinning to its snout 30 under. Crevasses 5 deep on a noise's zero lines where
+the ice is 8+ thick; moraines 4 high along the sides and across the valley 10 blocks past the
+snout. In `base_ground` (rivers and lakes see it) and `customs`, twin `bl_glacier`. Snow lies on
+it over the snow line; under it the bare glacier-ice tongue. Setting `base:glaciers` (world).
+Still to do: runs and `core:terrain_check`, a lake at the snout, ice reaching down from the
+cirques by flow.
+
 - **Where**: what we have (valley floors over the snow line less `GLACIER_BELOW`), extended down
   the valley as a tongue below the snow line where the ice is thick enough (ice thickness grows
   with the drained area above, from the river network's flow).

@@ -35,6 +35,7 @@ pub mod caves;
 mod craters;
 pub mod erosion;
 pub mod geothermal;
+pub mod glaciers;
 pub mod gpu;
 mod karst;
 pub mod landmarks;
@@ -98,6 +99,7 @@ pub mod salt {
     pub const VOLCANO_FLOWS: u64 = 0x701E;
     pub const GEOTHERMAL: u64 = 0x701F;
     pub const VENTS: u64 = 0x7020;
+    pub const CREVASSES: u64 = 0x7021;
 }
 
 /// One factor of where a feature applies: 0 at `from`, 1 at `to` (Q12 after `q12`).
@@ -725,6 +727,32 @@ pub const GLACIER_BELOW: i32 = 10;
 pub const GLACIER_HOLLOW: i32 = 2;
 pub const GLACIER_REACH: i32 = 8;
 pub const GLACIER_THICK: i32 = 3;
+/// Flowing glaciers (`glaciers`; `notes/LAND_WONDERS.md`, step 3): ice as height in the ranges'
+/// valleys (where the ridge noise is under `GLACIER_FILL`), domed `GLACIER_DOME` over level, whole
+/// where the valley's ground is `GLACIER_TONGUE - GLACIER_TAPER` blocks under the snow line or
+/// higher, thinning to its snout `GLACIER_TONGUE` under it. Crevasses `GLACIER_CREVASSE_DEPTH`
+/// deep along a noise's zero lines (`GLACIER_CREVASSE_SCALE` blocks, half width
+/// `GLACIER_CREVASSE_WIDTH`) where it is `GLACIER_CREVASSE_THICK` thick; moraines
+/// `GLACIER_MORAINE` high along its sides (out to `GLACIER_MORAINE_SIDE` of the fill) and across
+/// the valley down to `GLACIER_MORAINE_OUT` blocks under its snout. The surface (rules in
+/// `mods/base/src/land.rs`): `GLACIER_FIELD` (the ice's thickness over 16 blocks, without the
+/// erosion and the tongue), `GLACIER_COLD_FIELD` (the temperature the tongue's rule cools),
+/// `CREVASSE_FIELD`, `MORAINE_FIELD` (the side moraines' band).
+pub const GLACIER_FILL: f64 = 0.35;
+pub const GLACIER_DOME: f64 = 0.3;
+pub const GLACIER_TONGUE: f64 = 30.0;
+pub const GLACIER_TAPER: f64 = 12.0;
+pub const GLACIER_CREVASSE_DEPTH: f64 = 5.0;
+pub const GLACIER_CREVASSE_SCALE: f64 = 24.0;
+pub const GLACIER_CREVASSE_WIDTH: f64 = 0.04;
+pub const GLACIER_CREVASSE_THICK: f64 = 8.0;
+pub const GLACIER_MORAINE: f64 = 4.0;
+pub const GLACIER_MORAINE_SIDE: f64 = 1.3;
+pub const GLACIER_MORAINE_OUT: f64 = 10.0;
+pub const GLACIER_FIELD: &str = "base:glacier";
+pub const GLACIER_COLD_FIELD: &str = "base:glacier_cold";
+pub const CREVASSE_FIELD: &str = "base:crevasses";
+pub const MORAINE_FIELD: &str = "base:moraines";
 
 /// The tropical forest's water (Ronald, 11-04: "A + C's giants + some B"; Plants' sheet): still
 /// water at the sea's level, the level the rivers and the sea hold, so it stays put: the ground
@@ -1048,17 +1076,20 @@ pub fn features() -> Vec<Landform> {
             |f, x, z| {
                 erosion::refresh();
                 volcanoes::refresh();
+                glaciers::refresh();
                 customs(f, x, z)
             },
             |f, xs, zs, out| {
                 erosion::refresh();
                 volcanoes::refresh();
+                glaciers::refresh();
                 customs_batch(f, xs, zs, out)
             },
         )
         .gpu(&gpu::source(), gpu::ENTRY, |f, ask, out| {
             erosion::refresh();
             volcanoes::refresh();
+            glaciers::refresh();
             match ask {
                 GpuAsk::Area(area) => gpu::tables(f, area, out),
                 GpuAsk::Groups(groups) => gpu::tables_groups(f, groups, out),
@@ -1126,6 +1157,10 @@ pub fn rule_fields() -> Vec<(&'static str, Expr)> {
         (VOLCANO_FLOW_FIELD, Expr::ridge(salt::VOLCANO_FLOWS, VOLCANO_FLOW_SIZE)),
         (GEO_FIELD, geo_field()),
         (VENT_FIELD, vent_field()),
+        (GLACIER_FIELD, glacier_field()),
+        (GLACIER_COLD_FIELD, Expr::temperature()),
+        (CREVASSE_FIELD, Expr::fbm(salt::CREVASSES, GLACIER_CREVASSE_SCALE, 2).abs()),
+        (MORAINE_FIELD, moraine_field()),
         (RIDGE_FIELDS[0], rs),
         (RIDGE_FIELDS[1], rn),
         (RIDGE_FIELDS[2], re),
@@ -1162,6 +1197,25 @@ pub fn vent_field() -> Expr {
     Expr::sites(salt::VENTS, VENT_SPACING, VENT_CHANCE, VENT_RADIUS)
         .ramp(2.0, 0.0)
         .and(geo_field().ramp(GEO_KEEP - 0.01, GEO_KEEP))
+}
+
+/// `GLACIER_FIELD`: the ice's thickness over 16 blocks (0 to 1), as `glaciers::add` fills the
+/// valleys (its dome over the ridges' part, less the hills, at the ranges' rise), without the
+/// erosion and the tongue's thinning (the rules take the cold from `GLACIER_COLD_FIELD`).
+pub fn glacier_field() -> Expr {
+    let r = || Expr::ridge(fixed::salt::MOUNTAINS, MOUNTAINS.1);
+    let thick = (1.0 + GLACIER_DOME) * MOUNTAINS.0 * GLACIER_FILL * GLACIER_FILL;
+    let hills = (Expr::fbm(fixed::salt::HILLS, 60.0, 4) * Expr::blocks(MOUNTAINS.0)).idiv(Expr::int(7));
+    let top = Expr::blocks(thick) - r() * r() * Expr::blocks((1.0 + GLACIER_DOME) * MOUNTAINS.0) - hills;
+    (top * MOUNTAINS_RISE.mask()).ramp_blocks(0.0, 16.0)
+}
+
+/// `MORAINE_FIELD`: 1 in the middle of the band beside the ice where the side moraines run.
+pub fn moraine_field() -> Expr {
+    let r = || Expr::ridge(fixed::salt::MOUNTAINS, MOUNTAINS.1);
+    let (a, b) = (GLACIER_FILL, GLACIER_FILL * GLACIER_MORAINE_SIDE);
+    let mid = (a + b) / 2.0;
+    r().ramp(a, mid).min(r().ramp(b, mid)).and(MOUNTAINS_RISE.mask())
 }
 
 /// The mountain ranges as an expression: ridge lines `MOUNTAINS.1` apart with rough hills on top,
@@ -1336,7 +1390,9 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let erosion = erosion::erode(&h, under);
     // Volcanoes stand on the eroded ground, under everything else (rivers run off them).
     let volcano = volcanoes::add(&h, || under() + erosion);
-    let base = || *base.get_or_init(|| under() + erosion + volcano);
+    // The glaciers fill the valleys over it too (rivers run on from their snouts).
+    let glacier = glaciers::add(&h, under, erosion);
+    let base = || *base.get_or_init(|| under() + erosion + volcano + glacier);
     let land = || *land.get_or_init(|| land_on(&h, base()));
     let mesa = mesa_at(&h) + erosion;
     let canyons = if !canyons::near(&h) { 0 } else { canyons::cut(&h, base()) };
@@ -1349,7 +1405,7 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let before = || *before.get_or_init(|| land() + rivers + craters);
     let tarns = tarns::cut(f, x, z, &before, &|x, z| before_tarns(f, x * 16, z * 16) >> 4);
     let streams = stream_cut(f, x, z, || before() + tarns);
-    mesa + volcano + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
+    mesa + volcano + glacier + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
 }
 
 /// `customs` at each (`xs[i]`, `zs[i]`) (Q4) into `out[i]`: the engine asks a near cube column's
@@ -1367,10 +1423,19 @@ pub fn customs_batch(f: &Fields, xs: &[i32], zs: &[i32], out: &mut [i32]) {
 }
 
 /// The ground before the karst towers (which stand on it, or rise out of the water over it):
-/// with the volcanoes.
+/// with the volcanoes and the glaciers.
 fn base_ground(h: &Here) -> i32 {
-    let flat = base_ground_flat(h);
-    flat + volcanoes::add(h, || flat)
+    let under = base_under(h);
+    let erosion = erosion::erode(h, || under);
+    let flat = under + erosion;
+    flat + volcanoes::add(h, || flat) + glaciers::add(h, || under, erosion)
+}
+
+/// What the glaciers add (Q4) at (`x`, `z`) (Q4), as `customs` adds it: the ice and moraines.
+pub fn glacier_height(f: &Fields, x: i32, z: i32) -> i32 {
+    let h = Here::new(f, x, z);
+    let under = base_under(&h);
+    glaciers::add(&h, || under, erosion::erode(&h, || under))
 }
 
 /// `base_ground` without the volcanoes: what they stand on.
@@ -3265,6 +3330,52 @@ mod tests {
         let none = geothermal::basins_near(&f, 0, 0, 12_000);
         geothermal::set_on(true);
         assert!(none.is_empty(), "geothermal off, still {}", none.len());
+    }
+
+    /// Flowing glaciers fill the cold valleys of the ranges: thick ice somewhere in 16 km, only
+    /// where the valley is cold enough (under its snout's cooled temperature) and in the ranges,
+    /// its top smoother than the ground under it (the hills and gullies filled), moraines past its
+    /// snout; off takes it all away. The GPU twin is in the land's shader.
+    #[test]
+    fn glaciers_fill_cold_valleys() {
+        let f = fields(1);
+        let s = glaciers::shape();
+        let mut thick = Vec::new();
+        let mut moraines = 0;
+        for gz in -125..=125 {
+            for gx in -125..=125 {
+                let (x, z) = (gx * 64 * 16, gz * 64 * 16);
+                let add = glacier_height(&f, x, z);
+                if add == 0 {
+                    continue;
+                }
+                let h = Here::new(&f, x, z);
+                let under = base_under(&h);
+                let cold = cooled(h.temperature(), SNOW_COOLING, under >> 4);
+                assert!(h.rise() > 0, "glacier at {} {}: outside the ranges", x >> 4, z >> 4);
+                assert!(cold < s.moraine_end, "glacier at {} {}: too warm", x >> 4, z >> 4);
+                if cold >= s.snout {
+                    moraines += 1;
+                } else if add > q4(12.0) {
+                    thick.push((x, z));
+                }
+            }
+        }
+        assert!(thick.len() >= 10, "{} thick glacier columns in 16 km", thick.len());
+        assert!(moraines > 0, "no moraine past a snout");
+        // The ice's top is smooth: neighbours a block apart differ by a block or two at most
+        // (crevasses aside), where the ground under it climbs and falls with the hills.
+        for &(x, z) in thick.iter().take(40) {
+            let top = |dx: i32| base_ground(&Here::new(&f, x + dx * 16, z)) >> 4;
+            let steps = (-4..4).map(|d| (top(d + 1) - top(d)).abs()).filter(|&d| d > 2 && d < 5).count();
+            assert!(steps <= 2, "glacier at {} {}: a rough top", x >> 4, z >> 4);
+        }
+        glaciers::set_on(false);
+        let none = thick.iter().all(|&(x, z)| glacier_height(&f, x, z) == 0);
+        glaciers::set_on(true);
+        assert!(none, "glaciers off, still ice");
+        let wgsl = gpu::source();
+        assert!(wgsl.contains("fn bl_glacier") && wgsl.contains("BLS_GLACIERS_ON"), "no glacier twin on the GPU");
     }
 
     /// The volcanoes' twin on the GPU reads the same sites: their table words.
