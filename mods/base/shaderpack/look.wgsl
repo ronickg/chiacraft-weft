@@ -4027,11 +4027,13 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
     // the first non-empty step and retain the original start position.
     var need_occlusion = upper_live;
     let taps = vec3(6.0, 23.0, 55.0) + dither * vec3(3.0, 9.0, 24.0);
+    let base_y = select(BC_L1, BC_L0, layer == 0u);
+    let ceiling = select(base_y + BC_WIDTH, BC_TOWER_TOP, layer == 0u && scene.storm_map.y > 0.0);
     let sky_extinction = 2.6 + 1.45 * bc_rain();
     let weights = vec3(0.55, 0.95, 1.5);
-    let tap_x = l.x * taps;
-    let tap_y = l.y * taps;
-    let tap_z = l.z * taps;
+    let tap_x = vec4(l.x * taps, 0.0);
+    let tap_y = vec4(l.y * taps, 22.0);
+    let tap_z = vec4(l.z * taps, 0.0);
     var pos = start;
     for (var i = 0; i < rolled(steps); i++) {
         if (i > 0 && length(pos - cam) > far) || (pos.y >= hi && step.y > 0.0) || (pos.y <= lo && step.y < 0.0) {
@@ -4050,31 +4052,32 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
                     need_occlusion = false;
                 }
                 let mu_e = cumulus * faded;
-                // Short intervals resolve nearby folds. The more distant
-                // intervals cover the rest of the column. Keep the total
-                // weight at three for a uniformly filled layer.
+                // Share one volume lookup and analytic fallback path
+                // between the three sun taps and the vertical sky tap.
+                // Keep the noise code rolled on the GPU. A roof tap
+                // shares the primary column, including its storm cell.
                 var od = 0.0;
-                for (var j = 0; j < rolled(3); j++) {
-                    let offset = vec3(tap_x[j], tap_y[j], tap_z[j]);
-                    let sample_w = w + offset;
+                var roof = 0.0;
+                let count = select(3, 4, w.y + 22.0 < ceiling);
+                for (var j = 0; j < rolled(count); j++) {
+                    let sample_w = w + vec3(tap_x[j], tap_y[j], tap_z[j]);
                     let cached = bc_local_light(layer, sample_w);
                     var light = cached.x;
                     if cached.y < 1.0 {
-                        light = mix(bc_cumulus(layer, sample_w, 0u), light, cached.y);
+                        var analytic = 0.0;
+                        if sample_w.y > base_y - 1.0 && sample_w.y < ceiling {
+                            var col = column;
+                            if j < 3 {
+                                col = bc_column(layer, sample_w);
+                            }
+                            analytic = bc_sample_column(layer, sample_w, 0u, col);
+                        }
+                        light = mix(analytic, light, cached.y);
                     }
-                    od += light * dens * weights[j];
-                }
-                // Sky visibility is independent of the sun direction.
-                // A thick roof blocks diffuse skylight even in overcast
-                // weather. Sample vertically across the slab boundary.
-                var roof = 0.0;
-                let ceiling = select(lo + BC_WIDTH, BC_TOWER_TOP, layer == 0u && scene.storm_map.y > 0.0);
-                if w.y + 22.0 < ceiling {
-                    let roof_w = w + vec3(0.0, 22.0, 0.0);
-                    let cached = bc_local_light(layer, roof_w);
-                    roof = cached.x;
-                    if cached.y < 1.0 {
-                        roof = mix(bc_sample_column(layer, roof_w, 0u, column), roof, cached.y);
+                    if j == 3 {
+                        roof = light;
+                    } else {
+                        od += light * dens * weights[j];
                     }
                 }
                 // In rain, distinguish thick overhead columns from open

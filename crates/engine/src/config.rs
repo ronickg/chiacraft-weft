@@ -1325,7 +1325,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // ended for each (most frames in 20x flight) (on since the fold, 12-11: RF10b; read live; no menu row).
         number("core:horizon_worker", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (rf13, 12-11): the far fades' morph grids: a grid's own cells read from its tile's ground,
-        // the group's index made only when needed (`morph_fast`), and 32 or more made on the global pool
+        // the group's index made only when needed (`morph_fast`), and bursts of 32 or more shared with frame helpers
         // (`morph_par`) (on since the fold, 12-11: RF13; read live; no menu row; the same grids).
         number("core:morph_fast", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:morph_par", ck::BOOL, 1.0, 0.0, 1.0, 0.0),

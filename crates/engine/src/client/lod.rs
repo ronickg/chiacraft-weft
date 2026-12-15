@@ -9798,7 +9798,10 @@ impl Lod {
             // one parent over many fine tiles, so the search was (fine tiles)^2 x 1156 cells: fb4's
             // 162-184 ms `lod frontier: morph` frames as a world opens. The same grids.
             let hoist = flag("core:morph_hoist");
-            let fine_set: Option<FxHashSet<TileKey>> = hoist.then(|| fine.iter().copied().collect());
+            // Small groups are usually four siblings. Only build a set
+            // when there is a previous fade large enough to justify one.
+            let fine_set: Option<FxHashSet<TileKey>> = (hoist && fine.len() > 8 && old.contains_key(&parent))
+                .then(|| fine.iter().copied().collect());
             let kept = old.get(&parent).filter(|f| {
                 f.refining == refining
                     && f.fine.len() == fine.len()
@@ -9811,11 +9814,26 @@ impl Lod {
             morph_stats.note_group(parent, refining, fine.len());
             let morph = if morph_new {
                 // A kept grid as before; the others left to `make_morph`, in the fine tiles' order.
-                let had: FxHashMap<TileKey, &Arc<[i32]>> = kept.map(|f| f.morph.iter().map(|(k, g)| (*k, g)).collect()).unwrap_or_default();
-                let slots: MorphSlots = fine.iter().map(|&k| (k, had.get(&k).map(|&g| g.clone()))).collect();
-                morph_stats.kept += slots.iter().filter(|s| s.1.is_some()).count();
-                pending.push((parent, slots));
-                Vec::new()
+                let previous = kept.map_or(&[][..], |f| &f.morph[..]);
+                if previous.len() == fine.len() && previous.iter().map(|(k, _)| k).eq(fine.iter()) {
+                    // Same ordered set with all heights present. No index,
+                    // pending slots or second lookup for an unchanged fade.
+                    morph_stats.kept += previous.len();
+                    previous.to_vec()
+                } else {
+                    let had: Option<FxHashMap<_, _>> = (previous.len() > 8)
+                        .then(|| previous.iter().map(|(k, grid)| (*k, grid)).collect());
+                    let slots: MorphSlots = fine.iter().map(|&k| {
+                        let grid = match &had {
+                            Some(map) => map.get(&k).copied(),
+                            None => previous.iter().find(|(key, _)| *key == k).map(|(_, grid)| grid),
+                        };
+                        (k, grid.cloned())
+                    }).collect();
+                    morph_stats.kept += slots.iter().filter(|s| s.1.is_some()).count();
+                    pending.push((parent, slots));
+                    Vec::new()
+                }
             } else if morph_on() {
                 let index = hoist.then(|| FineIndex::new(&self.grounds, &fine));
                 let had: Option<FxHashMap<TileKey, &Arc<[i32]>>> = kept
@@ -9950,9 +9968,8 @@ impl Lod {
     /// group's fine index made only when it has a grid to make, and a grid's cells inside its own tile
     /// read from that tile's ground directly (fine tiles don't overlap, so that is the tile the index
     /// finds): only the 132 border cells look up the tile under them. `core:morph_par`: 32 grids or
-    /// more made on the global pool. The same grids either way.
+    /// more shared with frame helpers. The same grids either way.
     fn make_morph(&mut self, pending: Vec<(TileKey, MorphSlots)>, stats: &mut MorphStats) {
-        use rayon::prelude::*;
         let fast = opt_in("core:morph_fast");
         let hoist = flag("core:morph_hoist");
         let grounds = &self.grounds;
@@ -9984,10 +10001,11 @@ impl Lod {
         };
         let wall = Instant::now();
         let par = opt_in("core:morph_par") && jobs.len() >= 32;
-        // A handful of grids per task keeps short fades from waking
-        // every worker while meshes and generation are also queued.
+        // The render thread participates. It can complete the entire
+        // burst if helpers are late, without waiting for a global pool
+        // slot. Keep the slot assignments in submission order.
         let made: Vec<_> = if par {
-            jobs.par_iter().with_min_len(8).map(make).collect()
+            crate::frame_par(jobs.len(), &|i| make(&jobs[i]))
         } else {
             jobs.iter().map(make).collect()
         };

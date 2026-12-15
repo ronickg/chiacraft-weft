@@ -22,9 +22,79 @@ pub struct MeshResult {
     pub hash: u64,
 }
 
+/// Streaming can evict and replace hundreds of thousands of cubes in a
+/// flight. A single insert could rebuild the entire slot table inside
+/// take_terrain, where the deadline is checked between updates. Limit
+/// growth and tombstone cleanup to one of 32 independent tables. The
+/// frame still owns every slot and whole edits stay atomic.
+#[derive(Default)]
+struct CubeSlots([FxHashMap<IVec3, Slot>; 32]);
+
+impl CubeSlots {
+    #[inline]
+    fn shard(p: &IVec3) -> usize {
+        // Mix all axes so both tall columns and horizontal planes spread
+        // across the tables. Keep the low hash bits free for FxHashMap.
+        let h = (p.x as u32).wrapping_mul(0x9e3779b9)
+            ^ (p.y as u32).wrapping_mul(0x85ebca6b)
+            ^ (p.z as u32).wrapping_mul(0xc2b2ae35);
+        (h >> 27) as usize
+    }
+
+    #[inline]
+    fn get(&self, p: &IVec3) -> Option<&Slot> {
+        self.0[Self::shard(p)].get(p)
+    }
+
+    fn get_mut(&mut self, p: &IVec3) -> Option<&mut Slot> {
+        self.0[Self::shard(p)].get_mut(p)
+    }
+
+    fn contains_key(&self, p: &IVec3) -> bool {
+        self.get(p).is_some()
+    }
+
+    fn entry(&mut self, p: IVec3) -> std::collections::hash_map::Entry<'_, IVec3, Slot> {
+        self.0[Self::shard(&p)].entry(p)
+    }
+
+    fn remove(&mut self, p: &IVec3) -> Option<Slot> {
+        self.0[Self::shard(p)].remove(p)
+    }
+
+    fn len(&self) -> usize {
+        self.0.iter().map(|part| part.len()).sum()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&IVec3, &Slot)> {
+        self.0.iter().flat_map(|part| part.iter())
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &IVec3> {
+        self.0.iter().flat_map(|part| part.keys())
+    }
+
+    fn values(&self) -> impl Iterator<Item = &Slot> {
+        self.0.iter().flat_map(|part| part.values())
+    }
+
+    fn clear(&mut self) {
+        for part in &mut self.0 {
+            part.clear();
+        }
+    }
+}
+
+impl std::ops::Index<&IVec3> for CubeSlots {
+    type Output = Slot;
+    fn index(&self, p: &IVec3) -> &Slot {
+        &self.0[Self::shard(p)][p]
+    }
+}
+
 /// What the client keeps per cube, in one record: a lookup found it all (it was five maps, each
 /// a cache miss among a million and a half cubes).
-struct LitCubes<'a>(&'a mut FxHashMap<IVec3, Slot>);
+struct LitCubes<'a>(&'a mut CubeSlots);
 
 impl CubeMap for LitCubes<'_> {
     fn cube(&self, c: IVec3) -> Option<&Cube> {
@@ -60,7 +130,7 @@ pub struct ClientWorld {
     /// chiacraft: `core:fast_leaves` as the cubes were meshed (`schedule_meshing` remeshes on a change).
     fast_leaves: bool,
     pub dim: u32,
-    cubes: FxHashMap<IVec3, Slot>,
+    cubes: CubeSlots,
     /// chiacraft (light-compact): when the `light memory` line was last logged.
     light_census_at: Option<std::time::Instant>,
     exhaust: FxHashMap<IVec3, Vec<IVec3>>,
@@ -459,7 +529,7 @@ impl ClientWorld {
         let (tx, rx) = unbounded();
         ClientWorld {
             dim,
-            cubes: FxHashMap::default(),
+            cubes: CubeSlots::default(),
             light_census_at: None,
             exhaust: FxHashMap::default(),
             time: 0,
@@ -2253,7 +2323,7 @@ pub static MESHES: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomi
 /// Mesh jobs started by path (near the player, an edit batch, the loading queue) and of those, for cubes
 /// already drawn; the loading queue's, by why a settling cube went (quiet, the 4x cap).
 pub static JOBS: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
-fn count_jobs(cubes: &FxHashMap<IVec3, Slot>, start: &[IVec3], path: usize) {
+fn count_jobs(cubes: &CubeSlots, start: &[IVec3], path: usize) {
     use std::sync::atomic::Ordering::Relaxed;
     JOBS[path].fetch_add(start.len() as u64, Relaxed);
     let shown = start
