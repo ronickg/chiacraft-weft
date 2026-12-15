@@ -31,6 +31,8 @@ pub static VOLCANOES: weft_sdk::Config<bool> = weft_sdk::Config::named("base:vol
 std::thread_local! {
     static ON: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static SITES: RefCell<HashMap<(u64, i32, i32), Option<Volcano>>> = RefCell::new(HashMap::default());
+    /// The last cell `add` asked about and the volcanoes of the cells round it.
+    static AROUND: RefCell<((u64, i32, i32), Vec<Volcano>)> = const { RefCell::new(((0, i32::MIN, i32::MIN), Vec::new())) };
 }
 
 static IN_GAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -244,20 +246,33 @@ pub fn add(h: &Here, base: impl Fn() -> i32) -> i32 {
     let (bx, bz) = (h.x >> 4, h.z >> 4);
     let sp = VOLCANO_SPACING as i32;
     let (cx, cz) = (div_floor(bx, sp).0, div_floor(bz, sp).0);
-    let mut best: Option<i32> = None;
-    for dz in -1..=1 {
-        for dx in -1..=1 {
-            if let Some(v) = volcano(h.f, cx + dx, cz + dz) {
-                let (ex, ez) = (bx - v.x, bz - v.z);
-                if ex * ex + ez * ez >= (v.foot >> 4) * (v.foot >> 4) + 64 {
-                    continue;
+    // The volcanoes of the 3 by 3 cells round this column's, kept for the cell: columns come in
+    // runs over one cell (a cube column, a far tile), so most ask one comparison, not 9 lookups.
+    // (Nothing in `shape` or `base` asks `add` again: the ground under a volcano is without them.)
+    AROUND.with(|a| {
+        let mut a = a.borrow_mut();
+        if a.0 != (h.f.seed, cx, cz) {
+            a.0 = (h.f.seed, cx, cz);
+            a.1.clear();
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    if let Some(v) = volcano(h.f, cx + dx, cz + dz) {
+                        a.1.push(v);
+                    }
                 }
-                let a = shape(&v, h.x, h.z, &base);
-                best = Some(best.map_or(a, |b| b.max(a)));
             }
         }
-    }
-    best.unwrap_or(0)
+        let mut best: Option<i32> = None;
+        for v in &a.1 {
+            let (ex, ez) = (bx - v.x, bz - v.z);
+            if ex * ex + ez * ez >= (v.foot >> 4) * (v.foot >> 4) + 64 {
+                continue;
+            }
+            let y = shape(v, h.x, h.z, &base);
+            best = Some(best.map_or(y, |b| b.max(y)));
+        }
+        best.unwrap_or(0)
+    })
 }
 
 /// The volcanoes whose middles are within `r` blocks of (`x`, `z`) (blocks).
