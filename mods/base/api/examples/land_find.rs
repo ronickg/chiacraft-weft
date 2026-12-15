@@ -128,6 +128,29 @@ fn main() {
         }
         return;
     }
+    if kind == "volcano" {
+        // Volcanoes by their sites; each with a script to see it from the air, a stand-off away.
+        let mut sites = l::volcanoes_near(&f, 0, 0, 16_000);
+        sites.sort_by_key(|v| v.x as i64 * v.x as i64 + v.z as i64 * v.z as i64);
+        if sites.is_empty() {
+            println!("no volcano near spawn on seed {seed}");
+        }
+        for v in sites.into_iter().take(count) {
+            let foot = v.foot >> 4;
+            let kind = if v.kind == l::volcanoes::SHIELD { "shield" } else { "strato" };
+            let dist = ((v.x as f64).powi(2) + (v.z as f64).powi(2)).sqrt().round();
+            println!(
+                "# volcano ({kind}) at x {} z {}, foot {foot}, summit {}, lake {}, {dist} blocks from spawn",
+                v.x,
+                v.z,
+                v.summit_y(),
+                v.floor_y() + 1
+            );
+            let (cz, cam) = (v.z + foot * 2, v.summit_y() + foot / 2 + 20);
+            println!("chat /tp {}.5 {cam} {cz}.5\nidle\nlook 0 -20\nwait 2\nwhere", v.x);
+        }
+        return;
+    }
     if kind == "crater" || kind == "sinkhole" {
         // Sites, not a ring search: they are rare and known by their cells.
         let mut sites = if kind == "crater" { l::craters_near(&f, 0, 0, 16_000) } else { l::sinks_near(&f, 0, 0, 6_000) };

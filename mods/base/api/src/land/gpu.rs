@@ -68,7 +68,7 @@ const AREAS: [(&str, Area); 7] = [
 /// The table's sections, each a word in the header (after its first, which holds where its seeds
 /// start, from the table's first word: a tile's tables share one seed block) holding its start
 /// (from the table's first word): `BLT_<name>`.
-const SECTIONS: [&str; 9] = ["TOWERS", "SINKS", "REEF", "LAKES", "RIVERS", "CRATERS", "TARNS", "STREAMS", "WAYSTONES"];
+const SECTIONS: [&str; 10] = ["TOWERS", "SINKS", "REEF", "LAKES", "RIVERS", "CRATERS", "TARNS", "STREAMS", "WAYSTONES", "VOLCANOES"];
 
 /// Words per record (`BLT_<name>`).
 const TOWER: usize = 6;
@@ -77,6 +77,7 @@ const LAKE: usize = 8;
 const SEG: usize = 7;
 const CRATER: usize = 8;
 const TARN: usize = 7;
+const VOLCANO: usize = 14;
 
 /// Every salt the header carries: `SALTS`, then the areas' noises not among them, in order.
 fn salts() -> Vec<u64> {
@@ -105,7 +106,7 @@ pub fn source() -> String {
     for (i, name) in SECTIONS.iter().enumerate() {
         let _ = writeln!(s, "const BLT_{name}: u32 = {}u;", 1 + i);
     }
-    for (name, n) in [("TOWER", TOWER), ("SINK", SINK), ("LAKE", LAKE), ("SEG", SEG), ("CRATER", CRATER), ("TARN", TARN)] {
+    for (name, n) in [("TOWER", TOWER), ("SINK", SINK), ("LAKE", LAKE), ("SEG", SEG), ("CRATER", CRATER), ("TARN", TARN), ("VOLCANO", VOLCANO)] {
         let _ = writeln!(s, "const BLT_{name}: u32 = {n}u;");
     }
     let lake_reach = LAKE_RADIUS.1 + ((LAKE_RADIUS.1 * q12(LAKE_WOBBLE)) >> 12) + lake_shore_most();
@@ -195,6 +196,8 @@ pub fn source() -> String {
         ("CRATER_REACH", craters::reach()),
         ("CRATER_RIM_OUT", q12(CRATER_RIM_OUT)),
         ("TARN_CELL", TARN_CELL),
+        ("VOLCANO_FLOOR", q12(super::VOLCANO_FLOOR)),
+        ("VOLCANO_RIBS", q12(super::VOLCANO_RIBS)),
     ];
     for (name, v) in consts {
         let _ = writeln!(s, "const BL_{name}: i32 = {v};");
@@ -456,6 +459,27 @@ fn sections(f: &Fields, points: &[(i32, i32)], start: usize, out: &mut Vec<i32>)
         if w.x >= x0 - r && w.x <= x1 + r && w.z >= z0 - r && w.z <= z1 + r {
             out.extend_from_slice(&[w.x, w.z]);
             n += 1;
+        }
+    }
+    count(out, c, n);
+
+    // Volcanoes: every one whose foot reaches a point (`volcanoes::add`'s 3 by 3 cells).
+    let c = section(out, 9);
+    let mut n = 0;
+    let sp = super::VOLCANO_SPACING as i32;
+    for cz in div_floor(z0, sp).0 - 1..=div_floor(z1, sp).0 + 1 {
+        for cx in div_floor(x0, sp).0 - 1..=div_floor(x1, sp).0 + 1 {
+            if !super::volcanoes::on() {
+                continue;
+            }
+            if let Some(v) = super::volcanoes::volcano(f, cx, cz) {
+                let r = (v.foot >> 4) + 2;
+                if v.x + r < x0 || v.x - r > x1 || v.z + r < z0 || v.z - r > z1 {
+                    continue;
+                }
+                out.extend_from_slice(&v.words());
+                n += 1;
+            }
         }
     }
     count(out, c, n);

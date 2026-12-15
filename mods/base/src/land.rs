@@ -255,9 +255,34 @@ fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
             .surface("snow", "snow", l::SNOW_DEPTH - 1)
             .bare_above(i32::MAX)
     };
+    // Volcanoes (`base_api::land::volcanoes`, `notes/LAND_WONDERS.md`): on the field of the same
+    // sites as their cones, from the top: the crater's magma under its lava lake and the glowing
+    // flows near the top over the snow, then (under the snow) the ash, the cooled flows and the
+    // basalt, the land's own biome round the foot. The mountains' biome (its climate and
+    // animals), with these surfaces; never bare.
+    let volcano = |name: &str, from: f64, top: &str, filler: &str, depth: i32| {
+        BiomeRule::new("mountains")
+            .named(name)
+            .height(SEA + 1..)
+            .field(l::VOLCANO_FIELD, from..)
+            .surface(top, filler, depth)
+            .bare_above(i32::MAX)
+    };
+    let flows = |name: &str, from: f64, to: f64, top: &str, filler: &str| {
+        volcano(name, from, top, filler, 3)
+            .field(l::VOLCANO_FIELD, from..to)
+            .field(l::VOLCANO_FLOW_FIELD, l::VOLCANO_FLOW_LINE..)
+    };
+    t = t
+        .rule(volcano("volcano_crater", l::VOLCANO_MAGMA_FROM, "magma_block", "blackstone", 3).height(SEA + l::VOLCANO_CRATER_RISE..))
+        .rule(flows("volcano_hot_flow", l::VOLCANO_FLOW_HOT, l::VOLCANO_MAGMA_FROM, "magma_block", "blackstone"));
     t = t
         .rule(snow("snow", l::SNOW_COLD))
         .rule(snow("snow_drift", l::SNOW_COLD + l::SNOW_DRIFT as f64 * l::SNOW_COOLING).field(l::SNOW_DRIFT_FIELD, l::SNOW_DRIFT_FROM..));
+    t = t
+        .rule(flows("volcano_flow", l::VOLCANO_BASALT_FROM, l::VOLCANO_FLOW_HOT, "blackstone", "smooth_basalt"))
+        .rule(volcano("volcano_ash", l::VOLCANO_ASH_FROM, "tuff", "smooth_basalt", 4))
+        .rule(volcano("volcano_basalt", l::VOLCANO_BASALT_FROM, "smooth_basalt", "smooth_basalt", 4));
     // The mountains' bands on the same cooled field as the snow (terrain-wins step 2): bare rock
     // `ROCK_BELOW` under the snow line, alpine ground from the treeline `TREELINE_BELOW` under it
     // (its trees taken away by the scatters' `thin_by_height`); under the treeline, the climate's

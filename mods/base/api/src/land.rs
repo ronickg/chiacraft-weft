@@ -40,6 +40,7 @@ pub mod landmarks;
 mod net;
 mod reefs;
 mod tarns;
+pub mod volcanoes;
 
 /// Salts of our own noises (the engine's are in `weft_noise::fixed::salt`).
 pub mod salt {
@@ -91,6 +92,9 @@ pub mod salt {
     pub const CYPRESS: u64 = 0xC795;
     pub const MC_MIX: u64 = 0x3C3F;
     pub const RIVER_LINES: u64 = 0x3C40;
+    pub const VOLCANOES: u64 = 0x701C;
+    pub const VOLCANIC: u64 = 0x701D;
+    pub const VOLCANO_FLOWS: u64 = 0x701E;
 }
 
 /// One factor of where a feature applies: 0 at `from`, 1 at `to` (Q12 after `q12`).
@@ -576,6 +580,53 @@ pub const CRATER_DEPTH: f64 = 0.65;
 pub const CRATER_RIM: (i32, i32) = (5, 8);
 pub const CRATER_RIM_OUT: f64 = 1.8;
 
+/// Volcanoes (Ronald, 12-15; `notes/LAND_WONDERS.md`, `land::volcanoes`): in the volcanic
+/// province (`VOLCANO_AREA`, its own noise about `VOLCANO_PROVINCE` blocks across, a tenth of the
+/// world or so, land and shallow sea), one site per `VOLCANO_SPACING` square kept with
+/// `VOLCANO_CHANCE` (the engine's `Expr::sites` points), `VOLCANO_RADIUS` times 0.5 to 1.5 big:
+/// the foot sqrt(2) of that out (85 to 254 blocks). A site is a volcano where the province holds
+/// whole at its middle and round it, and its ground is no deeper than `VOLCANO_DEEPEST` under the
+/// sea (in shallow sea, an island). Of each kind (`[stratovolcano, shield]`, a shield with
+/// `VOLCANO_SHIELD_CHANCE`): its height `VOLCANO_HEIGHT` of the foot (jittered by
+/// `VOLCANO_JITTER`; strato 36 to 107 blocks, upper flanks about 35 deg as the real ones,
+/// Karatson et al. 2010), its crater `VOLCANO_CRATER` of the foot, as deep as `VOLCANO_DEPTH`
+/// (share of the crater, most blocks), the floor flat over its inner `VOLCANO_FLOOR` (a lava lake
+/// on it); ribs down the flanks `VOLCANO_RIBS` of the height deep.
+pub const VOLCANO_PROVINCE: f64 = 2400.0;
+pub const VOLCANO_AREA: Area = Area {
+    all: &[
+        Ramp::Noise { salt: salt::VOLCANIC, scale: VOLCANO_PROVINCE, from: 0.28, to: 0.30 },
+        Ramp::Continent(-0.32, -0.30),
+    ],
+    not: false,
+};
+pub const VOLCANO_SPACING: f64 = 512.0;
+pub const VOLCANO_CHANCE: f64 = 0.5;
+pub const VOLCANO_RADIUS: f64 = 120.0;
+pub const VOLCANO_DEEPEST: i32 = 24;
+pub const VOLCANO_SHIELD_CHANCE: f64 = 0.3;
+pub const VOLCANO_HEIGHT: [f64; 2] = [0.42, 0.16];
+pub const VOLCANO_JITTER: f64 = 0.15;
+pub const VOLCANO_CRATER: [f64; 2] = [0.15, 0.07];
+pub const VOLCANO_DEPTH: [(f64, i32); 2] = [(0.5, 22), (0.6, 8)];
+pub const VOLCANO_FLOOR: f64 = 0.6;
+pub const VOLCANO_RIBS: f64 = 0.05;
+/// The surface (`VOLCANO_FIELD`, 1 at a site's middle falling to 0 at its foot, times the
+/// province; biome rules in `mods/base/src/land.rs`): the crater's magma from `VOLCANO_MAGMA_FROM`,
+/// ash from `VOLCANO_ASH_FROM`, basalt from `VOLCANO_BASALT_FROM`, the land's own under it; lava
+/// channels where the flows' lines (`VOLCANO_FLOW_FIELD`, a ridge noise `VOLCANO_FLOW_SIZE`
+/// blocks across) run over `VOLCANO_FLOW_LINE`, glowing over `VOLCANO_FLOW_HOT`. The crater rule
+/// only `VOLCANO_CRATER_RISE` over the sea (a site the province left is flat land: no magma there).
+pub const VOLCANO_FIELD: &str = "base:volcano";
+pub const VOLCANO_FLOW_FIELD: &str = "base:volcano_flows";
+pub const VOLCANO_MAGMA_FROM: f64 = 0.975;
+pub const VOLCANO_ASH_FROM: f64 = 0.8;
+pub const VOLCANO_BASALT_FROM: f64 = 0.45;
+pub const VOLCANO_FLOW_SIZE: f64 = 40.0;
+pub const VOLCANO_FLOW_LINE: f64 = 0.92;
+pub const VOLCANO_FLOW_HOT: f64 = 0.86;
+pub const VOLCANO_CRATER_RISE: i32 = 20;
+
 /// Old craters keep what fell (Research round 17, addendum 1, approved by Ronald 11-06): this
 /// share of them holds `CRATER_METEORITES` meteorite blocks, `CRATER_METEORITE_DEPTH` blocks
 /// under the floor, within `CRATER_METEORITE_SPREAD` radii of the middle, for a daytime player
@@ -954,15 +1005,18 @@ pub fn features() -> Vec<Landform> {
         Landform::custom_batch(
             |f, x, z| {
                 erosion::refresh();
+                volcanoes::refresh();
                 customs(f, x, z)
             },
             |f, xs, zs, out| {
                 erosion::refresh();
+                volcanoes::refresh();
                 customs_batch(f, xs, zs, out)
             },
         )
         .gpu(&gpu::source(), gpu::ENTRY, |f, ask, out| {
             erosion::refresh();
+            volcanoes::refresh();
             match ask {
                 GpuAsk::Area(area) => gpu::tables(f, area, out),
                 GpuAsk::Groups(groups) => gpu::tables_groups(f, groups, out),
@@ -1026,6 +1080,8 @@ pub fn rule_fields() -> Vec<(&'static str, Expr)> {
         (REDWOODS_FIELD, REDWOODS_AREA.mask()),
         (MOOR_FIELD, MOOR_AREA.mask()),
         (CYPRESS_FIELD, CYPRESS_AREA.mask()),
+        (VOLCANO_FIELD, volcano_field()),
+        (VOLCANO_FLOW_FIELD, Expr::ridge(salt::VOLCANO_FLOWS, VOLCANO_FLOW_SIZE)),
         (RIDGE_FIELDS[0], rs),
         (RIDGE_FIELDS[1], rn),
         (RIDGE_FIELDS[2], re),
@@ -1040,6 +1096,14 @@ pub fn rule_fields() -> Vec<(&'static str, Expr)> {
                 .ramp_blocks(2.0 * d * SNOW_STEEP.0, 2.0 * d * SNOW_STEEP.1),
         ),
     ]
+}
+
+/// `VOLCANO_FIELD`: 1 at a volcano site's middle, 1 - s^2 out to its foot (s of the foot), times
+/// the province: the engine's own sites, the points `volcanoes` raises its cones on.
+pub fn volcano_field() -> Expr {
+    Expr::sites(salt::VOLCANOES, VOLCANO_SPACING, VOLCANO_CHANCE, VOLCANO_RADIUS)
+        .ramp(2.0, 0.0)
+        .and(VOLCANO_AREA.mask())
 }
 
 /// The mountain ranges as an expression: ridge lines `MOUNTAINS.1` apart with rough hills on top,
@@ -1212,7 +1276,9 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let under = OnceCell::new();
     let under = || *under.get_or_init(|| base_under(&h));
     let erosion = erosion::erode(&h, under);
-    let base = || *base.get_or_init(|| under() + erosion);
+    // Volcanoes stand on the eroded ground, under everything else (rivers run off them).
+    let volcano = volcanoes::add(&h, || under() + erosion);
+    let base = || *base.get_or_init(|| under() + erosion + volcano);
     let land = || *land.get_or_init(|| land_on(&h, base()));
     let mesa = mesa_at(&h) + erosion;
     let canyons = if !canyons::near(&h) { 0 } else { canyons::cut(&h, base()) };
@@ -1225,7 +1291,7 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let before = || *before.get_or_init(|| land() + rivers + craters);
     let tarns = tarns::cut(f, x, z, &before, &|x, z| before_tarns(f, x * 16, z * 16) >> 4);
     let streams = stream_cut(f, x, z, || before() + tarns);
-    mesa + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
+    mesa + volcano + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
 }
 
 /// `customs` at each (`xs[i]`, `zs[i]`) (Q4) into `out[i]`: the engine asks a near cube column's
@@ -1242,10 +1308,29 @@ pub fn customs_batch(f: &Fields, xs: &[i32], zs: &[i32], out: &mut [i32]) {
     });
 }
 
-/// The ground before the karst towers (which stand on it, or rise out of the water over it).
+/// The ground before the karst towers (which stand on it, or rise out of the water over it):
+/// with the volcanoes.
 fn base_ground(h: &Here) -> i32 {
+    let flat = base_ground_flat(h);
+    flat + volcanoes::add(h, || flat)
+}
+
+/// `base_ground` without the volcanoes: what they stand on.
+fn base_ground_flat(h: &Here) -> i32 {
     let under = base_under(h);
     under + erosion::erode(h, || under)
+}
+
+/// What the volcanoes add (Q4) at (`x`, `z`) (Q4), as `customs` adds it.
+pub fn volcano_height(f: &Fields, x: i32, z: i32) -> i32 {
+    let h = Here::new(f, x, z);
+    let flat = base_ground_flat(&h);
+    volcanoes::add(&h, || flat)
+}
+
+/// The volcanoes whose middles are within `r` blocks of (`x`, `z`) (blocks).
+pub fn volcanoes_near(f: &Fields, x: i32, z: i32, r: i32) -> Vec<volcanoes::Volcano> {
+    volcanoes::near(f, x, z, r)
 }
 
 /// What the erosion filter adds (Q4) at (`x`, `z`) (Q4), as `customs` adds it.
@@ -3040,6 +3125,62 @@ mod tests {
         assert!(!sinks.is_empty(), "no sinkhole in 6 km");
         for &(x, z, _) in &sinks {
             assert!(land_height(&f, x * 16, z * 16) <= q4((SEA - SINK_FLOOR) as f64), "sinkhole at {x} {z} holds no water");
+        }
+    }
+
+    /// Volcanoes (`notes/LAND_WONDERS.md`, step 1) stand only where the volcanic province holds
+    /// whole round their middle; each rises its height from the ground under it to the rim, its
+    /// crater floor is level (the lava lake on it), nothing past its foot, the rivers don't cut it,
+    /// and the surface field the biome rules read (`VOLCANO_FIELD`, the engine's `Expr::sites`) is
+    /// at its crater's magma there; with the setting off there is none.
+    #[test]
+    fn volcanoes_follow_the_province() {
+        let f = fields(1);
+        let sites = volcanoes_near(&f, 0, 0, 12_000);
+        assert!(sites.len() >= 3, "{} volcanoes in 24 km", sites.len());
+        for v in &sites {
+            let (x, z, foot) = (v.x, v.z, v.foot >> 4);
+            assert_eq!(VOLCANO_AREA.value(&f, x * 16, z * 16), ONE, "volcano at {x} {z}: outside the province");
+            assert!(v.ground >= q4((SEA - VOLCANO_DEEPEST) as f64), "volcano at {x} {z}: in deep sea");
+            // Its rim over the ground under it, by its kind's height at the crater.
+            let rim = (0..8)
+                .map(|k| {
+                    let a = k as f64 / 8.0 * std::f64::consts::TAU;
+                    let r = (v.crater >> 4) as f64 + 1.0;
+                    height(&f, (x as f64 + a.cos() * r) as i32 * 16, (z as f64 + a.sin() * r) as i32 * 16)
+                })
+                .max()
+                .unwrap();
+            let want = (v.height * volcanoes::profile(v.kind, v.crater * ONE / v.foot)) >> 12;
+            assert!(rim - v.ground >= want * 6 / 10, "volcano at {x} {z}: rim {} over its ground, want {}", (rim - v.ground) >> 4, want >> 4);
+            // A level crater floor round the middle, under the rim.
+            let floor = land_height(&f, x * 16, z * 16) >> 4;
+            assert_eq!(floor, v.floor_y(), "volcano at {x} {z}: floor");
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                assert_eq!(land_height(&f, (x + dx) * 16, (z + dz) * 16) >> 4, floor, "volcano at {x} {z}: floor not level");
+            }
+            assert!(floor < rim >> 4, "volcano at {x} {z}: no crater");
+            // Nothing past its foot, and the field at its middle holds the crater's magma.
+            assert_eq!(volcano_height(&f, (x + foot + 4) * 16, z * 16), 0, "volcano at {x} {z}: reaches past its foot");
+            // The engine's own sites (`Expr::sites`, `VOLCANO_FIELD`) have a point at its middle.
+            let seed = fixed::seed32(f.seed, salt::VOLCANOES);
+            let site = fixed::site(seed, x * 16, z * 16, q4(VOLCANO_SPACING), q12(VOLCANO_CHANCE), q4(VOLCANO_RADIUS));
+            assert_eq!(site, 0, "volcano at {x} {z}: not on the engine's site");
+        }
+        volcanoes::set_on(false);
+        let none = volcanoes_near(&f, 0, 0, 12_000);
+        let flat = volcano_height(&f, sites[0].x * 16, sites[0].z * 16);
+        volcanoes::set_on(true);
+        assert!(none.is_empty() && flat == 0, "volcanoes off, still {} and {flat}", none.len());
+    }
+
+    /// The volcanoes' twin on the GPU reads the same sites: their table words.
+    #[test]
+    fn volcano_words_round_trip() {
+        let f = fields(1);
+        for v in volcanoes_near(&f, 0, 0, 12_000) {
+            let w = v.words();
+            assert_eq!([w[0], w[1], w[2], w[3], w[4], w[5]], [v.x, v.z, v.foot, v.height, v.crater, v.floor]);
         }
     }
 

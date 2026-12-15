@@ -620,6 +620,90 @@ fn bl_line_rivers(t: u32, x: i32, z: i32, land: i32) -> i32 {
     return ((min(goal - h0, 0)) * strength) >> 12u;
 }
 
+// ---- volcanoes (`land/volcanoes.rs`) ----
+
+fn bl_volcano_profile(kind: i32, s0: i32) -> i32 {
+    let s = clamp(s0, 0, ONE);
+    if (kind == 1) {
+        let a = ONE - ((s * s) >> 12u);
+        return (a * a) >> 12u;
+    }
+    let a = ONE - s;
+    return (a * a) >> 12u;
+}
+
+fn bl_volcano_wave(ux: i32, uz: i32, k: i32, c: i32, s: i32) -> i32 {
+    var re = c;
+    var im = s;
+    for (var i = 0; i < k; i++) {
+        let r = (re * ux - im * uz) >> 12u;
+        im = (re * uz + im * ux) >> 12u;
+        re = r;
+    }
+    return re;
+}
+
+// One volcano's words at `r` (`Volcano::words`) at (`x`, `z`) (Q4) on ground `base`:
+// `volcanoes::shape`.
+fn bl_volcano_shape(t: u32, r: u32, x: i32, z: i32, base: i32) -> i32 {
+    let ex = x - bl_w(t, r) * 16;
+    let ez = z - bl_w(t, r + 1u) * 16;
+    let foot = bl_w(t, r + 2u);
+    let height = bl_w(t, r + 3u);
+    let kind = bl_w(t, r + 7u);
+    let d = i32(bl_isqrt(u32(ex * ex + ez * ez)));
+    if (d >= foot) {
+        return 0;
+    }
+    let s = d * ONE / foot;
+    let sc = bl_w(t, r + 4u) * ONE / max(foot, 1);
+    let flr = bl_w(t, r + 5u);
+    if (s < sc) {
+        let sf = (sc * BL_VOLCANO_FLOOR) >> 12u;
+        if (s <= sf) {
+            return flr - base;
+        }
+        let rim = base + ((height * bl_volcano_profile(kind, sc)) >> 12u);
+        let tt = (s - sf) * ONE / max(sc - sf, 1);
+        let eased = (((tt * tt) >> 12u) * (3 * ONE - 2 * tt)) >> 12u;
+        return flr + (((rim - flr) * eased) >> 12u) - base;
+    }
+    let flank = (height * bl_volcano_profile(kind, s)) >> 12u;
+    let tt = (s - sc) * ONE / max(ONE - sc, 1);
+    let w = (4 * tt * (ONE - tt)) >> 12u;
+    let ux = ex * ONE / max(d, 1);
+    let uz = ez * ONE / max(d, 1);
+    let g = (3 * bl_volcano_wave(ux, uz, bl_w(t, r + 8u), bl_w(t, r + 9u), bl_w(t, r + 10u))
+        + 2 * bl_volcano_wave(ux, uz, bl_w(t, r + 11u), bl_w(t, r + 12u), bl_w(t, r + 13u))) / 5;
+    let amp = (height * BL_VOLCANO_RIBS) >> 12u;
+    return flank + ((((amp * w) >> 12u) * g) >> 12u);
+}
+
+// `volcanoes::add`: the highest of the cones whose foot holds (`x`, `z`) (Q4).
+fn bl_volcanoes(t: u32, x: i32, z: i32, base: i32) -> i32 {
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let at = u32(bl_w(t, BLT_VOLCANOES));
+    let n = bl_n(t, at);
+    var best = 0;
+    var found = false;
+    for (var k = 0u; k < n; k++) {
+        let r = at + 1u + k * BLT_VOLCANO;
+        let ex = bx - bl_w(t, r);
+        let ez = bz - bl_w(t, r + 1u);
+        let fb = bl_w(t, r + 2u) >> 4u;
+        if (abs(ex) > fb + 8 || abs(ez) > fb + 8 || ex * ex + ez * ez >= fb * fb + 64) {
+            continue;
+        }
+        let a = bl_volcano_shape(t, r, x, z, base);
+        if (!found || a > best) {
+            best = a;
+        }
+        found = true;
+    }
+    return best;
+}
+
 // ---- craters, tarns, streams ----
 
 fn bl_craters(t: u32, x: i32, z: i32, base: i32) -> i32 {
@@ -728,7 +812,9 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     if (bl_seed(t, BLS_EROSION_ON) != 0u) {
         erosion = bl_erode(t, x, z, below + mesa);
     }
-    let base = below + mesa + erosion;
+    let flat = below + mesa + erosion;
+    let volcano = bl_volcanoes(t, x, z, flat);
+    let base = flat + volcano;
     let canyons = bl_canyon_cut(t, x, z, base);
     var karst = bl_karst_sink(t, x, z, base);
     if (bl_area_karst(t, x, z) != 0) {
@@ -746,5 +832,5 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let before = land + rivers + craters;
     let tarns = bl_tarns(t, x, z, before);
     let streams = bl_streams(t, x, z, before + tarns);
-    return mesa + erosion + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
+    return mesa + erosion + volcano + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
 }

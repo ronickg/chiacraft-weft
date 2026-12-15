@@ -78,6 +78,7 @@ mod target_info;
 mod vehicles;
 mod video;
 mod video_costs;
+mod volcanoes;
 mod waterholes;
 mod waystones;
 mod weather;
@@ -194,6 +195,7 @@ fn init(r: &mut Registry) {
     growth::register(r);
     farming::register(r);
     fireflies::register(r);
+    volcanoes::register(r);
     wind_life::register(r);
     ley::register(r);
     waystones::register(r);

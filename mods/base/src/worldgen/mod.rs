@@ -48,6 +48,12 @@ pub fn register(r: &mut Registry) {
         .world();
     // Threads outside the land's callbacks (commands, events, ruins, waystones) read it live.
     base_api::land::erosion::in_game();
+    // Volcanoes (`notes/LAND_WONDERS.md`, step 1): cones, craters and their lava in the volcanic
+    // province, on by default; off takes the cones away (their flat old flows stay as lava plains).
+    r.config(&base_api::land::volcanoes::VOLCANOES)
+        .bool(true)
+        .world();
+    base_api::land::volcanoes::in_game();
     // Tags say what a biome is (spawning, decoration and mods ask these, not names).
     let (grass, foliage, water) = (&tints::GRASS, &tints::FOLIAGE, &tints::WATER);
     r.biome(&PLAINS)
