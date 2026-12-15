@@ -626,7 +626,13 @@ pub mod ahead {
             } else if dt > 0.0 {
                 // About a quarter second of smoothing at 60-240 fps.
                 let k = (dt / 0.25).min(1.0);
-                s.velocity = s.velocity.lerp(step / dt, k);
+                // Don't keep prioritizing terrain behind a braking or reversing player.
+                let v = step / dt;
+                let horizontal = DVec2::new(v.x, v.z);
+                let old = DVec2::new(s.velocity.x, s.velocity.z);
+                let reset = super::super::streaming::setting("core:stream_predict", 1.0) != 0.0
+                    && old.length_squared() > 16.0 && (horizontal.length_squared() < 1.0 || horizontal.dot(old) < 0.0);
+                s.velocity = if reset { DVec3::ZERO } else { s.velocity.lerp(v, k) };
             }
         }
         s.at = Some((now, cam));
@@ -10737,6 +10743,36 @@ impl Lod {
             })
             .collect();
         log::debug!(target: "load", "lod levels ahead at {:.0} {:.0}: {}", cam.x, cam.y, bands.join(" | "));
+    }
+
+    /// Cheap, fixed-size sampling for frame traces, including stationary turns.
+    /// Probe the view rather than velocity. This measures residency, not visible pixels.
+    pub(super) fn trace_cover(&self, camera: &super::world_render::Camera, view: i32) -> [usize; 3] {
+        use glam::DVec2;
+        let mut counts = [0; 3];
+        if self.mask.is_empty() || view <= 0 {
+            return counts;
+        }
+        let cam = DVec2::new(camera.pos.x, camera.pos.z);
+        let f = camera.forward();
+        let Some(dir) = DVec2::new(f.x as f64, f.z as f64).try_normalize() else { return counts };
+        for side in [-0.4, 0.0, 0.4] {
+            let ray = (dir + DVec2::new(-dir.y, dir.x) * side).normalize();
+            for step in 1..=view.min(8) {
+                let p = cam + ray * f64::from(step * 16);
+                let col = (p / 16.0).floor().as_ivec2();
+                if self.column_ground_shown(col) {
+                    counts[0] += 1;
+                } else {
+                    let covered = (0..=self.max_level).any(|level| {
+                        let n = (CELLS << level) as f64;
+                        self.frontier.contains(&TileKey { level, x: (p.x / n).floor() as i32, z: (p.y / n).floor() as i32 })
+                    });
+                    counts[if covered { 1 } else { 2 }] += 1;
+                }
+            }
+        }
+        counts
     }
 
     fn log_ahead(&self, world: &super::world::ClientWorld, camera: &super::world_render::Camera, aspect: f32, view: i32, reach: i32) {

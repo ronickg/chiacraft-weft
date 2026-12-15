@@ -1444,6 +1444,14 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:saved_ahead", ck::INT, 2.0, 0.0, 2.0, 1.0),
         // How far ahead (ms of the flight) the loading queues look (`client::lod::ahead`; 0: none), live.
         number("core:load_ahead_ms", ck::INT, 400.0, 0.0, 1000.0, 50.0),
+        // Near GPU generation. 0 = legacy, 1 = measure proposed limits only, 2 = enforce.
+        number("core:stream_admission", ck::INT, 2.0, 0.0, 2.0, 1.0),
+        number("core:stream_predict", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // Optional uploads only. Critical edits, first near meshes and slot invalidations bypass these.
+        number("core:stream_uploads", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        number("core:stream_tint_ms", ck::FLOAT, 0.5, 0.05, 5.0, 0.05),
+        number("core:stream_tint_kib", ck::INT, 256.0, 16.0, 4096.0, 16.0),
+        number("core:stream_mesh_kib", ck::INT, 2048.0, 64.0, 32768.0, 64.0),
         // chiacraft (mesh-once, 12-06): a cube already drawn and marked again for a new mesh waits until
         // no mark came for this long (at most four times it), so neighbours arriving one by one
         // make one new mesh (`client::world` `settling`; 0: at once, as before), live.

@@ -1,0 +1,73 @@
+# Disposable copy of the island save. Use --animate-script, --frame-trace and --view 16.
+chat /tk mode spectator
+loaded
+until warmed within 600
+chat /rule core:mob_spawning 0
+chat /rule base:mc_leaf_colours on
+chat /season summer 8
+chat /tk mode spectator
+set_config core:fov 70
+set_config core:mc_leaves 1
+set_config core:fps_limit 60
+set_config core:vsync 0
+set_config core:render_scale 1
+set_config base:fx_dof 0
+chat /weather clear 99999
+chat /tp 942.5 258 22.5
+wait 1
+loaded
+look 270 -15
+chat /time set 7000
+lod_settled 260
+wait 2
+via 1602.5 206 22.5 270 -23
+via 2262.5 211 22.5 270 -7
+via 2922.5 299 22.5 270 -35
+via 3582.5 202 22.5 270 -17
+rec stream outbound begin
+travel 12 linear
+rec stream outbound end
+rec stream turn begin
+glide 90 -9 2
+rec stream turn end
+wait 1
+via 2678.5 274 -198 107 -36
+via 1764.5 374 -128 88 -40
+via 942.5 258 22.5 82 -13
+rec stream return begin
+travel 12 linear
+rec stream return end
+glide 270 -15 2
+wait 1
+lod_settled 120
+chat /time set 7000
+look 270 -15
+wait 2
+rec stream pan begin
+glide 90 -9 6
+rec stream pan end
+wait 1
+glide 270 -15 6
+wait 1
+chat /time set 7000
+wait 2
+via 1602.5 206 22.5 270 -23
+via 2262.5 211 22.5 270 -7
+via 2922.5 299 22.5 270 -35
+via 3582.5 202 22.5 270 -17
+rec stream outbound-repeat begin
+travel 12 linear
+rec stream outbound-repeat end
+rec stream turn-repeat begin
+glide 90 -9 6
+rec stream turn-repeat end
+wait 1
+via 2678.5 274 -198 107 -36
+via 1764.5 374 -128 88 -40
+via 942.5 258 22.5 82 -13
+rec stream return-repeat begin
+travel 12 linear
+rec stream return-repeat end
+glide 270 -15 6
+wait 1
+quit

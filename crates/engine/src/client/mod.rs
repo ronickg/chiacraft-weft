@@ -29,6 +29,7 @@ pub mod sky;
 pub mod sky_map;
 pub mod soft_clouds;
 pub mod stack_look;
+mod streaming;
 mod structure_effects;
 pub mod terrain;
 pub mod terrain_gpu;
@@ -1121,6 +1122,7 @@ pub struct Client {
     /// Makes the world in view from the seed (`terrain`); the server's cubes go through it.
     pub terrain: terrain::TerrainHandle,
     pub gpu_terrain: terrain_gpu::GpuTerrain,
+    stream_uploads: streaming::Uploads,
     /// Distant terrain beyond the view.
     pub(crate) lod: lod::Lod,
     seed: u64,
@@ -1677,6 +1679,7 @@ impl Client {
             terrain: terrain::spawn(gpu_tx, gpu_on.clone()),
             lod: lod::Lod::new(gpu_terrain.lod_tx.clone(), cache_dir.join("lod"), gpu_terrain.lod_shader),
             gpu_terrain,
+            stream_uploads: Default::default(),
             seed: 0,
             terrain_resets: 0,
             terrain_view: (IVec3::MAX, 0),
@@ -1957,7 +1960,7 @@ impl Client {
     /// first, at most `core:ho_column_cap` columns and `core:ho_column_frame_ms` a frame (0: all). So a tree's ground, trunk and
     /// crown cubes appear in one frame, not one by one as the budget let them (family (f), near
     /// build-up). Off: what waits goes back to the budgeted queue.
-    fn column_uploads(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, center: IVec3) {
+    fn column_uploads(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, center: IVec3, byte_cap: usize) {
         if self.col_wait.is_empty() {
             self.col_stats.log();
             return;
@@ -2004,7 +2007,15 @@ impl Client {
             if cap > 0 && columns >= cap || !budget.is_zero() && columns > 0 && t.elapsed() >= budget {
                 break;
             }
+            // Keep each handoff atomic. Permit the first whole column even
+            // if it exceeds the byte cap, otherwise it can block forever.
+            let bytes = self.col_wait.get(&col).map_or(0, |(_, rs)| rs.iter().map(streaming::mesh_bytes).sum::<usize>());
+            if columns > 0 && self.stream_uploads.mesh_bytes + bytes > byte_cap {
+                self.stream_uploads.limited = true;
+                break;
+            }
             let Some((since, rs)) = self.col_wait.remove(&col) else { continue };
+            self.stream_uploads.mesh_bytes += bytes;
             if rs.is_empty() {
                 continue;
             }
@@ -2018,6 +2029,7 @@ impl Client {
                 }
             }
         }
+        self.stream_uploads.mesh_us += t.elapsed().as_micros();
         self.col_stats
             .frame(columns, t.elapsed(), self.col_wait.len());
         self.col_stats.log();
@@ -3329,7 +3341,19 @@ impl Client {
         log::info!(target: "load", "textures preloaded: {n} in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
     }
 
+    pub(crate) fn trace_streaming(&self, id: u64) {
+        let cover = self.lod.trace_cover(&self.render_camera(), self.view_radius);
+        self.gpu_terrain.admission.trace(id, &self.stream_uploads, self.meshes.len(), self.col_wait.len(), cover);
+    }
+
     fn upload_meshes(&mut self, gpu: &mut dyn Backend, textures: &GameTextures) {
+        self.stream_uploads = Default::default();
+        let paced = streaming::setting("core:stream_uploads", 1.0) != 0.0;
+        let mesh_cap = if paced {
+            streaming::setting("core:stream_mesh_kib", 2048.0) as usize * 1024
+        } else {
+            usize::MAX
+        };
         let p = crate::diag::part("textures and tint tiles");
         self.preload_block_textures(gpu, textures);
         cube_times::tick();
@@ -3344,12 +3368,16 @@ impl Client {
         }
         drop(p);
         let p = crate::diag::part("tints");
-        for (col, tints) in self
-            .world
-            .take_tints(glam::IVec2::new(center.x, center.z), reach)
-        {
-            self.render.upload_tints(gpu, col, &tints);
-        }
+        let tints_start = Instant::now();
+        let renderer = &mut self.render;
+        self.world.take_tints(
+            glam::IVec2::new(center.x, center.z),
+            reach,
+            paced,
+            &mut self.stream_uploads,
+            |col, tints, clear| renderer.upload_tints(gpu, col, tints, clear, paced),
+        );
+        self.stream_uploads.read_us = tints_start.elapsed().as_micros().saturating_sub(self.stream_uploads.write_ns / 1000);
         drop(p);
         let p = crate::diag::part("view and glow");
         if self.has_world() && self.terrain_view != (center, self.view_radius) {
@@ -3405,7 +3433,9 @@ impl Client {
         // layer. The wait itself only moves up from "prepare uploads" in the same frame.
         if !now.is_empty() && near_stage_first() {
             let _p = crate::diag::part("prepare uploads (near)");
+            let start = Instant::now();
             gpu.prepare_uploads();
+            self.stream_uploads.prepare_us += start.elapsed().as_micros();
         }
         let probe = near_probe();
         let (n, mut faces, mut quads, mut fresh) = (now.len(), 0usize, 0usize, 0usize);
@@ -3454,7 +3484,7 @@ impl Client {
         }
         drop(p);
         let p = crate::diag::part("uploads by column");
-        self.column_uploads(gpu, textures, center);
+        self.column_uploads(gpu, textures, center, mesh_cap);
         drop(p);
         let p = crate::diag::part("pit log");
         // chiacraft (lod-ab, 12-01, `core:pit_log`): the sky rectangles at view 32. Every 6th frame,
@@ -3541,6 +3571,7 @@ impl Client {
             let _p = crate::diag::part("prepare uploads");
             let t = Instant::now();
             gpu.prepare_uploads();
+            self.stream_uploads.prepare_us += t.elapsed().as_micros();
             // chiacraft (lod-ab): a long wait for the GPU, with the GPU parts of the last frame it
             // finished (`GPU_PARTS` order) and their total, on the frame channel.
             let ms = t.elapsed().as_secs_f32() * 1000.0;
@@ -3559,13 +3590,30 @@ impl Client {
                 .sort_by_cached_key(|r| terrain_gpu::cube_score(r.pos, points));
         }
         let start = Instant::now();
-        while start.elapsed() < self.upload_budget {
+        // Columns and optional remeshes share this frame's allocation. Make
+        // progress in both queues even when one whole column used the budget.
+        let mut remaining = self.upload_budget;
+        if paced {
+            let used = self.stream_uploads.mesh_us + self.stream_uploads.read_us + self.stream_uploads.write_ns / 1000;
+            remaining = remaining.saturating_sub(std::time::Duration::from_micros(used as u64));
+        }
+        let mut uploaded_one = false;
+        while start.elapsed() < remaining || (!uploaded_one && start.elapsed() < self.upload_budget) {
             let Some(r) = self.meshes.pop_front() else { break };
             if self.world.current(&r) {
+                let bytes = streaming::mesh_bytes(&r);
+                if uploaded_one && self.stream_uploads.mesh_bytes + bytes > mesh_cap {
+                    self.meshes.push_front(r);
+                    self.stream_uploads.limited = true;
+                    break;
+                }
+                self.stream_uploads.mesh_bytes += bytes;
                 self.render.upload_cube(gpu, textures, &r);
                 self.world.mark_shown(r.pos);
+                uploaded_one = true;
             }
         }
+        self.stream_uploads.mesh_us += start.elapsed().as_micros();
         self.spent += start.elapsed().as_secs_f64();
         for (&id, entity) in &mut self.entities {
             let Some(space) = entity.structure.as_mut() else { continue };

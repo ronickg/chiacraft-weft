@@ -651,6 +651,18 @@ impl GpuMarkers {
     }
 }
 
+/// Host elapsed times for reclaiming a submission slot. These intervals can
+/// overlap GPU work. A zero previous_id means the prior query was unavailable.
+pub struct SlotTiming {
+    pub slot: usize,
+    pub previous_id: u64,
+    pub fence_us: u128,
+    pub stage_us: u128,
+    pub reset_us: u128,
+    pub retire_us: u128,
+    pub early_writes: usize,
+}
+
 /// Non-overlapping intervals between marks. Probes subdivide these intervals.
 #[derive(Default)]
 pub struct GpuProfile {
@@ -1043,6 +1055,9 @@ pub trait Backend: Send {
         self.gpu_profile().map_or(&[], |p| p.parts.as_slice())
     }
     fn gpu_profile(&self) -> Option<&GpuProfile> {
+        None
+    }
+    fn take_slot_timing(&mut self) -> Option<SlotTiming> {
         None
     }
     /// The temporal upscaler [`Cmd::Upscale`] runs, if any (none by default: the engine's own

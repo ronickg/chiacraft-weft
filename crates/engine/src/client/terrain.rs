@@ -669,6 +669,11 @@ pub fn left_behind(pos: IVec3) -> bool {
     radius > 0 && (IVec2::new(pos.x, pos.z) - center).length_squared() > (radius + 2) * (radius + 2)
 }
 
+pub(super) fn drop_counts() -> [u64; 4] {
+    let [queued, unpacked, finishing] = CUBES_DROPPED.each_ref().map(|n| n.load(Ordering::Relaxed));
+    [queued, unpacked, finishing, CUBES_RELEASED.load(Ordering::Relaxed)]
+}
+
 /// Tells the terrain thread a job was dropped (`stage`: 0 queue, 1 unpacking, 2 finishing).
 pub fn drop_job(done: &Sender<Made>, epoch: u64, pos: IVec3, stage: usize) {
     CUBES_DROPPED[stage].fetch_add(1, Ordering::Relaxed);
@@ -1645,6 +1650,7 @@ impl Terrain {
                 super::cube_times::stamp_all(on_gpu.iter().copied(), super::cube_times::Stage::Custom);
                 for pos in on_gpu {
                     let _ = gpu.send(super::terrain_gpu::Job {
+                        ticket: None,
                         epoch,
                         dim,
                         seed,

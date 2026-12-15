@@ -5784,9 +5784,18 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
                 log::debug!(target: "frame", "world drawn: {} cubes, {}k faces, {}k distant quads", w.drawn, w.faces_drawn / 1000, w.lod_drawn / 1000);
             }
         }
+        let tracing = api::launch_options().contains_key("frame-trace") && r.frame_no > 0;
+        let slot = if tracing { r.gpu.take_slot_timing() } else { None };
         let profile = r.gpu.gpu_profile();
-        if api::launch_options().contains_key("frame-trace") && r.frame_no > 0 {
+        if tracing {
             crate::bench::trace(r.frame_no, dt, &r.prof_last, profile);
+            // The client just recorded the next submission. FLIGHT1's elapsed
+            // CPU phases refer to the previous one and arrive one row later.
+            g.client.trace_streaming(r.list.frame_id);
+            if let Some(t) = slot {
+                log::info!(target: "frame", "SLOT1 {} slot={} previous={} fence_us={} stage_us={} reset_us={} retire_us={} early_writes={}",
+                    r.list.frame_id, t.slot, t.previous_id, t.fence_us, t.stage_us, t.reset_us, t.retire_us, t.early_writes);
+            }
         }
         r.diag.frame(&crate::diag::FrameSample {
             frame_ms: dt as f32 * 1000.0,

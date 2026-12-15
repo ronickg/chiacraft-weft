@@ -1375,6 +1375,8 @@ pub struct WorldRenderer {
     tint_tiles: u32,
     tint_clock: std::time::Instant,
     water_tints: Vec<Option<(IVec2, [u32; 256])>>,
+    // Direct-mapped by GPU slot. Collisions only lose a chance to skip a write.
+    tint_cache: Vec<Option<(IVec2, Box<[u32]>)>>,
     tex_info: BufferId,
     anim: BufferId,
     /// Block shader slot per texture id (`shader_table`).
@@ -1749,6 +1751,7 @@ impl WorldRenderer {
             tint_tiles: 0,
             tint_clock: std::time::Instant::now(),
             water_tints: Vec::new(),
+            tint_cache: Vec::new(),
             tex_info,
             anim,
             glow: textures.glow_buffer(),
@@ -3585,6 +3588,8 @@ impl WorldRenderer {
         let words = 256 * crate::content::content().tint_kinds.len();
         let size = (self.biome_table.len() + (tiles * tiles) as usize * (words + 259)) * 4;
         self.water_tints = vec![None; (tiles * tiles) as usize];
+        let entries = (4 * 1024 * 1024 / (words.max(1) * 4)).max(1);
+        self.tint_cache = vec![None; entries.min(self.water_tints.len())];
         self.biomes = gpu.create_buffer(size as u64, usage::STORAGE, "biomes");
         gpu.write_buffer(self.biomes, 0, bytemuck::cast_slice(&self.biome_table));
         // Zero marks a block without blended colors yet.
@@ -3603,21 +3608,34 @@ impl WorldRenderer {
         self.biome_table = table;
     }
 
-    pub fn upload_tints(&mut self, gpu: &mut dyn Backend, col: glam::IVec2, tints: &super::world::ColumnTints) {
+    pub(super) fn upload_tints(
+        &mut self, gpu: &mut dyn Backend, col: IVec2, tints: Box<[u32]>, clear: bool, cache: bool,
+    ) -> usize {
         let t = self.tint_tiles as i32;
         let slot = (col.x.rem_euclid(t) + col.y.rem_euclid(t) * t) as usize;
-        gpu.write_buffer(self.biomes, ((self.biome_table.len() + slot * tints.len()) * 4) as u64, bytemuck::cast_slice(tints));
+        let index = slot % self.tint_cache.len();
+        let cached = &mut self.tint_cache[index];
+        if cache && !clear && cached.as_ref().is_some_and(|(owner, prev)| *owner == col && prev == &tints) {
+            return 0;
+        }
+        let bytes = tints.len() * 4;
+        gpu.write_buffer(self.biomes, ((self.biome_table.len() + slot * tints.len()) * 4) as u64, bytemuck::cast_slice(&tints));
         // Neighbours arriving can change the blend after a column is visible.
         // Repeated identical uploads must not restart the fade. A cleared or
         // reassigned slot starts from the face's own tint, never its old owner.
         let kinds = tints.len() / 256;
         let water = std::array::from_fn(|i| if kinds >= 3 { tints[i * kinds + 2] } else { 0 });
+        let words = tints.len();
+        *cached = (cache && !clear).then_some((col, tints));
         let last = &mut self.water_tints[slot];
+        if clear {
+            *last = None;
+        }
         let mut history = [0u32; 259];
         if let Some((owner, old)) = last {
             if *owner == col {
                 if *old == water {
-                    return;
+                    return bytes;
                 }
                 history[3..].copy_from_slice(old);
             }
@@ -3626,8 +3644,9 @@ impl WorldRenderer {
         history[0] = col.x as u32;
         history[1] = col.y as u32;
         history[2] = self.tint_clock.elapsed().as_millis() as u32;
-        let at = self.biome_table.len() + (t * t) as usize * tints.len() + slot * history.len();
+        let at = self.biome_table.len() + (t * t) as usize * words + slot * history.len();
         gpu.write_buffer(self.biomes, (at * 4) as u64, bytemuck::cast_slice(&history));
+        bytes + history.len() * 4
     }
 
     /// (chiacraft) The light-giving blocks of one drawn world cube, as its mesh lists them

@@ -318,6 +318,9 @@ type TintAround = [Option<Option<crate::world::cube::Biomes>>; 9];
 /// blended with `into_par_iter` from the frame thread, which then waited for the shared pool: while
 /// meshing kept every worker busy, 28-59 ms on the Mac when sprinting across cube borders at Ultra.
 struct TintWorker {
+    // One snapshot per column. Dirty while pending means its inputs changed
+    // again, so the completed snapshot must never reach the renderer.
+    pending: FxHashSet<IVec2>,
     tx: Sender<TintJob>,
     rx: Receiver<(IVec2, u32, Box<ColumnTints>)>,
     /// Sent and not yet taken back.
@@ -340,7 +343,7 @@ impl TintWorker {
             })
             .map_err(|e| log::error!("tints thread: {e}; blending on the frame thread"))
             .ok()?;
-        Some(TintWorker { tx, rx, out: 0 })
+        Some(TintWorker { tx, rx, out: 0, pending: FxHashSet::default() })
     }
 }
 
@@ -915,6 +918,9 @@ impl ClientWorld {
         self.tints_dirty.clear();
         self.tints_new.clear();
         self.tint_gen = self.tint_gen.wrapping_add(1);
+        if let Some(worker) = &mut self.tint_worker {
+            worker.pending.clear();
+        }
         self.batches.clear();
         self.settle.clear();
         self.batch_settling.clear();
@@ -1241,6 +1247,12 @@ impl ClientWorld {
                 c.unshown = c.unshown.saturating_sub(u32::from(!was_shown));
                 if c.cubes == 0 {
                     self.columns.remove(&col);
+                    // Unloading changes the blend at adjacent edges as well.
+                    for z in -1..=1 {
+                        for x in -1..=1 {
+                            self.tints_dirty.insert(col + IVec2::new(x, z));
+                        }
+                    }
                 }
             }
             self.ready.remove(&pos);
@@ -1523,7 +1535,25 @@ impl ClientWorld {
     /// Recomputes the blended colors of columns whose biomes or neighbors changed. Only columns
     /// at most `reach` from `center` are done: the GPU keeps a window of 2 reach + 1 columns, and
     /// cubes of an area the player just left would overwrite the ones around them.
-    pub fn take_tints(&mut self, center: IVec2, reach: i32) -> Vec<(IVec2, Box<ColumnTints>)> {
+    pub(super) fn take_tints(
+        &mut self,
+        center: IVec2,
+        reach: i32,
+        paced: bool,
+        stats: &mut super::streaming::Uploads,
+        mut upload: impl FnMut(IVec2, Box<ColumnTints>, bool) -> usize,
+    ) {
+        let start = Instant::now();
+        let budget = Duration::from_secs_f64(super::streaming::setting("core:stream_tint_ms", 0.5) / 1000.0);
+        let cap = super::streaming::setting("core:stream_tint_kib", 256.0) as usize * 1024;
+        let max_write = (256 * content().tint_kinds.len() + 259) * 4;
+        let mut write = |c, t, clear, stats: &mut super::streaming::Uploads| {
+            let t0 = Instant::now();
+            let bytes = upload(c, t, clear);
+            stats.write_ns += t0.elapsed().as_nanos();
+            stats.bytes += bytes;
+            stats.skipped += usize::from(bytes == 0);
+        };
         if !tint_thread() {
             // As before: the frame thread blends on the shared pool and waits for it.
             if let Some(w) = self.tint_worker.take() {
@@ -1538,45 +1568,63 @@ impl ClientWorld {
             self.tint_worker = TintWorker::start();
         }
         let in_reach = |c: IVec2| (c - center).abs().max_element() <= reach;
-        let mut done = Vec::new();
         // chiacraft (lod-flight, 12-07, review #10): a new column's slot zeroed first, so its blocks take
         // their biome's own color (`tint_color`'s table) until the blend comes, not the colors of a column
         // from the far side of the view that had the slot (a color pop at the cube front, and after a
         // teleport). Blends that come this frame are uploaded after it.
         if !self.tints_new.is_empty() {
             let zero: Box<ColumnTints> = vec![0u32; 256 * content().tint_kinds.len()].into_boxed_slice();
-            for c in std::mem::take(&mut self.tints_new) {
-                if in_reach(c) && self.columns.contains_key(&c) {
-                    done.push((c, zero.clone()));
+            self.tints_new.retain(|&c| {
+                if !self.columns.contains_key(&c) {
+                    return false;
                 }
-            }
+                if !in_reach(c) {
+                    return true;
+                }
+                write(c, zero.clone(), true, stats);
+                false
+            });
         }
         // chiacraft (tint-stall, 12-06): what the tints thread blended since. One that left the
         // window meanwhile would land on another column's slot: it is blended again when back.
         if let Some(w) = &mut self.tint_worker {
-            for (col, generation, t) in w.rx.try_iter() {
+            // Leave excess results in the bounded-by-outstanding channel.
+            // Permit one result even after a large set of mandatory clears.
+            let mut drained = 0;
+            while !paced || drained == 0 || (start.elapsed() < budget && stats.bytes + max_write <= cap) {
+                let Ok((col, generation, t)) = w.rx.try_recv() else { break };
+                drained += 1;
                 w.out -= 1;
-                if generation != self.tint_gen || !self.columns.contains_key(&col) {
+                if generation != self.tint_gen {
+                    stats.stale += 1;
                     continue;
                 }
-                if in_reach(col) {
-                    done.push((col, t));
+                w.pending.remove(&col);
+                if !self.columns.contains_key(&col) || self.tints_dirty.contains(&col) {
+                    stats.stale += 1;
+                } else if in_reach(col) {
+                    write(col, t, false, stats);
                 } else {
                     self.tints_dirty.insert(col);
                 }
             }
         }
         let room = match &self.tint_worker {
+            // Bound the worker lead as well as the drain, so old snapshots
+            // cannot fill dozens of frames ahead of new near columns.
+            Some(w) if paced => TINTS_OUT.min(3 * (cap / max_write).max(1)).saturating_sub(w.out),
             Some(w) => TINTS_OUT.saturating_sub(w.out),
+            None if paced => TINTS_PER_FRAME.min((cap.saturating_sub(stats.bytes) / max_write).max(1)),
             None => TINTS_PER_FRAME,
         };
+        let worker = &self.tint_worker;
         let columns = &self.columns;
         self.tints_dirty.retain(|c| columns.contains_key(c));
         let mut cols: Vec<IVec2> = self
             .tints_dirty
             .iter()
             .copied()
-            .filter(|&c| in_reach(c))
+            .filter(|&c| in_reach(c) && worker.as_ref().is_none_or(|w| !w.pending.contains(&c)))
             .collect();
         // chiacraft (lod-flight, 12-07, review #10): nearest the player first (they were sent in hash order).
         if cols.len() > room && tints_cleared() {
@@ -1588,39 +1636,41 @@ impl ClientWorld {
             self.tints_dirty.remove(c);
         }
         if cols.is_empty() {
-            return done;
+            stats.pending = worker.as_ref().map_or(0, |w| w.out);
+            return;
         }
         let tints = self.tints.as_ref().map(|t| Arc::new(t.clone()));
-        let job = |w: &Self, c: IVec2| -> TintJob {
+        let generation = self.tint_gen;
+        let job = |c: IVec2| -> TintJob {
             let around = std::array::from_fn(|i| {
-                w.columns
+                columns
                     .get(&(c + IVec2::new(i as i32 % 3 - 1, i as i32 / 3 - 1)))
                     .map(|col| col.biomes.clone())
             });
-            (c, w.tint_gen, around, tints.clone())
+            (c, generation, around, tints.clone())
         };
-        match &self.tint_worker {
+        match &mut self.tint_worker {
             Some(w) => {
-                for &c in &cols {
-                    if w.tx.send(job(self, c)).is_err() {
+                for c in cols {
+                    if w.tx.send(job(c)).is_ok() {
+                        w.pending.insert(c);
+                        w.out += 1;
+                    } else {
                         self.tints_dirty.insert(c);
                     }
                 }
-                let sent = cols.len();
-                if let Some(w) = &mut self.tint_worker {
-                    w.out += sent;
-                }
+                stats.pending = w.out;
             }
             None => {
-                let jobs: Vec<TintJob> = cols.into_iter().map(|c| job(self, c)).collect();
-                done.extend(
-                    jobs.into_par_iter()
-                        .map(|(c, _, around, t)| (c, blend_tints(&around, t.as_deref().map(|t| t.as_slice()))))
-                        .collect::<Vec<_>>(),
-                );
+                let jobs: Vec<TintJob> = cols.into_iter().map(job).collect();
+                let done: Vec<_> = jobs.into_par_iter()
+                    .map(|(c, _, around, t)| (c, blend_tints(&around, t.as_deref().map(|t| t.as_slice()))))
+                    .collect();
+                for (c, t) in done {
+                    write(c, t, false, stats);
+                }
             }
         }
-        done
     }
 
     /// `u32::MAX` when not loaded.

@@ -1,5 +1,7 @@
 # Fast terrain checks
 
+For paired, shader-free streaming measurements see [the flight protocol](streaming.md).
+
 Use Python 3 and the normal Rust build environment. From the checkout root, run
 
 ```sh

@@ -315,6 +315,7 @@ pub struct VulkanBackend {
     /// (384 on the Mali-G52), checked when a compute pipeline is made.
     max_invocations: u32,
     profile: GpuProfile,
+    slot_timing: Option<weft_render::SlotTiming>,
     /// Where `begin_frame`'s and `end_frame`'s time goes (waiting for the GPU, `vkAcquireNextImageKHR`,
     /// recording, `vkQueueSubmit`, `vkQueuePresentKHR`), logged each second (`log_submit`):
     /// whether the frame waits for the GPU, for the display or works.
@@ -1171,6 +1172,7 @@ impl VulkanBackend {
                 ts_period: props.limits.timestamp_period,
                 max_invocations: props.limits.max_compute_work_group_invocations,
                 profile: GpuProfile::default(),
+                slot_timing: None,
                 submit_split: SubmitSplit::default(),
                 upscaler,
                 rt: None,
@@ -1525,6 +1527,15 @@ impl VulkanBackend {
         }
         self.rt_slot_ready();
         let finished = std::time::Instant::now();
+        self.slot_timing = Some(weft_render::SlotTiming {
+            slot: self.slot,
+            previous_id: self.profile.id,
+            fence_us: (ready - started).as_micros(),
+            stage_us: (staged - ready).as_micros(),
+            reset_us: (reset - staged).as_micros(),
+            retire_us: (finished - reset).as_micros(),
+            early_writes: early,
+        });
         if finished - started >= std::time::Duration::from_millis(4) {
             let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
             log::debug!(target: "frame", "Vulkan slot {}: fence {:.2} ms, stage {:.2} ms ({early} writes), reset {:.2} ms, retire {:.2} ms ({retired} resources)",
@@ -4848,6 +4859,10 @@ impl Backend for VulkanBackend {
 
     fn request_capture(&mut self) {
         self.capture_requested = true;
+    }
+
+    fn take_slot_timing(&mut self) -> Option<weft_render::SlotTiming> {
+        self.slot_timing.take()
     }
 
     fn gpu_profile(&self) -> Option<&GpuProfile> {
