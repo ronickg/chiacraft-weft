@@ -5767,6 +5767,18 @@ pub(crate) fn imported(dim: u32) -> bool {
 }
 
 // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
+type Ranked = (u8, f64, bool, usize, TileKey, bool);
+
+/// Only capacity survives a selection. A different view or a newly ready
+/// sibling can change any priority, even for tiles that have not moved.
+#[derive(Default)]
+struct RankScratch {
+    drawn: FxHashMap<TileKey, Option<TileKey>>,
+    boxes: FxHashMap<TileKey, (bool, f64)>,
+    ranked: Vec<Ranked>,
+    chain: Vec<TileKey>,
+}
+
 pub struct Lod {
     /// The land's height at the camera's column, kept while it stays in it.
     ground: Option<((u32, IVec2), i32)>,
@@ -13672,17 +13684,17 @@ impl Lod {
     /// or not, and its size over its distance, biggest first, then those under boxes off screen the same way. An L7 box over ground 250 b away is the worst error on
     /// screen; refining a 4 km tile far out the least. Only the first `take` are put in order (a partial
     /// select: the laptop's 3x stutter tracks the pick's ms a frame, Manager 12-11).
-    fn error_ranked(&self, view: LodView, heights: (f64, f64), take: usize) -> Vec<AskOrder> {
+    fn rank_requests(&self, view: LodView, heights: (f64, f64), take: usize, scratch: &mut RankScratch) -> Vec<AskOrder> {
+        let RankScratch { drawn, boxes, ranked, chain } = scratch;
+        drawn.clear();
+        boxes.clear();
+        ranked.clear();
         let p = glam::DVec2::new(view.pos.x, view.pos.z);
         let planes = super::world_render::projection_planes(view.projection);
         // Use the same lead segment as near meshing. Only the order changes:
         // keep the all-around tree and its memory limits intact on turns.
         let stretch = ahead::points();
         let moving = stretch.0.distance_squared(stretch.1) > (CELLS as f64).powi(2);
-        // The tile drawn over a key's area from it or above (None: nothing), filled on the way up.
-        let mut drawn: FxHashMap<TileKey, Option<TileKey>> = FxHashMap::default();
-        // Each drawn tile's (on screen, error), once.
-        let mut boxes: FxHashMap<TileKey, (bool, f64)> = FxHashMap::default();
         let judge = |k: TileKey| {
             let (o, size) = (k.origin(), k.size() as f64);
             // Through a narrow lens the dimension-wide height range makes
@@ -13703,19 +13715,13 @@ impl Lod {
             let flat = if moving { ahead_distance(k, stretch) } else { k.distance(p).0 };
             (in_planes(min, max, &planes), size / (flat * flat + dy * dy).sqrt().max(16.0))
         };
-        type Ranked = (u8, f64, bool, usize, TileKey, bool);
-        let mut ranked: Vec<Ranked> = Vec::new();
-        // Reuse the ancestor path across missing tiles on this pick.
-        let mut chain = Vec::new();
         for (rank, &key) in self.wanted.iter().enumerate() {
-            if self.pending.contains(&key) {
+            // Most of the wanted set is settled during a flight.
+            let again = !self.stale.is_empty() && self.stale.contains(&key);
+            if !again && self.ready.contains_key(&key) {
                 continue;
             }
-            if self.remake_retry.contains_key(&key) || self.remake_hold.contains_key(&key) {
-                continue;
-            }
-            let again = self.stale.contains(&key);
-            if self.ready.contains_key(&key) && !again {
+            if self.pending.contains(&key) || self.remake_retry.contains_key(&key) || self.remake_hold.contains_key(&key) {
                 continue;
             }
             // A stale tile is drawn where it stands only if it is drawn at all: one made stale in flight (the
@@ -13741,7 +13747,7 @@ impl Lod {
                         break Some(up);
                     }
                 };
-                for &k in &chain {
+                for &k in chain.iter() {
                     drawn.insert(k, found);
                 }
                 found
@@ -13778,9 +13784,24 @@ impl Lod {
         }
         ranked.sort_unstable_by(by);
         ranked
-            .into_iter()
+            .iter().copied()
             .map(|(class, error, _, rank, key, hole)| (rank, key, hole, Some((class, error as f32))))
             .collect()
+    }
+
+    fn error_ranked(&self, view: LodView, heights: (f64, f64), take: usize) -> Vec<AskOrder> {
+        let _rank = crate::diag::part("lod request: rank");
+        thread_local! {
+            static SCRATCH: std::cell::RefCell<RankScratch> = std::cell::RefCell::default();
+        }
+        SCRATCH.with_borrow_mut(|scratch| {
+            let result = self.rank_requests(view, heights, take, scratch);
+            // Do not retain panorama-sized allocations for normal play.
+            if scratch.ranked.capacity().max(scratch.boxes.capacity()).max(scratch.drawn.capacity()) > 32768 {
+                *scratch = RankScratch::default();
+            }
+            result
+        })
     }
 
     // tile-key: end skip
@@ -13801,6 +13822,13 @@ impl Lod {
         // the speed limit and the arrival cull (`backpressure`).
         let view = self.wanted_at;
         let coarse = view.map_or(0, |view| {
+            // tile-key: skip (request priority only)
+            // Error ranking bypasses the cover-first pass and fine quota.
+            // Without a speed limit there is no consumer of the fine split.
+            if backpressure::error_order() && backpressure::fine_speed() <= 0.0 {
+                return 0;
+            }
+            // tile-key: end skip
             let p = glam::DVec2::new(view.pos.x, view.pos.z);
             self.wanted
                 .iter()
@@ -13953,6 +13981,9 @@ impl Lod {
         let heights = self.heights_at;
         let hold_ms = import_hold_ms();
         let settle = column_settle();
+        // tile-key: skip (request diagnostics only)
+        let dispatch = crate::diag::part("lod request: dispatch");
+        // tile-key: end skip
         for (index, (rank, key, cover, ranked)) in order.into_iter().enumerate() {
             // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
             let preview_tile = index < preview_count;
@@ -14305,6 +14336,9 @@ impl Lod {
                 timing::busy(false, busy);
             });
         }
+        // tile-key: skip (request diagnostics only)
+        drop(dispatch);
+        // tile-key: end skip
         self.stale
             .retain(|k| self.ready.contains_key(k) || self.pending.contains(k));
         self.column_stale

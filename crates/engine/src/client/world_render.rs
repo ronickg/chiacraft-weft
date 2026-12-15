@@ -417,24 +417,34 @@ struct CoverCache {
     entries: FxHashMap<super::lod::TileKey, CoverEntry>,
     index: FxHashMap<IVec2, Vec<super::lod::TileKey>>,
     listed: usize,
+    // Reuse small reverse lists across column invalidations and mask shifts.
+    spare: Vec<Vec<super::lod::TileKey>>,
 }
 
 impl CoverCache {
     fn clear(&mut self) {
         self.entries.clear();
-        self.index.clear();
+        for (_, mut tiles) in self.index.drain() {
+            if self.spare.len() < 4096 && tiles.capacity() <= 16 {
+                tiles.clear();
+                self.spare.push(tiles);
+            }
+        }
         self.listed = 0;
     }
 
     /// Drops the entries resting on `cols`, adding the tiles whose entry went to `dropped` (`FarSignals`).
     fn forget(&mut self, cols: &[IVec2], dropped: &mut Vec<super::lod::TileKey>) {
         for col in cols {
-            if let Some(tiles) = self.index.remove(col) {
+            if let Some(mut tiles) = self.index.remove(col) {
                 self.listed -= tiles.len();
-                for t in tiles {
+                for t in tiles.drain(..) {
                     if self.entries.remove(&t).is_some() {
                         dropped.push(t);
                     }
+                }
+                if self.spare.len() < 4096 && tiles.capacity() <= 16 {
+                    self.spare.push(tiles);
                 }
             }
         }
@@ -443,8 +453,13 @@ impl CoverCache {
     fn insert(&mut self, key: super::lod::TileKey, e: CoverEntry) {
         use super::lod::Cover;
         let mut list = |col: IVec2| {
-            self.index.entry(col).or_default().push(key);
-            self.listed += 1;
+            let tiles = self.index.entry(col).or_insert_with(|| self.spare.pop().unwrap_or_default());
+            // A sibling column can invalidate the entry while this link survives.
+            // Only one link is needed to invalidate it again.
+            if tiles.len() > 16 || !tiles.contains(&key) {
+                tiles.push(key);
+                self.listed += 1;
+            }
         };
         match e.cover {
             Cover::Covered(first, last, _) => {

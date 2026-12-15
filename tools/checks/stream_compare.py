@@ -78,7 +78,7 @@ def score(rows, blocks, label, leg):
     return result
 
 
-def analyse(manifest_path, log):
+def analyse(manifest_path, log, *, probes=None):
     manifest = json.loads(manifest_path.read_text())
     if manifest.get("room") or manifest.get("sweep"):
         raise ValueError("separate scene diagnostics cannot be scored as a flight")
@@ -86,7 +86,7 @@ def analyse(manifest_path, log):
     states = graphics(log, pack, overrides)
     rows, scores, distance = [], [], 0
     label = manifest_path.stem
-    for group, blocks in read(log):
+    for group, blocks in read(log, probes=probes):
         for row in group:
             i = row["id"]
             state = states.get(i, {})
@@ -108,6 +108,32 @@ def write_csv(path, rows):
         writer = csv.DictWriter(f, list(dict.fromkeys(k for r in rows for k in r)))
         writer.writeheader()
         writer.writerows(rows)
+
+
+def bottlenecks(frames, probes):
+    """Separate a pass's typical cost from its cost on whole-frame outliers."""
+    groups = {"all": frames}
+    for row in frames:
+        groups.setdefault(row["leg"], []).append(row)
+    for leg, group in groups.items():
+        slow = sorted(group, key=lambda r: -r["frame"])[:math.ceil(len(group) / 100)]
+        for metric in ("frame", "cpu_ms", "gpu_ms", "update", "record", "submit"):
+            yield timing_row(leg, group, slow, "frame trace", metric, lambda r: r[metric])
+        labels = sorted({k for r in group for k in probes.get(r["id"], {})})
+        for key in labels:
+            yield timing_row(leg, group, slow, "GPU probe", key,
+                             lambda r: probes.get(r["id"], {}).get(key))
+
+
+def timing_row(leg, group, slow, source, name, sample):
+    # Conditional probes may be absent. Report coverage, never impute zero.
+    times = sorted(v for r in group if (v := sample(r)) is not None)
+    tail = [v for r in slow if (v := sample(r)) is not None]
+    return dict(run=group[0]["run"], leg=leg, source=source, metric=name,
+                frames=len(group), samples=len(times), mean_ms=fmean(times),
+                p99_ms=times[math.ceil(0.99 * len(times)) - 1], max_ms=times[-1],
+                slow_frames=len(slow), slow_samples=len(tail),
+                slow_mean_ms=fmean(tail) if tail else None)
 
 
 def compare_images(paths, output):
@@ -166,7 +192,9 @@ def main():
             parser.error(f"{route} changed since launch")
         if not route.read_text().startswith(ROUTE.read_text().rstrip().removesuffix("quit")):
             parser.error("timed route differs from the reference")
-        results, frames = analyse(manifest, log)
+        probes = {}
+        results, frames = analyse(manifest, log, probes=probes if meta["diagnostics"] else None)
+        write_csv(args.output / (manifest.stem + "-costs.csv"), list(bottlenecks(frames, probes)))
         scores.extend(results)
         if args.frames:
             write_csv(args.output / (manifest.stem + "-frames.csv"), frames)

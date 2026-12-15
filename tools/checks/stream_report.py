@@ -13,7 +13,7 @@ LEGS = ["outbound", "turn", "return", "pan", "outbound-repeat", "turn-repeat", "
 COUNTERS = "drop_queue drop_unpack drop_finish early made gone issued retired finished".split()
 
 
-def read(path, *, series="stream", required=LEGS):
+def read(path, *, series="stream", required=LEGS, probes=None):
     markers = re.compile(r"REC " + re.escape(series) + r" ([a-z0-9-]+) (begin|end)\b")
     cpu, gpu, stream, slots, setup = {}, {}, {}, {}, {}
     gaps, redraws = {}, {}
@@ -52,6 +52,17 @@ def read(path, *, series="stream", required=LEGS):
                     if source in gpu:
                         raise ValueError(f"duplicate GPU frame {source}")
                     gpu[source] = dict(zip(GPU, map(float, row[8:16]), strict=True))
+                    # The suffix belongs to the delayed GPU result, not the CPU
+                    # frame on this line. Multiple intervals can share a label.
+                    if probes is not None and len(row) > 16:
+                        values = {}
+                        for item in row[16:]:
+                            key, raw = item.split("=", 1)
+                            ms = float(raw)
+                            if not math.isfinite(ms) or ms < 0:
+                                raise ValueError(f"invalid probe {key} at {source}")
+                            values[key] = values.get(key, 0.0) + ms
+                        probes[source] = values
             if "RECORD1 " in line:
                 # Keep the nested spans intact. Labels can contain commas.
                 number, _, *detail = line.split("RECORD1 ", 1)[1].split(maxsplit=2)

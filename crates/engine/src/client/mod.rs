@@ -1146,6 +1146,8 @@ pub struct Client {
     /// chiacraft (lod-redesign part G, `core:ho_column`): first meshes held by column until every
     /// cube of the column here has one (`column_uploads`), and since when the column waits.
     col_wait: FxHashMap<glam::IVec2, (Instant, Vec<world::MeshResult>)>,
+    /// Empty buffers only. Cap both the number and size retained after a burst.
+    col_spare: Vec<Vec<world::MeshResult>>,
     /// chiacraft (part G): what `column_uploads` did since its last log line.
     col_stats: ColStats,
     pub fov: f32,
@@ -1688,6 +1690,7 @@ impl Client {
             terrain_view: (IVec3::MAX, 0),
             meshes: std::collections::VecDeque::new(),
             col_wait: FxHashMap::default(),
+            col_spare: Vec::new(),
             col_stats: ColStats::default(),
             terrain_left: None,
             budget: std::time::Duration::from_secs_f64(MIN_BUDGET),
@@ -1986,15 +1989,22 @@ impl Client {
         );
         let now = Instant::now();
         let world = &self.world;
+        let mut heights = Vec::new();
         let mut due: Vec<(i64, glam::IVec2, bool)> = self
             .col_wait
             .iter_mut()
             .filter_map(|(&col, (since, rs))| {
                 rs.retain(|r| world.current(r) && !world.shown(r.pos));
-                let mut have: Vec<IVec3> = rs.iter().map(|r| r.pos).collect();
-                have.sort_unstable_by_key(|p| (p.y, p.x, p.z));
-                have.dedup();
-                let whole = have.len() as u32 >= world.column_unshown(col);
+                // x/z are fixed by the queue key. Only count distinct heights
+                // when the column could actually be complete.
+                let needed = world.column_unshown(col) as usize;
+                let whole = rs.len() >= needed && (needed <= 1 || {
+                    heights.clear();
+                    heights.extend(rs.iter().map(|r| r.pos.y));
+                    heights.sort_unstable();
+                    heights.dedup();
+                    heights.len() >= needed
+                });
                 let late = now.duration_since(*since) >= wait;
                 (rs.is_empty() || whole || late).then(|| {
                     let d = (col - glam::IVec2::new(center.x, center.z))
@@ -2023,19 +2033,20 @@ impl Client {
                 self.stream_uploads.limited = true;
                 break;
             }
-            let Some((since, rs)) = self.col_wait.remove(&col) else { continue };
+            let Some((since, mut rs)) = self.col_wait.remove(&col) else { continue };
             self.stream_uploads.mesh_bytes += bytes;
-            if rs.is_empty() {
-                continue;
+            if !rs.is_empty() {
+                columns += 1;
+                self.col_stats.note(now.duration_since(since), whole, rs.len());
             }
-            columns += 1;
-            self.col_stats
-                .note(now.duration_since(since), whole, rs.len());
-            for r in rs {
+            for r in rs.drain(..) {
                 if self.world.current(&r) && !self.world.shown(r.pos) {
                     self.render.upload_cube(gpu, textures, &r);
                     self.world.mark_shown(r.pos);
                 }
+            }
+            if self.col_spare.len() < 256 && rs.capacity() <= 32 {
+                self.col_spare.push(rs);
             }
         }
         let us = t.elapsed().as_micros();
@@ -2060,6 +2071,7 @@ impl Client {
         self.wires.clear();
         self.meshes.clear();
         self.col_wait.clear();
+        self.col_spare.clear();
         self.landings.clear();
         self.weather_override = None;
         self.front = None;
@@ -3504,6 +3516,7 @@ impl Client {
         self.stream_uploads.near_upload_us = uploaded.as_micros();
         self.stream_uploads.near_count = n;
         self.stream_uploads.remesh_count = sent;
+        let routing = crate::diag::part("near mesh routing");
         for r in ahead.into_iter().rev() {
             self.meshes.push_front(r);
         }
@@ -3516,7 +3529,7 @@ impl Client {
                     let col = glam::IVec2::new(r.pos.x, r.pos.z);
                     self.col_wait
                         .entry(col)
-                        .or_insert_with(|| (Instant::now(), Vec::new()))
+                        .or_insert_with(|| (Instant::now(), self.col_spare.pop().unwrap_or_default()))
                         .1
                         .push(r);
                 }
@@ -3524,6 +3537,7 @@ impl Client {
         } else {
             self.meshes.extend(later);
         }
+        drop(routing);
         // chiacraft (NU1, `core:near_probe`): a near part past 5 ms says what it held.
         let ms = began.elapsed().as_secs_f32() * 1000.0;
         self.stream_uploads.near_us = began.elapsed().as_micros();
