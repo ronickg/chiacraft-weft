@@ -4246,9 +4246,12 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     r.gpu
         .latency_mark(weft_render::LatencyMark::SimulationStart);
     report_latency(r);
+    let tracing = api::launch_options().contains_key("frame-trace");
+    let latency_end = tracing.then(Instant::now);
     r.retired = None;
     // chiacraft: a fixed-clock capture steps exactly 1/fps (`chiacraft::capture`).
     r.capture.frame_start(&mut *r.gpu, &r.settings.run_dir, now);
+    let capture_end = tracing.then(Instant::now);
     let dt = r.capture.fixed_dt().unwrap_or((now - r.last).as_secs_f64());
     r.last = now;
     // WaitUntil can wake a little late on every frame. Keep the cadence for small
@@ -4259,6 +4262,7 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     });
     let scale = r.gui_scale();
     start_frame(r, opts, dt);
+    let start_end = tracing.then(Instant::now);
     let mut requests = Vec::new();
     let opening = r.opening_world.is_some() || r.entering.is_some();
     if !opening && !screen_keys_first(r, &mut requests) && r.input.pressed_key(Key::Code(KeyCode::Escape)) {
@@ -4349,6 +4353,18 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
         );
     }
     update_game(r, dt, now);
+    // prof[1] still holds elapsed time through the client update here. Below it
+    // becomes time *after* that update. Attribute slow setup to this submission,
+    // not to the previous FLIGHT1 row emitted at the end of this frame.
+    if let (Some(latency), Some(capture), Some(start)) = (latency_end, capture_end, start_end)
+        && r.game.is_some()
+        && r.prof[1] - r.prof[0] >= 1.0
+    {
+        let setup = (r.prof[1] - r.prof[0]) * 1000.0;
+        log::info!(target: "frame", "SETUP1 {} latency_us={} capture_us={} start_us={} settings_input_us={:.0}",
+            r.frame_no + 1, (latency - now).as_micros(), (capture - latency).as_micros(),
+            (start - capture).as_micros(), (setup - (start - now).as_secs_f32() * 1e6).max(0.0));
+    }
     // chiacraft (lod-ab): the steps after the client's update, each timed: a frame whose "ui"
     // part (the time from the client's update to the frame's start) took long names the step
     // (`diag::slow_main`; 11-30: 204-601 ms ui stalls in Ultra, dev and branch alike).
@@ -4472,9 +4488,15 @@ fn frame(r: &mut Running, opts: &Options, now: Instant) -> bool {
     }
     r.capture.after_present(&mut *r.gpu);
     r.prof[4] = t3.elapsed().as_secs_f32() * 1000.0;
-    report_frame(r, dt, now);
+    let report_start = tracing.then(Instant::now);
+    report_frame(r, dt, now, tracing);
     r.prof_last = r.prof;
     r.frame_end = Instant::now();
+    if let Some(start) = report_start
+        && r.frame_end - start >= Duration::from_millis(1)
+    {
+        log::info!(target: "frame", "REPORT1 {} report_us={}", r.list.frame_id, (r.frame_end - start).as_micros());
+    }
     if capture_now {
         save_screenshot(r);
     }
@@ -5772,7 +5794,7 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
     r.list.push(Cmd::EndPass);
 }
 
-fn report_frame(r: &mut Running, dt: f64, now: Instant) {
+fn report_frame(r: &mut Running, dt: f64, now: Instant, tracing: bool) {
     // chiacraft (farcost): the world pass's time for `core:lod_prepass` 2 (`bench::GPU_PARTS`' "world").
     if let Some(g) = r.game.as_mut()
         && let Some(&world) = r.gpu.gpu_times().get(3)
@@ -5791,12 +5813,16 @@ fn report_frame(r: &mut Running, dt: f64, now: Instant) {
                 log::debug!(target: "frame", "world drawn: {} cubes, {}k faces, {}k distant quads", w.drawn, w.faces_drawn / 1000, w.lod_drawn / 1000);
             }
         }
-        let tracing = api::launch_options().contains_key("frame-trace") && r.frame_no > 0;
+        let tracing = tracing && r.frame_no > 0;
         let slot = if tracing { r.gpu.take_slot_timing() } else { None };
         let profile = r.gpu.gpu_profile();
         if tracing {
             crate::bench::trace(r.frame_no, dt, &r.prof_last, profile);
             crate::diag::trace_update(r.frame_no, dt, r.prof_last[0]);
+            let gap = now.saturating_duration_since(r.frame_end);
+            if gap >= Duration::from_millis(1) {
+                log::info!(target: "frame", "GAP1 {} between_us={}", r.frame_no, gap.as_micros());
+            }
             // The client just recorded the next submission. FLIGHT1's elapsed
             // CPU phases refer to the previous one and arrive one row later.
             g.client.trace_streaming(r.list.frame_id);
