@@ -635,18 +635,34 @@ fn bliss_cloud_gather(clip: vec2<f32>, size: vec2<f32>, ref_d: f32) -> vec4<f32>
     let ratio = size / vec2<f32>(tsize);
     let dsize = vec2<i32>(textureDimensions(textures[u32(scene.behind.y)]));
     let home = vec2<i32>(clip / ratio);
-    let taps = array<vec2<i32>, 5>(vec2(0, 0), vec2(-1, -1), vec2(1, 1), vec2(-1, 1), vec2(1, -1));
-    var sum = vec4(0.0);
-    var weight = 0.0;
-    for (var i = 0; i < 5; i++) {
-        let t = clamp(home + taps[i], vec2(0), tsize - 1);
-        let d = cloud_view_depth(dsize, (vec2<f32>(t) + 0.5) * ratio);
-        let same = (ref_d <= 0.0 && d <= 0.0) || (ref_d > 0.0 && d > 0.0 && abs(d - ref_d) < 0.1 * ref_d);
-        let w = select(1e-5, 1.0, same);
-        sum += textureLoad(textures[ti], t, 0) * w;
-        weight += w;
+    // Issue all five colour reads together. With zero opacity at every
+    // tap no choice of depth weights can survive soft_pixel's alpha cut.
+    let edge = tsize - 1;
+    let t0 = clamp(home, vec2(0), edge);
+    let t1 = clamp(home + vec2(-1, -1), vec2(0), edge);
+    let t2 = clamp(home + vec2(1, 1), vec2(0), edge);
+    let t3 = clamp(home + vec2(-1, 1), vec2(0), edge);
+    let t4 = clamp(home + vec2(1, -1), vec2(0), edge);
+    let a = textureLoad(textures[ti], t0, 0);
+    let b = textureLoad(textures[ti], t1, 0);
+    let c = textureLoad(textures[ti], t2, 0);
+    let d = textureLoad(textures[ti], t3, 0);
+    let e = textureLoad(textures[ti], t4, 0);
+    if a.a == 0.0 && all(vec4(b.a, c.a, d.a, e.a) == vec4(0.0)) {
+        return vec4(0.0);
     }
-    return sum / weight;
+    let w0 = cloud_weight(dsize, t0, ratio, ref_d);
+    let w1 = cloud_weight(dsize, t1, ratio, ref_d);
+    let w2 = cloud_weight(dsize, t2, ratio, ref_d);
+    let w3 = cloud_weight(dsize, t3, ratio, ref_d);
+    let w4 = cloud_weight(dsize, t4, ratio, ref_d);
+    return (a * w0 + b * w1 + c * w2 + d * w3 + e * w4) / (w0 + w1 + w2 + w3 + w4);
+}
+
+fn cloud_weight(size: vec2<i32>, tap: vec2<i32>, ratio: vec2<f32>, ref_d: f32) -> f32 {
+    let d = cloud_view_depth(size, (vec2<f32>(tap) + 0.5) * ratio);
+    let same = (ref_d <= 0.0 && d <= 0.0) || (ref_d > 0.0 && d > 0.0 && abs(d - ref_d) < 0.1 * ref_d);
+    return select(1e-5, 1.0, same);
 }
 
 // How far the world stands at screen pixel `p` (0 where only sky is there), from the solid world's
@@ -686,8 +702,6 @@ fn soft_pixel(in: CloudOut, s: Sky, dir: vec3<f32>) -> CloudPixel {
     if alpha_cloud <= cut {
         discard;
     }
-    let seen = soft_distance(s, dir);
-    let rel = dir * seen;
     var color = c.rgb / max(alpha_cloud, 1e-7);
     sky_seen = 1.0;
     // Bliss's: no hand-over to the sky's colour, no rain mist, no fade (its far ones are lit by the
@@ -709,6 +723,7 @@ fn soft_pixel(in: CloudOut, s: Sky, dir: vec3<f32>) -> CloudPixel {
         return CloudPixel(vec4(color * alpha_cloud, alpha_cloud), clip_b.z / clip_b.w);
     }
     // Toward the far end they hand over to the sky.
+    let rel = dir * soft_distance(s, dir);
     let dist = length(rel.xz) / SOFT_REACH;
     color = mix(color, sky_color(normalize(vec3(dir.x, max(dir.y, 0.0) + 1e-3, dir.z))), smoothstep(0.45, 1.0, dist));
     // Rain's mist on the soft deck only low over the horizon, by how low it stands, not by its

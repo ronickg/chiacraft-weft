@@ -2567,14 +2567,16 @@ fn shadow_in(m: mat4x4<f32>, info: vec4<f32>, round: f32, depth: f32, rel: vec3<
         let p = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * f32(size) - 0.5;
         let base = vec2<i32>(floor(p));
         let f = fract(p);
-        var lit4 = vec4(0.0);
-        for (var k = 0; k < rolled(4); k++) {
-            let t = clamp(base + vec2(k % 2, k / 2), vec2(0), vec2(size - 1));
-            // Each lane by select, not `lit4[k] =`: a store at a varying index is a local array in
-            // memory to Metal, and its compiler's LICM took minutes over every loop around shadow_at.
-            let v = select(0.0, 1.0, textureLoad(textures[index], t, 0).r <= ndc.z + bias);
-            lit4 = select(lit4, vec4(v), vec4(k) == vec4(0, 1, 2, 3));
-        }
+        // Read the four depths independently. Compare before filtering, including
+        // at the clamped edge, to preserve the same bilinear shadow footprint.
+        let lo = clamp(base, vec2(0), vec2(size - 1));
+        let hi = clamp(base + vec2(1), vec2(0), vec2(size - 1));
+        let samples = vec4(
+            textureLoad(textures[index], lo, 0).r,
+            textureLoad(textures[index], vec2(hi.x, lo.y), 0).r,
+            textureLoad(textures[index], vec2(lo.x, hi.y), 0).r,
+            textureLoad(textures[index], hi, 0).r);
+        let lit4 = select(vec4(0.0), vec4(1.0), samples <= vec4(ndc.z + bias));
         let lit = mix(mix(lit4.x, lit4.y, f.x), mix(lit4.z, lit4.w, f.x), f.y);
         return vec2(lit, (1.0 - smoothstep(0.85, 0.97, reach)) * low);
     }
@@ -2778,10 +2780,21 @@ fn screen_contact(rel: vec3<f32>, frag: vec2<f32>) -> f32 {
             let x = vec4(p.x, b1.x, b2.x, b3.x);
             let y = vec4(p.y, b1.y, b2.y, b3.y);
             let live = (x >= vec4(0.0)) & (x < vec4(dims.x)) & (y >= vec4(0.0)) & (y < vec4(dims.y)) & (z > vec4(0.0));
-            let ray_lin = vec4(0.05) / max(z, vec4(1e-9));
-            let stored_lin = vec4(0.05) / max(stored, vec4(1e-9));
-            if any(hit & live & (abs(ray_lin - stored_lin) / ray_lin < vec4(0.035))) {
+            // stored > z. In reverse depth the relative separation is
+            // 1 - z / stored. Only use the shortcut away from the 3.5%
+            // boundary. Keep the original rounding for close comparisons.
+            let rz = max(z, vec4(1e-9));
+            let sz = max(stored, vec4(1e-9));
+            let candidate = hit & live;
+            if any(candidate & (rz > sz * 0.96501)) {
                 return 0.0;
+            }
+            if any(candidate & (rz >= sz * 0.96499)) {
+                let ray_lin = vec4(0.05) / rz;
+                let stored_lin = vec4(0.05) / sz;
+                if any(candidate & (abs(ray_lin - stored_lin) / ray_lin < vec4(0.035))) {
+                    return 0.0;
+                }
             }
         }
         near_z = wider.w;
@@ -3181,8 +3194,12 @@ fn bc_value2(q: vec2<f32>, k: i32) -> f32 {
     let i = vec2<i32>(floor(q));
     let f = fract(q);
     let u = f * f * (3.0 - 2.0 * f);
-    let a = mix(hash3(vec3(i, k)), hash3(vec3(i + vec2(1, 0), k)), u.x);
-    let b = mix(hash3(vec3(i + vec2(0, 1), k)), hash3(vec3(i + vec2(1, 1), k)), u.x);
+    // Adjacent corners share the layer and differ by one prime per axis.
+    let lo = bitcast<vec2<u32>>(i) * vec2(73856093u, 19349663u);
+    let x = lo.x ^ (bitcast<u32>(k) * 83492791u);
+    let x1 = (lo.x + 73856093u) ^ (bitcast<u32>(k) * 83492791u);
+    let a = mix(noise_hash(x ^ lo.y), noise_hash(x1 ^ lo.y), u.x);
+    let b = mix(noise_hash(x ^ (lo.y + 19349663u)), noise_hash(x1 ^ (lo.y + 19349663u)), u.x);
     return mix(a, b, u.y);
 }
 // The spreads fitted to its texture's (value noise's own: 0.215 in 2D, 0.185 in 3D): at 0.717 and
@@ -3440,7 +3457,17 @@ fn precipitation_volume(w: vec3<f32>, cell: vec4<f32>) -> f32 {
     return ceiling * mix(0.48, 1.10, body);
 }
 
-fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
+// The sky-occlusion tap is directly above the density sample. Reuse its
+// horizontal cover and storm texture while evaluating both vertical profiles.
+fn bc_column(layer: u32, xz: vec2<f32>) -> vec3<f32> {
+    var front = vec2(0.0);
+    if layer == 0u && scene.storm_map.y > 0.0 {
+        front = storm_cell(xz - atmosphere_eye().xz).gb;
+    }
+    return vec3(bc_cover_read(layer, xz), front);
+}
+
+fn bc_coverage(layer: u32, w: vec3<f32>, column: vec3<f32>) -> f32 {
     let r = bc_rain();
     if layer == 0u {
         // `base:look_cloud_l0` 0: the lower layer off, as Bliss with CloudLayer0 undefined (a measuring
@@ -3450,10 +3477,7 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
         }
         let lo = BC_L0;
         let hi = BC_L0 + BC_WIDTH;
-        var front = vec4(0.0);
-        if scene.storm_map.y > 0.0 {
-            front = storm_cell(w.xz - atmosphere_eye().xz);
-        }
+        let front = column;
         // The shelf precedes the rain curtain. Local cover already
         // includes the darkening at the observer.
         let shelf = max(front.g, front.b);
@@ -3463,7 +3487,7 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
         if w.y >= hi && charge <= 0.0 {
             return 0.0;
         }
-        let structure = bc_cover_read(0u, w.xz);
+        let structure = column.x;
         let cov = structure + max(shelf - r, 0.0) * 0.54 + front.b * 0.12;
         let l = min(min(cov + bc_cover(0u), clamp(hi - w.y, 0.0, 1.0)), 1.0 - clamp(lo - w.y, 0.0, 1.0));
         let top = max(w.y - (hi - 75.0), 0.0) / 200.0 + max(w.y - (hi - 10.0), 0.0) / 15.0;
@@ -3491,7 +3515,7 @@ fn bc_coverage(layer: u32, w: vec3<f32>) -> f32 {
     }
     let lo = BC_L1;
     let hi = BC_L1 + BC_WIDTH;
-    let cov = bc_cover_read(1u, w.xz);
+    let cov = column.x;
     let l = min(min(cov + bc_cover(1u) - 0.5, clamp(hi - w.y, 0.0, 1.0)), 1.0 - clamp(lo - w.y, 0.0, 1.0));
     let top = max(w.y - (hi - 75.0), 0.0) / 200.0 + max(w.y - (hi - 10.0), 0.0) / 15.0;
     let base = max(lo + 15.5 - w.y, 0.0) / 50.0;
@@ -3516,7 +3540,11 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
     if w.y >= ceiling || w.y <= base_y - 1.0 {
         return 0.0;
     }
-    var cov = bc_coverage(layer, w);
+    return bc_sample_column(layer, w, lod, bc_column(layer, w.xz));
+}
+
+fn bc_sample_column(layer: u32, w: vec3<f32>, lod: u32, column: vec3<f32>) -> f32 {
+    var cov = bc_coverage(layer, w, column);
     if cov <= 0.001 {
         return 0.0;
     }
@@ -3558,6 +3586,12 @@ fn bc_cumulus(layer: u32, w: vec3<f32>, lod: u32) -> f32 {
         }
         nb = nb * nb;
         return max(cov - nb * nb * 0.5, 0.0);
+    }
+    // Single-octave value noise is at most 0.5975 after remapping.
+    // For coverage <= 0.012 the minimum erosion is
+    // 0.5 * (1 - 0.5975)^4 * (1 - 0.012)^2 > 0.012.
+    if !frac && cov <= 0.012 {
+        return 0.0;
     }
     var n = (1.0 - bc_erosion(p, c1, frac)) * sqrt(1.0 - cov);
     if lod > 0u {
@@ -3709,6 +3743,17 @@ fn bc_shadow_of(rel: vec3<f32>, fog: bool) -> f32 {
             u1 = bc_map_uv(rel.xz + along.xz * (h1 - w.y), h1, select(BC_MAP_SPAN.y, BC_MAP_SPAN.z, fog));
         }
         u2 = bc_map_uv(rel.xz + along.xz * max(BC_ALTO - w.y, 0.0), BC_ALTO, BC_MAP_SPAN.w);
+    }
+    // When all three projections fit, overlap the independent reads for
+    // terrain and water. Preserve the same UV arithmetic and channel choices.
+    if min(u0.x, min(u1.x, u2.x)) >= 0.0 {
+        let tex = u32(scene.cloud_shadow.x) - 1u;
+        let low = textureSampleLevel(textures[tex], linear_clamp, u0, 0.0).r;
+        let mid = textureSampleLevel(textures[tex], linear_clamp, u1, 0.0);
+        let high = textureSampleLevel(textures[tex], linear_clamp, u2, 0.0).a;
+        let total = clamp(low + select(mid.g, mid.b, fog) + high * alto_k, 0.0, 1.0);
+        let shade = select(exp2(total * total * -100.0), exp(total * total * -100.0), fog);
+        return mix(1.0, shade, smoothstep(0.015, 0.12, abs(l.y)));
     }
     var s = 0.0;
     if u0.x >= 0.0 {
@@ -3919,6 +3964,10 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
     // The three self-shadow taps share one jitter for this whole ray.
     let taps = vec3(6.0, 23.0, 55.0) + dither * vec3(3.0, 9.0, 24.0);
     let sky_extinction = 2.6 + 1.45 * bc_rain();
+    let weights = vec3(0.55, 0.95, 1.5);
+    let tap_x = l.x * taps;
+    let tap_y = l.y * taps;
+    let tap_z = l.z * taps;
     var pos = start;
     for (var i = 0; i < rolled(steps); i++) {
         if (i > 0 && length(pos - cam) > far) || (pos.y >= hi && step.y > 0.0) || (pos.y <= lo && step.y < 0.0) {
@@ -3926,7 +3975,8 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
         }
         if pos.y > lo && pos.y < hi {
             let w = pos + eye;
-            let cumulus = bc_cumulus(layer, w, 1u);
+            let column = bc_column(layer, w.xz);
+            let cumulus = bc_sample_column(layer, w, 1u, column);
             let faded = dens * select(pow(clamp((pos.y - lo) / 25.0, 0.0, 1.0), 2.0), 1.0, tower);
             let with_density = dens * cumulus;
             if with_density > 1e-5 {
@@ -3936,13 +3986,17 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
                 // weight at three for a uniformly filled layer.
                 var od = 0.0;
                 for (var j = 0; j < rolled(3); j++) {
-                    let distance = taps[j];
-                    od += bc_cumulus(layer, w + l * distance, 0u) * dens * vec3(0.55, 0.95, 1.5)[j];
+                    let offset = vec3(tap_x[j], tap_y[j], tap_z[j]);
+                    od += bc_cumulus(layer, w + offset, 0u) * dens * weights[j];
                 }
                 // Sky visibility is independent of the sun direction.
                 // A thick roof blocks diffuse skylight even in overcast
                 // weather. Sample vertically across the slab boundary.
-                let roof = bc_cumulus(layer, w + vec3(0.0, 22.0, 0.0), 0u);
+                var roof = 0.0;
+                let ceiling = select(lo + BC_WIDTH, BC_TOWER_TOP, layer == 0u && scene.storm_map.y > 0.0);
+                if w.y + 22.0 < ceiling {
+                    roof = bc_sample_column(layer, w + vec3(0.0, 22.0, 0.0), 0u, column);
+                }
                 // In rain, distinguish thick overhead columns from open
                 // fringes even when the direct beam is fully occluded.
                 let roof_depth = dens * (0.75 * roof + 0.25 * cumulus);
