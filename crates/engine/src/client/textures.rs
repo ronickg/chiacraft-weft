@@ -1029,13 +1029,17 @@ fn upload(gpu: &mut dyn Backend, i: &mut Inner, l: Loaded) {
     let mut glows = Vec::new();
     let mut mats = Vec::new();
     for (k, (mips, glow)) in l.tex.frames.iter().zip(&l.tex.glow).enumerate() {
-        let t = gpu.create_texture(
-            &TextureDesc { width: size, height: size, mips: mips.len() as u32, format: Format::Rgba8Srgb, render_target: false },
-            label,
-        );
-        for (m, data) in mips.iter().enumerate() {
-            gpu.write_texture(t, m as u32, data);
-        }
+        let compressed = gpu.try_compressed_albedo(size, mips, label);
+        let t = compressed.unwrap_or_else(|| {
+            let t = gpu.create_texture(
+                &TextureDesc { width: size, height: size, mips: mips.len() as u32, format: Format::Rgba8Srgb, render_target: false },
+                label,
+            );
+            for (m, data) in mips.iter().enumerate() {
+                gpu.write_texture(t, m as u32, data);
+            }
+            t
+        });
         let index = gpu.texture_index(t);
         images.push(t);
         let g = glow.as_ref().map_or(u32::MAX, |mask| {
