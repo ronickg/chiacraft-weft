@@ -2535,9 +2535,8 @@ fn neighborhood(around: &[Option<Arc<Cube>>; 27], hidden: u32, filler: u32, pos:
             center.light_row(src, &mut light[dst..dst + 16]);
         }
     }
-    // Walk each of the 26 neighbors once. Four faces supply full x rows,
-    // the sides, edges and corners supply shorter spans. Skip missing
-    // neighbors wholesale except where a hidden face needs the solid filler.
+    // Walk the border in 26 slabs. Full x rows can read light in bulk.
+    // For the sides and corners a single direct cell read is cheaper.
     let span = |c| match c {
         0 => -1..0,
         1 => 0..16,
@@ -2549,38 +2548,50 @@ fn neighborhood(around: &[Option<Arc<Cube>>; 27], hidden: u32, filler: u32, pos:
         }
         let (cx, cy, cz) = (k % 3, k / 9, k / 3 % 3);
         let xs = span(cx);
-        let width = xs.len();
-        let first = (xs.start & 15) as usize;
-        if neighbor.is_none() && (hidden & (1 << k) == 0 || [cx, cy, cz].iter().filter(|&&v| v != 1).count() != 1) {
+        let Some(cube) = neighbor else {
+            // Only a missing face can be marked permanently hidden.
+            if hidden & (1 << k) != 0 && matches!(k, 4 | 10 | 12 | 14 | 16 | 22) {
+                for y in span(cy) {
+                    for z in span(cz) {
+                        for x in xs.clone() {
+                            let dst = pidx(x, y, z);
+                            states[dst] = filler;
+                            light[dst] = mesher::ABSENT;
+                        }
+                    }
+                }
+            }
             continue;
-        }
-        let uniform = neighbor.as_ref().and_then(|cube| cube.uniform_state());
-        let layouts = neighbor
-            .as_ref()
-            .is_some_and(|cube| cube.layouts().next().is_some());
+        };
+        let uniform = cube.uniform_state();
         for y in span(cy) {
             for z in span(cz) {
                 let dst = pidx(xs.start, y, z);
-                let Some(cube) = neighbor else {
-                    states[dst..dst + width].fill(filler);
-                    light[dst..dst + width].fill(mesher::ABSENT);
-                    continue;
-                };
-                let src = crate::world::cube::index(first, (y & 15) as usize, (z & 15) as usize);
-                let row = &mut states[dst..dst + width];
-                if let Some(state) = uniform {
-                    row.fill(state);
+                let src = crate::world::cube::index((xs.start & 15) as usize, (y & 15) as usize, (z & 15) as usize);
+                if cx != 1 {
+                    states[dst] = cube.get(src);
+                    light[dst] = cube.light(src);
                 } else {
-                    for (i, state) in row.iter_mut().enumerate() {
-                        *state = cube.get(src + i);
+                    let row = &mut states[dst..dst + 16];
+                    if let Some(state) = uniform {
+                        row.fill(state);
+                    } else {
+                        for (i, state) in row.iter_mut().enumerate() {
+                            *state = cube.get(src + i);
+                        }
                     }
+                    cube.light_row(src, &mut light[dst..dst + 16]);
                 }
-                cube.light_row(src, &mut light[dst..dst + width]);
-                if layouts {
-                    for i in 0..width {
-                        let layout = cube.layout(src + i);
+            }
+        }
+        if cube.layouts().next().is_some() {
+            for y in span(cy) {
+                for z in span(cz) {
+                    for x in xs.clone() {
+                        let i = crate::world::cube::index((x & 15) as usize, (y & 15) as usize, (z & 15) as usize);
+                        let layout = cube.layout(i);
                         if layout != &crate::world::placement::EMPTY_LAYOUT {
-                            extras.insert(dst + i, layout.clone());
+                            extras.insert(pidx(x, y, z), layout.clone());
                         }
                     }
                 }
