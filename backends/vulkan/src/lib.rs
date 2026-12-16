@@ -3772,7 +3772,10 @@ impl Backend for VulkanBackend {
         }
         let mut ext = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
         let mut props = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut ext);
-        unsafe { self.instance.get_physical_device_memory_properties2(self.pdev, &mut props) };
+        unsafe {
+            self.instance
+                .get_physical_device_memory_properties2(self.pdev, &mut props)
+        };
         let mem = props.memory_properties;
         let (heap, _) = mem.memory_heaps[..mem.memory_heap_count as usize]
             .iter()

@@ -49,7 +49,10 @@ pub(super) fn poll_budget(gpu: &dyn Backend) {
     use std::time::{Duration, Instant};
     thread_local! { static LAST: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) }; }
     LAST.with(|last| {
-        if last.get().is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+        if last
+            .get()
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+        {
             return;
         }
         last.set(Some(Instant::now()));
