@@ -2103,8 +2103,16 @@ impl Models {
             usage::STORAGE,
             "model instances",
         );
-        let insts: Vec<Instance> = queued.iter().map(|q| q.1).collect();
-        gpu.mapped(ib)[..insts.len() * size_of::<Instance>()].copy_from_slice(bytemuck::cast_slice(&insts));
+        // The queue includes a model key that the GPU never reads. Stream
+        // only the instance bytes into this frame's slot, without staging
+        // the entire batch in another host vector.
+        let bytes = &mut gpu.mapped(ib)[..queued.len() * size_of::<Instance>()];
+        for (dst, (_, instance)) in bytes
+            .chunks_exact_mut(size_of::<Instance>())
+            .zip(queued.iter())
+        {
+            dst.copy_from_slice(bytemuck::bytes_of(instance));
+        }
         let bb = match self.uploaded {
             Some(b) => b,
             None => {
