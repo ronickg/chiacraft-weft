@@ -60,6 +60,41 @@ pub(super) struct Solver {
     // Ray table, bin table, incoming ray count and reduced bin count.
     shells: [[u32; 4]; 3],
     buffers: [Option<(BufferId, u64)>; 6],
+    previous: Option<Inputs>,
+}
+
+// Compare actual packed values, including palette indices. A length change
+// (in particular, any buffer growth) always uploads the whole active range.
+fn upload_words(gpu: &mut dyn Backend, buffer: BufferId, old: &[u32], words: &[u32]) -> usize {
+    const PAGE: usize = 1024;
+    let mut runs = [(0usize, 0usize); 16];
+    let mut count = 0;
+    if words.len() == old.len() {
+        for (i, (a, b)) in old.chunks(PAGE).zip(words.chunks(PAGE)).enumerate() {
+            if a == b {
+                continue;
+            }
+            let start = i * PAGE;
+            if count > 0 && runs[count - 1].1 == start {
+                runs[count - 1].1 += b.len();
+            } else if count == runs.len() {
+                gpu.write_buffer(buffer, 0, bytemuck::cast_slice(words));
+                return words.len();
+            } else {
+                runs[count] = (start, start + b.len());
+                count += 1;
+            }
+        }
+    } else if !words.is_empty() {
+        runs[0] = (0, words.len());
+        count = 1;
+    }
+    let mut sent = 0;
+    for &(start, end) in &runs[..count] {
+        gpu.write_buffer(buffer, start as u64 * 4, bytemuck::cast_slice(&words[start..end]));
+        sent += end - start;
+    }
+    sent
 }
 
 impl Solver {
@@ -99,7 +134,7 @@ impl Solver {
             }
             [rays as u32, bins as u32, shell.rays.len() as u32, shell.weights.len() as u32]
         });
-        Ok(Self { side: side as u32, solve, blit, shells, tables, buffers: [None; 6] })
+        Ok(Self { side: side as u32, solve, blit, shells, tables, buffers: [None; 6], previous: None })
     }
 
     pub(super) fn destroy(self, gpu: &mut dyn Backend) {
@@ -110,9 +145,7 @@ impl Solver {
         gpu.destroy_pipeline(self.blit);
     }
 
-    pub(super) fn record(
-        &mut self, gpu: &mut dyn Backend, list: &mut CommandList, texture: TextureId, input: &Inputs,
-    ) -> Option<usize> {
+    pub(super) fn record(&mut self, gpu: &mut dyn Backend, list: &mut CommandList, texture: TextureId, input: Inputs) -> Option<usize> {
         let grid = self.side + 2 * PAD as u32;
         let atlas_bytes = 12 * self.side.pow(3) as u64 * 4;
         let sizes = [
@@ -136,14 +169,17 @@ impl Solver {
             }
         }
         let [voxels, lut, probes, outer, middle, atlas] = self.buffers.map(|v| v.unwrap().0);
-        let mut bytes = input.voxels.len() + input.probes.len();
+        let (old_voxels, old_probes) = self
+            .previous
+            .as_ref()
+            .map_or((&[][..], &[][..]), |p| (&p.voxels[..], &p.probes[..]));
+        let mut sent_words = upload_words(gpu, voxels, old_voxels, &input.voxels);
+        sent_words += upload_words(gpu, probes, old_probes, &input.probes);
         if !self.tables.is_empty() {
             gpu.write_buffer(lut, 0, bytemuck::cast_slice(&self.tables));
-            bytes += self.tables.len();
+            sent_words += self.tables.len();
             self.tables = Vec::new();
         }
-        gpu.write_buffer(voxels, 0, bytemuck::cast_slice(&input.voxels));
-        gpu.write_buffer(probes, 0, bytemuck::cast_slice(&input.probes));
         let profile = crate::settings::gpu_probes();
         if profile {
             list.push(Cmd::Probe("rc_start"));
@@ -180,6 +216,7 @@ impl Solver {
         if profile {
             list.push(Cmd::Probe("rc_solve"));
         }
-        Some(bytes * 4)
+        self.previous = Some(input);
+        Some(sent_words * 4)
     }
 }
