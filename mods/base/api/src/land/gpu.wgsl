@@ -865,6 +865,37 @@ fn bl_glacier(t: u32, x: i32, z: i32, under: i32, erosion: i32) -> i32 {
     return thick + moraine;
 }
 
+// ---- rift valleys (`rifts::cut`) ----
+
+fn bl_smooth(e: i32) -> i32 {
+    return (((e * e) >> 12u) * (3 * ONE - 2 * e)) >> 12u;
+}
+
+// What the rift valleys change at a column whose ground is `ground`.
+fn bl_rift(t: u32, x: i32, z: i32, ground: i32) -> i32 {
+    if (bl_seed(t, BLS_RIFTS_ON) == 0u) {
+        return 0;
+    }
+    let area = bl_area_rift(t, x, z);
+    if (area == 0) {
+        return 0;
+    }
+    let n = abs(bl_fbm(t, BLS_RIFTS, x, z, BL_RIFT_SIZE, 2u));
+    if (n >= BL_RIFT_SHOULDER) {
+        return 0;
+    }
+    let lift = (bl_smooth(ramp(n, BL_RIFT_SHOULDER, BL_RIFT_WALL)) * BL_RIFT_LIFT) >> 12u;
+    var d = lift;
+    if (n < BL_RIFT_WALL) {
+        let wall = bl_smooth(ramp(n, BL_RIFT_WALL, BL_RIFT_FLOOR));
+        let rise = ramp(bl_fbm(t, BLS_RIFT_FLOOR, x, z, BL_RIFT_FLOOR_SIZE, 1u), -BL_RIFT_FLOOR_SPREAD, BL_RIFT_FLOOR_SPREAD);
+        let floor = BL_RIFT_BOTTOM + ((rise * BL_RIFT_FLOOR_RISE) >> 12u);
+        let drop = min(floor - (ground + lift), 0);
+        d += (wall * drop) >> 12u;
+    }
+    return (d * area) >> 12u;
+}
+
 // ---- escarpments (`escarpments::add`) ----
 
 // What the escarpments add at a column: the plateau on the noise's high side, a step across the wall.
@@ -1244,8 +1275,9 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let pillar = bl_sea_stack(t, x, z, flat + volcano + glacier + tepui + salt + basalt);
     let hoodoo = bl_hoodoo(t, x, z) + bl_inselberg(t, x, z) + bl_drumlins(t, x, z) + bl_escarpment(t, x, z);
     let atoll = bl_atoll(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo);
-    let fjord = bl_fjord(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll);
-    let base = flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll + fjord;
+    let rift = bl_rift(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll);
+    let fjord = bl_fjord(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll + rift);
+    let base = flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll + rift + fjord;
     let canyons = bl_canyon_cut(t, x, z, base);
     var karst = bl_karst_sink(t, x, z, base);
     if (bl_area_karst(t, x, z) != 0) {
@@ -1263,5 +1295,5 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let before = land + rivers + craters;
     let tarns = bl_tarns(t, x, z, before);
     let streams = bl_streams(t, x, z, before + tarns);
-    return mesa + erosion + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
+    return mesa + erosion + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll + rift + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
 }

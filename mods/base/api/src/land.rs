@@ -44,6 +44,7 @@ pub mod atolls;
 pub mod inselbergs;
 pub mod drumlins;
 pub mod escarpments;
+pub mod rifts;
 pub mod geothermal;
 pub mod glaciers;
 pub mod gpu;
@@ -140,6 +141,9 @@ pub mod salt {
     pub const ESCARP_AREA: u64 = 0x703D;
     pub const ESCARPMENTS: u64 = 0x703E;
     pub const ESCARP_TALL: u64 = 0x703F;
+    pub const RIFT_AREA: u64 = 0x7040;
+    pub const RIFTS: u64 = 0x7041;
+    pub const RIFT_FLOOR: u64 = 0x7042;
 }
 
 /// One factor of where a feature applies: 0 at `from`, 1 at `to` (Q12 after `q12`).
@@ -1080,6 +1084,28 @@ pub const ESCARP_SIZE: f64 = 2200.0;
 pub const ESCARP_WALL: f64 = 0.006;
 pub const ESCARP_HIGH: (i32, i32) = (18, 40);
 pub const ESCARP_TALL_SIZE: f64 = 1400.0;
+/// Rift valleys (`rifts`; `notes/LAND_WONDERS.md`, step 16): in provinces deep inland
+/// (`RIFT_AREA`: a noise `RIFT_PROVINCE` across over `RIFT_FROM`), along a noise's (`RIFT_SIZE`
+/// across) zero lines: the floor within `RIFT_FLOOR` of the line, the walls out to `RIFT_WALL`,
+/// the raised shoulders out to `RIFT_SHOULDER` (`RIFT_LIFT` blocks); the floor `RIFT_DEPTH` under
+/// the sea's level and up to `RIFT_FLOOR_RISE` over that (a noise `RIFT_FLOOR_SIZE` across).
+pub const RIFT_PROVINCE: f64 = 4500.0;
+pub const RIFT_FROM: f64 = 0.18;
+pub const RIFT_AREA: Area = Area {
+    all: &[
+        Ramp::Continent(0.15, 0.25),
+        Ramp::Noise { salt: salt::RIFT_AREA, scale: RIFT_PROVINCE, from: RIFT_FROM, to: RIFT_FROM + 0.08 },
+    ],
+    not: false,
+};
+pub const RIFT_SIZE: f64 = 3000.0;
+pub const RIFT_FLOOR: f64 = 0.02;
+pub const RIFT_WALL: f64 = 0.03;
+pub const RIFT_SHOULDER: f64 = 0.07;
+pub const RIFT_LIFT: i32 = 10;
+pub const RIFT_DEPTH: i32 = 8;
+pub const RIFT_FLOOR_RISE: i32 = 16;
+pub const RIFT_FLOOR_SIZE: f64 = 900.0;
 
 /// The tropical forest's water (Ronald, 11-04: "A + C's giants + some B"; Plants' sheet): still
 /// water at the sea's level, the level the rivers and the sea hold, so it stays put: the ground
@@ -1417,6 +1443,7 @@ pub fn features() -> Vec<Landform> {
                 inselbergs::refresh();
                 drumlins::refresh();
                 escarpments::refresh();
+                rifts::refresh();
                 customs(f, x, z)
             },
             |f, xs, zs, out| {
@@ -1433,6 +1460,7 @@ pub fn features() -> Vec<Landform> {
                 inselbergs::refresh();
                 drumlins::refresh();
                 escarpments::refresh();
+                rifts::refresh();
                 customs_batch(f, xs, zs, out)
             },
         )
@@ -1450,6 +1478,7 @@ pub fn features() -> Vec<Landform> {
             inselbergs::refresh();
             drumlins::refresh();
             escarpments::refresh();
+            rifts::refresh();
             match ask {
                 GpuAsk::Area(area) => gpu::tables(f, area, out),
                 GpuAsk::Groups(groups) => gpu::tables_groups(f, groups, out),
@@ -1836,8 +1865,10 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     // Atolls rise out of the warm deep sea's floor.
     let atoll = atolls::add(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo);
     // The fjords cut through all of it to their floor under the sea (a glacier ends at them).
-    let fjord = fjords::cut(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo + atoll);
-    let base = || *base.get_or_init(|| under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo + atoll + fjord);
+    // The rifts sink their valleys through it all (deep inland: no fjords, atolls or coasts).
+    let rift = rifts::cut(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo + atoll);
+    let fjord = fjords::cut(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo + atoll + rift);
+    let base = || *base.get_or_init(|| under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo + atoll + rift + fjord);
     let land = || *land.get_or_init(|| land_on(&h, base()));
     let mesa = mesa_at(&h) + erosion;
     let canyons = if !canyons::near(&h) { 0 } else { canyons::cut(&h, base()) };
@@ -1850,7 +1881,7 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let before = || *before.get_or_init(|| land() + rivers + craters);
     let tarns = tarns::cut(f, x, z, &before, &|x, z| before_tarns(f, x * 16, z * 16) >> 4);
     let streams = stream_cut(f, x, z, || before() + tarns);
-    mesa + volcano + glacier + tepui + salt + basalt + stack + hoodoo + atoll + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
+    mesa + volcano + glacier + tepui + salt + basalt + stack + hoodoo + atoll + rift + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
 }
 
 /// `customs` at each (`xs[i]`, `zs[i]`) (Q4) into `out[i]`: the engine asks a near cube column's
@@ -1869,7 +1900,8 @@ pub fn customs_batch(f: &Fields, xs: &[i32], zs: &[i32], out: &mut [i32]) {
 
 /// The ground before the karst towers (which stand on it, or rise out of the water over it):
 /// with the volcanoes, the glaciers, the tepuis, the salt flats, the basalt coasts, the sea stacks,
-/// the hoodoos, the inselbergs, the drumlins and eskers, the escarpments, the atolls and the fjords.
+/// the hoodoos, the inselbergs, the drumlins and eskers, the escarpments, the atolls, the rift
+/// valleys and the fjords.
 fn base_ground(h: &Here) -> i32 {
     let under = base_under(h);
     let erosion = erosion::erode(h, || under);
@@ -1879,6 +1911,7 @@ fn base_ground(h: &Here) -> i32 {
     let raised = raised + basalt_coast::add(h, || raised);
     let raised = raised + sea_stacks::add(h, || raised) + hoodoos::add(h) + inselbergs::add(h) + drumlins::add(h) + escarpments::add(h);
     let raised = raised + atolls::add(h, || raised);
+    let raised = raised + rifts::cut(h, || raised);
     raised + fjords::cut(h, || raised)
 }
 
@@ -4311,6 +4344,34 @@ mod tests {
         assert!(walls >= 3, "{walls} escarpment walls in 20 km");
         let wgsl = gpu::source();
         assert!(wgsl.contains("fn bl_escarpment") && wgsl.contains("BLS_ESCARPMENTS_ON"), "no escarpment twin on the GPU");
+    }
+
+    /// Rift valleys sink between their walls: somewhere in 40 km a rift's floor at its level
+    /// (under the sea's in places: its lakes), never under it; off takes them away. The GPU twin
+    /// is in the land's shader.
+    #[test]
+    fn rifts_sink_between_walls() {
+        let f = fields(1);
+        let (mut floors, mut lakes) = (0, 0);
+        for z in (-20480..20480).step_by(83) {
+            for x in (-20480..20480).step_by(79) {
+                let h = Here::new(&f, x * 16, z * 16);
+                if RIFT_AREA.at(&h) < ONE || f.fbm(salt::RIFTS, x * 16, z * 16, q4(RIFT_SIZE), 2).abs() >= q12(RIFT_FLOOR) {
+                    continue;
+                }
+                let ground = base_ground(&h);
+                let floor = rifts::floor(&h);
+                rifts::set_on(false);
+                let off = base_ground(&h);
+                rifts::set_on(true);
+                assert!(ground == floor || off + q4(RIFT_LIFT as f64) <= floor, "rift at {x} {z}: ground {} floor {}", ground >> 4, floor >> 4);
+                floors += 1;
+                lakes += (ground < q4(SEA as f64)) as i32;
+            }
+        }
+        assert!(floors >= 3 && lakes >= 1, "{floors} rift floor columns, {lakes} under the sea's level, in 40 km");
+        let wgsl = gpu::source();
+        assert!(wgsl.contains("fn bl_rift") && wgsl.contains("BLS_RIFTS_ON"), "no rift twin on the GPU");
     }
 
     /// The volcanoes' twin on the GPU reads the same sites: their table words.

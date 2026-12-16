@@ -269,6 +269,16 @@ either side of its zero line, ragged by the noise's own fine octaves. The lines 
 kilometres and close round tablelands here and there. In `base_ground`, `customs` and the GPU
 twin `bl_escarpment`; setting `base:escarpments`. Later: waterfalls where rivers fall over them.
 
+### 16. Rift valleys (built 12-15, code only, not run)
+
+Long sunken valleys between two fault walls deep inland, as East Africa's: in provinces of a
+4500-block noise (continent over 0.15), along a 3000-block noise's zero lines. The floor within
+0.02 of the line, 8 under the sea's level up to 8 over it by a 900-block noise, so the low
+stretches hold long lakes (the engine fills any ground under the sea's level) and the high ones
+lie dry; smoothstepped walls out to 0.03; shoulders raised 10 blocks out to 0.07, highest at the
+walls' tops. In `base_ground`, `customs` and the GPU twin `bl_rift`; setting `base:rifts`.
+Later: volcanoes on the shoulders, soda lakes' colours.
+
 ## Order and checks
 
 1. Volcano height + surface + crater lava + fountain/plume, settings; check

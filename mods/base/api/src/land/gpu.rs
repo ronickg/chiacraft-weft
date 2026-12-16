@@ -29,7 +29,7 @@ pub const ENTRY: &str = "bl_land";
 
 /// The noises the WGSL asks for, each one's seed in the table's header (`BLS_<name>`): the
 /// climate fields, the custom features' own, and the areas' (`area_salts`).
-const SALTS: [(&str, u64); 44] = [
+const SALTS: [(&str, u64); 47] = [
     ("CONTINENT", fixed::salt::CONTINENT),
     ("TEMPERATURE", fixed::salt::TEMPERATURE),
     ("HUMIDITY", fixed::salt::HUMIDITY),
@@ -75,10 +75,13 @@ const SALTS: [(&str, u64); 44] = [
     ("ESCARP_AREA", salt::ESCARP_AREA),
     ("ESCARPMENTS", salt::ESCARPMENTS),
     ("ESCARP_TALL", salt::ESCARP_TALL),
+    ("RIFT_AREA", salt::RIFT_AREA),
+    ("RIFTS", salt::RIFTS),
+    ("RIFT_FLOOR", salt::RIFT_FLOOR),
 ];
 
 /// The areas the WGSL asks for (`bl_area_<name>`).
-const AREAS: [(&str, Area); 17] = [
+const AREAS: [(&str, Area); 18] = [
     ("mesa", MESA_AREA),
     ("canyon", CANYON_AREA),
     ("karst", KARST_AREA),
@@ -97,6 +100,7 @@ const AREAS: [(&str, Area); 17] = [
     ("inselberg", super::INSEL_AREA),
     ("drumlin", super::DRUMLIN_AREA),
     ("escarpment", super::ESCARP_AREA),
+    ("rift", super::RIFT_AREA),
 ];
 
 /// The table's sections, each a word in the header (after its first, which holds where its seeds
@@ -149,6 +153,7 @@ pub fn source() -> String {
     let _ = writeln!(s, "const BLS_INSELBERGS_ON: u32 = {}u;", all.len() + 9);
     let _ = writeln!(s, "const BLS_DRUMLINS_ON: u32 = {}u;", all.len() + 10);
     let _ = writeln!(s, "const BLS_ESCARPMENTS_ON: u32 = {}u;", all.len() + 11);
+    let _ = writeln!(s, "const BLS_RIFTS_ON: u32 = {}u;", all.len() + 12);
     for (i, name) in SECTIONS.iter().enumerate() {
         let _ = writeln!(s, "const BLT_{name}: u32 = {}u;", 1 + i);
     }
@@ -344,6 +349,15 @@ pub fn source() -> String {
         ("ESCARP_HIGH_MIN", q4(super::ESCARP_HIGH.0 as f64)),
         ("ESCARP_HIGH_SPAN", q4((super::ESCARP_HIGH.1 - super::ESCARP_HIGH.0) as f64)),
         ("ESCARP_TALL_SIZE", q4(super::ESCARP_TALL_SIZE)),
+        ("RIFT_SIZE", q4(super::RIFT_SIZE)),
+        ("RIFT_FLOOR", q12(super::RIFT_FLOOR)),
+        ("RIFT_WALL", q12(super::RIFT_WALL)),
+        ("RIFT_SHOULDER", q12(super::RIFT_SHOULDER)),
+        ("RIFT_LIFT", q4(super::RIFT_LIFT as f64)),
+        ("RIFT_BOTTOM", q4((SEA - super::RIFT_DEPTH) as f64)),
+        ("RIFT_FLOOR_RISE", q4(super::RIFT_FLOOR_RISE as f64)),
+        ("RIFT_FLOOR_SIZE", q4(super::RIFT_FLOOR_SIZE)),
+        ("RIFT_FLOOR_SPREAD", q12(0.4)),
     ];
     for (name, v) in consts {
         let _ = writeln!(s, "const BL_{name}: i32 = {v};");
@@ -454,6 +468,7 @@ fn seeds(f: &Fields, out: &mut Vec<i32>) {
     out.push(super::inselbergs::on() as i32);
     out.push(super::drumlins::on() as i32);
     out.push(super::escarpments::on() as i32);
+    out.push(super::rifts::on() as i32);
 }
 
 /// The sections of the table at `start` (its header written, each section's start word 0) for

@@ -116,6 +116,12 @@ pub fn register(r: &mut Registry) {
         .bool(true)
         .world();
     base_api::land::escarpments::in_game();
+    // Rift valleys (step 16): sunken valleys between fault walls deep inland, lakes in their low
+    // stretches, on by default.
+    r.config(&base_api::land::rifts::RIFTS)
+        .bool(true)
+        .world();
+    base_api::land::rifts::in_game();
     // Tags say what a biome is (spawning, decoration and mods ask these, not names).
     let (grass, foliage, water) = (&tints::GRASS, &tints::FOLIAGE, &tints::WATER);
     r.biome(&PLAINS)
