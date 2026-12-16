@@ -433,6 +433,7 @@ pub struct Models {
     /// motion), per frame slot; this frame's once uploaded; and the world batch's rows, who was
     /// posed where and from where, kept from the last frame.
     prev_bones: Vec<(BufferId, u32)>,
+    light_rows: Vec<(BufferId, u32)>,
     prev_uploaded: Option<BufferId>,
     last_world: (Vec<[[f32; 4]; 3]>, Vec<(u64, u32, u32)>, glam::DVec3),
     /// This frame: (kind, instance) and bone rows.
@@ -1130,6 +1131,7 @@ impl Models {
             instances: Default::default(),
             bones: Default::default(),
             prev_bones: Vec::new(),
+            light_rows: Vec::new(),
             prev_uploaded: None,
             last_world: (Vec::new(), Vec::new(), glam::DVec3::ZERO),
             uploaded: None,
@@ -1678,6 +1680,7 @@ impl Models {
                 .iter_mut()
                 .chain(&mut self.bones)
                 .chain(std::iter::once(&mut self.prev_bones))
+                .chain(std::iter::once(&mut self.light_rows))
                 .flat_map(|v| v.drain(..))
                 .map(|b| b.0),
         ) {
@@ -2065,6 +2068,20 @@ impl Models {
         pipe: PipelineId,
         view: BufferId,
     ) {
+        self.draw_with_cache(gpu, list, frame, batch, pipe, view, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_with_cache(
+        &mut self,
+        gpu: &mut dyn Backend,
+        list: &mut CommandList,
+        frame: &FrameInfo,
+        batch: Batch,
+        pipe: PipelineId,
+        view: BufferId,
+        cache: Option<(&mut CommandList, [PipelineId; 2])>,
+    ) {
         // Kept for the sun's shadow map, drawn later: the first person's hands start a batch of
         // their own in between.
         if matches!(batch, Batch::World) {
@@ -2074,7 +2091,7 @@ impl Models {
         }
         let shadow = matches!(batch, Batch::Shadow);
         let mut queued = std::mem::take(if shadow { &mut self.shadow_list } else { &mut self.queued });
-        self.draw_list(gpu, list, frame, batch, pipe, view, &mut queued);
+        self.draw_list(gpu, list, frame, batch, pipe, view, &mut queued, cache);
         *(if shadow { &mut self.shadow_list } else { &mut self.queued }) = queued;
     }
 
@@ -2088,6 +2105,7 @@ impl Models {
         pipe: PipelineId,
         view: BufferId,
         queued: &mut [(u32, Instance)],
+        cache: Option<(&mut CommandList, [PipelineId; 2])>,
     ) {
         if queued.is_empty() {
             return;
@@ -2138,7 +2156,31 @@ impl Models {
             }
             None => bb,
         };
-        list.pipeline(pipe);
+        // Use the same sorted instance order as the first_instance values below.
+        // Skip the dispatch for open-sky batches or out-of-range workgroup counts.
+        let cache = cache.filter(|_| {
+            queued.len() <= 65535 * 64
+                && queued
+                    .iter()
+                    .any(|(_, inst)| inst.light != u32::MAX && (inst.light & 255) < 15)
+        });
+        if let Some((early, [gather, cached])) = cache {
+            use crate::gpu_layout::bind::model;
+            let count = queued.len() as u32;
+            let light = grow(gpu, &mut self.light_rows, frame.slot, count, 16, usage::STORAGE, "model indirect light");
+            early.pipeline(gather);
+            early.bind(model::INSTANCES, ib);
+            early.bind(model::SCENE, view);
+            early.bind(model::BONES, bb);
+            early.bind(7, light);
+            early.push_constants(&count);
+            early.push(Cmd::Dispatch { x: count.div_ceil(64), y: 1, z: 1 });
+            early.push(Cmd::Barrier);
+            list.pipeline(cached);
+            list.bind(7, light);
+        } else {
+            list.pipeline(pipe);
+        }
         list.bind(crate::gpu_layout::bind::model::INSTANCES, ib);
         list.bind(crate::gpu_layout::bind::model::SCENE, view);
         list.bind(crate::gpu_layout::bind::model::CUBOIDS, self.cuboids);

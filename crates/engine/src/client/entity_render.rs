@@ -196,6 +196,7 @@ pub struct EntityRenderer {
     overlay: PipelineId,
     /// Model pipelines for the screen and for the inventory figure's image.
     model_pipe: PipelineId,
+    model_light: Option<[PipelineId; 2]>,
     /// The first person's arms: fixed field of view, depth squeezed so they never sink into walls.
     model_hand_pipe: PipelineId,
     preview_pipe: PipelineId,
@@ -351,7 +352,8 @@ fn light_boxes(boxes: &mut [GpuBox], from: usize, light: u32) {
 impl EntityRenderer {
     pub fn new(gpu: &mut dyn Backend, assets: &Assets) -> Result<EntityRenderer, String> {
         let (pipeline, overlay, box_preview_pipe, translucent_preview_pipe) = Self::pipelines(gpu, assets)?;
-        let ([model_pipe, preview_pipe, model_hand_pipe], shadow_pipe, kind_shaders, effect_slots) = Self::model_pipelines(gpu, assets)?;
+        let ([model_pipe, preview_pipe, model_hand_pipe], shadow_pipe, model_light, kind_shaders, effect_slots) =
+            Self::model_pipelines(gpu, assets)?;
         let models = Models::new(gpu, assets);
         let frames = gpu.frames_in_flight();
         let hand_views = (0..frames)
@@ -399,6 +401,7 @@ impl EntityRenderer {
             model_pipe,
             model_hand_pipe,
             shadow_pipe,
+            model_light,
             models,
             buffers: Vec::new(),
             hand_views,
@@ -452,9 +455,10 @@ impl EntityRenderer {
     fn model_pipelines(
         gpu: &mut dyn Backend,
         assets: &Assets,
-    ) -> Result<([PipelineId; 3], Option<PipelineId>, Vec<u32>, Vec<u32>), String> {
+    ) -> Result<([PipelineId; 3], Option<PipelineId>, Option<[PipelineId; 2]>, Vec<u32>, Vec<u32>), String> {
         let (s, mut slots) = model_shader(assets)?;
         let effect_slots = slots.pop().unwrap_or_default();
+        let effect_slots_for_cache = effect_slots.clone();
         let slots = slots.pop().unwrap_or_default();
         let c = content();
         let effect_slots = c
@@ -496,7 +500,18 @@ impl EntityRenderer {
                     .ok()
             })
             .flatten();
-        Ok(([world, preview, hand], shadow, kinds, effect_slots))
+        let cache = if gpu.name() == "vulkan" && std::env::var("WEFT_MODEL_LIGHT_CACHE").as_deref() == Ok("1") {
+            match light_pipelines(gpu, assets, &s, &slots, &effect_slots_for_cache) {
+                Ok(pair) => Some(pair),
+                Err(reason) => {
+                    log::warn!("model light cache unavailable: {reason}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        Ok(([world, preview, hand], shadow, cache, kinds, effect_slots))
     }
 
     pub fn reload(&mut self, gpu: &mut dyn Backend, assets: &Assets) {
@@ -520,7 +535,11 @@ impl EntityRenderer {
             last = std::time::Instant::now();
         };
         match Self::model_pipelines(gpu, assets) {
-            Ok(([p, q, h], shadow, kinds, effects)) => {
+            Ok(([p, q, h], shadow, cache, kinds, effects)) => {
+                for pipeline in self.model_light.take().into_iter().flatten() {
+                    gpu.destroy_pipeline(pipeline);
+                }
+                self.model_light = cache;
                 self.effect_slots = effects;
                 gpu.destroy_pipeline(self.model_pipe);
                 gpu.destroy_pipeline(self.model_hand_pipe);
@@ -716,6 +735,9 @@ impl EntityRenderer {
             gpu.destroy_buffer(b);
         }
         self.models.destroy(gpu);
+        for pipeline in self.model_light.take().into_iter().flatten() {
+            gpu.destroy_pipeline(pipeline);
+        }
         gpu.destroy_pipeline(self.model_pipe);
         gpu.destroy_pipeline(self.model_hand_pipe);
         gpu.destroy_pipeline(self.preview_pipe);
@@ -1751,6 +1773,7 @@ impl EntityRenderer {
         &mut self,
         gpu: &mut dyn Backend,
         list: &mut CommandList,
+        early: &mut CommandList,
         frame: &FrameInfo,
         cam: &Camera,
         now: u64,
@@ -2091,8 +2114,12 @@ impl EntityRenderer {
             }
         }
         self.posed = posed;
+        let cache = self
+            .model_light
+            .filter(|_| scene.dlss[1] > 0.5 && scene.behind[2] >= 0.5 && scene.taa[2] >= 0.5)
+            .map(|pipes| (early, pipes));
         self.models
-            .draw(gpu, list, frame, super::models::Batch::World, self.model_pipe, vb);
+            .draw_with_cache(gpu, list, frame, super::models::Batch::World, self.model_pipe, vb, cache);
         if self.rt_mob_reach > 0.0 {
             self.models
                 .rt_boxes(self.rt_mob_reach, super::models::RT_MOB_FACES, &mut self.rt_mobs);
@@ -3095,6 +3122,73 @@ fn model_shader(assets: &Assets) -> Result<(Shader, Vec<crate::shaders::Slots>),
     let snippets = crate::shaders::snippets(assets, &HOOK);
     let effects = crate::shaders::snippets(assets, &EFFECT_HOOK);
     crate::packs::compose(assets, "model.wgsl", &[(&HOOK, &snippets), (&EFFECT_HOOK, &effects)]).map_err(|e| e.0)
+}
+
+// Specialize only the known gather site. Keep the original model module for
+// previews, shadows, hands, untraced frames and unsupported packs. The compute
+// and vertex modules use separate write and read declarations for binding 7.
+fn light_pipelines(
+    gpu: &mut dyn Backend,
+    assets: &Assets,
+    original: &Shader,
+    slots: &crate::shaders::Slots,
+    effects: &crate::shaders::Slots,
+) -> Result<[PipelineId; 2], String> {
+    const SITE: &str = "let t = traced_round(place(inst.bones, vec3(0.0)));";
+    const NAME: &str = "model.wgsl";
+    let pack = crate::packs::pack_source(NAME).ok_or("no model pack")?;
+    if pack.matches(SITE).count() != 1 || original.buffers.iter().any(|&(b, _)| b == 7) || original.push_constant_size != 0 {
+        return Err("unsupported model layout".into());
+    }
+    let snippets = crate::shaders::snippets(assets, &HOOK);
+    let effect_snippets = crate::shaders::snippets(assets, &EFFECT_HOOK);
+    let build = |src: &str| -> Result<Shader, String> {
+        let source = crate::packs::with_common(assets, NAME, src);
+        let (shader, used) =
+            crate::shaders::compose(NAME, &source, &[(&HOOK, &snippets), (&EFFECT_HOOK, &effect_snippets)]).map_err(|e| e.0)?;
+        if used.len() != 2 || used[0].names != slots.names || used[1].names != effects.names {
+            return Err("incompatible entity snippets".into());
+        }
+        Ok(shader)
+    };
+    // The original may have fallen back to the engine's shader during composition.
+    if build(&pack)?.hash != original.hash {
+        return Err("different active model shader".into());
+    }
+    let compute = build(
+        &(pack.clone()
+            + r#"
+@group(1) @binding(7) var<storage, read_write> model_light_out: array<vec4<f32>>;
+var<immediate> model_light_count: u32;
+@compute @workgroup_size(64)
+fn gather_models(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= model_light_count { return; }
+    let inst = instances[id.x];
+    var light = vec4(0.0);
+    if inst.light != 0xffffffffu && unpack_light(inst.light).x < 0.95 {
+        light = traced_round(place(inst.bones, vec3(0.0)));
+    }
+    model_light_out[id.x] = light;
+}
+"#),
+    )?;
+    let cached = build(
+        &(pack.replace(SITE, "let t = model_light_in[ii];")
+            + r#"
+@group(1) @binding(7) var<storage, read> model_light_in: array<vec4<f32>>;
+"#),
+    )?;
+    let gather = gpu
+        .create_compute(&ComputeDesc { label: "model light", shader: &compute, entry: "gather_models" })
+        .map_err(|e| e.0)?;
+    let draw = gpu
+        .create_pipeline(&model_desc("models cached", &cached, "vs", crate::post::world_format()))
+        .map_err(|err| {
+            gpu.destroy_pipeline(gather);
+            err.0
+        })?;
+    log::info!("per-instance model light cache enabled");
+    Ok([gather, draw])
 }
 
 /// A model pipeline: on screen (the world's format), the inventory figure (`Rgba8Srgb`), the hand.

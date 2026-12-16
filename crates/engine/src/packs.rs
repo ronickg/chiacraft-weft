@@ -345,7 +345,7 @@ pub fn engine_shader(assets: &Assets, name: &str, prelude: &str) -> Result<Shade
 
 /// What every engine shader starts with: its prelude (structs, bindings, constants) and
 /// `common.wgsl` (the lightmap, fog, the structs snippets get), so a shader only writes functions.
-fn with_common(assets: &Assets, name: &str, src: &str) -> String {
+pub(crate) fn with_common(assets: &Assets, name: &str, src: &str) -> String {
     assemble(name, &engine_source(assets, "common.wgsl"), "", src, &bake_slots())
 }
 

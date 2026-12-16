@@ -6118,6 +6118,7 @@ impl Client {
         self.entity_render.draw(
             gpu,
             list,
+            early,
             frame,
             &cam,
             self.ticks(),
