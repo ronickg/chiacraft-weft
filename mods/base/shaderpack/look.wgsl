@@ -3955,13 +3955,29 @@ const BC_LIGHT_DX = 3.0;
 const BC_LIGHT_DY = 2.25;
 const BC_LIGHT_BASE = BC_L0 - 1.0;
 
+// Ground and deck use two fixed world grids. Fade out before swapping
+// grids so flying up never changes the spacing under a live sample.
+fn bc_light_dx() -> f32 {
+    return select(BC_LIGHT_DX, 6.0, scene.eye.y < 190.0);
+}
+
+fn bc_light_strength() -> f32 {
+    let y = scene.eye.y;
+    if y < 190.0 {
+        return smoothstep(-64.0, -32.0, y) * (1.0 - smoothstep(170.0, 190.0, y))
+            * smoothstep(0.35, 0.7, bc_rain());
+    }
+    return 1.0 - smoothstep(90.0, 110.0, abs(y - 300.0));
+}
+
 fn bc_light_origin() -> vec2<f32> {
-    return (floor(atmosphere_eye().xz / BC_LIGHT_DX) - 64.0) * BC_LIGHT_DX;
+    let dx = bc_light_dx();
+    return (floor(atmosphere_eye().xz / dx) - 64.0) * dx;
 }
 
 fn bc_light_fill(pixel: vec2<f32>) -> vec4<f32> {
     let tile = floor(pixel / 128.0);
-    let xz = bc_light_origin() + (pixel - tile * 128.0 - 0.5) * BC_LIGHT_DX;
+    let xz = bc_light_origin() + (pixel - tile * 128.0 - 0.5) * bc_light_dx();
     let y = BC_LIGHT_BASE + (tile.x + 4.0 * tile.y) * 3.0 * BC_LIGHT_DY;
     let column = bc_column(0u, vec3(xz.x, y, xz.y));
     // Bound all four vertical slices before entering the 3D noise loop.
@@ -4002,7 +4018,7 @@ fn bc_light_sample(xy: vec2<f32>, z: f32) -> f32 {
 }
 
 fn bc_light_at(w: vec3<f32>) -> f32 {
-    return bc_light_sample((w.xz - bc_light_origin()) / BC_LIGHT_DX, (w.y - BC_LIGHT_BASE) / BC_LIGHT_DY);
+    return bc_light_sample((w.xz - bc_light_origin()) / bc_light_dx(), (w.y - BC_LIGHT_BASE) / BC_LIGHT_DY);
 }
 
 // Return density and weight. Fade back to analytic taps inside every
@@ -4011,14 +4027,17 @@ fn bc_local_light(layer: u32, w: vec3<f32>) -> vec2<f32> {
     if layer != 0u || scene.upscale.z < 0.5 || !bc_cover_map_on() {
         return vec2(0.0);
     }
-    let xy = (w.xz - bc_light_origin()) / BC_LIGHT_DX;
+    let xy = (w.xz - bc_light_origin()) / bc_light_dx();
     let z = (w.y - BC_LIGHT_BASE) / BC_LIGHT_DY;
     let edge = min(xy, vec2(127.0) - xy);
-    let margin = min(min(edge.x, edge.y), min(z, 48.0 - z));
+    // A ground ray enters at the base. Fade over the first slice there
+    // so its closest sun tap can use the full-weight path immediately.
+    let low = select(z, 4.0 * z, scene.eye.y < 190.0);
+    let margin = min(min(edge.x, edge.y), min(low, 48.0 - z));
     if margin <= 0.0 {
         return vec2(0.0);
     }
-    let weight = smoothstep(0.0, 4.0, margin) * (1.0 - smoothstep(90.0, 110.0, abs(scene.eye.y - 300.0)));
+    let weight = smoothstep(0.0, 4.0, margin) * bc_light_strength();
     return vec2(bc_light_sample(xy, z), weight);
 }
 
@@ -4066,9 +4085,9 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
     let volume = layer == 0u && scene.upscale.z >= 0.5 && bc_cover_map_on();
     // The full-weight interior spans texels [4,123] on the horizontal
     // axes. Reserve room for the longest light tap in either direction.
-    let core_live = volume && abs(scene.eye.y - 300.0) <= 90.0;
-    let core_radius = 59.49 * BC_LIGHT_DX - max(abs(l.x), abs(l.z)) * taps.z;
-    let core_bottom = BC_LIGHT_BASE + 4.01 * BC_LIGHT_DY - min(22.0, min(l.y * taps.x, l.y * taps.z));
+    let core_live = volume && bc_light_strength() >= 1.0;
+    let core_radius = 59.49 * bc_light_dx() - max(abs(l.x), abs(l.z)) * taps.z;
+    let core_bottom = BC_LIGHT_BASE + select(4.01, 1.01, scene.eye.y < 190.0) * BC_LIGHT_DY - min(22.0, min(l.y * taps.x, l.y * taps.z));
     let core_top = BC_LIGHT_BASE + 43.99 * BC_LIGHT_DY - max(22.0, max(l.y * taps.x, l.y * taps.z));
     let light_top = select(ceiling, max(ceiling, BC_LIGHT_BASE + 48.0 * BC_LIGHT_DY), volume);
     var pos = start;
@@ -4096,7 +4115,7 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
                 var od = 0.0;
                 var roof = 0.0;
                 if core_live && w.y >= core_bottom && w.y <= core_top
-                    && all(abs((w.xz - bc_light_origin()) - 63.5 * BC_LIGHT_DX) <= vec2(core_radius)) {
+                    && all(abs((w.xz - bc_light_origin()) - 63.5 * bc_light_dx()) <= vec2(core_radius)) {
                     // Issue all four independent reads together. Match the
                     // fallback's sample positions and accumulation order.
                     let a = bc_light_at(w + l * taps.x);

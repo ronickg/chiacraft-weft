@@ -98,6 +98,15 @@ def read(path, backend, scenes=SCENES):
         if bool(samples) != (backend == "gpu"):
             raise ValueError(f"unexpected GPU timestamps in {scene}, check core:gpu_probes")
         clouds = sorted(gpu[i][1]["late_clouds"] for i in ids)
+        # The light volume is filled with the cover map before the view march.
+        # Pair the intervals by submission before taking a percentile.
+        extra = {}
+        if scenes != SCENES:
+            if any("cloud_cover" not in gpu[i][1] for i in ids):
+                raise ValueError(f"missing cloud cover timestamps in {scene}")
+            combined = sorted(gpu[i][1]["late_clouds"] + gpu[i][1]["cloud_cover"] for i in ids)
+            extra = dict(cover_ms=fmean(gpu[i][1]["cloud_cover"] for i in ids),
+                         combined_ms=fmean(combined), combined_p99_ms=combined[math.ceil(.99*count)-1])
         yield dict(backend=backend, scene=scene, frames=count, seconds=sum(dt)/1000,
                    fps=1000/fmean(dt), low_fps=1000/fmean(dt[-math.ceil(count/100):]),
                    p99_ms=dt[math.ceil(.99*count)-1], worst_ms=dt[-1],
@@ -111,7 +120,7 @@ def read(path, backend, scenes=SCENES):
                    gpu_updates=len(samples), gpu_solve_ms=median(samples) if samples else "",
                    clouds_ms=fmean(clouds), clouds_p99_ms=clouds[math.ceil(.99*count)-1],
                    slow_clouds_ms=fmean(gpu[i][1]["late_clouds"] for i in slow) if slow else "",
-                   slow_gpu_updates=sum("rc_solve" in gpu[i][1] for i in slow))
+                   slow_gpu_updates=sum("rc_solve" in gpu[i][1] for i in slow), **extra)
 
 
 if __name__ == "__main__":

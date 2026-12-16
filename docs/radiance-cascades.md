@@ -262,3 +262,61 @@ cannot isolate small changes in frame pacing or measure sustained thermals.
 With Reflex disabled the same candidate measured 57.7 FPS for the six-scene
 1% low. The last two frame-start-to-GPU-completion latency readings rose
 from 19.4 and 19.0 ms to 43.5 and 43.1 ms. Keep Reflex on for comparisons.
+
+### Ground-level storm lighting
+
+The camera still samples the same procedural density at every view step.
+Only the three sun samples and the upward sky sample can use the cached
+density. This targets the cost of secondary shadow rays described in
+[Epic's volumetric cloud guide](https://dev.epicgames.com/documentation/en-us/unreal-engine/volumetric-cloud-component-in-unreal-engine).
+The cache keeps height-dependent lighting and the original light directions.
+
+The 512 × 512 RGBA16F texture holds a 128 × 128 horizontal grid with 48
+vertical intervals. The spacing inside the cloud deck stays at three blocks.
+Below Y=190 the horizontal step is six blocks, giving 768 blocks of coverage
+without allocating a second texture. Both grids snap to world coordinates.
+Rotating the camera leaves them in place. Interpolation can soften fine
+lighting variation, so inspect the bright edges of dark clouds at 4K.
+The density seen by camera rays, vertical spacing, view steps, cloud
+shadows and rendering resolution are unchanged.
+
+The ground fill runs only when the camera is above the lower cutoff at
+Y=-64 and rain exceeds 0.35. Its weight ramps up through 0.70 rain and
+from Y=-64 to -32. It fades out between Y=170 and 190, where the original
+cache begins fading in. Both return to procedural sampling at the swap.
+When the camera is below the deck the vertical fade at the base of the
+texture spans one slice, keeping the first sun sample in the fast path
+when it lies completely inside. The grouped lookup reserves space for
+all four samples. At boundaries the shader still blends individual taps
+with procedural density.
+
+For storm traces, `clouds_ms` measures the view pass, `cover_ms` includes
+both the cover map and the optional volume fill, and `combined_ms` sums
+these two intervals. `combined_p99_ms` takes the percentile after pairing
+timestamps by GPU submission. Other passes such as sky map and fog still
+contribute to total GPU and frame time.
+
+#### RTX 5090 comparison with the previous cloud pass
+
+Same Ultra settings and six walks as above. All runs waited for shaders
+and terrain before recording. Cold and warm refer to startup shader caches,
+which affect when each walk starts. Compare the first run with the first
+run and the repeats with the warm baseline. The columns for the two
+storm views include the cover fill and the view pass, in milliseconds.
+
+| Startup and grid | Forward | Looking up | Sky p99 | Sky FPS | Six-scene 1% low |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cold baseline | 2.82 | 4.87 | 5.56 | 64.1 | 56.3 |
+| Cold fixed grid | 2.78 | 4.32 | 4.86 | 66.7 | 58.6 |
+| Warm baseline | 2.85 | 4.90 | 5.64 | 64.4 | 57.2 |
+| Warm fixed grid | 2.76 | 4.25 | 4.85 | 66.6 | 55.8 |
+| Warm fixed grid repeat | 2.82 | 4.40 | 4.99 | 66.7 | 58.7 |
+
+The fixed grid saved 0.50–0.65 ms looking up across the three comparisons.
+The forward gain was small. Two earlier versions that moved the grid with
+the camera measured 5.14 and 5.25 ms looking up, so both were discarded.
+The warm runs had 113 and 52 frames above 16.67 ms across the route,
+compared with 90 before. In the slower run the worst forward frame included
+20.20 ms at the frame-start marker. The longest sky frame included 6.93 ms
+of CPU recording. Marker time can overlap GPU work. The cloud cost fell
+consistently but the full-route 1% low remained below 60 FPS.

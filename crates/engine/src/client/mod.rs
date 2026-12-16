@@ -6041,6 +6041,7 @@ impl Client {
             frame,
             &cam,
             scene_buf,
+            scene.fog_color[3],
             world_depth,
             &self.world,
             ticks,
