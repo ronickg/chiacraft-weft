@@ -3591,7 +3591,17 @@ struct Face {
 /// along x), then tops' runs alike side by side into rectangles; walls stop at strips, their
 /// rows being of other heights. A face stretches only where its shading would (the corners at
 /// both ends shaded alike).
-fn merged(faces: Vec<Face>) -> Vec<Face> {
+// lod_record stores three bits per light channel. The low bit of
+// each nibble cannot affect the record, including inverted sky darkness.
+// Canonicalize only here, after all topology and canopy decisions.
+fn face_light_key(light: u32) -> u32 {
+    light & 0xFEFE_FEFE
+}
+
+fn merged(mut faces: Vec<Face>) -> Vec<Face> {
+    for face in &mut faces {
+        face.light = face_light_key(face.light);
+    }
     let rows = merged_along(faces, |f| Some(if f.dir <= 1 { 2 } else { 0 }));
     merged_along(rows, |f| (f.dir == 2 || f.dir == 3).then_some(2))
 }
@@ -15501,6 +15511,27 @@ mod tests {
         let mut shown = Vec::new();
         assert!(lod.cover(fine.parent(), &needed, &mut shown));
         assert_eq!(shown, [fine.parent()]);
+    }
+
+    #[test]
+    fn merged_light_keeps_every_packed_level() {
+        for level in 0u32..=15 {
+            for shift in [0, 8, 16, 24] {
+                let original = level << shift;
+                let packed = |light| quad(3, 0, 0, 0, (1, 1, 1), 1, 0, 0, 255, light, 1);
+                assert_eq!(packed(original), packed(face_light_key(original)));
+            }
+        }
+        let top = Face {
+            dir: 3, at: [0; 3], size: [1; 3], tex: 1, tint: 0, biome: 0,
+            ao: 255, light: 2, part: ALWAYS, cover: None, blend: 0,
+        };
+        let next = Face { at: [1, 0, 0], light: 3, ..top };
+        let run = merged(vec![top, next]);
+        assert_eq!(run.len(), 1);
+        assert_eq!(run[0].size[0], 2);
+        assert_eq!(merged(vec![top, Face { light: 4, ..next }]).len(), 2);
+        assert_eq!(merged(vec![top, Face { tex: 2, ..next }]).len(), 2);
     }
 
     #[test]
