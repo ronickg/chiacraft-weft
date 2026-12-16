@@ -187,3 +187,78 @@ with hardware ray tracing off. These measurements preceded the separate cloud fi
 Seventeen blocks kept the mean within 1% of the original nine-block range on this route.
 Short runs cannot establish a universal performance threshold. Check CPU cost and frame
 pacing again on slower systems and in denser scenes before increasing the default.
+
+## Extending the ground route for storm clouds
+
+To include heavy rain, append [cloud_storm.txt](../tools/checks/cloud_storm.txt)
+to [rc_ground.txt](../tools/checks/rc_ground.txt), removing the original ground route’s final
+`quit` from the combined sequence. Use a fresh disposable save copy for each run.
+Both launches use GPU Radiance Cascades and the full-resolution cloud trace.
+Only the shader pack changes. Generate the combined route and read the logs with
+
+```sh
+sed '$d' tools/checks/rc_ground.txt > /tmp/cloud-route.txt
+cat tools/checks/cloud_storm.txt >> /tmp/cloud-route.txt
+python3 tools/checks/rc_ground.py --storm before.log after.log > ground.csv
+```
+
+The original night street is inside the lower deck. The additional route is a
+terrace below the deck at eye height 105.62. The first platform can be seen high
+on the left when looking up. After requesting thunder, wait 38 seconds for the
+transition before taking the first storm shot. The two paths use the same track
+with different camera pitch. Each must have client weather samples with rain and
+thunder at least 0.90 and snow at most 0.05. The reader uses the client values
+in the weather sound log, independent of the sound volumes. These are periodic
+samples. Keep that log enabled. The `original` row pools the first four windows,
+and `all` includes both storm windows.
+
+The cloud pass groups the three directional light samples and the zenith sample
+when the whole group lies inside the light cache's full-weight region. A straight
+segment stays inside a box if both endpoints are inside. The vertical sample
+uses the current horizontal position. The shader reserves horizontal space for
+the longest sunlight tap on either axis and checks the minimum and maximum
+heights of all four taps. At the cache boundary it preserves the per-sample interpolation and analytic
+fallback. This applies [NVIDIA's guidance on batching independent texture reads](https://developer.nvidia.com/blog/the-peak-performance-analysis-method-for-optimizing-any-gpu-workload/).
+For a camera below the clouds the shader also rejects rays cut short by opaque
+geometry before the lowest possible cloud height. This is a geometric bound on
+empty space. It requires no extra distance field or changes to ray step count.
+See [Guerrilla's Nubis³](https://www.guerrilla-games.com/read/nubis-cubed) for
+broader methods of accelerating cloud ray marching.
+
+### Storm route results, 2026-12-15
+
+RTX 5090, driver 621.47, native 3840 × 2160 Ultra raster, uncapped, Reflex on,
+GPU Radiance Cascades at 33 blocks, RT off. Baseline and candidate used the same
+release executable and an identical camera path. Each row represents one 12-second
+walk per shader. The two aggregate rows pool the underlying frames. The last
+two columns are the mean GPU time of the `late_clouds` interval in milliseconds.
+
+| Scene | Before 1% low | After 1% low | Before clouds | After clouds |
+| --- | ---: | ---: | ---: | ---: |
+| Forest | 80.7 | 87.2 | 1.05 | 1.05 |
+| Village | 88.5 | 88.2 | 1.35 | 1.38 |
+| Cave | 108.0 | 108.1 | 0.58 | 0.59 |
+| Night street | 56.8 | 59.7 | 6.12 | 5.72 |
+| Heavy rain, forward | 54.7 | 55.8 | 2.80 | 2.83 |
+| Heavy rain, sky | 52.4 | 54.4 | 4.85 | 4.88 |
+| Original four | 59.3 | 62.5 | 1.78 | 1.75 |
+| All six | 55.7 | 57.2 | 2.23 | 2.21 |
+
+The 1% low is 1000 divided by the mean frame time in milliseconds of the
+slowest 1% of frames, rounding the count up. The baseline and repeat reached
+the night walk within 0.25 seconds of each other. The first candidate run
+spent about 50 seconds longer starting up and measured 3.53 ms in night
+clouds. That result did not repeat. Moving clouds make timing sensitive
+to the start of the walk even after shader compilation is complete.
+
+The night street inside the lower layer improved from 29 frames over 16.67 ms
+to two. The light cache is inactive at the height of the terrace. Neither
+storm view showed a meaningful reduction in cloud cost. The sky walk missed
+the budget on 67 of 776 frames, with 42 GPU submissions above 16.67 ms.
+On its slowest 1% of frames the cloud interval averaged 5.05 ms, distant
+terrain 3.17 ms and the interval before TAA 2.56 ms. This short comparison
+cannot isolate small changes in frame pacing or measure sustained thermals.
+
+With Reflex disabled the same candidate measured 57.7 FPS for the six-scene
+1% low. The last two frame-start-to-GPU-completion latency readings rose
+from 19.4 and 19.0 ms to 43.5 and 43.1 ms. Keep Reflex on for comparisons.

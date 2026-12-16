@@ -3644,6 +3644,10 @@ fn bc_alto(w: vec3<f32>) -> f32 {
     if large == 0.0 {
         return 0.0;
     }
+    // Above this coverage the medium band has exactly zero weight.
+    if large >= 1.5 {
+        return large * large;
+    }
     var medium = 0.0;
     if tex {
         medium = 1.0 - bn_tex((w.xz - m) / 7500.0 + vec2(-large, 1.0 - large) / 5.0).b;
@@ -3985,6 +3989,22 @@ fn bc_light_fill(pixel: vec2<f32>) -> vec4<f32> {
     return slices;
 }
 
+// Four adjacent heights are packed in one filtered texel. Callers
+// guarantee an interior coordinate so adjacent tiles never bleed in.
+fn bc_light_sample(xy: vec2<f32>, z: f32) -> f32 {
+    let slab = floor(z / 3.0);
+    let row = floor(slab * 0.25);
+    let tile = vec2(slab - 4.0 * row, row);
+    let uv = (tile * 128.0 + xy + 0.5) / 512.0;
+    let v = textureSampleLevel(textures[u32(scene.upscale.z) - 1u], linear_clamp, uv, 0.0);
+    let j = min(u32(z - slab * 3.0), 2u);
+    return mix(v[j], v[j + 1u], fract(z));
+}
+
+fn bc_light_at(w: vec3<f32>) -> f32 {
+    return bc_light_sample((w.xz - bc_light_origin()) / BC_LIGHT_DX, (w.y - BC_LIGHT_BASE) / BC_LIGHT_DY);
+}
+
 // Return density and weight. Fade back to analytic taps inside every
 // boundary, including the CPU's altitude limits, before recentering.
 fn bc_local_light(layer: u32, w: vec3<f32>) -> vec2<f32> {
@@ -3998,14 +4018,8 @@ fn bc_local_light(layer: u32, w: vec3<f32>) -> vec2<f32> {
     if margin <= 0.0 {
         return vec2(0.0);
     }
-    let slab = floor(z / 3.0);
-    let row = floor(slab * 0.25);
-    let tile = vec2(slab - 4.0 * row, row);
-    let uv = (tile * 128.0 + xy + 0.5) / 512.0;
-    let v = textureSampleLevel(textures[u32(scene.upscale.z) - 1u], linear_clamp, uv, 0.0);
-    let j = min(u32(z - slab * 3.0), 2u);
     let weight = smoothstep(0.0, 4.0, margin) * (1.0 - smoothstep(90.0, 110.0, abs(scene.eye.y - 300.0)));
-    return vec2(mix(v[j], v[j + 1u], fract(z)), weight);
+    return vec2(bc_light_sample(xy, z), weight);
 }
 
 fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32, dither: f32, sky: vec3<f32>, sun1: vec3<f32>, sun_multi: vec3<f32>, distant: f32, far: f32, hidden: bool) -> vec4<f32> {
@@ -4046,12 +4060,16 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
     let ceiling = select(base_y + BC_WIDTH, BC_TOWER_TOP, layer == 0u && scene.storm_map.y > 0.0);
     let sky_extinction = 2.6 + 1.45 * bc_rain();
     let weights = vec3(0.55, 0.95, 1.5);
-    let tap_x = vec4(l.x * taps, 0.0);
-    let tap_y = vec4(l.y * taps, 22.0);
-    let tap_z = vec4(l.z * taps, 0.0);
-    // Outside this interval both analytic and cached sun samples are
-    // zero. Include the volume's interpolation fringe above the deck.
+    // Retain distances rather than three vectors of indexed offsets
+    // across the march. A fourth slot denotes the vertical sky tap.
+    let distances = vec4(taps, 0.0);
     let volume = layer == 0u && scene.upscale.z >= 0.5 && bc_cover_map_on();
+    // The full-weight interior spans texels [4,123] on the horizontal
+    // axes. Reserve room for the longest light tap in either direction.
+    let core_live = volume && abs(scene.eye.y - 300.0) <= 90.0;
+    let core_radius = 59.49 * BC_LIGHT_DX - max(abs(l.x), abs(l.z)) * taps.z;
+    let core_bottom = BC_LIGHT_BASE + 4.01 * BC_LIGHT_DY - min(22.0, min(l.y * taps.x, l.y * taps.z));
+    let core_top = BC_LIGHT_BASE + 43.99 * BC_LIGHT_DY - max(22.0, max(l.y * taps.x, l.y * taps.z));
     let light_top = select(ceiling, max(ceiling, BC_LIGHT_BASE + 48.0 * BC_LIGHT_DY), volume);
     var pos = start;
     for (var i = 0; i < rolled(steps); i++) {
@@ -4077,33 +4095,44 @@ fn bc_layer(slab: u32, start: vec3<f32>, step: vec3<f32>, mult: f32, steps: i32,
                 // shares the primary column, including its storm cell.
                 var od = 0.0;
                 var roof = 0.0;
-                // Compact the remaining taps without changing the order or
-                // weighting. A low sun can leave the bottom of the slab.
-                let heights = vec3(w.y) + tap_y.xyz;
-                let valid = (heights > vec3(base_y - 1.0)) & (heights < vec3(light_top));
-                var pending = select(0u, 1u, valid.x) | select(0u, 2u, valid.y)
-                    | select(0u, 4u, valid.z) | select(0u, 8u, w.y + 22.0 < ceiling);
-                while pending != 0u {
-                    let j = firstTrailingBit(pending);
-                    pending &= pending - 1u;
-                    let sample_w = w + vec3(tap_x[j], tap_y[j], tap_z[j]);
-                    let cached = bc_local_light(layer, sample_w);
-                    var light = cached.x;
-                    if cached.y < 1.0 {
-                        var analytic = 0.0;
-                        if sample_w.y > base_y - 1.0 && sample_w.y < ceiling {
-                            var col = column;
-                            if j < 3 {
-                                col = bc_column(layer, sample_w);
+                if core_live && w.y >= core_bottom && w.y <= core_top
+                    && all(abs((w.xz - bc_light_origin()) - 63.5 * BC_LIGHT_DX) <= vec2(core_radius)) {
+                    // Issue all four independent reads together. Match the
+                    // fallback's sample positions and accumulation order.
+                    let a = bc_light_at(w + l * taps.x);
+                    let b = bc_light_at(w + l * taps.y);
+                    let c = bc_light_at(w + l * taps.z);
+                    roof = bc_light_at(w + vec3(0.0, 22.0, 0.0));
+                    od = a * dens * weights.x + b * dens * weights.y + c * dens * weights.z;
+                } else {
+                    // Compact the remaining taps without changing the order or
+                    // weighting. A low sun can leave the bottom of the slab.
+                    let heights = vec3(w.y) + l.y * taps;
+                    let valid = (heights > vec3(base_y - 1.0)) & (heights < vec3(light_top));
+                    var pending = select(0u, 1u, valid.x) | select(0u, 2u, valid.y)
+                        | select(0u, 4u, valid.z) | select(0u, 8u, w.y + 22.0 < ceiling);
+                    while pending != 0u {
+                        let j = firstTrailingBit(pending);
+                        pending &= pending - 1u;
+                        let sample_w = w + select(l * distances[j], vec3(0.0, 22.0, 0.0), j == 3u);
+                        let cached = bc_local_light(layer, sample_w);
+                        var light = cached.x;
+                        if cached.y < 1.0 {
+                            var analytic = 0.0;
+                            if sample_w.y > base_y - 1.0 && sample_w.y < ceiling {
+                                var col = column;
+                                if j < 3 {
+                                    col = bc_column(layer, sample_w);
+                                }
+                                analytic = bc_sample_column(layer, sample_w, 0u, col);
                             }
-                            analytic = bc_sample_column(layer, sample_w, 0u, col);
+                            light = mix(analytic, light, cached.y);
                         }
-                        light = mix(analytic, light, cached.y);
-                    }
-                    if j == 3 {
-                        roof = light;
-                    } else {
-                        od += light * dens * weights[j];
+                        if j == 3 {
+                            roof = light;
+                        } else {
+                            od += light * dens * weights[j];
+                        }
                     }
                 }
                 // In rain, distinguish thick overhead columns from open
@@ -4214,10 +4243,13 @@ fn bc_clouds(dir: vec3<f32>, far_in: f32, dither: vec2<f32>, sun: vec3<f32>, sky
     if abs(d.y) < 1e-4 || steps < 1 {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
-    // A downward ray below all three layers cannot intersect any of
-    // them. Keep the diagnostic opacity view's special alpha.
-    if cam_y < BC_L0 && d.y < 0.0 && look_debug() != 12u {
-        return vec4(0.0, 0.0, 0.0, 1.0);
+    // The trace stops at opaque depth. Use the bent ray, as bc_start
+    // does, and a small slack at grazing incidence. The opacity debug
+    // view returns a different alpha even on empty intervals.
+    if cam_y < BC_L0 && look_debug() != 12u {
+        if d.y < 0.0 || far * d.y + 0.01 < (BC_L0 - cam_y) * length(d) {
+            return vec4(0.0, 0.0, 0.0, 1.0);
+        }
     }
     let alto_step = d * (5.0 / abs(d.y));
     let mult_alto = length(alto_step);

@@ -15,8 +15,9 @@ def fields(line):
     return dict(item.split("=", 1) for item in line.split() if "=" in item)
 
 
-def read(path, backend):
+def read(path, backend, scenes=SCENES):
     legs, frames, gpu, graphics = {}, {}, {}, {}
+    storm = {"heavy": [], "sky": []}
     active = None
     complete = False
     with open(path, errors="replace") as trace:
@@ -36,6 +37,11 @@ def read(path, backend):
                     active = None
                 else:
                     raise ValueError(line.strip())
+            elif active in storm and "weather sound:" in line:
+                # Read client precipitation, not the sound mix or cloud darkness.
+                weather = re.search(r", rain ([0-9.]+) thunder ([0-9.]+) snow ([0-9.]+),", line)
+                if weather:
+                    storm[active].append(tuple(map(float, weather.groups())))
             elif "GRAPHICS1 " in line:
                 data = line.split("GRAPHICS1 ", 1)[1]
                 graphics[int(data.split()[0])] = fields(data)
@@ -63,12 +69,22 @@ def read(path, backend):
                     legs[active][1].append(update)
             elif active and "RCSTALE1 " in line:
                 legs[active][2].append(line)
-    if not complete or active or tuple(legs) != SCENES:
+    if not complete or active or tuple(legs) != scenes:
         raise ValueError(f"incomplete route in {path}")
 
-    legs["all"] = tuple([v for group in groups for v in group] for groups in zip(*legs.values()))
+    for scene, samples in storm.items():
+        if scene in scenes and (not samples or any(r < .9 or t < .9 or s > .05 for r, t, s in samples)):
+            raise ValueError(f"unconfirmed heavy rain in {scene} in {path}: {samples}")
+
+    def pool(names):
+        return tuple([v for group in groups for v in group] for groups in zip(*(legs[k] for k in names)))
+
+    # Preserve the original four-leg metric when the storm extension is present.
+    if scenes != SCENES:
+        legs["original"] = pool(SCENES)
+    legs["all"] = pool(scenes)
     for scene, (ids, updates, stale) in legs.items():
-        if not updates or not ids or (scene != "all" and ids != list(range(ids[0], ids[-1]+1))):
+        if not updates or not ids or (scene in scenes and ids != list(range(ids[0], ids[-1]+1))):
             raise ValueError(f"missing solves or frames in {scene}")
         for i in ids:
             if any(graphics[i].get(k) != str(v) for k, v in PROFILE.items()):
@@ -81,6 +97,7 @@ def read(path, backend):
         slow = [i for i in ids if frames[i] > 1000/60]
         if bool(samples) != (backend == "gpu"):
             raise ValueError(f"unexpected GPU timestamps in {scene}, check core:gpu_probes")
+        clouds = sorted(gpu[i][1]["late_clouds"] for i in ids)
         yield dict(backend=backend, scene=scene, frames=count, seconds=sum(dt)/1000,
                    fps=1000/fmean(dt), low_fps=1000/fmean(dt[-math.ceil(count/100):]),
                    p99_ms=dt[math.ceil(.99*count)-1], worst_ms=dt[-1],
@@ -92,17 +109,24 @@ def read(path, backend):
                    upload_mib=median(int(u["bytes"]) for u in updates)/(1024**2),
                    gpu_mean_ms=fmean(gpu[i][0] for i in ids),
                    gpu_updates=len(samples), gpu_solve_ms=median(samples) if samples else "",
-                   clouds_ms=fmean(gpu[i][1]["late_clouds"] for i in ids),
+                   clouds_ms=fmean(clouds), clouds_p99_ms=clouds[math.ceil(.99*count)-1],
                    slow_clouds_ms=fmean(gpu[i][1]["late_clouds"] for i in slow) if slow else "",
                    slow_gpu_updates=sum("rc_solve" in gpu[i][1] for i in slow))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("cpu")
-    parser.add_argument("gpu")
+    parser.add_argument("--storm", action="store_true",
+                        help="Compare two GPU RC traces with the cloud_storm.txt extension")
+    parser.add_argument("first", help="CPU trace, or baseline GPU trace with --storm")
+    parser.add_argument("second", help="GPU trace, or candidate GPU trace with --storm")
     args = parser.parse_args()
-    rows = [*read(args.cpu, "cpu"), *read(args.gpu, "gpu")]
+    if args.storm:
+        rows = [dict(run=label, **row)
+                for label, path in (("before", args.first), ("after", args.second))
+                for row in read(path, "gpu", SCENES + ("heavy", "sky"))]
+    else:
+        rows = [*read(args.first, "cpu"), *read(args.second, "gpu")]
     writer = csv.DictWriter(sys.stdout, fieldnames=list(rows[0]))
     writer.writeheader()
     for row in rows:
