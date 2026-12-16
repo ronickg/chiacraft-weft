@@ -29,6 +29,43 @@ const FACE_WORDS: u32 = 4;
 const QUAD_WORDS: u32 = 8;
 const PAGE_BYTES: u64 = 64 << 20;
 /// upstream Weft: bound LOD geometry independently of the full-detail terrain faces sharing its pool.
+// This includes pressure from textures, render targets and other GPU work.
+// Adjust only the reclaimable terrain cache, through its existing eviction path.
+static LOD_PERCENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(100);
+
+fn next_share(percent: usize, budget: u64, used: u64) -> usize {
+    let free = budget.saturating_sub(used);
+    if free < budget / 10 {
+        percent.saturating_sub(10).max(50)
+    } else if free > budget / 5 {
+        (percent + 5).min(100)
+    } else {
+        percent
+    }
+}
+
+pub(super) fn poll_budget(gpu: &dyn Backend) {
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::time::{Duration, Instant};
+    thread_local! { static LAST: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) }; }
+    LAST.with(|last| {
+        if last.get().is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        last.set(Some(Instant::now()));
+        let read = |name| crate::config::try_by_name(name).map_or(0.0, crate::config::get);
+        let auto = read("core:gpu_budget") != 0.0 && read("core:lod_face_mb") == 0.0;
+        let percent = if let Some((budget, used)) = auto.then(|| gpu.memory_budget()).flatten() {
+            let share = next_share(LOD_PERCENT.load(Relaxed), budget, used);
+            log::info!(target: "frame", "VRAM1 budget={budget} used={used} lod_percent={share}");
+            share
+        } else {
+            100
+        };
+        LOD_PERCENT.store(percent, Relaxed);
+    });
+}
+
 /// chiacraft (farevict, 12-07, LOD study #2): upstream's fixed 192 MiB, now the floor of `lod_face_bytes`.
 const LOD_FACE_BYTES: usize = 192 << 20;
 /// chiacraft (farevict, 12-07, LOD study #2): the far-tile face memory, `core:lod_face_mb`, or with 0 by the
@@ -43,13 +80,13 @@ fn lod_selection_bytes() -> usize {
     if set > 0.0 {
         return ((set as usize) << 20).max(64 << 20);
     }
-    if cfg!(target_os = "android") {
-        return LOD_FACE_BYTES;
-    }
-    match read("core:gpu_memory_mb") as usize {
+    let base = match read("core:gpu_memory_mb") as usize {
+        _ if cfg!(target_os = "android") => LOD_FACE_BYTES,
         0 => 512 << 20,
         mb => ((mb / 16) << 20).clamp(LOD_FACE_BYTES, 2048 << 20),
-    }
+    };
+    let percent = LOD_PERCENT.load(std::sync::atomic::Ordering::Relaxed);
+    (base / 100 * percent + base % 100 * percent / 100).max(64 << 20)
 }
 /// Keep extra space for tiles that were just visible, without spending it on
 /// finer picks. On a 6 GiB GPU a 512-chunk turn can otherwise evict the

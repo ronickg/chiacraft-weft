@@ -318,6 +318,7 @@ pub struct VulkanBackend {
     /// `Backend::device_class` and `device_memory_mb`.
     device_class: u32,
     device_memory_mb: u64,
+    memory_budget: bool,
     queries: vk::QueryPool,
     ts_period: f32,
     /// chiacraft (no-bindless-phones): the device's limit on a compute workgroup's invocations
@@ -628,6 +629,10 @@ impl VulkanBackend {
                 .collect();
             let has_ext = |name: &std::ffi::CStr| available.iter().any(|e| e.as_c_str() == name);
             let mut required = vec![khr::swapchain::NAME];
+            let memory_budget = api >= vk::API_VERSION_1_1 && has_ext(ext::memory_budget::NAME);
+            if memory_budget {
+                required.push(ext::memory_budget::NAME);
+            }
             // chiacraft (no-bindless-phones): descriptor indexing is asked for only where the GPU
             // has it; without it the textures go in pages (`pages.rs`).
             let old_api = api.min(props.api_version) < vk::API_VERSION_1_2;
@@ -1196,6 +1201,7 @@ impl VulkanBackend {
                 driver_version,
                 device_class,
                 device_memory_mb,
+                memory_budget,
                 queries,
                 ts_period: props.limits.timestamp_period,
                 max_invocations: props.limits.max_compute_work_group_invocations,
@@ -3758,6 +3764,23 @@ impl Backend for VulkanBackend {
 
     fn device_class(&self) -> u32 {
         self.device_class
+    }
+
+    fn memory_budget(&self) -> Option<(u64, u64)> {
+        if !self.memory_budget {
+            return None;
+        }
+        let mut ext = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+        let mut props = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut ext);
+        unsafe { self.instance.get_physical_device_memory_properties2(self.pdev, &mut props) };
+        let mem = props.memory_properties;
+        let (heap, _) = mem.memory_heaps[..mem.memory_heap_count as usize]
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+            .max_by_key(|(_, h)| h.size)?;
+        let budget = ext.heap_budget[heap];
+        (budget > 0).then_some((budget, ext.heap_usage[heap]))
     }
 
     fn device_memory_mb(&self) -> u64 {
