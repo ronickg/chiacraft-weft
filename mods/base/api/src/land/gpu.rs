@@ -29,7 +29,7 @@ pub const ENTRY: &str = "bl_land";
 
 /// The noises the WGSL asks for, each one's seed in the table's header (`BLS_<name>`): the
 /// climate fields, the custom features' own, and the areas' (`area_salts`).
-const SALTS: [(&str, u64); 35] = [
+const SALTS: [(&str, u64); 37] = [
     ("CONTINENT", fixed::salt::CONTINENT),
     ("TEMPERATURE", fixed::salt::TEMPERATURE),
     ("HUMIDITY", fixed::salt::HUMIDITY),
@@ -66,10 +66,12 @@ const SALTS: [(&str, u64); 35] = [
     ("HOODOOS", salt::HOODOOS),
     ("ATOLLS", salt::ATOLLS),
     ("ATOLL_CHANNELS", salt::ATOLL_CHANNELS),
+    ("INSELBERGS", salt::INSELBERGS),
+    ("INSEL_GULLIES", salt::INSEL_GULLIES),
 ];
 
 /// The areas the WGSL asks for (`bl_area_<name>`).
-const AREAS: [(&str, Area); 14] = [
+const AREAS: [(&str, Area); 15] = [
     ("mesa", MESA_AREA),
     ("canyon", CANYON_AREA),
     ("karst", KARST_AREA),
@@ -85,6 +87,7 @@ const AREAS: [(&str, Area); 14] = [
     ("sea_stack", super::STACK_AREA),
     ("hoodoo", super::HOODOO_AREA),
     ("atoll", super::ATOLL_AREA),
+    ("inselberg", super::INSEL_AREA),
 ];
 
 /// The table's sections, each a word in the header (after its first, which holds where its seeds
@@ -134,6 +137,7 @@ pub fn source() -> String {
     let _ = writeln!(s, "const BLS_SEA_STACKS_ON: u32 = {}u;", all.len() + 6);
     let _ = writeln!(s, "const BLS_HOODOOS_ON: u32 = {}u;", all.len() + 7);
     let _ = writeln!(s, "const BLS_ATOLLS_ON: u32 = {}u;", all.len() + 8);
+    let _ = writeln!(s, "const BLS_INSELBERGS_ON: u32 = {}u;", all.len() + 9);
     for (i, name) in SECTIONS.iter().enumerate() {
         let _ = writeln!(s, "const BLT_{name}: u32 = {}u;", 1 + i);
     }
@@ -297,6 +301,19 @@ pub fn source() -> String {
         ("ATOLL_RIM", q4((SEA - 2) as f64)),
         ("ATOLL_CHANNEL_SIZE", q4(super::ATOLL_CHANNEL_SIZE)),
         ("ATOLL_CHANNELS", q12(super::ATOLL_CHANNELS)),
+        ("INSEL_CELL", super::INSEL_CELL),
+        ("INSEL_CHANCE", q12(super::INSEL_CHANCE)),
+        ("INSEL_REACH", super::inselbergs::reach()),
+        ("INSEL_LONG_MIN", super::INSEL_LONG.0),
+        ("INSEL_LONG_SPAN", super::INSEL_LONG.1 - super::INSEL_LONG.0 + 1),
+        ("INSEL_NARROW_MIN", q12(super::INSEL_NARROW.0)),
+        ("INSEL_NARROW_SPAN", q12(super::INSEL_NARROW.1) - q12(super::INSEL_NARROW.0)),
+        ("INSEL_HIGH_MIN", q4(super::INSEL_HIGH.0 as f64)),
+        ("INSEL_HIGH_SPAN", q4((super::INSEL_HIGH.1 - super::INSEL_HIGH.0) as f64)),
+        ("INSEL_SIDE", q12(0.3)),
+        ("INSEL_GULLY", q12(super::INSEL_GULLY)),
+        ("INSEL_GULLY_SIZE", q4(super::INSEL_GULLY_SIZE)),
+        ("INSEL_GULLY_DEPTH", q4(super::INSEL_GULLY_DEPTH)),
     ];
     for (name, v) in consts {
         let _ = writeln!(s, "const BL_{name}: i32 = {v};");
@@ -404,6 +421,7 @@ fn seeds(f: &Fields, out: &mut Vec<i32>) {
     out.push(super::sea_stacks::on() as i32);
     out.push(super::hoodoos::on() as i32);
     out.push(super::atolls::on() as i32);
+    out.push(super::inselbergs::on() as i32);
 }
 
 /// The sections of the table at `start` (its header written, each section's start word 0) for

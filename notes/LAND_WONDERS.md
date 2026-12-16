@@ -239,6 +239,16 @@ out down to the deep floor. Distances are compared squared, so no square root on
 In `base_ground`, `customs` and the GPU twin `bl_atoll`; setting `base:atolls`. Later: palms on
 the islets, patch reefs in the lagoon.
 
+### 13. Inselbergs (built 12-15, code only, not run)
+
+Lone domes of bare rock over the warm, dry interior plains (continent over 0.2), as Uluru: one
+per 1100-block cell kept at 0.35 by its hash (no table), an oval 90 to 240 blocks to its long end
+and 0.4 to 0.8 of that across, lying along x, z or a diagonal, 60 to 120 blocks high. Its height
+falls with the oval's distance to the sixth power: a rounded top and steep sides, fluted by
+gullies 3 deep along a small noise's zero lines. Faces the striped strata. In `base_ground`,
+`customs` and the GPU twin `bl_inselberg`; setting `base:inselbergs`. Later: clusters of
+smaller domes (Kata Tjuta), waterholes at their foot.
+
 ## Order and checks
 
 1. Volcano height + surface + crater lava + fountain/plume, settings; check

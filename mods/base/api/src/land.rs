@@ -41,6 +41,7 @@ pub mod basalt_coast;
 pub mod sea_stacks;
 pub mod hoodoos;
 pub mod atolls;
+pub mod inselbergs;
 pub mod geothermal;
 pub mod glaciers;
 pub mod gpu;
@@ -128,6 +129,8 @@ pub mod salt {
     pub const HOODOOS: u64 = 0x7034;
     pub const ATOLLS: u64 = 0x7035;
     pub const ATOLL_CHANNELS: u64 = 0x7036;
+    pub const INSELBERGS: u64 = 0x7037;
+    pub const INSEL_GULLIES: u64 = 0x7038;
 }
 
 /// One factor of where a feature applies: 0 at `from`, 1 at `to` (Q12 after `q12`).
@@ -1005,6 +1008,23 @@ pub const ATOLL_LAGOON: i32 = 4;
 pub const ATOLL_CHANNEL: i32 = 3;
 pub const ATOLL_CHANNEL_SIZE: f64 = 40.0;
 pub const ATOLL_CHANNELS: f64 = 0.3;
+/// Inselbergs (`inselbergs`; `notes/LAND_WONDERS.md`, step 13): over the warm, dry interior plains
+/// (`INSEL_AREA`), one per `INSEL_CELL` square at `INSEL_CHANCE`, an oval `INSEL_LONG` blocks to
+/// its long end and `INSEL_NARROW` of that across, `INSEL_HIGH` blocks high, gullies
+/// `INSEL_GULLY_DEPTH` deep down its sides (a noise `INSEL_GULLY_SIZE` across within
+/// `INSEL_GULLY` of zero).
+pub const INSEL_AREA: Area = Area {
+    all: &[Ramp::Temperature(0.06, 0.12), Ramp::Humidity(0.08, 0.0), Ramp::Continent(0.2, 0.3)],
+    not: false,
+};
+pub const INSEL_CELL: i32 = 1100;
+pub const INSEL_CHANCE: f64 = 0.35;
+pub const INSEL_LONG: (i32, i32) = (90, 240);
+pub const INSEL_NARROW: (f64, f64) = (0.4, 0.8);
+pub const INSEL_HIGH: (i32, i32) = (60, 120);
+pub const INSEL_GULLY: f64 = 0.06;
+pub const INSEL_GULLY_SIZE: f64 = 14.0;
+pub const INSEL_GULLY_DEPTH: f64 = 3.0;
 
 /// The tropical forest's water (Ronald, 11-04: "A + C's giants + some B"; Plants' sheet): still
 /// water at the sea's level, the level the rivers and the sea hold, so it stays put: the ground
@@ -1339,6 +1359,7 @@ pub fn features() -> Vec<Landform> {
                 sea_stacks::refresh();
                 hoodoos::refresh();
                 atolls::refresh();
+                inselbergs::refresh();
                 customs(f, x, z)
             },
             |f, xs, zs, out| {
@@ -1352,6 +1373,7 @@ pub fn features() -> Vec<Landform> {
                 sea_stacks::refresh();
                 hoodoos::refresh();
                 atolls::refresh();
+                inselbergs::refresh();
                 customs_batch(f, xs, zs, out)
             },
         )
@@ -1366,6 +1388,7 @@ pub fn features() -> Vec<Landform> {
             sea_stacks::refresh();
             hoodoos::refresh();
             atolls::refresh();
+            inselbergs::refresh();
             match ask {
                 GpuAsk::Area(area) => gpu::tables(f, area, out),
                 GpuAsk::Groups(groups) => gpu::tables_groups(f, groups, out),
@@ -1748,7 +1771,7 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     // Sea stacks stand up out of the shallows off the cliffs.
     let stack = sea_stacks::add(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt);
     // Hoodoos stand on whatever ground the badlands have.
-    let hoodoo = hoodoos::add(&h);
+    let hoodoo = hoodoos::add(&h) + inselbergs::add(&h);
     // Atolls rise out of the warm deep sea's floor.
     let atoll = atolls::add(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo);
     // The fjords cut through all of it to their floor under the sea (a glacier ends at them).
@@ -1785,7 +1808,7 @@ pub fn customs_batch(f: &Fields, xs: &[i32], zs: &[i32], out: &mut [i32]) {
 
 /// The ground before the karst towers (which stand on it, or rise out of the water over it):
 /// with the volcanoes, the glaciers, the tepuis, the salt flats, the basalt coasts, the sea stacks,
-/// the hoodoos, the atolls and the fjords.
+/// the hoodoos, the inselbergs, the atolls and the fjords.
 fn base_ground(h: &Here) -> i32 {
     let under = base_under(h);
     let erosion = erosion::erode(h, || under);
@@ -1793,7 +1816,7 @@ fn base_ground(h: &Here) -> i32 {
     let raised = flat + volcanoes::add(h, || flat) + glaciers::add(h, || under, erosion) + tepuis::add(h);
     let raised = raised + salt_flats::flatten(h, || raised);
     let raised = raised + basalt_coast::add(h, || raised);
-    let raised = raised + sea_stacks::add(h, || raised) + hoodoos::add(h);
+    let raised = raised + sea_stacks::add(h, || raised) + hoodoos::add(h) + inselbergs::add(h);
     let raised = raised + atolls::add(h, || raised);
     raised + fjords::cut(h, || raised)
 }
@@ -2897,7 +2920,10 @@ pub fn rock_set(f: &Fields, x: i32, z: i32, height: i32, sandy: bool) -> RockSet
     } else if basalt_coast::on() && BASALT_AREA.at(&here) > 0 {
         // The province's coasts are columnar basalt, cliff and causeway.
         RockSet::Basalt
-    } else if (tepuis::on() && TEPUI_AREA.at(&here) > 0) || (hoodoos::on() && HOODOO_AREA.at(&here) > 0) {
+    } else if (tepuis::on() && TEPUI_AREA.at(&here) > 0)
+        || (hoodoos::on() && HOODOO_AREA.at(&here) > 0)
+        || (inselbergs::on() && INSEL_AREA.at(&here) > 0)
+    {
         // Tepuis' walls are bedded sandstone and quartzite, hoodoos bedded siltstone and
         // limestone: the striped rock.
         RockSet::Strata
@@ -4108,6 +4134,38 @@ mod tests {
         assert!(seen >= 2, "{seen} atolls in 40 km");
         let wgsl = gpu::source();
         assert!(wgsl.contains("fn bl_atoll") && wgsl.contains("BLS_ATOLLS_ON"), "no atoll twin on the GPU");
+    }
+
+    /// Inselbergs stand over the dry interior: somewhere in 40 km a dome its full height at its
+    /// middle and none past its oval, steep near its edge; off takes them away. The GPU twin is in
+    /// the land's shader.
+    #[test]
+    fn inselbergs_stand_alone() {
+        let f = fields(1);
+        let mut seen = 0;
+        let c = INSEL_CELL;
+        for cz in -20480 / c..20480 / c {
+            for cx in -20480 / c..20480 / c {
+                let Some(i) = inselbergs::inselberg(&f, cx, cz) else { continue };
+                if !inselbergs::stands(&f, &i) {
+                    continue;
+                }
+                let rise = |bx: i32, bz: i32| {
+                    let h = Here::new(&f, bx * 16, bz * 16);
+                    let on = base_ground(&h);
+                    inselbergs::set_on(false);
+                    let off = base_ground(&h);
+                    inselbergs::set_on(true);
+                    on - off
+                };
+                assert_eq!(rise(i.x, i.z), i.high, "inselberg at {} {}: its middle", i.x, i.z);
+                assert_eq!(rise(i.x + inselbergs::reach() + 1, i.z), 0, "inselberg at {} {}: past its reach", i.x, i.z);
+                seen += 1;
+            }
+        }
+        assert!(seen >= 2, "{seen} inselbergs in 40 km");
+        let wgsl = gpu::source();
+        assert!(wgsl.contains("fn bl_inselberg") && wgsl.contains("BLS_INSELBERGS_ON"), "no inselberg twin on the GPU");
     }
 
     /// The volcanoes' twin on the GPU reads the same sites: their table words.

@@ -865,6 +865,69 @@ fn bl_glacier(t: u32, x: i32, z: i32, under: i32, erosion: i32) -> i32 {
     return thick + moraine;
 }
 
+// ---- inselbergs (`inselbergs::add`) ----
+
+// What the inselbergs add at a column: its own cell's dome.
+fn bl_inselberg(t: u32, x: i32, z: i32) -> i32 {
+    if (bl_seed(t, BLS_INSELBERGS_ON) == 0u) {
+        return 0;
+    }
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let cx = div_floor(bx, BL_INSEL_CELL).x;
+    let cz = div_floor(bz, BL_INSEL_CELL).x;
+    let h = hash(bl_seed(t, BLS_INSELBERGS), cx, 0, cz);
+    if ((h & 4095u) >= u32(BL_INSEL_CHANCE)) {
+        return 0;
+    }
+    let g = fmix(h);
+    let k = fmix(g);
+    let span = u32(BL_INSEL_CELL - 2 * BL_INSEL_REACH);
+    let ix = cx * BL_INSEL_CELL + BL_INSEL_REACH + i32((h >> 12u) % span);
+    let iz = cz * BL_INSEL_CELL + BL_INSEL_REACH + i32(g % span);
+    let dx = bx - ix;
+    let dz = bz - iz;
+    if (abs(dx) > BL_INSEL_REACH || abs(dz) > BL_INSEL_REACH) {
+        return 0;
+    }
+    var long = BL_INSEL_LONG_MIN + i32((g >> 12u) % u32(BL_INSEL_LONG_SPAN));
+    let share = BL_INSEL_NARROW_MIN + ((i32(k % 4096u) * BL_INSEL_NARROW_SPAN) >> 12u);
+    var narrow = (long * share) >> 12u;
+    let lie = (k >> 12u) & 3u;
+    if (lie >= 2u) {
+        long = (long * 181) >> 7u;
+        narrow = (narrow * 181) >> 7u;
+    }
+    var u = dx;
+    var v = dz;
+    if (lie == 1u) {
+        u = dz;
+        v = dx;
+    } else if (lie == 2u) {
+        u = dx + dz;
+        v = dx - dz;
+    } else if (lie == 3u) {
+        u = dx - dz;
+        v = dx + dz;
+    }
+    if (abs(u) >= long || abs(v) >= narrow) {
+        return 0;
+    }
+    let s = u * u * ONE / (long * long) + v * v * ONE / (narrow * narrow);
+    if (s >= ONE || bl_area_inselberg(t, ix * 16, iz * 16) < 2048) {
+        return 0;
+    }
+    let high = BL_INSEL_HIGH_MIN + ((i32((k >> 16u) % 4096u) * BL_INSEL_HIGH_SPAN) >> 12u);
+    let s3 = (((s * s) >> 12u) * s) >> 12u;
+    var up = (high * (ONE - s3)) >> 12u;
+    if (s > BL_INSEL_SIDE) {
+        let n = abs(bl_fbm(t, BLS_INSEL_GULLIES, x, z, BL_INSEL_GULLY_SIZE, 1u));
+        let cut = ramp(n, BL_INSEL_GULLY, 0);
+        up -= (((cut * BL_INSEL_GULLY_DEPTH) >> 12u) * s) >> 12u;
+    }
+    return max(up, 0);
+}
+
 // ---- atolls (`atolls::add`) ----
 
 // What the atolls change at a column whose ground is `ground`: its own cell's atoll.
@@ -1087,7 +1150,7 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let salt = bl_salt_flat(t, x, z, flat + volcano + glacier + tepui);
     let basalt = bl_basalt(t, x, z, flat + volcano + glacier + tepui + salt);
     let pillar = bl_sea_stack(t, x, z, flat + volcano + glacier + tepui + salt + basalt);
-    let hoodoo = bl_hoodoo(t, x, z);
+    let hoodoo = bl_hoodoo(t, x, z) + bl_inselberg(t, x, z);
     let atoll = bl_atoll(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo);
     let fjord = bl_fjord(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll);
     let base = flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll + fjord;
