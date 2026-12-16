@@ -237,8 +237,8 @@ fn coasts(t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
         BiomeRule::new("beach")
             .named("basalt_causeway")
             .height(SEA - l::BASALT_SHELF..=SEA + l::BASALT_STEPS)
-            .field(l::BASALT_FIELD, 0.5..)
-            .surface("smooth_basalt", "basalt", 3),
+            .field(l::BLACK_SAND_FIELD, l::BASALT_FROM..)
+            .surface("polished_basalt", "smooth_basalt", 3),
     )
     .rule(
         BiomeRule::new("ocean")
@@ -325,8 +325,9 @@ fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
         .rule(site("caldera_island", l::CALDERA_FIELD, ring(l::CALDERA_CRATER * l::CALDERA_ISLAND), "blackstone", "tuff"))
         .rule(site("caldera_bed", l::CALDERA_FIELD, ring(caldera_floor), "clay", "gravel"))
         .rule(site("caldera_wall", l::CALDERA_FIELD, ring(l::CALDERA_CRATER), "tuff", "smooth_basalt"))
-        .rule(site("cinder_crater", l::CINDER_FIELD, ring(l::CINDER_CRATER), "red_terracotta", "blackstone"))
-        .rule(site("cinder_cone", l::CINDER_FIELD, 0.1, "blackstone", "tuff"));
+        // The cinder cones on the same field, under 0 (`base_api::land::cone_sites`).
+        .rule(site("cinder_crater", l::CINDER_FIELD, ring(l::CINDER_CRATER), "red_terracotta", "blackstone").field(l::CINDER_FIELD, ..=-ring(l::CINDER_CRATER)))
+        .rule(site("cinder_cone", l::CINDER_FIELD, 0.1, "blackstone", "tuff").field(l::CINDER_FIELD, ..=-0.1));
     t = t
         .rule(volcano("volcano_crater", l::VOLCANO_MAGMA_FROM, "magma_block", "blackstone", 3).height(SEA + l::VOLCANO_CRATER_RISE..))
         .rule(flows("volcano_hot_flow", l::VOLCANO_FLOW_HOT, l::VOLCANO_MAGMA_FROM, "magma_block", "blackstone"));
@@ -365,7 +366,7 @@ fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
             .bare_above(i32::MAX)
     };
     t = t
-        .rule(lava("lava_field_aa", "blackstone").field(l::LAVA_ROUGH_FIELD, 0.0..))
+        .rule(lava("lava_field_aa", "blackstone").field(l::LAVA_FIELD_FIELD, l::LAVA_AA_FROM..))
         .rule(lava("lava_field_pahoehoe", "smooth_basalt"));
     // A salt flat's crust (`base_api::land::salt_flats`): white over sand, only at its level, so
     // with the salt flats off the desert keeps its sand.
@@ -616,6 +617,13 @@ fn rock(name: &str) -> u32 {
         "grass" => GRASS.id(),
         "podzol" => PODZOL.id(),
         "snowy_grass" => SNOWY_GRASS.id(),
+        // The basalt coasts' columns (`RockSet::Basalt`): the Minecraft set's basalts.
+        "polished_basalt" | "smooth_basalt" => {
+            static POLISHED_BASALT: Block = Block::named("polished_basalt");
+            static SMOOTH_BASALT: Block = Block::named("smooth_basalt");
+            let id = if name == "polished_basalt" { POLISHED_BASALT.id() } else { SMOOTH_BASALT.id() };
+            if id == u32::MAX { STONE.id() } else { id }
+        }
         _ => STONE.id(),
     }
 }

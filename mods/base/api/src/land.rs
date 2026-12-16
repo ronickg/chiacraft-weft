@@ -696,7 +696,10 @@ pub const CALDERA_ABOVE_SEA: i32 = 2;
 pub const CALDERA_LAKE: f64 = 0.6;
 pub const CALDERA_ISLAND: f64 = 0.15;
 pub const CALDERA_ISLAND_RISE: f64 = 8.0;
-pub const CALDERA_FIELD: &str = "base:caldera";
+/// The calderas' and the cinder cones' sites share one rule field (the engine allows 32 a
+/// terrain): over 0 a caldera's (`caldera_sites`: 1 - s^2 at its middle, from its walls inward),
+/// under 0 a cinder cone's (minus its 1 - s^2).
+pub const CALDERA_FIELD: &str = "base:cone_sites";
 /// Cinder cones (kind `CINDER`): many small steep cones over the province, on their own sites
 /// (`CINDER_SPACING`, `CINDER_CHANCE`, `CINDER_RADIUS` times 0.5 to 1.5; 10 to 30 blocks to the
 /// foot), straight flanks `CINDER_HEIGHT` of the foot high (about 33 deg, as scoria rests), a
@@ -708,7 +711,7 @@ pub const CINDER_RADIUS: f64 = 14.0;
 pub const CINDER_HEIGHT: f64 = 0.45;
 pub const CINDER_CRATER: f64 = 0.3;
 pub const CINDER_DEPTH: (f64, i32) = (0.5, 6);
-pub const CINDER_FIELD: &str = "base:cinders";
+pub const CINDER_FIELD: &str = CALDERA_FIELD;
 /// Lava fields (Hawaii's, Iceland's): young flows in patches over the province (`LAVA_FIELD_AREA`:
 /// the province and a noise of their own `LAVA_FIELD_SIZE` blocks across, a sharp front where it
 /// crosses `LAVA_FIELD_FROM`), standing `LAVA_FIELD_THICK` blocks on the land with a rough top
@@ -717,7 +720,7 @@ pub const CINDER_FIELD: &str = "base:cinders";
 /// noise's zero lines (`LAVA_TUBE_SCALE` across, half width `LAVA_TUBE_WIDTH`; the decoration
 /// carves them), their roofs fallen in where a second noise (`LAVA_SKYLIGHT_SIZE`) is over
 /// `LAVA_SKYLIGHTS`: trenches and skylights down to the tube's floor, as height, seen from the
-/// air. The surface: black `aa` where the roughness (`LAVA_ROUGH_FIELD`) is up, grey pahoehoe
+/// air. The surface: black `aa` where the roughness is up (`LAVA_FIELD_FIELD` over `LAVA_AA_FROM`), grey pahoehoe
 /// where down (`LAVA_FIELD_FIELD`).
 pub const LAVA_FIELD_SIZE: f64 = 500.0;
 pub const LAVA_FIELD_FROM: f64 = 0.08;
@@ -738,8 +741,12 @@ pub const LAVA_TUBE_SCALE: f64 = 140.0;
 pub const LAVA_TUBE_WIDTH: f64 = 0.02;
 pub const LAVA_SKYLIGHT_SIZE: f64 = 30.0;
 pub const LAVA_SKYLIGHTS: f64 = 0.35;
+/// The lava fields' rule field: their area's mask times 1, or 3 where their roughness is up
+/// (`lava_field_rule`), so one field gives both the field (0.5 and over) and its `aa` (1.5 and
+/// over): the engine allows 32 fields a terrain.
 pub const LAVA_FIELD_FIELD: &str = "base:lava_field";
-pub const LAVA_ROUGH_FIELD: &str = "base:lava_rough";
+/// Where the lava fields' `aa` begins on `LAVA_FIELD_FIELD`; their field begins at 0.5.
+pub const LAVA_AA_FROM: f64 = 1.5;
 
 /// Geothermal basins (`geothermal`; `notes/LAND_WONDERS.md`, step 2): in the band just outside the
 /// volcanic province (`GEO_AREA`: the province's noise from 0.16 to 0.28, where Yellowstone's
@@ -859,7 +866,8 @@ pub const GLACIER_MORAINE: f64 = 4.0;
 pub const GLACIER_MORAINE_SIDE: f64 = 1.3;
 pub const GLACIER_MORAINE_OUT: f64 = 10.0;
 pub const GLACIER_FIELD: &str = "base:glacier";
-pub const GLACIER_COLD_FIELD: &str = "base:glacier_cold";
+/// The tongue's cold: the engine's own temperature (no field of its own: 32 a terrain at most).
+pub const GLACIER_COLD_FIELD: &str = "temperature";
 pub const CREVASSE_FIELD: &str = "base:crevasses";
 pub const MORAINE_FIELD: &str = "base:moraines";
 /// Fjords (`fjords`; `notes/LAND_WONDERS.md`, step 4): in the ranges' band (their noise, not
@@ -947,7 +955,7 @@ pub const SALT_FIELD: &str = "base:salt_flat";
 /// shallows out to the sea to a little inland): a cliff `BASALT_CLIFF` blocks high where the land
 /// begins, the shallows before it filled to a shelf `BASALT_SHELF` under the sea, and over both
 /// the columns' tops, up to `BASALT_STEPS` blocks each (`basalt_coast::column`). Their faces and
-/// tops black basalt (`rock_set`, `BASALT_FIELD`).
+/// tops black basalt (`rock_set`, `BLACK_SAND_FIELD` over `BASALT_FROM`).
 pub const BASALT_AREA: Area = Area {
     all: &[
         Ramp::Noise { salt: salt::VOLCANIC, scale: VOLCANO_PROVINCE, from: 0.2, to: 0.24 },
@@ -959,7 +967,6 @@ pub const BASALT_AREA: Area = Area {
 pub const BASALT_CLIFF: i32 = 16;
 pub const BASALT_SHELF: i32 = 2;
 pub const BASALT_STEPS: i32 = 4;
-pub const BASALT_FIELD: &str = "base:basalt_coast";
 /// Black sand beaches (`notes/LAND_WONDERS.md`, step 9): the volcanic province's beaches and the
 /// shallows before them, out over a wider band of its noise than the basalt coasts
 /// (`BLACK_SAND_AREA`), are black sand: the basalt and the lava ground fine by the sea. A
@@ -968,7 +975,11 @@ pub const BLACK_SAND_AREA: Area = Area {
     all: &[Ramp::Noise { salt: salt::VOLCANIC, scale: VOLCANO_PROVINCE, from: 0.14, to: 0.18 }],
     not: false,
 };
+/// The black sand's and the basalt coasts' rule field (one: 32 a terrain at most): the black
+/// sand's mask plus the basalt coasts' (`BASALT_AREA` by the shore), which lie inside it, so 0.5
+/// and over is the black sand, `BASALT_FROM` and over the basalt coast.
 pub const BLACK_SAND_FIELD: &str = "base:black_sand";
+pub const BASALT_FROM: f64 = 1.5;
 /// Sea stacks (`sea_stacks`; `notes/LAND_WONDERS.md`, step 10): off the cliffy coasts (the coast
 /// cliffs' noise, a little wider) in the shallows (`STACK_AREA`), one in a `STACK_CELL` square at
 /// `STACK_CHANCE`, `STACK_RADIUS` blocks across its foot, its top `STACK_LOW` to `STACK_HIGH`
@@ -1571,28 +1582,14 @@ pub fn rule_fields() -> Vec<(&'static str, Expr)> {
         (VOLCANO_FIELD, volcano_field()),
         (VOLCANO_FLOW_FIELD, Expr::ridge(salt::VOLCANO_FLOWS, VOLCANO_FLOW_SIZE)),
         (GEO_FIELD, geo_field()),
-        (LAVA_FIELD_FIELD, LAVA_FIELD_AREA.mask()),
-        (LAVA_ROUGH_FIELD, Expr::fbm(salt::LAVA_ROUGH, LAVA_ROUGH_SIZE, 2)),
-        (
-            CALDERA_FIELD,
-            Expr::sites(salt::CALDERAS, CALDERA_SPACING, CALDERA_CHANCE, CALDERA_RADIUS)
-                .ramp(2.0, 0.0)
-                .and(VOLCANO_AREA.mask()),
-        ),
-        (
-            CINDER_FIELD,
-            Expr::sites(salt::CINDERS, CINDER_SPACING, CINDER_CHANCE, CINDER_RADIUS)
-                .ramp(2.0, 0.0)
-                .and(VOLCANO_AREA.mask()),
-        ),
+        (LAVA_FIELD_FIELD, lava_field_rule()),
+        (CALDERA_FIELD, cone_sites()),
         (VENT_FIELD, vent_field()),
         (GLACIER_FIELD, glacier_field()),
-        (GLACIER_COLD_FIELD, Expr::temperature()),
         (CREVASSE_FIELD, Expr::fbm(salt::CREVASSES, GLACIER_CREVASSE_SCALE, 2).abs()),
         (MORAINE_FIELD, moraine_field()),
         (SALT_FIELD, SALT_AREA.mask()),
-        (BASALT_FIELD, BASALT_AREA.mask().and(Expr::continent().ramp(0.0025, -0.01))),
-        (BLACK_SAND_FIELD, BLACK_SAND_AREA.mask()),
+        (BLACK_SAND_FIELD, BLACK_SAND_AREA.mask() + BASALT_AREA.mask().and(Expr::continent().ramp(0.0025, -0.01))),
         (
             TEPUI_FIELD,
             TEPUI_AREA
@@ -1627,6 +1624,27 @@ pub fn volcano_field() -> Expr {
     Expr::sites(salt::VOLCANOES, VOLCANO_SPACING, VOLCANO_CHANCE, VOLCANO_RADIUS)
         .ramp(2.0, 0.0)
         .and(VOLCANO_AREA.mask())
+}
+
+/// `LAVA_FIELD_FIELD`: the lava fields' mask, three times it where the roughness is up (`aa`).
+pub fn lava_field_rule() -> Expr {
+    let rough = Expr::fbm(salt::LAVA_ROUGH, LAVA_ROUGH_SIZE, 2).ramp(-0.002, 0.0);
+    LAVA_FIELD_AREA.mask() * (Expr::value(1.0) + rough * Expr::value(2.0))
+}
+
+/// `CALDERA_FIELD` (= `CINDER_FIELD`): a caldera's 1 - s^2 from its walls (`CALDERA_CRATER`)
+/// inward, else minus a cinder cone's 1 - s^2; both inside the province. The caldera wins where
+/// both stand (its rules come first, as before).
+pub fn cone_sites() -> Expr {
+    let caldera = Expr::sites(salt::CALDERAS, CALDERA_SPACING, CALDERA_CHANCE, CALDERA_RADIUS)
+        .ramp(2.0, 0.0)
+        .and(VOLCANO_AREA.mask());
+    let cinder = Expr::sites(salt::CINDERS, CINDER_SPACING, CINDER_CHANCE, CINDER_RADIUS)
+        .ramp(2.0, 0.0)
+        .and(VOLCANO_AREA.mask());
+    let wall = 1.0 - CALDERA_CRATER * CALDERA_CRATER;
+    let inside = caldera.clone().ramp(wall - 0.004, wall - 0.002);
+    caldera * inside.clone() - cinder * (Expr::value(1.0) - inside)
 }
 
 /// `GEO_FIELD`: 1 at a basin site's middle, 1 - s^2 out to its foot, times the band.
@@ -3088,8 +3106,8 @@ impl RockSet {
             RockSet::Karst if patch => "limestone",
             RockSet::Karst if low && mossy => "mossy_cobblestone",
             RockSet::Karst => "weathered_limestone",
-            RockSet::Basalt if patch => "polished_basalt",
-            RockSet::Basalt => "basalt",
+            RockSet::Basalt if patch => "smooth_basalt",
+            RockSet::Basalt => "polished_basalt",
             _ => "limestone",
         }
     }
