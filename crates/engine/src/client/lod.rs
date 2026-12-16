@@ -3600,15 +3600,31 @@ fn merged(faces: Vec<Face>) -> Vec<Face> {
 /// are) made one face.
 fn merged_along(mut faces: Vec<Face>, along: impl Fn(&Face) -> Option<usize>) -> Vec<Face> {
     // Alike but for where along the row: sorted together, in order along it.
-    let key = |f: &Face| {
-        let a = along(f);
-        let mut pos = f.at;
-        if let Some(a) = a {
-            pos[a] = 0;
+    // Each pass chooses its axis by direction. Compare it last, leaving
+    // the other coordinates in their original lexicographic order.
+    faces.sort_unstable_by(|f, g| {
+        let dir = f.dir.cmp(&g.dir).then_with(|| f.part.cmp(&g.part));
+        if !dir.is_eq() {
+            return dir;
         }
-        (f.dir, f.part, pos, f.size, f.tex, f.tint, f.biome, f.ao, f.light, f.cover, f.blend, a.map_or(0, |a| f.at[a]))
-    };
-    faces.sort_unstable_by_key(key);
+        let axis = along(f);
+        let position = match axis {
+            Some(0) => (f.at[1], f.at[2]).cmp(&(g.at[1], g.at[2])),
+            Some(2) => (f.at[0], f.at[1]).cmp(&(g.at[0], g.at[1])),
+            Some(1) => (f.at[0], f.at[2]).cmp(&(g.at[0], g.at[2])),
+            _ => f.at.cmp(&g.at),
+        };
+        position
+            .then_with(|| f.size.cmp(&g.size))
+            .then_with(|| f.tex.cmp(&g.tex))
+            .then_with(|| f.tint.cmp(&g.tint))
+            .then_with(|| f.biome.cmp(&g.biome))
+            .then_with(|| f.ao.cmp(&g.ao))
+            .then_with(|| f.light.cmp(&g.light))
+            .then_with(|| f.cover.cmp(&g.cover))
+            .then_with(|| f.blend.cmp(&g.blend))
+            .then_with(|| axis.map_or(std::cmp::Ordering::Equal, |a| f.at[a].cmp(&g.at[a])))
+    });
 // tile-key: skip (selection, view, probes: no tile is shaped here; `build.rs` `mesher_hash`)
     // `core:alloc_reuse`: the output list from the thread's kept ones and the input given back, the same
     // faces pushed as the loop below (`merge_push`).
