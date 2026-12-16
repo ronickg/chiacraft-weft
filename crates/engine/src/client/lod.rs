@@ -15522,10 +15522,8 @@ mod tests {
                 assert_eq!(packed(original), packed(face_light_key(original)));
             }
         }
-        let top = Face {
-            dir: 3, at: [0; 3], size: [1; 3], tex: 1, tint: 0, biome: 0,
-            ao: 255, light: 2, part: ALWAYS, cover: None, blend: 0,
-        };
+        let top =
+            Face { dir: 3, at: [0; 3], size: [1; 3], tex: 1, tint: 0, biome: 0, ao: 255, light: 2, part: ALWAYS, cover: None, blend: 0 };
         let next = Face { at: [1, 0, 0], light: 3, ..top };
         let run = merged(vec![top, next]);
         assert_eq!(run.len(), 1);
