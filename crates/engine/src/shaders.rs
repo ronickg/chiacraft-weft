@@ -161,7 +161,20 @@ pub fn compose(label: &str, base: &str, parts: &[(&Hook, &[(String, String)])]) 
             })
             .collect()
     };
-    if let Ok(shader) = Shader::from_wgsl(label, &source(base, &hooks, &all)) {
+    let mut full = source(base, &hooks, &all);
+    if let Ok(mut shader) = Shader::from_wgsl(label, &full) {
+        // Keep a separate optional module. Even its fragment entry needs SPIR-V 1.4+.
+        if label == "world.wgsl"
+            && std::env::var("WEFT_FAR_MESH").as_deref() == Ok("1")
+            && base.contains("fn lod_varyings(")
+            && base.contains("var<immediate> far_draw:")
+        {
+            full.push_str(include_str!("client/far_mesh.wgsl"));
+            match Shader::from_wgsl(label, &full) {
+                Ok(variant) => shader.mesh_variant = Some(Box::new(variant)),
+                Err(e) => log::warn!("far mesh adapter disabled: {e}"),
+            }
+        }
         return Ok((shader, slots(&all)));
     }
     // Find the culprits one by one, keeping those that work together with the ones before.

@@ -192,6 +192,15 @@ separate path-tracing profile with RC off.
     python3 tools/checks/stream_view.py . --device "RTX 5090"
     python3 tools/checks/stream_compare.py --images high-ridge.png ultra-ridge.png --output .
 
+Each flight also writes `<run>-costs.csv` for the full route and each leg.
+`p99_ms` is the metric's own 99th percentile. `slow_mean_ms` averages the
+metric on the slowest 1% of **whole frames** in that group. Use diagnostic
+flights in a separate output directory for named GPU intervals. These
+follow the GPU submission ID even when results arrive on a later frame.
+Repeated labels are summed within a submission. Check sample counts before
+comparing conditional intervals. Missing timestamps are excluded. CPU and
+GPU work overlap, and named intervals sit inside the totals.
+
 Open `index.html` locally. The optional image command needs Pillow and
 NumPy. It reports mean absolute RGB change, the percentage of pixels that
 changed by more than 16 in any channel and block luma SSIM. Camera pose and

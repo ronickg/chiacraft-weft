@@ -1184,6 +1184,7 @@ impl Backend for WgpuBackend {
                 Cmd::Draw { .. }
                 | Cmd::DrawIndirect { .. }
                 | Cmd::DrawIndexedIndirect { .. }
+                | Cmd::DrawMeshIndirectCount { .. }
                 | Cmd::DrawIndexedIndirectCount { .. }
                 | Cmd::DrawIndirectCount { .. } => {
                     let Pass::Render { pass, without, .. } = &mut pass else { continue };

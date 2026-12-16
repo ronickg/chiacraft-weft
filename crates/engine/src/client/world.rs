@@ -17,14 +17,119 @@ pub struct MeshResult {
     pub pos: IVec3,
     pub version: u32,
     pub mesh: Mesh,
+    // Empty results are common during streaming. Keep their queue entries small.
+    pub(super) upload: Option<Box<MeshUpload>>,
     /// chiacraft (NU1, 12-11, `core:remesh_same`): the mesh's hash, made on the mesh worker; 0 when the
     /// key is off (`WorldRenderer::upload_cube`).
     pub hash: u64,
 }
 
+/// Prepared from the finished mesh while its records are still hot on the
+/// worker. Only the frame thread resolves texture IDs and owns GPU pages.
+pub(super) struct MeshUpload {
+    pub textures: Vec<u32>,
+    pub counts: [[u32; 6]; 4],
+}
+
+impl MeshUpload {
+    pub fn prepare(mesh: &Mesh) -> Self {
+        let mut textures = Vec::new();
+        let mut last = u32::MAX;
+        let mut remember = |word: u32| {
+            let id = word & crate::gpu_layout::face::TEX_MASK;
+            if id != last && !textures.contains(&id) {
+                textures.push(id);
+            }
+            last = id;
+        };
+        let counts = mesh.faces.each_ref().map(|faces| {
+            let mut n = [0; 6];
+            for f in faces {
+                remember(f[1]);
+                n[mesher::DIR_RANK[crate::gpu_layout::face_dir(f)] as usize] += 1;
+            }
+            n
+        });
+        for q in mesh.quads.iter().flatten() {
+            remember(q[4]);
+        }
+        Self { textures, counts }
+    }
+}
+
+/// Streaming can evict and replace hundreds of thousands of cubes in a
+/// flight. A single insert could rebuild the entire slot table inside
+/// take_terrain, where the deadline is checked between updates. Limit
+/// growth and tombstone cleanup to one of 32 independent tables. The
+/// frame still owns every slot and whole edits stay atomic.
+#[derive(Default)]
+struct CubeSlots([FxHashMap<IVec3, Slot>; 32]);
+
+impl CubeSlots {
+    #[inline]
+    fn shard(p: &IVec3) -> usize {
+        // Mix all axes so both tall columns and horizontal planes spread
+        // across the tables. Keep the low hash bits free for FxHashMap.
+        let h = (p.x as u32).wrapping_mul(0x9e3779b9)
+            ^ (p.y as u32).wrapping_mul(0x85ebca6b)
+            ^ (p.z as u32).wrapping_mul(0xc2b2ae35);
+        (h >> 27) as usize
+    }
+
+    #[inline]
+    fn get(&self, p: &IVec3) -> Option<&Slot> {
+        self.0[Self::shard(p)].get(p)
+    }
+
+    fn get_mut(&mut self, p: &IVec3) -> Option<&mut Slot> {
+        self.0[Self::shard(p)].get_mut(p)
+    }
+
+    fn contains_key(&self, p: &IVec3) -> bool {
+        self.get(p).is_some()
+    }
+
+    fn entry(&mut self, p: IVec3) -> std::collections::hash_map::Entry<'_, IVec3, Slot> {
+        self.0[Self::shard(&p)].entry(p)
+    }
+
+    fn remove(&mut self, p: &IVec3) -> Option<Slot> {
+        self.0[Self::shard(p)].remove(p)
+    }
+
+    fn len(&self) -> usize {
+        self.0.iter().map(|part| part.len()).sum()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&IVec3, &Slot)> {
+        self.0.iter().flat_map(|part| part.iter())
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &IVec3> {
+        self.0.iter().flat_map(|part| part.keys())
+    }
+
+    fn values(&self) -> impl Iterator<Item = &Slot> {
+        self.0.iter().flat_map(|part| part.values())
+    }
+
+    fn clear(&mut self) {
+        for part in &mut self.0 {
+            part.clear();
+        }
+    }
+}
+
+impl std::ops::Index<&IVec3> for CubeSlots {
+    type Output = Slot;
+    fn index(&self, p: &IVec3) -> &Slot {
+        &self.0[Self::shard(p)][p]
+    }
+}
+
 /// What the client keeps per cube, in one record: a lookup found it all (it was five maps, each
 /// a cache miss among a million and a half cubes).
-struct LitCubes<'a>(&'a mut FxHashMap<IVec3, Slot>);
+struct LitCubes<'a>(&'a mut CubeSlots);
 
 impl CubeMap for LitCubes<'_> {
     fn cube(&self, c: IVec3) -> Option<&Cube> {
@@ -60,7 +165,7 @@ pub struct ClientWorld {
     /// chiacraft: `core:fast_leaves` as the cubes were meshed (`schedule_meshing` remeshes on a change).
     fast_leaves: bool,
     pub dim: u32,
-    cubes: FxHashMap<IVec3, Slot>,
+    cubes: CubeSlots,
     /// chiacraft (light-compact): when the `light memory` line was last logged.
     light_census_at: Option<std::time::Instant>,
     exhaust: FxHashMap<IVec3, Vec<IVec3>>,
@@ -459,7 +564,7 @@ impl ClientWorld {
         let (tx, rx) = unbounded();
         ClientWorld {
             dim,
-            cubes: FxHashMap::default(),
+            cubes: CubeSlots::default(),
             light_census_at: None,
             exhaust: FxHashMap::default(),
             time: 0,
@@ -1996,9 +2101,16 @@ impl ClientWorld {
                     .map(|s| s.cube.clone())
             });
             let s = &cubes[&pos];
-            (pos, around, s.version, s.hidden, glow_around(glow, pos))
+            MeshInput {
+                pos,
+                around,
+                version: s.version,
+                hidden: s.hidden,
+                glow: glow_around(glow, pos),
+                again: s.shown,
+            }
         };
-        let jobs: Vec<(IVec3, [Option<Arc<Cube>>; 27], u32, u32, Vec<(usize, [u8; 3])>)> = if start.len() < 8 * PAR_MIN || super::lod::ahead::speed() > 20.0 {
+        let jobs: Vec<MeshInput> = if start.len() < 8 * PAR_MIN || super::lod::ahead::speed() > 20.0 {
             start.iter().map(gather).collect()
         } else {
             start.par_iter().with_min_len(PAR_MIN).map(gather).collect()
@@ -2009,74 +2121,32 @@ impl ClientWorld {
         let points = if lead && !urgent { super::lod::ahead::points() } else { Default::default() };
         let _dispatch = crate::diag::part("schedule meshing: dispatch");
         let pool = if urgent { crate::meshing_urgent() } else { crate::meshing() };
-        let tiles = super::ctm::current();
-        // Publish small groups under one lock. Worker pops and rescoring
-        // take that same lock. Never wake a worker while holding it.
-        const GROUP: usize = 32;
-        let mut pending = Vec::new();
-        let publish = |pending: &mut Vec<MeshQueued>| {
-            let n = pending.len();
-            if n == 0 {
-                return;
-            }
-            MESH_QUEUE.lock().unwrap().extend(pending.drain(..));
-            for _ in 0..n {
-                pool.spawn(|| {
-                    let job = {
-                        let mut heap = MESH_QUEUE.lock().unwrap();
-                        super::terrain_gpu::rescore(&mut heap, &MESH_SCORED, |m| m.pos, |m| &mut m.score);
-                        heap.pop()
-                    };
-                    if let Some(job) = job {
-                        (job.run)();
-                    }
-                });
-            }
+        let context = MeshContext {
+            tx: if urgent { self.tx.clone() } else { self.loading.0.clone() },
+            filler: self.filler,
+            ctm: super::ctm::current(),
+            busy: if urgent { super::cube_times::MESH_URGENT } else { super::cube_times::MESH },
         };
-        for (pos, around, version, hidden, glow) in jobs {
-            let tx = if urgent { self.tx.clone() } else { self.loading.0.clone() };
-            let filler = self.filler;
-            let ctm = tiles.clone();
-            let busy = if urgent { super::cube_times::MESH_URGENT } else { super::cube_times::MESH };
-            let again = self.cubes.get(&pos).is_some_and(|s| s.shown);
-            let run = move || {
-                let _timed = mesh_probe::Timed(std::time::Instant::now(), again);
-                super::cube_times::busy(busy, || {
-                    super::cube_times::stamp(pos, super::cube_times::Stage::MeshStart);
-                    let t = std::time::Instant::now();
-                    // Faces belong to the blocks they are on: air has none, whatever is around it.
-                    let empty = around[13]
-                        .as_ref()
-                        .is_some_and(|c| c.uniform_state() == Some(crate::content::AIR));
-                    let mesh = if empty {
-                        mesher::Mesh::default()
-                    } else {
-                        mesher::build(content(), &neighborhood(&around, hidden, filler, pos, &glow), &ctm)
-                    };
-                    crate::diag::MESHED.add(1);
-                    crate::diag::MESH_NS.add(t.elapsed().as_nanos() as u64);
-                    super::cube_times::stamp(pos, super::cube_times::Stage::Meshed);
-                    let hash = if remesh_same() > 0 { mesh_hash(&mesh) } else { 0 };
-                    let _ = tx.send(MeshResult { pos, version, mesh, hash });
-                })
-            };
-            // chiacraft (near-order, LOD code review #3, `core:mesh_lead_order`): the loading
-            // queue's jobs go into one heap scored as the finish queue (`MESH_QUEUE`), and each
-            // task spawned runs the best queued when it starts, not its own: a cube ahead that
-            // became ready no longer waits behind thousands spawned before it. Off, or urgent: as
-            // before.
-            if urgent || !lead {
-                pool.spawn(run);
-            } else {
-                let seq = MESH_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let score = super::terrain_gpu::cube_score(pos, points);
-                pending.push(MeshQueued { score, seq, pos, run: Box::new(run) });
-                if pending.len() == GROUP {
-                    publish(&mut pending);
-                }
-            }
+        if urgent || !lead {
+            // Preserve the separate edit pool. Split the work there, outside
+            // the render thread, without joining the pool from this frame.
+            pool.spawn_fifo(move || jobs.into_par_iter().for_each(|job| context.run(job)));
+            return;
         }
-        publish(&mut pending);
+
+        // Publish once per batch. The frame never takes the priority heap
+        // lock, even when workers are rescoring a long queue after a turn.
+        let count = jobs.len();
+        let first = MESH_SEQ.fetch_add(count as u64, std::sync::atomic::Ordering::Relaxed);
+        MESH_INBOX.0.send(MeshBatch { jobs, context: Arc::new(context), points, first }).expect("static mesh inbox");
+        // Each batch contributes exactly count pops. They are interchangeable:
+        // a worker already running can pick a newer, closer cube immediately.
+        pool.spawn_fifo(move || {
+            (0..count).into_par_iter().with_min_len(4).for_each(|_| {
+                let job = next_mesh();
+                job.context.run(*job.input);
+            });
+        });
     }
 
     /// Finished meshes that are still current, those of a batch once it is complete: the ones
@@ -2098,7 +2168,7 @@ impl ClientWorld {
         // Empty cubes have no job. An older job for the same position
         // can still be in flight when the synchronous result arrives.
         let air = self.air_ready.drain(..).map(|(pos, version)| {
-            (false, MeshResult { pos, version, mesh: Mesh::default(), hash: 0 })
+            (false, MeshResult { pos, version, mesh: Mesh::default(), upload: None, hash: 0 })
         });
         let urgent = self.rx.try_iter().map(|r| (true, r));
         let loading = &self.loading.1;
@@ -2288,7 +2358,7 @@ pub static MESHES: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomi
 /// Mesh jobs started by path (near the player, an edit batch, the loading queue) and of those, for cubes
 /// already drawn; the loading queue's, by why a settling cube went (quiet, the 4x cap).
 pub static JOBS: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
-fn count_jobs(cubes: &FxHashMap<IVec3, Slot>, start: &[IVec3], path: usize) {
+fn count_jobs(cubes: &CubeSlots, start: &[IVec3], path: usize) {
     use std::sync::atomic::Ordering::Relaxed;
     JOBS[path].fetch_add(start.len() as u64, Relaxed);
     let shown = start
@@ -2986,17 +3056,86 @@ pub(super) mod mesh_probe {
             let (n, ns) = (take(&DONE[i]), take(&NS[i]));
             out += &format!("{name} started [{}], {n} done at {:.0} us each; ", z.join(" "), ns as f64 / n.max(1) as f64 / 1000.0);
         }
-        out + &format!("mesh heap {}", super::MESH_QUEUE.lock().unwrap().len())
+        match super::MESH_QUEUE.try_lock() {
+            Ok(heap) => out + &format!("mesh heap {}, incoming batches {}", heap.len(), super::MESH_INBOX.1.len()),
+            Err(_) => out + "mesh heap busy",
+        }
     }
 }
 
-/// chiacraft (near-order, review #3): a loading-queue mesh job waiting for a meshing task, best
-/// (lowest score, then oldest) first.
+// Snapshot everything tied to this cube and version before handing it off.
+struct MeshInput {
+    pos: IVec3,
+    around: [Option<Arc<Cube>>; 27],
+    version: u32,
+    hidden: u32,
+    glow: Vec<(usize, [u8; 3])>,
+    again: bool,
+}
+
+struct MeshContext {
+    tx: Sender<MeshResult>,
+    filler: u32,
+    ctm: Arc<super::ctm::Ctm>,
+    busy: usize,
+}
+
+impl MeshContext {
+    fn run(&self, input: MeshInput) {
+        let MeshInput { pos, around, version, hidden, glow, again } = input;
+        let _timed = mesh_probe::Timed(std::time::Instant::now(), again);
+        super::cube_times::busy(self.busy, || {
+            super::cube_times::stamp(pos, super::cube_times::Stage::MeshStart);
+            let t = std::time::Instant::now();
+            // Faces belong to the blocks they are on: air has none, whatever is around it.
+            let empty = around[13]
+                .as_ref()
+                .is_some_and(|c| c.uniform_state() == Some(crate::content::AIR));
+            let mesh = if empty {
+                mesher::Mesh::default()
+            } else {
+                mesher::build(content(), &neighborhood(&around, hidden, self.filler, pos, &glow), &self.ctm)
+            };
+            let upload = (!mesh.is_empty()).then(|| Box::new(MeshUpload::prepare(&mesh)));
+            crate::diag::MESHED.add(1);
+            crate::diag::MESH_NS.add(t.elapsed().as_nanos() as u64);
+            super::cube_times::stamp(pos, super::cube_times::Stage::Meshed);
+            let hash = if remesh_same() > 0 { mesh_hash(&mesh) } else { 0 };
+            let _ = self.tx.send(MeshResult { pos, version, mesh, upload, hash });
+        })
+    }
+}
+
+struct MeshBatch {
+    jobs: Vec<MeshInput>,
+    context: Arc<MeshContext>,
+    points: super::terrain_gpu::Stretch,
+    first: u64,
+}
+
+static MESH_INBOX: std::sync::LazyLock<(Sender<MeshBatch>, Receiver<MeshBatch>)> = std::sync::LazyLock::new(unbounded);
+
+/// Lowest distance first, oldest submission on ties. Keep the 27 neighbour
+/// references out of the heap's swaps and share one context across the batch.
 struct MeshQueued {
     score: i64,
     seq: u64,
-    pos: IVec3,
-    run: Box<dyn FnOnce() + Send>,
+    input: Box<MeshInput>,
+    context: Arc<MeshContext>,
+}
+
+fn next_mesh() -> MeshQueued {
+    let mut heap = MESH_QUEUE.lock().unwrap();
+    for MeshBatch { jobs, context, points, first } in MESH_INBOX.1.try_iter() {
+        heap.extend(jobs.into_iter().enumerate().map(|(i, input)| MeshQueued {
+            score: super::terrain_gpu::cube_score(input.pos, points),
+            seq: first + i as u64,
+            input: Box::new(input),
+            context: context.clone(),
+        }));
+    }
+    super::terrain_gpu::rescore(&mut heap, &MESH_SCORED, |m| m.input.pos, |m| &mut m.score);
+    heap.pop().expect("a mesh is published before each pop")
 }
 
 impl PartialEq for MeshQueued {

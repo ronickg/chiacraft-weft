@@ -372,6 +372,14 @@ pub enum Cmd {
         count_offset: u64,
         max: u32,
     },
+    /// VK_EXT_mesh_shader only. Native 12-byte dispatches, no count emulation.
+    DrawMeshIndirectCount {
+        buffer: BufferId,
+        offset: u64,
+        count_buffer: BufferId,
+        count_offset: u64,
+        max: u32,
+    },
     DrawIndirectCount {
         buffer: BufferId,
         offset: u64,
@@ -1093,6 +1101,11 @@ pub trait Backend: Send {
     /// An image [`Cmd::Upscale`] can write its result to (Rgba16Float, read as a texture after).
     fn create_upscale_target(&mut self, width: u32, height: u32, label: &str) -> TextureId {
         self.create_texture(&TextureDesc { width, height, mips: 1, format: Format::Rgba16Float, render_target: true }, label)
+    }
+
+    /// Native mesh dispatches with draw indices and GPU-generated counts.
+    fn mesh_draw_count(&self) -> bool {
+        false
     }
 
     /// chiacraft: whether a count draw ([`Cmd::DrawIndexedIndirectCount`]) reads its count on the

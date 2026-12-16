@@ -203,6 +203,33 @@ impl Pool {
         true
     }
 
+    /// Keep the layer order and allocate once per mesh. Time the allocator
+    /// separately from the copies so a new page is distinguishable from staging.
+    fn upload_layers<const N: usize>(&mut self, gpu: &mut dyn Backend, count: u32, layers: &[Vec<[u32; N]>]) -> Alloc
+    where
+        [u32; N]: bytemuck::Pod,
+    {
+        debug_assert_eq!(self.words as usize, N);
+        let trace = log::log_enabled!(target: "frame", log::Level::Info);
+        let start = trace.then(std::time::Instant::now);
+        let a = self.alloc(gpu, count);
+        let allocated = trace.then(std::time::Instant::now);
+        let page = self.buffer(a.page);
+        let mut at = a.offset as u64 * N as u64 * 4;
+        for layer in layers.iter().filter(|v| !v.is_empty()) {
+            let data = bytemuck::cast_slice(layer);
+            gpu.write_buffer(page, at, data);
+            at += data.len() as u64;
+        }
+        if let (Some(start), Some(allocated)) = (start, allocated)
+            && start.elapsed().as_micros() >= 1000
+        {
+            log::info!(target: "frame", "MESHWRITE1 {} page={} bytes={} alloc_us={} write_us={}",
+                self.label, a.page, count as usize * N * 4, allocated.duration_since(start).as_micros(), allocated.elapsed().as_micros());
+        }
+        a
+    }
+
     fn alloc(&mut self, gpu: &mut dyn Backend, n: u32) -> Alloc {
         let per = self.records_per_page();
         assert!(n <= per, "mesh larger than a page");
@@ -417,24 +444,34 @@ struct CoverCache {
     entries: FxHashMap<super::lod::TileKey, CoverEntry>,
     index: FxHashMap<IVec2, Vec<super::lod::TileKey>>,
     listed: usize,
+    // Reuse small reverse lists across column invalidations and mask shifts.
+    spare: Vec<Vec<super::lod::TileKey>>,
 }
 
 impl CoverCache {
     fn clear(&mut self) {
         self.entries.clear();
-        self.index.clear();
+        for (_, mut tiles) in self.index.drain() {
+            if self.spare.len() < 4096 && tiles.capacity() <= 16 {
+                tiles.clear();
+                self.spare.push(tiles);
+            }
+        }
         self.listed = 0;
     }
 
     /// Drops the entries resting on `cols`, adding the tiles whose entry went to `dropped` (`FarSignals`).
     fn forget(&mut self, cols: &[IVec2], dropped: &mut Vec<super::lod::TileKey>) {
         for col in cols {
-            if let Some(tiles) = self.index.remove(col) {
+            if let Some(mut tiles) = self.index.remove(col) {
                 self.listed -= tiles.len();
-                for t in tiles {
+                for t in tiles.drain(..) {
                     if self.entries.remove(&t).is_some() {
                         dropped.push(t);
                     }
+                }
+                if self.spare.len() < 4096 && tiles.capacity() <= 16 {
+                    self.spare.push(tiles);
                 }
             }
         }
@@ -443,8 +480,13 @@ impl CoverCache {
     fn insert(&mut self, key: super::lod::TileKey, e: CoverEntry) {
         use super::lod::Cover;
         let mut list = |col: IVec2| {
-            self.index.entry(col).or_default().push(key);
-            self.listed += 1;
+            let tiles = self.index.entry(col).or_insert_with(|| self.spare.pop().unwrap_or_default());
+            // A sibling column can invalidate the entry while this link survives.
+            // Only one link is needed to invalidate it again.
+            if tiles.len() > 16 || !tiles.contains(&key) {
+                tiles.push(key);
+                self.listed += 1;
+            }
         };
         match e.cover {
             Cover::Covered(first, last, _) => {
@@ -921,6 +963,7 @@ struct ColorPipes {
     lod: PipelineId,
     water: Option<PipelineId>,
     lod_open: Option<PipelineId>,
+    lod_mesh: [Option<PipelineId>; 2],
     lod_end: Option<PipelineId>,
     lod_on_depth: Option<[PipelineId; 3]>,
     cutout_split: Option<[PipelineId; 4]>,
@@ -1188,6 +1231,7 @@ pub struct WorldRenderer {
     /// keeps its hidden-surface removal for them (Android port: on the Pixel 10's PowerVR the
     /// discard alone cost a third of the world pass at the vista).
     lod_open_pipe: Option<PipelineId>,
+    lod_mesh: [Option<PipelineId>; 2],
     /// Those of them that reach toward where distant terrain ends (past `END_FADE` of its reach),
     /// when the pack's `world.wgsl` has `fs_lod_end` (chiacraft, Far view): faded out there by an
     /// ordered dither, so what is drawn behind (the sky, the cloud layer seen edge on) shows
@@ -1377,6 +1421,7 @@ pub struct WorldRenderer {
     // be passed to the immediately following draw if shadow_share matches.
     shadow_tint_draws: Vec<DrawRecord>,
     shadow_batches: ShadowBatches,
+    shadow_chunks: Vec<(ShadowBatches, Vec<DrawRecord>)>,
     /// Draws of each region seen, kept between frames.
     parts: Vec<Vec<DrawRecord>>,
     /// Of the last `draw`: where its translucent draws start in `scratch.2`, and the buffers
@@ -1691,6 +1736,7 @@ impl WorldRenderer {
             water_pipe: Self::water_pipeline(gpu, &shader),
             lod_pipe,
             lod_open_pipe,
+            lod_mesh: Self::lod_mesh_pipelines(gpu, &shader),
             lod_end_pipe,
             lod_depth_pipes,
             lod_on_depth,
@@ -1762,6 +1808,7 @@ impl WorldRenderer {
             shadow_share: None,
             shadow_tint_draws: Vec::new(),
             shadow_batches: ShadowBatches::default(),
+            shadow_chunks: Vec::new(),
             translucent: 0,
             buffers: None,
             biomes,
@@ -1895,6 +1942,7 @@ impl WorldRenderer {
             quad,
             lod,
             water: Self::water_pipeline(gpu, s),
+            lod_mesh: Self::lod_mesh_pipelines(gpu, s),
             lod_open: Self::lod_open_pipeline(gpu, s, "fs_lod_open"),
             lod_end: Self::lod_open_pipeline(gpu, s, "fs_lod_end"),
             lod_on_depth: Self::lod_depth_pipelines(gpu, s, true),
@@ -2360,6 +2408,7 @@ impl WorldRenderer {
         std::mem::swap(&mut self.quad_pipes, &mut set.quad);
         std::mem::swap(&mut self.lod_pipe, &mut set.lod);
         std::mem::swap(&mut self.water_pipe, &mut set.water);
+        std::mem::swap(&mut self.lod_mesh, &mut set.lod_mesh);
         std::mem::swap(&mut self.lod_open_pipe, &mut set.lod_open);
         std::mem::swap(&mut self.lod_end_pipe, &mut set.lod_end);
         std::mem::swap(&mut self.lod_on_depth, &mut set.lod_on_depth);
@@ -2404,6 +2453,7 @@ impl WorldRenderer {
                 .chain(set.quad)
                 .chain([set.lod])
                 .chain(set.water)
+                .chain(set.lod_mesh.into_iter().flatten())
                 .chain(set.lod_open)
                 .chain(set.lod_end)
                 .chain(set.lod_on_depth.into_iter().flatten())
@@ -2596,6 +2646,29 @@ impl WorldRenderer {
         })
         .map_err(|e| log::error!("world shader {entry}: {}", e.0))
         .ok()
+    }
+
+    fn lod_mesh_pipelines(gpu: &mut dyn Backend, shader: &Shader) -> [Option<PipelineId>; 2] {
+        let Some(shader) = shader.mesh_variant.as_deref().filter(|_| gpu.mesh_draw_count()) else {
+            return [None; 2];
+        };
+        [false, true].map(|equal| {
+            let desc = PipelineDesc {
+                label: "open terrain meshlets",
+                shader,
+                vertex: "ms_lod_open",
+                fragment: Some("fs_lod_open"),
+                color: Some(crate::post::world_format()),
+                depth: Some(DepthState {
+                    write: !equal, compare: if equal { Compare::Equal } else { Compare::GreaterEqual },
+                }),
+                blend: Blend::None,
+                cull_back: true,
+                topology: Topology::Triangles,
+                motion: crate::post::motion(),
+            };
+            gpu.create_pipeline(&desc).map_err(|e| log::warn!("mesh pipeline unavailable: {e:?}")).ok()
+        })
     }
 
     /// chiacraft (farcost): `lod_depth_pipes` (`on_depth` false: depth alone, laid) or `lod_on_depth`
@@ -2976,6 +3049,100 @@ impl WorldRenderer {
         }
         let share_tint = cascade == 0 && !tint && tint_pipes.is_some() && part == (0, 1) && shadow_list_share();
         let layers = if tint { 2..3 } else if share_tint { 0..3 } else { 0..2 };
+        if walked {
+            // Keep the original region order, including table-only casters. Helpers
+            // never access the GPU or the shared command buffers.
+            enum Casters<'a> {
+                Mixed(&'a [(MeshKey, GpuMesh)]),
+                Opaque(&'a [(IVec3, GpuMesh)]),
+            }
+            let mut work = Vec::new();
+            let mut count = 0;
+            let mut visit = |r: IVec3, group, n: usize| {
+                if !in_part(r.x, r.y, r.z, part) {
+                    return;
+                }
+                let center = ((r << REGION) - cam_cube).as_vec3() * 16.0 - cam_frac + Vec3::splat(side / 2.0);
+                let mut inside = true;
+                for pl in &planes {
+                    let d = pl.dot(center.extend(1.0));
+                    if d <= -side * 0.8661 {
+                        return;
+                    }
+                    inside &= d > side * 0.8661;
+                }
+                work.push((inside, group));
+                count += n;
+            };
+            for (&(f, r), meshes) in &self.regions {
+                if f == 0 {
+                    visit(r, Casters::Mixed(meshes), meshes.len());
+                }
+            }
+            if !tint {
+                for (&r, cubes) in &self.table_only_regions {
+                    visit(r, Casters::Opaque(cubes), cubes.len());
+                }
+            }
+            let collect = |groups: &[(bool, Casters<'_>)], out: &mut ShadowBatches, glass: &mut Vec<DrawRecord>| {
+                for (inside, group) in groups {
+                    let mut add = |key: MeshKey, m: &GpuMesh| {
+                        let c = (key.1 - cam_cube).as_vec3() * 16.0 - cam_frac + Vec3::splat(8.0);
+                        if *inside || planes.iter().all(|pl| pl.dot(c.extend(1.0)) > -13.86) {
+                            mesh_draws(m, key, c, 0, cam_cube, sides, layers.clone(), |d| {
+                                if d.1 == 2 {
+                                    glass.push(d);
+                                } else {
+                                    out.push(d.0, d.1, d.2, d.3, d.4);
+                                }
+                            });
+                        }
+                    };
+                    match group {
+                        Casters::Mixed(meshes) => {
+                            for (key, m) in *meshes {
+                                if key.0 == 0 {
+                                    add(*key, m);
+                                }
+                            }
+                        }
+                        Casters::Opaque(cubes) => {
+                            for (pos, m) in *cubes {
+                                add((0, *pos), m);
+                            }
+                        }
+                    }
+                }
+            };
+            if count >= 4096 && work.len() >= 16 && near_frame_helpers() {
+                // Bound scratch ownership and retain per-page capacities across
+                // cascades. Merge in index order, including the shared tint list.
+                let chunk = work.len().div_ceil(16);
+                let n = work.len().div_ceil(chunk);
+                let stride = batches.stride;
+                if self.shadow_chunks.len() < n {
+                    self.shadow_chunks.resize_with(n, Default::default);
+                }
+                let chunks = &mut self.shadow_chunks[..n];
+                crate::frame_par_mut(chunks, &|i, (out, glass)| {
+                    out.reset(stride);
+                    glass.clear();
+                    collect(&work[i * chunk..((i + 1) * chunk).min(work.len())], out, glass);
+                });
+                for (out, glass) in chunks {
+                    if batches.pages.len() < out.pages.len() {
+                        batches.pages.resize_with(out.pages.len(), Vec::new);
+                    }
+                    for (dst, src) in batches.pages.iter_mut().zip(&mut out.pages) {
+                        dst.append(src);
+                    }
+                    batches.len += out.len;
+                    translucent.append(glass);
+                }
+            } else {
+                collect(&work, &mut batches, &mut translucent);
+            }
+        }
         let mut emit = |d: DrawRecord| {
             if d.1 == 2 {
                 translucent.push(d);
@@ -2983,52 +3150,6 @@ impl WorldRenderer {
                 batches.push(d.0, d.1, d.2, d.3, d.4);
             }
         };
-        for (&(f, r), meshes) in self.regions.iter().filter(|_| walked) {
-            if f != 0 || !in_part(r.x, r.y, r.z, part) {
-                continue;
-            }
-            let center = ((r << REGION) - cam_cube).as_vec3() * 16.0 - cam_frac + Vec3::splat(side / 2.0);
-            if !planes
-                .iter()
-                .all(|pl| pl.dot(center.extend(1.0)) > -side * 0.8661)
-            {
-                continue;
-            }
-            for &(key, m) in meshes {
-                if key.0 != 0 {
-                    continue;
-                }
-                let lo = (key.1 - cam_cube).as_vec3() * 16.0 - cam_frac;
-                let c = lo + Vec3::splat(8.0);
-                if planes.iter().all(|pl| pl.dot(c.extend(1.0)) > -13.86) {
-                    mesh_draws(&m, key, c, 0, cam_cube, sides, layers.clone(), &mut emit);
-                }
-            }
-        }
-        // The world's meshes with nothing translucent are kept only for `CubeTable` (`table_only`),
-        // not in `regions`: they cast too (chiacraft's sun shadows), or most terrain would cast none.
-        // By region, culled as a whole first (chiacraft, v64-speed).
-        for (&r, cubes) in self.table_only_regions.iter().filter(|_| walked && !tint) {
-            if !in_part(r.x, r.y, r.z, part) {
-                continue;
-            }
-            let center = ((r << REGION) - cam_cube).as_vec3() * 16.0 - cam_frac + Vec3::splat(side / 2.0);
-            if !planes
-                .iter()
-                .all(|pl| pl.dot(center.extend(1.0)) > -side * 0.8661)
-            {
-                continue;
-            }
-            for (pos, m) in cubes {
-                let pos = *pos;
-                let key = (0, pos);
-                let lo = (pos - cam_cube).as_vec3() * 16.0 - cam_frac;
-                let c = lo + Vec3::splat(8.0);
-                if planes.iter().all(|pl| pl.dot(c.extend(1.0)) > -13.86) {
-                    mesh_draws(m, key, c, 0, cam_cube, sides, layers.clone(), &mut emit);
-                }
-            }
-        }
         // Leaning structures (a falling tree), every face (the light's side turns with them).
         for (i, &(id, origin, _)) in leaning.iter().enumerate().filter(|_| part.0 == 0 && walked) {
             let at = (origin - (cam_cube * 16).as_dvec3()).as_vec3();
@@ -3569,6 +3690,7 @@ impl WorldRenderer {
                     .chain(self.forest_shadow_pipe.take())
                     .chain(self.shadow_tint_pipes.take().into_iter().flatten())
                     .chain(self.water_pipe.take())
+                    .chain(std::mem::take(&mut self.lod_mesh).into_iter().flatten())
                     .chain(self.lod_open_pipe.take())
                     .chain(self.lod_end_pipe.take())
                     .chain(self.lod_depth_pipes.take().into_iter().flatten())
@@ -3582,6 +3704,7 @@ impl WorldRenderer {
                     let s = &shader;
                     self.fade_pipes = Self::fade_pipelines(gpu, s);
                     self.water_pipe = Self::water_pipeline(gpu, s);
+                    self.lod_mesh = Self::lod_mesh_pipelines(gpu, s);
                     self.lod_open_pipe = Self::lod_open_pipeline(gpu, s, "fs_lod_open");
                     self.lod_end_pipe = Self::lod_open_pipeline(gpu, s, "fs_lod_end");
                     self.lod_depth_pipes = Self::lod_depth_pipelines(gpu, s, false);
@@ -3947,6 +4070,7 @@ impl WorldRenderer {
             .chain(self.lod_shadow_pipe.take())
             .chain(self.forest_shadow_pipe.take())
             .chain(self.water_pipe.take())
+            .chain(std::mem::take(&mut self.lod_mesh).into_iter().flatten())
             .chain(self.lod_open_pipe.take())
             .chain(self.lod_end_pipe.take())
             .chain(self.lod_depth_pipes.take().into_iter().flatten())
@@ -4178,10 +4302,16 @@ impl WorldRenderer {
                 j.touched.push(key);
             }
         }
-        if indirect && always <= uploaded.len()
-            && let Some(clusters) = super::far_table::clusters(key, &uploaded[..always])
-        {
-            self.lod_clusters.insert(key, clusters);
+        if indirect && always <= uploaded.len() {
+            let mut clusters = super::far_table::clusters(key, &uploaded[..always]);
+            if let Some(bounds) = super::far_table::forest_bounds(key, forest) {
+                clusters.get_or_insert_with(Default::default).forest_bounds = bounds;
+            }
+            if let Some(clusters) = clusters {
+                self.lod_clusters.insert(key, clusters);
+            } else {
+                self.lod_clusters.remove(&key);
+            }
         }
         self.lod.insert(key, (a, counts, y, spill));
         self.lod_far_changed.push(key);
@@ -4382,7 +4512,7 @@ impl WorldRenderer {
         let began = std::time::Instant::now();
         let far_step = sort_far_step();
         // Which cubes to redo, picked here (a distance each), then sorted.
-        let mut work: Vec<(MeshKey, &mut SortedQuads, IVec3)> = self
+        let mut work: Vec<(&mut SortedQuads, IVec3)> = self
             .sorted
             .iter_mut()
             .filter_map(|(key, s)| {
@@ -4413,7 +4543,7 @@ impl WorldRenderer {
                 if s.quads.iter().map(|q| depth_key(q, eye)).is_sorted() {
                     return None;
                 }
-                Some((*key, s, eye))
+                Some((s, eye))
             })
             .collect();
         fn depth_key(q: &[u32; 8], eye: IVec3) -> std::cmp::Reverse<i64> {
@@ -4421,27 +4551,36 @@ impl WorldRenderer {
             let d = [m[0] - eye.x, m[1] - eye.y, m[2] - eye.z].map(|v| v as i64);
             std::cmp::Reverse(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
         }
-        let sort = |(_, s, eye): &mut (MeshKey, &mut SortedQuads, IVec3)| {
+        let sort = |(s, eye): &mut (&mut SortedQuads, IVec3)| {
             s.quads.sort_by_cached_key(|q| depth_key(q, *eye));
         };
         // A few thousand quads (a lake, a window) sort here in a fraction of a millisecond; handed
         // to the pool they waited for a worker to wake and get a core, up to 15 ms on a busy Mac
         // (the lag runs, 11-04). Only a sea's worth goes to every core.
-        if work.iter().map(|w| w.1.quads.len()).sum::<usize>() < PARALLEL_SORT {
-            work.iter_mut().for_each(sort);
-        } else {
-            work.par_iter_mut().for_each(sort);
+        if work.is_empty() {
+            return;
         }
-        let redone: Vec<MeshKey> = work.into_iter().map(|w| w.0).collect();
-        let mut quads = 0;
-        for key in &redone {
-            let s = &self.sorted[key];
-            quads += s.quads.len();
+        let cubes = work.len();
+        let quads = work.iter().map(|(s, _)| s.quads.len()).sum::<usize>();
+        // Avoid waiting for the shared meshing pool during world streaming.
+        let parallel = quads >= PARALLEL_SORT && cubes > 1 && !trans_sort_frame();
+        if parallel {
+            work.par_iter_mut().for_each(sort);
+        } else {
+            work.iter_mut().for_each(sort);
+        }
+        let sorted = began.elapsed();
+        // Keep the selected slices through submission. No second key vector
+        // or hash-table lookup, and identical stable order for every cube.
+        for (s, _) in work {
             gpu.write_buffer(self.quads.buffer(s.page), s.offset as u64 * 32, bytemuck::cast_slice(&s.quads));
         }
-        if !redone.is_empty() {
-            log::debug!(target: "frame", "translucent: {} cubes, {quads} quads sorted in {:.2} ms", redone.len(), began.elapsed().as_secs_f64() * 1000.0);
+        let elapsed = began.elapsed();
+        if crate::settings::gpu_probes() {
+            log::info!(target: "frame", "TRANSWORK1 cubes={cubes} quads={quads} parallel={parallel} prepare_us={} upload_us={}",
+                sorted.as_micros(), (elapsed - sorted).as_micros());
         }
+        log::debug!(target: "frame", "translucent: {cubes} cubes, {quads} quads sorted in {:.2} ms", elapsed.as_secs_f64() * 1000.0);
     }
 
     /// Takes lights that are not the meshes' blocks into the path tracer's light table when they
@@ -4500,13 +4639,24 @@ impl WorldRenderer {
                 }
             }
         }
-        self.upload(gpu, textures, key, &r.mesh);
+        self.upload_prepared(gpu, textures, key, &r.mesh, r.upload.as_deref());
         if r.hash != 0 {
             self.mesh_hashes.insert(key, r.hash);
         }
     }
 
     pub fn upload(&mut self, gpu: &mut dyn Backend, textures: &GameTextures, key: MeshKey, mesh: &Mesh) {
+        self.upload_prepared(gpu, textures, key, mesh, None);
+    }
+
+    fn upload_prepared(
+        &mut self,
+        gpu: &mut dyn Backend,
+        textures: &GameTextures,
+        key: MeshKey,
+        mesh: &Mesh,
+        prepared: Option<&super::world::MeshUpload>,
+    ) {
         let part = crate::diag::part("upload: remove old");
         self.remove(key);
         drop(part);
@@ -4524,61 +4674,26 @@ impl WorldRenderer {
         }
         self.terrain_epoch += 1;
         let began = std::time::Instant::now();
-        // The textures it shows are loaded before it is drawn: a handful of distinct ones over
-        // thousands of records, neighbours mostly the same (collecting one a record and sorting
-        // them was a good part of an upload, perf review client #6).
-        let mut used: Vec<u32> = Vec::with_capacity(16);
-        let mut last = u32::MAX;
-        let ids = mesh
-            .faces
-            .iter()
-            .flatten()
-            .map(|f| f[1] & crate::gpu_layout::face::TEX_MASK)
-            .chain(
-                mesh.quads
-                    .iter()
-                    .flatten()
-                    .map(|q| q[4] & crate::gpu_layout::face::TEX_MASK),
-            );
-        for id in ids {
-            if id != last && !used.contains(&id) {
-                used.push(id);
+        // Synchronous meshes (for example leaning structures) have no worker.
+        let fallback;
+        let prepared = match prepared {
+            Some(data) => data,
+            None => {
+                fallback = super::world::MeshUpload::prepare(mesh);
+                &fallback
             }
-            last = id;
-        }
+        };
         let part = crate::diag::part("upload: textures");
-        textures.ensure_blocks(gpu, used);
+        textures.ensure_blocks(gpu, prepared.textures.iter().copied());
         drop(part);
         let part = crate::diag::part("upload: alloc and write");
-        let face_counts = mesh.faces.each_ref().map(|v| {
-            let mut n = [0u32; 6];
-            for f in v {
-                n[super::mesher::DIR_RANK[crate::gpu_layout::face_dir(f)] as usize] += 1;
-            }
-            n
-        });
+        let face_counts = prepared.counts;
         let quad_counts = mesh.quads.each_ref().map(|v| v.len() as u32);
         let total_f: u32 = face_counts.iter().flatten().sum();
         let total_q: u32 = quad_counts.iter().sum();
-        let faces = (total_f > 0).then(|| {
-            let a = self.faces.alloc(gpu, total_f);
-            // Each layer in its place, one after the other: no joined copy first (staging copies anyway).
-            let page = self.faces.buffer(a.page);
-            let mut at = a.offset as u64;
-            for layer in &mesh.faces {
-                gpu.write_buffer(page, at * 16, bytemuck::cast_slice(layer));
-                at += layer.len() as u64;
-            }
-            a
-        });
+        let faces = (total_f > 0).then(|| self.faces.upload_layers(gpu, total_f, &mesh.faces));
         let quads = (total_q > 0).then(|| {
-            let a = self.quads.alloc(gpu, total_q);
-            let page = self.quads.buffer(a.page);
-            let mut at = a.offset as u64;
-            for layer in &mesh.quads {
-                gpu.write_buffer(page, at * 32, bytemuck::cast_slice(layer));
-                at += layer.len() as u64;
-            }
+            let a = self.quads.upload_layers(gpu, total_q, &mesh.quads);
             if !mesh.quads[2].is_empty() {
                 self.sorted.insert(
                     key,
@@ -5177,6 +5292,7 @@ impl WorldRenderer {
         // split or the cover check (they want every tile walked), nor without the cover cache (the table's
         // covers are its entries). `core:far_gpu_table_check`: the held tiles walked too, into a chunk of
         // their own whose per-bucket counts the GPU's are compared with; only the CPU's are drawn.
+        let gpu_count = INDIRECT_COUNT && gpu.draw_count() && !debug_no_draw_count();
         let table_check = super::far_table::far_gpu_table_check();
         let table_on = (super::far_table::far_gpu_table() || table_check)
             && cover_cache
@@ -5252,7 +5368,7 @@ impl WorldRenderer {
             }
             drop(part);
             let part = crate::diag::span("far table/active");
-            table.swap_active(held);
+            table.swap_active(held, !gpu_count);
             drop(part);
             let mut flags = 0;
             for (on, flag) in [
@@ -6075,12 +6191,17 @@ impl WorldRenderer {
         if let Some(mut params) = far_params
             && let Some(pipe) = self.occlusion.far_cull_pipe()
         {
+            if crate::settings::gpu_probes() {
+                params.flags |= crate::gpu_layout::FAR_PROBE_LEVELS;
+            }
             // Never split if the backend estimates counts from an older frame.
-            if INDIRECT_COUNT && gpu.draw_count() && !debug_no_draw_count() && !table_check
+            if gpu_count && !table_check
                 && crate::config::try_by_name("core:far_clusters").is_some_and(|id| crate::config::get(id) > 0.5)
             {
                 params.flags |= crate::gpu_layout::FAR_CLUSTERS;
             }
+            params.pad[1] = u32::from(gpu_count && !table_check
+                && crate::config::try_by_name("core:far_forest_bounds").is_some_and(|id| crate::config::get(id) > 0.5));
             let span = crate::diag::span("world/far table cull");
             self.far_table
                 .cull(gpu, early, frame.slot, pipe, vbuf, depths, params);
@@ -6102,7 +6223,6 @@ impl WorldRenderer {
         self.table.looks = [Some(now), self.table.looks[0]];
         // chiacraft (12-04): a backend that issues every record itself (`Backend::draw_count`)
         // draws about as many as the culling wrote: a Mali-G57 issued 6956 a frame for 323 written.
-        let gpu_count = INDIRECT_COUNT && gpu.draw_count() && !debug_no_draw_count();
         let capped = !gpu_count && cap_draws() && !turned;
         self.far_table_capped = capped;
         // chiacraft (no-draw-count proof): what each far table bucket issues this frame, when capped, to set
@@ -6296,13 +6416,47 @@ impl WorldRenderer {
         if !see_through {
             crate::diag::probe(list, "world_before_table");
         }
+        // Both backends retain bindings across pipeline changes. Across these
+        // buckets only the pipeline and the page of records can change.
+        let mut last = None;
+        let mut bind = |list: &mut CommandList, pipe: PipelineId, buf: BufferId| {
+            if let Some((previous, records)) = last {
+                if previous != pipe {
+                    list.pipeline(pipe);
+                }
+                if records != buf {
+                    list.bind(crate::gpu_layout::bind::world::RECORDS, buf);
+                }
+            } else {
+                self.bind_run(list, pipe, buf, origins);
+            }
+            last = Some((pipe, buf));
+        };
         for (kind, layer, page, bucket, base, room) in self.far_table.groups() {
             if (layer == 2) != see_through {
                 continue;
             }
             let (pipe, buf) = self.pipe_of(kind, layer, page);
-            let pipe = self.lod_equal_pipe(kind, layer).unwrap_or(pipe);
-            self.bind_run(list, pipe, buf, origins);
+            let equal = self.lod_equal_pipe(kind, layer);
+            if kind == 6 && layer == 0
+                && let Some(mesh) = self.lod_mesh[usize::from(equal.is_some())]
+                && let Some(capacity) = self.far_table.mesh_capacity()
+            {
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| log::info!("far terrain mesh draw active, 16 quads per group"));
+                bind(list, mesh, buf);
+                list.push_constants(&[capacity, 0, 0, 0, 0, base, 0, 0]);
+                list.push(Cmd::DrawMeshIndirectCount {
+                    buffer: draws,
+                    offset: u64::from(capacity) * 20 + u64::from(base) * 12,
+                    count_buffer: counts,
+                    count_offset: u64::from(bucket) * 8,
+                    max: room,
+                });
+                continue;
+            }
+            let pipe = equal.unwrap_or(pipe);
+            bind(list, pipe, buf);
             list.push(Cmd::DrawIndexedIndirectCount {
                 buffer: draws,
                 offset: base as u64 * 20,

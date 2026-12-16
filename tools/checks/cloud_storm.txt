@@ -1,0 +1,45 @@
+# Append after rc_ground.txt in place of quit. Disposable Vista250 only.
+# Keep the in-cloud street, then descend to a warm open terrace below the deck.
+chat /tp 1196.5 104 154.5
+wait 2
+loaded
+lod_settled 240
+chat /time set 6000
+chat /weather thunder 99999
+set_config core:weather_density 1
+op fill 1180 103 112 1212 103 158 base:stone_bricks
+op fill 1180 104 112 1180 104 158 base:cobblestone
+op fill 1212 104 112 1212 104 158 base:cobblestone
+op fill 1191 104 131 1191 105 131 base:cobblestone
+op fill 1201 104 131 1201 105 131 base:cobblestone
+op set 1191 106 131 base:bronze_lantern
+op set 1201 106 131 base:bronze_lantern
+op fill 1191 104 146 1191 105 146 base:cobblestone
+op fill 1201 104 146 1201 105 146 base:cobblestone
+op set 1191 106 146 base:bronze_lantern
+op set 1201 106 146 base:bronze_lantern
+look 0 -6
+wait 38
+shot rc-storm.png
+wait 2
+via 1197.5 105.62 143.5 8 -4
+via 1195.5 105.62 131.5 -6 -7
+via 1196.5 105.62 144.5 4 -3
+via 1196.5 105.62 154.5 0 -6
+rec rc heavy begin
+travel 12 linear
+rec rc heavy end
+wait 2
+look 0 23
+wait 3
+shot rc-clouds.png
+wait 1
+via 1197.5 105.62 143.5 8 18
+via 1195.5 105.62 131.5 -6 28
+via 1196.5 105.62 144.5 4 18
+via 1196.5 105.62 154.5 0 23
+rec rc sky begin
+travel 12 linear
+rec rc sky end
+wait 2
+quit

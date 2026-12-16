@@ -1,0 +1,241 @@
+# Disposable Vista250 copy ONLY. Builds four ground-level lighting fixtures.
+# Run with --animate-script and --frame-trace. Select core:rc_gpu=0 or 1 at launch.
+chat /tk mode spectator
+loaded
+until warmed within 600
+chat /rule core:mob_spawning 0
+chat /rule base:mc_leaf_colours on
+chat /season summer 8
+chat /tk mode spectator
+set_config core:fov 70
+chat /weather clear 99999
+chat /time set 7000
+chat /tp 944.5 258 38.5
+wait 1
+loaded
+lod_settled 240
+# Anchor the topsoil on a solid floor across all fixtures.
+op fill 899 255 4 980 256 46 base:stone
+# Canopy with alternating gaps.
+op fill 899 257 4 929 257 46 base:grass
+op fill 904 262 9 908 263 13 base:oak_leaves
+op fill 905 264 10 907 264 12 base:oak_leaves
+op fill 906 258 11 906 263 11 base:oak_log
+op fill 909 264 10 913 265 14 base:oak_leaves
+op fill 910 266 11 912 266 13 base:oak_leaves
+op fill 911 258 12 911 265 12 base:oak_log
+op fill 916 262 9 920 263 13 base:oak_leaves
+op fill 917 264 10 919 264 12 base:oak_leaves
+op fill 918 258 11 918 263 11 base:oak_log
+op fill 921 264 10 925 265 14 base:oak_leaves
+op fill 922 266 11 924 266 13 base:oak_leaves
+op fill 923 258 12 923 265 12 base:oak_log
+op fill 904 262 15 908 263 19 base:oak_leaves
+op fill 905 264 16 907 264 18 base:oak_leaves
+op fill 906 258 17 906 263 17 base:oak_log
+op fill 909 264 16 913 265 20 base:oak_leaves
+op fill 910 266 17 912 266 19 base:oak_leaves
+op fill 911 258 18 911 265 18 base:oak_log
+op fill 916 262 15 920 263 19 base:oak_leaves
+op fill 917 264 16 919 264 18 base:oak_leaves
+op fill 918 258 17 918 263 17 base:oak_log
+op fill 921 264 16 925 265 20 base:oak_leaves
+op fill 922 266 17 924 266 19 base:oak_leaves
+op fill 923 258 18 923 265 18 base:oak_log
+op fill 904 262 21 908 263 25 base:oak_leaves
+op fill 905 264 22 907 264 24 base:oak_leaves
+op fill 906 258 23 906 263 23 base:oak_log
+op fill 909 264 22 913 265 26 base:oak_leaves
+op fill 910 266 23 912 266 25 base:oak_leaves
+op fill 911 258 24 911 265 24 base:oak_log
+op fill 916 262 21 920 263 25 base:oak_leaves
+op fill 917 264 22 919 264 24 base:oak_leaves
+op fill 918 258 23 918 263 23 base:oak_log
+op fill 921 264 22 925 265 26 base:oak_leaves
+op fill 922 266 23 924 266 25 base:oak_leaves
+op fill 923 258 24 923 265 24 base:oak_log
+op fill 904 262 27 908 263 31 base:oak_leaves
+op fill 905 264 28 907 264 30 base:oak_leaves
+op fill 906 258 29 906 263 29 base:oak_log
+op fill 909 264 28 913 265 32 base:oak_leaves
+op fill 910 266 29 912 266 31 base:oak_leaves
+op fill 911 258 30 911 265 30 base:oak_log
+op fill 916 262 27 920 263 31 base:oak_leaves
+op fill 917 264 28 919 264 30 base:oak_leaves
+op fill 918 258 29 918 263 29 base:oak_log
+op fill 921 264 28 925 265 32 base:oak_leaves
+op fill 922 266 29 924 266 31 base:oak_leaves
+op fill 923 258 30 923 265 30 base:oak_log
+op fill 904 262 33 908 263 37 base:oak_leaves
+op fill 905 264 34 907 264 36 base:oak_leaves
+op fill 906 258 35 906 263 35 base:oak_log
+op fill 909 264 34 913 265 38 base:oak_leaves
+op fill 910 266 35 912 266 37 base:oak_leaves
+op fill 911 258 36 911 265 36 base:oak_log
+op fill 916 262 33 920 263 37 base:oak_leaves
+op fill 917 264 34 919 264 36 base:oak_leaves
+op fill 918 258 35 918 263 35 base:oak_log
+op fill 921 264 34 925 265 38 base:oak_leaves
+op fill 922 266 35 924 266 37 base:oak_leaves
+op fill 923 258 36 923 265 36 base:oak_log
+op fill 904 262 39 908 263 43 base:oak_leaves
+op fill 905 264 40 907 264 42 base:oak_leaves
+op fill 906 258 41 906 263 41 base:oak_log
+op fill 909 264 40 913 265 44 base:oak_leaves
+op fill 910 266 41 912 266 43 base:oak_leaves
+op fill 911 258 42 911 265 42 base:oak_log
+op fill 916 262 39 920 263 43 base:oak_leaves
+op fill 917 264 40 919 264 42 base:oak_leaves
+op fill 918 258 41 918 263 41 base:oak_log
+op fill 921 264 40 925 265 44 base:oak_leaves
+op fill 922 266 41 924 266 43 base:oak_leaves
+op fill 923 258 42 923 265 42 base:oak_log
+op fill 908 261 4 912 264 8 base:oak_leaves
+op fill 910 258 6 910 262 6 base:oak_log
+op fill 912 261 4 916 264 8 base:oak_leaves
+op fill 914 258 6 914 262 6 base:oak_log
+op fill 916 261 4 920 264 8 base:oak_leaves
+op fill 918 258 6 918 262 6 base:oak_log
+# Plank facades, roof overhang and lamps. Revisit in a night storm.
+op fill 930 257 4 957 257 46 base:stone_bricks
+op fill 935 258 8 953 262 8 base:oak_planks
+op fill 939 258 10 939 262 17 base:oak_planks
+op fill 934 263 9 941 263 18 base:oak_planks
+op fill 939 258 10 939 262 10 base:oak_log
+op fill 940 258 12 940 259 12 base:cobblestone
+op set 940 260 12 base:bronze_lantern
+op fill 939 258 19 939 262 26 base:oak_planks
+op fill 934 263 18 941 263 27 base:oak_planks
+op fill 939 258 19 939 262 19 base:oak_log
+op fill 940 258 21 940 259 21 base:cobblestone
+op set 940 260 21 base:bronze_lantern
+op fill 939 258 28 939 262 35 base:oak_planks
+op fill 934 263 27 941 263 36 base:oak_planks
+op fill 939 258 28 939 262 28 base:oak_log
+op fill 940 258 30 940 259 30 base:cobblestone
+op set 940 260 30 base:bronze_lantern
+op fill 939 258 37 939 262 44 base:oak_planks
+op fill 934 263 36 941 263 45 base:oak_planks
+op fill 939 258 37 939 262 37 base:oak_log
+op fill 940 258 39 940 259 39 base:cobblestone
+op set 940 260 39 base:bronze_lantern
+op fill 949 258 10 949 262 17 base:oak_planks
+op fill 947 263 9 954 263 18 base:oak_planks
+op fill 949 258 10 949 262 10 base:oak_log
+op fill 948 258 12 948 259 12 base:cobblestone
+op set 948 260 12 base:bronze_lantern
+op fill 949 258 19 949 262 26 base:oak_planks
+op fill 947 263 18 954 263 27 base:oak_planks
+op fill 949 258 19 949 262 19 base:oak_log
+op fill 948 258 21 948 259 21 base:cobblestone
+op set 948 260 21 base:bronze_lantern
+op fill 949 258 28 949 262 35 base:oak_planks
+op fill 947 263 27 954 263 36 base:oak_planks
+op fill 949 258 28 949 262 28 base:oak_log
+op fill 948 258 30 948 259 30 base:cobblestone
+op set 948 260 30 base:bronze_lantern
+op fill 949 258 37 949 262 44 base:oak_planks
+op fill 947 263 36 954 263 45 base:oak_planks
+op fill 949 258 37 949 262 37 base:oak_log
+op fill 948 258 39 948 259 39 base:cobblestone
+op set 948 260 39 base:bronze_lantern
+# Enclosed cave. The lit alcove has a one-block-thick divider.
+op fill 968 257 8 980 257 44 base:stone
+op fill 968 263 8 980 263 44 base:stone
+op fill 968 258 8 968 262 44 base:stone
+op fill 980 258 8 980 262 44 base:stone
+op fill 969 258 8 979 262 8 base:stone
+op fill 969 258 44 979 262 44 base:stone
+op fill 969 258 12 971 262 13 base:cobblestone
+op fill 978 258 15 979 261 16 base:stone
+op set 970 260 11 base:glowstone
+op set 977 259 15 base:bronze_lantern
+op fill 969 258 21 971 262 22 base:cobblestone
+op fill 978 258 24 979 261 25 base:stone
+op set 970 260 20 base:glowstone
+op set 977 259 24 base:bronze_lantern
+op fill 969 258 30 971 262 31 base:cobblestone
+op fill 978 258 33 979 261 34 base:stone
+op set 970 260 29 base:glowstone
+op set 977 259 33 base:bronze_lantern
+op fill 969 258 39 971 262 40 base:cobblestone
+op fill 978 258 42 979 261 43 base:stone
+op set 970 260 38 base:glowstone
+op set 977 259 42 base:bronze_lantern
+op fill 974 258 10 974 262 15 base:stone
+op set 973 259 12 base:glowstone
+until warmed within 600
+wait 5
+# forest
+chat /time set 7000
+chat /tp 914.5 258 40.5
+look 0 -9
+wait 1
+loaded
+wait 4
+via 915.5 259.62 29.5 8 -6
+via 913.5 259.62 17.5 -6 -10
+via 914.5 259.62 30.5 4 -8
+via 914.5 259.62 40.5 0 -9
+rec rc forest begin
+travel 12 linear
+rec rc forest end
+wait 3
+shot rc-forest.png
+wait 1
+# village
+chat /time set 9000
+chat /tp 944.5 258 40.5
+look 0 -9
+wait 1
+loaded
+wait 4
+via 945.5 259.62 29.5 8 -6
+via 943.5 259.62 17.5 -6 -10
+via 944.5 259.62 30.5 4 -8
+via 944.5 259.62 40.5 0 -9
+rec rc village begin
+travel 12 linear
+rec rc village end
+wait 3
+shot rc-village.png
+wait 1
+# cave
+chat /time set 18000
+chat /tp 974.5 258 40.5
+look 0 -9
+wait 1
+loaded
+wait 4
+via 975.5 259.62 29.5 8 -6
+via 973.5 259.62 17.5 -6 -10
+via 974.5 259.62 30.5 4 -8
+via 974.5 259.62 40.5 0 -9
+rec rc cave begin
+travel 12 linear
+rec rc cave end
+chat /tp 974.5 258 19.5
+look 0 -8
+wait 4
+shot rc-cave.png
+wait 1
+# rain
+chat /time set 18000
+chat /tp 944.5 258 40.5
+look 0 -9
+wait 1
+loaded
+chat /weather rain 99999
+wait 18
+wait 4
+via 945.5 259.62 29.5 8 -6
+via 943.5 259.62 17.5 -6 -10
+via 944.5 259.62 30.5 4 -8
+via 944.5 259.62 40.5 0 -9
+rec rc rain begin
+travel 12 linear
+rec rc rain end
+wait 3
+shot rc-rain.png
+wait 1
+quit

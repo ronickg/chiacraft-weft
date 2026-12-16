@@ -639,6 +639,8 @@ pub struct GpuTerrain {
     pub far_lod_pipeline: Option<PipelineId>,
     rx: Receiver<Job>,
     queue: VecDeque<Job>,
+    // Scratch for ranking a burst without moving the entire job queue.
+    ranks: Vec<((u8, i64, std::cmp::Reverse<i32>), usize)>,
     /// chiacraft (lod-ab 11-29): the view the queue was last sorted for, and when the drops were logged.
     sorted_for: (glam::IVec2, i32),
     // tile-key: skip (cube scheduling)
@@ -735,6 +737,7 @@ impl GpuTerrain {
             far_lod_pipeline: None,
             rx,
             queue: VecDeque::new(),
+            ranks: Vec::new(),
             sorted_for: (glam::IVec2::ZERO, 0),
             // tile-key: skip (cube scheduling)
             admission: Default::default(),
@@ -1272,6 +1275,7 @@ impl GpuTerrain {
         let deferred = if paced { self.rx.len() } else { 0 };
         self.admission.frame.deferred = deferred;
         let plan = self.admission.plan(self.queue.len() + deferred, BATCH, view);
+        let mut ordered = usize::MAX;
         if near {
             let prioritize = self.admission.frame.mode == 2;
             let lead = if plan.predict { plan.lead() } else { glam::DVec2::ZERO };
@@ -1296,11 +1300,42 @@ impl GpuTerrain {
                     !gone
                 });
                 let mut late = 0;
-                self.queue.make_contiguous().sort_by_cached_key(|j| {
-                    let key = plan.rank(j.pos, prioritize);
-                    late += usize::from(key.0 == 2);
-                    key
-                });
+                if paced && self.queue.len() > 2 * BATCH {
+                    // On a reversal the backlog can exceed 60k cubes, but a
+                    // submission can consume at most BATCH. Rank all survivors
+                    // once, then select and sort only that prefix. The original
+                    // queue index breaks equal ranks just like the stable sort.
+                    let ranks = &mut self.ranks;
+                    ranks.clear();
+                    ranks.extend(self.queue.iter().enumerate().map(|(i, j)| {
+                        let key = plan.rank(j.pos, prioritize);
+                        late += usize::from(key.0 == 2);
+                        (key, i)
+                    }));
+                    ordered = BATCH;
+                    ranks.select_nth_unstable(ordered);
+                    ranks.truncate(ordered);
+                    ranks.sort_unstable();
+                    // Pull each selected job into its slot. A source in the
+                    // finished prefix was displaced by that slot's swap.
+                    // Follow the recorded destination until outside the prefix.
+                    for i in 0..ordered {
+                        let mut src = ranks[i].1;
+                        while src < i {
+                            src = ranks[src].1;
+                        }
+                        self.queue.swap(i, src);
+                        ranks[i].1 = src;
+                    }
+                    // The tail is unordered, even if the camera stops moving.
+                    self.admission.needs_order = true;
+                } else {
+                    self.queue.make_contiguous().sort_by_cached_key(|j| {
+                        let key = plan.rank(j.pos, prioritize);
+                        late += usize::from(key.0 == 2);
+                        key
+                    });
+                }
                 self.admission.frame.late = late;
             }
             if self.dropped_logged.elapsed().as_secs() >= 10 {
@@ -1332,11 +1367,14 @@ impl GpuTerrain {
         let (_, words, custom, land) = self.desc.as_ref().unwrap();
         let land = *land as usize;
         let mut batch = Vec::new();
-        while batch.len() < plan.ceiling && self.queue.front().is_some_and(|j| (j.dim, j.seed) == key) {
+        // A stale layout can send a cube to the CPU without adding it to
+        // batch. Count those pops too so we never dispatch an unranked job.
+        while ordered > 0 && batch.len() < plan.ceiling && self.queue.front().is_some_and(|j| (j.dim, j.seed) == key) {
             if batch.len() >= plan.regular && !plan.urgent(self.queue.front().unwrap().pos) {
                 break;
             }
             let job = self.queue.pop_front().unwrap();
+            ordered -= 1;
             // chiacraft (compiled-terrain, 12-06): asked with another description's CPU-made
             // heights (before the GPU landform came on, `terrain::describe_gpu`): made on the CPU.
             if !job.custom.is_empty() && job.custom.len() != custom * CUSTOM_WORDS {

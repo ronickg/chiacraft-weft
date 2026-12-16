@@ -2,6 +2,8 @@
 //! independently of the server light solver and the GPU's ray-query support. Only complete
 //! volumes cross back to the render thread, with the origin they were actually built for.
 
+mod compute;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -34,6 +36,8 @@ pub(super) struct Cascades {
     atlas: Option<(TextureId, u32)>,
     shown: Option<IVec3>,
     failed: bool,
+    compute: Option<compute::Solver>,
+    gpu_unavailable: bool,
     pub scene: [f32; 4],
 }
 
@@ -42,7 +46,8 @@ struct Worker {
     legacy: bool,
     assets: Arc<Assets>,
     jobs: Sender<Snapshot>,
-    results: Receiver<(IVec3, Vec<u8>)>,
+    results: Receiver<(IVec3, Solution, u128)>,
+    gpu: bool,
     busy: bool,
     checked: Option<Instant>,
     last: Option<Key>,
@@ -56,6 +61,12 @@ struct Key {
     bodies: u64,
 }
 
+enum Solution {
+    Empty,
+    Cpu(Vec<u8>),
+    Gpu(compute::Inputs),
+}
+
 struct Snapshot {
     origin: IVec3,
     cubes: Vec<(IVec3, Arc<Cube>, u32)>,
@@ -64,9 +75,8 @@ struct Snapshot {
 }
 
 impl Worker {
-    fn new(assets: Arc<Assets>, reach: i32) -> std::io::Result<Self> {
+    fn new(assets: Arc<Assets>, reach: i32, gpu: bool, legacy: bool) -> std::io::Result<Self> {
         // Older external packs hard-code the 576 x 288 layout.
-        let legacy = !crate::packs::pack_uses("world.wgsl", "cascade_emitter");
         let side = if legacy { 24 } else { side_for(reach) };
         let grid = side + 2 * PAD;
         let (jobs, input) = bounded::<Snapshot>(1);
@@ -77,7 +87,7 @@ impl Worker {
             .spawn(move || {
                 let mut colors = FxHashMap::default();
                 let mut previous = None;
-                let shells = std::array::from_fn(|i| Shell::new(i, grid));
+                let shells = (!gpu).then(|| std::array::from_fn(|i| Shell::new(i, grid)));
                 while let Ok(mut snapshot) = input.recv() {
                     let start = Instant::now();
                     let origin = snapshot.origin;
@@ -96,21 +106,29 @@ impl Worker {
                             cell.emission = cell.emission.max(levels(rgb));
                         }
                     }
-                    let mut atlas = solve(&volume.cells, &shells, side);
+                    let result = match Plan::build(&volume.cells, side) {
+                        None => Solution::Empty,
+                        Some(plan) if gpu => Solution::Gpu(compute::Inputs::pack(&volume.cells, &plan)),
+                        Some(plan) => {
+                            let mut atlas = solve(&volume.cells, shells.as_ref().unwrap(), side, &plan);
+                            if legacy {
+                                atlas.truncate(12 * side.pow(3) as usize * 4);
+                            }
+                            Solution::Cpu(atlas)
+                        }
+                    };
                     for (i, emission) in restore.into_iter().rev() {
                         volume.cells[i].emission = emission;
                     }
                     previous = reuse.then_some(volume);
-                    if legacy {
-                        atlas.truncate(12 * side.pow(3) as usize * 4);
-                    }
-                    log::debug!("radiance cascades at {origin:?} built in {:?}", start.elapsed());
-                    if output.send((origin, atlas)).is_err() {
+                    let elapsed = start.elapsed().as_micros();
+                    log::debug!("radiance cascades at {origin:?} prepared in {elapsed} us");
+                    if output.send((origin, result, elapsed)).is_err() {
                         break;
                     }
                 }
             })?;
-        Ok(Self { side, legacy, assets, jobs, results, busy: false, checked: None, last: None })
+        Ok(Self { side, legacy, assets, jobs, results, gpu, busy: false, checked: None, last: None })
     }
 
     fn request(&mut self, cam: DVec3, world: &ClientWorld) {
@@ -171,18 +189,22 @@ impl Cascades {
         // Dropping the channels also discards any pending result from the previous dimension.
         self.worker = None;
         self.failed = false;
+        self.gpu_unavailable = false;
         self.shown = None;
         self.scene = [0.0; 4];
     }
 
     pub fn destroy(&mut self, gpu: &mut dyn Backend) {
         self.invalidate();
+        if let Some(solver) = self.compute.take() {
+            solver.destroy(gpu);
+        }
         if let Some((texture, _)) = self.atlas.take() {
             gpu.destroy_texture(texture);
         }
     }
 
-    pub fn frame(&mut self, gpu: &mut dyn Backend, reach: i32, cam: DVec3, world: &ClientWorld, assets: &Arc<Assets>) {
+    pub fn frame(&mut self, gpu: &mut dyn Backend, early: &mut weft_render::CommandList, reach: i32, cam: DVec3, world: &ClientWorld, assets: &Arc<Assets>) {
         if reach == 0 {
             self.destroy(gpu);
             return;
@@ -190,18 +212,28 @@ impl Cascades {
         if self.failed {
             return;
         }
-        if self
-            .worker
-            .as_ref()
-            .is_some_and(|w| !Arc::ptr_eq(&w.assets, assets) || (!w.legacy && w.side != side_for(reach)))
-        {
-            self.invalidate();
-        }
-        if self.worker.is_none() {
-            // A dimension change can invalidate the worker without access to the GPU.
-            // The next world may use a different resolution or shader layout.
+        let requested = crate::config::try_by_name("core:rc_gpu").is_some_and(|id| crate::config::get(id) > 0.5);
+        // pack_uses reads WGSL from disk. Cache the layout for this asset generation.
+        let legacy = self.worker.as_ref().filter(|w| Arc::ptr_eq(&w.assets, assets))
+            .map_or_else(|| !crate::packs::pack_uses("world.wgsl", "cascade_emitter"), |w| w.legacy);
+        let want_gpu = requested && !legacy && !self.gpu_unavailable;
+        if self.worker.as_ref().is_none_or(|w| {
+            !Arc::ptr_eq(&w.assets, assets) || (!legacy && w.side != side_for(reach)) || w.gpu != want_gpu
+        }) {
+            // Rebuild the worker and atlas together. A GPU atlas is a render target.
+            let unavailable = self.gpu_unavailable && requested;
             self.destroy(gpu);
-            match Worker::new(assets.clone(), reach) {
+            self.gpu_unavailable = unavailable;
+            if want_gpu {
+                match compute::Solver::new(gpu, side_for(reach)) {
+                    Ok(solver) => self.compute = Some(solver),
+                    Err(e) => {
+                        log::warn!("RC compute unavailable, using CPU: {e}");
+                        self.gpu_unavailable = true;
+                    }
+                }
+            }
+            match Worker::new(assets.clone(), reach, self.compute.is_some(), legacy) {
                 Ok(w) => self.worker = Some(w),
                 Err(e) => {
                     self.failed = true;
@@ -213,11 +245,18 @@ impl Cascades {
         let worker = self.worker.as_mut().unwrap();
         let side = worker.side;
         match worker.results.try_recv() {
-            Ok((origin, bytes)) => {
+            Ok((origin, result, worker_us)) => {
                 worker.busy = false;
-                if bytes.is_empty() {
+                let center = origin.as_dvec3() + DVec3::splat(side as f64 * 0.5);
+                // Never upload a volume which this camera already cannot bind.
+                // Forget the request too, so returning to it can trigger a rebuild.
+                if (center - cam).abs().max_element() >= 8.0 {
+                    worker.last = None;
+                    log::info!(target: "frame", "RCSTALE1 worker_us={worker_us}");
+                } else if matches!(result, Solution::Empty) {
                     self.shown = None;
                 } else {
+                    let start = Instant::now();
                     let (texture, _) = *self.atlas.get_or_insert_with(|| {
                         let t = gpu.create_texture(
                             &TextureDesc {
@@ -225,14 +264,31 @@ impl Cascades {
                                 height: side as u32 * if worker.legacy { 12 } else { LAYERS as u32 },
                                 mips: 1,
                                 format: Format::Rgba8Unorm,
-                                render_target: false,
+                                render_target: worker.gpu,
                             },
                             "radiance cascades",
                         );
                         (t, gpu.texture_index(t))
                     });
-                    gpu.write_texture(texture, 0, &bytes);
+                    let bytes = match result {
+                        Solution::Cpu(bytes) => {
+                            gpu.write_texture(texture, 0, &bytes);
+                            bytes.len()
+                        }
+                        Solution::Gpu(input) => {
+                            let Some(bytes) = self.compute.as_mut().unwrap().record(gpu, early, texture, &input) else {
+                                log::warn!("RC buffers unavailable, falling back to CPU");
+                                self.destroy(gpu);
+                                self.gpu_unavailable = true;
+                                return;
+                            };
+                            bytes
+                        }
+                        Solution::Empty => unreachable!(),
+                    };
                     self.shown = Some(origin);
+                    let solver = if worker.gpu { "gpu" } else { "cpu" };
+                    log::info!(target: "frame", "RCSOLVE1 solver={solver} side={side} worker_us={worker_us} host_us={} bytes={bytes}", start.elapsed().as_micros());
                 }
             }
             Err(TryRecvError::Empty) => {}
@@ -490,16 +546,14 @@ fn corner_bounce(cells: &[Cell], origin: i32, grid: i32, incident: &[Light; 6]) 
     out
 }
 
-struct Field {
+struct Lattice {
     side: i32,
     step: i32,
-    stride: usize,
-    values: Vec<Light>,
 }
 
 // Store the coarser shell already reduced to the finer shell's angular bins. Angular
 // averaging and spatial interpolation commute. Each spatial tap then needs only one read.
-impl Field {
+impl Lattice {
     fn neighbors(&self, p: IVec3) -> [(usize, f32); 8] {
         let q = ((p - IVec3::splat(self.step / 2)).as_vec3() / self.step as f32).clamp(Vec3::ZERO, Vec3::splat((self.side - 1) as f32));
         let lo = q.floor().as_ivec3().min(IVec3::splat(self.side - 2));
@@ -507,87 +561,164 @@ impl Field {
         std::array::from_fn(|i| {
             let d = IVec3::new((i & 1) as i32, ((i >> 1) & 1) as i32, (i >> 2) as i32);
             let w = Vec3::select(d.cmpeq(IVec3::ONE), f, Vec3::ONE - f);
-            (offset(lo + d, self.side) as usize * self.stride, w.x * w.y * w.z)
+            (offset(lo + d, self.side) as usize, w.x * w.y * w.z)
         })
     }
 }
 
-// Only probes within a one-cell halo of geometry can be sampled by a face.
-// Mark all eight interpolation parents recursively so the retained probes see
-// exactly the same far intervals as in a dense solve.
-fn solve(cells: &[Cell], shells: &[Shell; 3], size: i32) -> Vec<u8> {
+// Compact indices into the coarser field. Both solvers use precisely the
+// same visibility decisions, interpolation weights and voxel origins.
+struct Probe {
+    cell: usize,
+    voxel: usize,
+    taps: [(usize, f32); 8],
+}
+
+struct Plan {
+    levels: [Vec<Probe>; 3],
+    emitters: Vec<usize>,
+}
+
+fn coord(i: usize, side: i32) -> IVec3 {
+    let k = i as i32;
+    IVec3::new(k % side, k / side % side, k / (side * side))
+}
+
+// The trilinear gather must not interpolate through a solid wall. Walk
+// voxel centers to the parent (at most three blocks on any axis). Tied
+// planes cross together, as in crossings(). This is a visibility guard,
+// not a replacement for the directional transmittance along the ray.
+fn open_link(cells: &[Cell], grid: i32, a: IVec3, b: IVec3) -> bool {
+    let delta = b - a;
+    let n = delta.abs();
+    let sign = delta.signum();
+    let mut p = a;
+    let mut crossed = IVec3::ZERO;
+    // Compare next half-cell crossings by cross multiplication. Step
+    // tied axes together so edge-only contact does not close the link.
+    while p != b {
+        let mut best = 0;
+        for axis in 1..3 {
+            if (2 * crossed[axis] + 1) * n[best] < (2 * crossed[best] + 1) * n[axis] {
+                best = axis;
+            }
+        }
+        let t = 2 * crossed[best] + 1;
+        for axis in 0..3 {
+            if (2 * crossed[axis] + 1) * n[best] == t * n[axis] {
+                p[axis] += sign[axis];
+                crossed[axis] += 1;
+            }
+        }
+        if cells[offset(p + IVec3::splat(PAD), grid) as usize].opacity >= 15 {
+            return false;
+        }
+    }
+    true
+}
+
+impl Plan {
+    fn build(cells: &[Cell], size: i32) -> Option<Self> {
+        let grid = size + 2 * PAD;
+        let mut emitters = Vec::new();
+        let mut active: [Vec<bool>; 3] = std::array::from_fn(|level| vec![false; (size >> level).pow(3) as usize]);
+        let mut any = false;
+        for z in 0..size {
+            for y in 0..size {
+                for x in 0..size {
+                    let p = IVec3::new(x, y, z);
+                    let index = offset(p + IVec3::splat(PAD), grid);
+                    if cells[index as usize].emission.max_element() > 0.0 {
+                        emitters.push(offset(p, size) as usize);
+                    }
+                    if cells[index as usize].opacity >= 15 {
+                        continue;
+                    }
+                    let near = (-1..=1).any(|dz| {
+                        (-1..=1).any(|dy| {
+                            let i = (index + grid * (dy + grid * dz)) as usize;
+                            cells[i - 1].surface || cells[i].surface || cells[i + 1].surface
+                        })
+                    });
+                    if !near {
+                        continue;
+                    }
+                    any = true;
+                    active[0][offset(p, size) as usize] = true;
+                }
+            }
+        }
+        if !any {
+            return None;
+        }
+        let mut levels: [Vec<Probe>; 3] = std::array::from_fn(|_| Vec::new());
+        for level in 0..3 {
+            let step = 1 << level;
+            let side = size / step;
+            let parent = Lattice { side: side / 2, step: 2 * step };
+            for i in 0..active[level].len() {
+                if !active[level][i] {
+                    continue;
+                }
+                let p = coord(i, side) * step + IVec3::splat(step / 2);
+                let mut taps = [(0, 0.0); 8];
+                if level < 2 {
+                    let mut total = 0.0;
+                    for (tap, (k, w)) in taps.iter_mut().zip(parent.neighbors(p)) {
+                        let q = coord(k, parent.side) * parent.step + IVec3::splat(step);
+                        if w > 0.0 && open_link(cells, grid, p, q) {
+                            *tap = (k, w);
+                            total += w;
+                            active[level + 1][k] = true;
+                        }
+                    }
+                    if total > 0.0 {
+                        for (_, w) in &mut taps {
+                            *w /= total;
+                        }
+                    }
+                }
+                levels[level].push(Probe { cell: offset(p + IVec3::splat(PAD), grid) as usize, voxel: i, taps });
+            }
+            if level > 0 {
+                let mut compact = vec![0; active[level].len()];
+                for (index, probe) in levels[level].iter().enumerate() {
+                    compact[probe.voxel] = index;
+                }
+                for child in &mut levels[level - 1] {
+                    for (index, _) in &mut child.taps {
+                        *index = compact[*index];
+                    }
+                }
+            }
+        }
+        Some(Self { levels, emitters })
+    }
+}
+
+fn solve(cells: &[Cell], shells: &[Shell; 3], size: i32, plan: &Plan) -> Vec<u8> {
     let grid = size + 2 * PAD;
-    let mut active: [Vec<bool>; 3] = std::array::from_fn(|level| vec![false; (size >> level).pow(3) as usize]);
-    let mut any = false;
-    for z in 0..size {
-        for y in 0..size {
-            for x in 0..size {
-                let p = IVec3::new(x, y, z);
-                let index = offset(p + IVec3::splat(PAD), grid);
-                if cells[index as usize].opacity >= 15 {
-                    continue;
-                }
-                let near = (-1..=1).any(|dz| {
-                    (-1..=1).any(|dy| {
-                        let i = (index + grid * (dy + grid * dz)) as usize;
-                        cells[i - 1].surface || cells[i].surface || cells[i + 1].surface
-                    })
-                });
-                if !near {
-                    continue;
-                }
-                any = true;
-                active[0][offset(p, size) as usize] = true;
-            }
-        }
-    }
-    if !any {
-        return Vec::new();
-    }
-    for level in 0..2 {
-        let step = 1 << level;
-        let side = size / step;
-        let parent = Field { side: side / 2, step: 2 * step, stride: 1, values: Vec::new() };
-        for k in 0..side.pow(3) {
-            if !active[level][k as usize] {
-                continue;
-            }
-            let p = IVec3::new(k % side, k / side % side, k / (side * side)) * step + IVec3::splat(step / 2);
-            for (i, _) in parent.neighbors(p) {
-                active[level + 1][i] = true;
-            }
-        }
-    }
     let mut atlas = vec![0; LAYERS * size.pow(3) as usize * 4];
-    let mut far: Option<Field> = None;
+    for &i in &plan.emitters {
+        encode(&mut atlas, size, coord(i, size), 12, Vec3::ONE);
+    }
+    let mut far = Vec::new();
     for (level, shell) in shells.iter().enumerate().rev() {
         let step = shell.step;
-        let side = size / step;
         let stride = shell.weights.len();
-        // Only the two outer shells need storage. Project the innermost directly into the atlas.
-        let count = side.pow(3) as usize;
-        let mut values = if step > 1 { vec![Light::default(); count * stride] } else { Vec::new() };
+        let probes = &plan.levels[level];
+        let mut values = if step > 1 { vec![Light::default(); probes.len() * stride] } else { Vec::new() };
         let mut merged = vec![Light::default(); shell.rays.len()];
-        for i in 0..count {
-            let k = i as i32;
-            let p = IVec3::new(k % side, k / side % side, k / (side * side)) * step + IVec3::splat(step / 2);
-            let origin = offset(p + IVec3::splat(PAD), grid);
-            // Material masks also cover solid cells, which have no irradiance probes.
-            if step == 1 && cells[origin as usize].emission.max_element() > 0.0 {
-                encode(&mut atlas, size, p, 12, Vec3::ONE);
-            }
-            if !active[level][i] {
-                continue;
-            }
-            let taps = far.as_ref().map(|f| f.neighbors(p));
+        for (i, probe) in probes.iter().enumerate() {
+            let origin = probe.cell as i32;
             for (j, ray) in shell.rays.iter().enumerate() {
                 let (mut light, through) = interval(cells, origin, ray);
                 // L[a,c) = L[a,b) + T[a,b) * L[b,c). Beyond the last shell is black.
-                if through > 0.0
-                    && let (Some(field), Some(taps)) = (&far, &taps)
-                {
-                    for &(base, w) in taps {
-                        light.add(field.values[base + j], through * w);
+                if through > 0.0 && !far.is_empty() {
+                    for &(index, w) in &probe.taps {
+                        if w > 0.0 {
+                            light.add(far[index * shell.rays.len() + j], through * w);
+                        }
                     }
                 }
                 merged[j] = light;
@@ -605,13 +736,14 @@ fn solve(cells: &[Cell], shells: &[Shell; 3], size: i32) -> Vec<u8> {
                 }
             }
             if step == 1 {
+                let p = coord(probe.voxel, size);
                 for (bin, light) in corner_bounce(cells, origin, grid, &incident).into_iter().enumerate() {
                     encode(&mut atlas, size, p, bin, light.sky);
                     encode(&mut atlas, size, p, bin + 6, light.lamps);
                 }
             }
         }
-        far = Some(Field { side, step, stride, values });
+        far = values;
     }
     atlas
 }

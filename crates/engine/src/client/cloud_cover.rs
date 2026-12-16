@@ -34,13 +34,15 @@ impl CloudCover {
         [self.cover.index, self.light.index]
     }
 
-    pub fn frame(&mut self, gpu: &mut dyn Backend, objects: BufferId, scene: BufferId, clouds: Option<u32>, eye_y: f32) {
+    pub fn frame(&mut self, gpu: &mut dyn Backend, objects: BufferId, scene: BufferId, clouds: Option<u32>, eye_y: f32, rain: f32) {
         self.passes.clear();
         self.cover.record(gpu, &mut self.passes, objects, scene, clouds);
-        // Only fill the base pack's local light volume near the lower deck.
-        // Its shader fades back to analytic taps before either altitude limit.
-        let near = clouds.filter(|_| (190.0..410.0).contains(&eye_y) && self.cover.index > 0.0);
-        self.light.record(gpu, &mut self.passes, objects, scene, near);
+        // The pack reuses the light volume with wider spacing below the deck
+        // in rain. Keep dry ground free of this pass. Match bc_light_strength's fades.
+        let deck = (190.0..410.0).contains(&eye_y);
+        let storm = rain > 0.35 && (-64.0..210.0).contains(&eye_y);
+        let light = clouds.filter(|_| (deck || storm) && self.cover.index > 0.0);
+        self.light.record(gpu, &mut self.passes, objects, scene, light);
     }
 }
 

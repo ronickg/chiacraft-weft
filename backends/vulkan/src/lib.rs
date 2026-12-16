@@ -196,6 +196,7 @@ pub struct VulkanBackend {
     queue: vk::Queue,
     swapchain_fn: khr::swapchain::Device,
     /// Draws with a count a shader wrote; without them, `compaction` zeroes the records past it.
+    mesh_fn: Option<ext::mesh_shader::Device>,
     draw_count_fn: Option<khr::draw_indirect_count::Device>,
     compaction: Option<PipelineId>,
     /// Several indirect draws in one call.
@@ -791,6 +792,22 @@ impl VulkanBackend {
             if draw_count {
                 dev_exts.push(khr::draw_indirect_count::NAME.as_ptr());
             }
+            // Mesh draws are opt-in, require real indirect counts and use DrawIndex.
+            let mut mesh = vk::PhysicalDeviceMeshShaderFeaturesEXT::default();
+            let mut draw_params = vk::PhysicalDeviceShaderDrawParametersFeatures::default();
+            let use_mesh = std::env::var("WEFT_FAR_MESH").as_deref() == Ok("1")
+                && !old_api && bindless && draw_count && has_ext(ext::mesh_shader::NAME) && {
+                    let mut query = vk::PhysicalDeviceFeatures2::default().push_next(&mut mesh).push_next(&mut draw_params);
+                    instance.get_physical_device_features2(pdev, &mut query);
+                    mesh.mesh_shader != 0 && draw_params.shader_draw_parameters != 0
+                };
+            if use_mesh {
+                dev_exts.push(ext::mesh_shader::NAME.as_ptr());
+                mesh = vk::PhysicalDeviceMeshShaderFeaturesEXT::default().mesh_shader(true);
+                draw_params = vk::PhysicalDeviceShaderDrawParametersFeatures::default().shader_draw_parameters(true);
+                f2 = f2.push_next(&mut mesh).push_next(&mut draw_params);
+                log::info!("VK_EXT_mesh_shader enabled for experimental far terrain");
+            }
             // Ray queries (`rt.rs`): Vulkan 1.2's device addresses and both extensions, on the
             // platforms `rt::wanted` allows. The TLAS is bound like the buffers, in each draw's set.
             let mut has_bda = vk::PhysicalDeviceBufferDeviceAddressFeatures::default();
@@ -888,6 +905,7 @@ impl VulkanBackend {
             let spill = spill_types(&instance.get_physical_device_memory_properties(pdev));
 
             let swapchain_fn = khr::swapchain::Device::new(&instance, &device);
+            let mesh_fn = use_mesh.then(|| ext::mesh_shader::Device::new(&instance, &device));
             let draw_count_fn = draw_count.then(|| khr::draw_indirect_count::Device::new(&instance, &device));
             // The driver checks the data is its own and starts empty otherwise.
             let cache_file = desc
@@ -1113,6 +1131,7 @@ impl VulkanBackend {
                 device,
                 queue,
                 swapchain_fn,
+                mesh_fn,
                 draw_count_fn,
                 compaction: None,
                 multi_draw,
@@ -1663,6 +1682,28 @@ impl VulkanBackend {
         let set = unsafe { self.buffer_set(set_layout) };
         let pl = self.pipelines.get(p);
         let accel = vk::DescriptorType::ACCELERATION_STRUCTURE_KHR;
+        // Common raster/compute path. Borrow the live buffer infos until
+        // vkUpdateDescriptorSets returns. No temporary heap arrays per draw.
+        // Keep the general path for acceleration structures and large layouts.
+        if pl.buffers.len() <= 32 && !pl.buffers.iter().any(|&(_, ty)| ty == accel) {
+            let mut writes = [vk::WriteDescriptorSet::default(); 32];
+            let mut n = 0;
+            for &(binding, ty) in &pl.buffers {
+                if let Some((_, info)) = bound.iter().find(|x| x.0 == binding) {
+                    writes[n] = vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(binding)
+                        .descriptor_type(ty)
+                        .buffer_info(std::slice::from_ref(info));
+                    n += 1;
+                }
+            }
+            unsafe {
+                self.device.update_descriptor_sets(&writes[..n], &[]);
+                self.device.cmd_bind_descriptor_sets(cmd, bind_point, layout, 1, &[set], &[]);
+            }
+            return;
+        }
         let infos: Vec<_> = pl
             .buffers
             .iter()
@@ -1994,30 +2035,49 @@ impl VulkanBackend {
                 .iter()
                 .map(|c| c.0)
                 .collect();
-            let uploads = std::mem::take(&mut self.uploads);
+            let mut uploads = std::mem::take(&mut self.uploads);
             // Byte ranges copied into each buffer since the last barrier. Copies are unordered
             // without one, so a later write to the same bytes could land first and be overwritten
             // by the older data; a copy that overlaps one of these waits for them. Keyed by
             // (buffer, start) to the end; the ranges never overlap, so only the one starting
             // last before a copy's end can overlap it.
             let mut written: std::collections::BTreeMap<(u32, u64), u64> = Default::default();
-            for u in &uploads {
-                match *u {
+            // Batch consecutive, independent regions for one pair of buffers.
+            // Flush before any overlapping write, texture operation or source
+            // chunk change. Keep the range history across batches.
+            let mut regions = [vk::BufferCopy::default(); 64];
+            let mut pending = uploads.drain(..).peekable();
+            while let Some(u) = pending.next() {
+                match u {
                     Upload::Buffer { src, dst, offset, size } => {
                         let Some(Some(b)) = self.buffers.items.get(dst as usize) else { continue };
-                        let end = offset + size;
-                        if written
-                            .range(..(dst, end))
-                            .next_back()
-                            .is_some_and(|(&(d, _), &e)| d == dst && e > offset)
-                        {
-                            self.copy_barrier(cmd);
-                            written.clear();
+                        let staging = chunks[src.0 as usize];
+                        let mut n = 0;
+                        let mut next = (src.1, offset, size);
+                        loop {
+                            let (src_offset, dst_offset, size) = next;
+                            let end = dst_offset + size;
+                            if written.range(..(dst, end)).next_back()
+                                .is_some_and(|(&(d, _), &e)| d == dst && e > dst_offset)
+                            {
+                                if n > 0 {
+                                    self.device.cmd_copy_buffer(cmd, staging, b.raw, &regions[..n]);
+                                    n = 0;
+                                }
+                                self.copy_barrier(cmd);
+                                written.clear();
+                            }
+                            written.insert((dst, dst_offset), end);
+                            regions[n] = vk::BufferCopy { src_offset, dst_offset, size };
+                            n += 1;
+                            let Some(Upload::Buffer { src: from, dst: to, offset, size }) = pending.peek() else { break };
+                            if n == regions.len() || *to != dst || from.0 != src.0 {
+                                break;
+                            }
+                            next = (from.1, *offset, *size);
+                            pending.next();
                         }
-                        written.insert((dst, offset), end);
-                        let region = [vk::BufferCopy { src_offset: src.1, dst_offset: offset, size }];
-                        self.device
-                            .cmd_copy_buffer(cmd, chunks[src.0 as usize], b.raw, &region);
+                        self.device.cmd_copy_buffer(cmd, staging, b.raw, &regions[..n]);
                     }
                     Upload::Texture { src, dst, mip } => {
                         let staging = chunks[src.0 as usize];
@@ -2072,6 +2132,11 @@ impl VulkanBackend {
                         self.barrier_image(cmd, image, range, vk::ImageLayout::UNDEFINED, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
                     }
                 }
+            }
+            drop(pending);
+            // Keep ordinary streaming capacity without pinning a loading spike.
+            if uploads.capacity() <= 16384 {
+                self.uploads = uploads;
             }
             self.memory_barrier(cmd);
         }
@@ -2704,6 +2769,7 @@ impl VulkanBackend {
                 .validate(&module)
                 .map_err(|e| format!("{e:?}"))?;
             Ok(Shader {
+                mesh_variant: None,
                 module,
                 info,
                 hash: src.shader.hash ^ (0x7072_6572_6f74_0000 | (u64::from(quarter) << 32) | u64::from(native.0 ^ (native.1 << 16))),
@@ -3010,7 +3076,12 @@ impl VulkanBackend {
     }
 
     fn prepare_pipeline(&mut self, desc: &PipelineDesc, extra: &[Format]) -> Result<PreparedPipeline, Error> {
-        let vs = self.spirv(desc.shader, naga::ShaderStage::Vertex, desc.vertex)?;
+        let mesh = desc.shader.module.entry_points.iter().any(|e| e.name == desc.vertex && e.stage == naga::ShaderStage::Mesh);
+        if mesh && self.mesh_fn.is_none() {
+            return Err(Error("mesh shaders unavailable".into()));
+        }
+        let stage = if mesh { naga::ShaderStage::Mesh } else { naga::ShaderStage::Vertex };
+        let vs = self.spirv(desc.shader, stage, desc.vertex)?;
         let fs = match desc.fragment {
             Some(f) => match self.spirv(desc.shader, naga::ShaderStage::Fragment, f) {
                 Ok(m) => Some(m),
@@ -3097,6 +3168,7 @@ impl VulkanBackend {
             .collect();
         let pass = self.render_pass((colors, desc.depth.map(|_| load)));
         Ok(PreparedPipeline {
+            mesh,
             vs,
             fs,
             vs_name: CString::new(desc.vertex).unwrap(),
@@ -3155,7 +3227,11 @@ impl VulkanBackend {
 
     fn spirv_words(shader: &Shader, stage: naga::ShaderStage, entry: &str) -> Result<Vec<u32>, Error> {
         let mut options = naga::back::spv::Options::default();
-        options.lang_version = (1, 3);
+        options.lang_version = if shader.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Mesh) {
+            (1, 5)
+        } else {
+            (1, 3)
+        };
         // The prelude's samplers, group 0 bindings 1 to 4, are a set of their own here.
         for binding in 1..5 {
             options.binding_map.insert(
@@ -3233,6 +3309,7 @@ impl VulkanBackend {
 /// A graphics pipeline's parts made by `VulkanBackend::prepare_pipeline`: plain handles and data,
 /// so `build_pipeline` can run on another thread (`warm_pipelines`).
 struct PreparedPipeline {
+    mesh: bool,
     vs: vk::ShaderModule,
     fs: Option<vk::ShaderModule>,
     vs_name: CString,
@@ -3612,7 +3689,7 @@ unsafe fn build_pipeline_with(
 ) -> Result<vk::Pipeline, vk::Result> {
     let mut stages = vec![
         vk::PipelineShaderStageCreateInfo::default()
-            .stage(vk::ShaderStageFlags::VERTEX)
+            .stage(if p.mesh { vk::ShaderStageFlags::MESH_EXT } else { vk::ShaderStageFlags::VERTEX })
             .module(p.vs)
             .name(&p.vs_name),
     ];
@@ -4226,6 +4303,10 @@ impl Backend for VulkanBackend {
         self.rt.is_some()
     }
 
+    fn mesh_draw_count(&self) -> bool {
+        self.mesh_fn.is_some()
+    }
+
     fn draw_count(&self) -> bool {
         self.draw_count_fn.is_some()
     }
@@ -4414,11 +4495,13 @@ impl Backend for VulkanBackend {
             d.begin_command_buffer(frame_cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
                 .ok();
         }
-        // Only split CPU recording time when frame tracing is enabled.
-        let trace = log::log_enabled!(target: "frame", log::Level::Debug);
+        // Scored flights log at info. Keep rare submit spikes attributable
+        // without enabling the much noisier per-pass debug log.
+        let trace = log::log_enabled!(target: "frame", log::Level::Info);
         let tick = || if trace { std::time::Instant::now() } else { began };
         let setup = tick();
-        let (uploaded, replayed, ended);
+        let (uploaded, replayed, ended, presenting, returned);
+        let upload_count = self.uploads.len();
         let cmd = frame_cmd;
         let presented = unsafe {
             let first_query = self.slot as u32 * MAX_MARKS;
@@ -4473,6 +4556,7 @@ impl Backend for VulkanBackend {
                         Cmd::Draw { .. }
                             | Cmd::DrawIndirect { .. }
                             | Cmd::DrawIndexedIndirect { .. }
+                            | Cmd::DrawMeshIndirectCount { .. }
                             | Cmd::DrawIndexedIndirectCount { .. }
                             | Cmd::DrawIndirectCount { .. }
                             | Cmd::Dispatch { .. }
@@ -4678,6 +4762,7 @@ impl Backend for VulkanBackend {
                         let range = if size == u64::MAX { vk::WHOLE_SIZE } else { size };
                         let info = vk::DescriptorBufferInfo { buffer: self.buffer_raw(buffer, Some(binding), current), offset, range };
                         match bound.iter_mut().find(|b| b.0 == binding) {
+                            Some(b) if b.1.buffer == info.buffer && b.1.offset == offset && b.1.range == range => continue,
                             Some(b) => b.1 = info,
                             None => bound.push((binding, info)),
                         }
@@ -4717,6 +4802,13 @@ impl Backend for VulkanBackend {
                     }
                     Cmd::DrawIndexedIndirect { buffer, offset, count } => {
                         self.draw_indirect(cmd, self.buffer_raw(buffer, None, current), offset, count, true);
+                    }
+                    Cmd::DrawMeshIndirectCount { buffer, offset, count_buffer, count_offset, max } => {
+                        let b = self.buffer_raw(buffer, None, current);
+                        let c = self.buffer_raw(count_buffer, None, current);
+                        self.mesh_fn.as_ref().expect("mesh pipeline").cmd_draw_mesh_tasks_indirect_count(
+                            cmd, b, offset, c, count_offset, max, 12,
+                        );
                     }
                     Cmd::DrawIndexedIndirectCount { buffer, offset, count_buffer, count_offset, max }
                     | Cmd::DrawIndirectCount { buffer, offset, count_buffer, count_offset, max } => {
@@ -4879,7 +4971,9 @@ impl Backend for VulkanBackend {
                 .wait_semaphores(&wait)
                 .swapchains(&swapchains)
                 .image_indices(&indices);
+            presenting = tick();
             let result = self.swapchain_fn.queue_present(self.queue, &present);
+            returned = tick();
             if let Some(u) = self.upscaler.as_mut() {
                 u.mark(upscale::Mark::PresentEnd);
             }
@@ -4899,12 +4993,13 @@ impl Backend for VulkanBackend {
         self.slot = (self.slot + 1) % FRAMES;
         self.save_pipeline_cache();
         self.log_submit(began, queued, submitted);
-        if trace && queued - began >= std::time::Duration::from_millis(4) {
-            let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
-            log::debug!(target: "frame",
-                "slow vk record frame {} ({} commands): setup {:.3} uploads/RT {:.3} replay {:.3} capture/end {:.3} fence {:.3} queue {:.3} ms",
-                list.frame_id, list.cmds.len(), ms(setup - began), ms(uploaded - setup), ms(replayed - uploaded),
-                ms(ended - replayed), ms(queued - ended), ms(submitted - queued));
+        if trace && began.elapsed() >= std::time::Duration::from_millis(2) {
+            log::info!(target: "frame",
+                "VKSUB1 {} cmds={} uploads={} setup_us={} upload_rt_us={} replay_us={} end_us={} fence_us={} queue_us={} markers_us={} present_us={} finish_us={}",
+                list.frame_id, list.cmds.len(), upload_count, (setup - began).as_micros(), (uploaded - setup).as_micros(),
+                (replayed - uploaded).as_micros(), (ended - replayed).as_micros(), (queued - ended).as_micros(),
+                (submitted - queued).as_micros(), (presenting - submitted).as_micros(), (returned - presenting).as_micros(),
+                returned.elapsed().as_micros());
         }
         presented
     }
@@ -5112,7 +5207,7 @@ fn early_wait() -> bool {
 /// `WEFT_ALL_BARRIERS=1` puts every barrier back to `ALL_COMMANDS`, to compare.
 fn layout_stages(layout: vk::ImageLayout, src: bool) -> (vk::PipelineStageFlags, vk::AccessFlags) {
     use vk::{AccessFlags as A, ImageLayout as L, PipelineStageFlags as S};
-    let shaders = S::VERTEX_SHADER | S::FRAGMENT_SHADER | S::COMPUTE_SHADER;
+    let shaders = S::ALL_GRAPHICS | S::COMPUTE_SHADER;
     if all_barriers() {
         return if src { (S::ALL_COMMANDS, A::MEMORY_WRITE) } else { (S::ALL_COMMANDS, A::MEMORY_READ | A::MEMORY_WRITE) };
     }

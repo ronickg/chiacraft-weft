@@ -1220,6 +1220,10 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:rc_reuse_cells", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // Finer visibility inside dense, rigid terrain runs on indirect-count backends.
         number("core:far_clusters", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // Choose tighter packed bounds for dense ground at tile upload.
+        number("core:far_cluster_detail", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // Test the actual rotating forest bounds against the current frustum.
+        number("core:far_forest_bounds", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // Refine ambiguous depth cells for settled terrain only.
         number("core:far_hiz_refine", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // The opaque and cutout cubes' depth laid first while the world's shader traces, so it
@@ -1326,7 +1330,7 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // ended for each (most frames in 20x flight) (on since the fold, 12-11: RF10b; read live; no menu row).
         number("core:horizon_worker", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (rf13, 12-11): the far fades' morph grids: a grid's own cells read from its tile's ground,
-        // the group's index made only when needed (`morph_fast`), and 32 or more made on the global pool
+        // the group's index made only when needed (`morph_fast`), and bursts of 32 or more shared with frame helpers
         // (`morph_par`) (on since the fold, 12-11: RF13; read live; no menu row; the same grids).
         number("core:morph_fast", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         number("core:morph_par", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
@@ -1389,6 +1393,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:ground_map", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // Experimental local diffuse light for raster shader packs. No preset enables it.
         number("core:radiance_cascades", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // Opt-in compute solver, with the CPU path as reference and fallback.
+        number("core:rc_gpu", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:radiance_distance", ck::INT, 17.0, 9.0, 33.0, 4.0),
         // chiacraft (lod-ab 11-29, fast flight; no page, for A/B runs): far tiles asked nearest first,
         // and tiles not made yet split on the height envelope (`client::lod`), live.
