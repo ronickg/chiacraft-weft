@@ -122,6 +122,11 @@ pub fn register(r: &mut Registry) {
         .bool(true)
         .world();
     base_api::land::rifts::in_game();
+    // Star dunes (step 17): the sand seas' great pyramid dunes, on by default.
+    r.config(&base_api::land::star_dunes::STAR_DUNES)
+        .bool(true)
+        .world();
+    base_api::land::star_dunes::in_game();
     // Tags say what a biome is (spawning, decoration and mods ask these, not names).
     let (grass, foliage, water) = (&tints::GRASS, &tints::FOLIAGE, &tints::WATER);
     r.biome(&PLAINS)

@@ -865,6 +865,74 @@ fn bl_glacier(t: u32, x: i32, z: i32, under: i32, erosion: i32) -> i32 {
     return thick + moraine;
 }
 
+// ---- star dunes (`star_dunes::add`) ----
+
+// What the star dunes add at a column: its own cell's dune, the higher of its cone and nearest arm.
+fn bl_star_dune(t: u32, x: i32, z: i32) -> i32 {
+    if (bl_seed(t, BLS_STAR_DUNES_ON) == 0u) {
+        return 0;
+    }
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let cx = div_floor(bx, BL_STAR_CELL).x;
+    let cz = div_floor(bz, BL_STAR_CELL).x;
+    let h = hash(bl_seed(t, BLS_STAR_DUNES), cx, 0, cz);
+    if ((h & 4095u) >= u32(BL_STAR_CHANCE)) {
+        return 0;
+    }
+    let g = fmix(h);
+    let k = fmix(g);
+    let span = u32(BL_STAR_CELL - 2 * BL_STAR_REACH);
+    let px = cx * BL_STAR_CELL + BL_STAR_REACH + i32((h >> 12u) % span);
+    let pz = cz * BL_STAR_CELL + BL_STAR_REACH + i32(g % span);
+    let dx = bx - px;
+    let dz = bz - pz;
+    if (abs(dx) > BL_STAR_REACH || abs(dz) > BL_STAR_REACH || bl_area_star_dune(t, px * 16, pz * 16) < 2048) {
+        return 0;
+    }
+    var radius = BL_STAR_RADIUS_MIN + i32((g >> 12u) % u32(BL_STAR_RADIUS_SPAN));
+    let r16 = radius * 16;
+    let high = r16 * BL_STAR_HIGH_MIN / 128 + ((i32(k % 4096u) * (r16 * BL_STAR_HIGH_SPAN / 128)) >> 12u);
+    let diagonal = ((k >> 12u) & 1u) == 1u;
+    var u = dx;
+    var v = dz;
+    if (diagonal) {
+        radius = (radius * 181) >> 7u;
+        u = dx + dz;
+        v = dx - dz;
+    }
+    let a = abs(u);
+    let b = abs(v);
+    let r = max(a, b) + ((min(a, b) * 53) >> 7u);
+    var out = 0;
+    if (r < radius) {
+        let c = ONE - r * ONE / radius;
+        out = (high * ((c * c) >> 12u)) >> 12u;
+    }
+    var i = 0u;
+    var along = a;
+    var across = b;
+    if (a >= b) {
+        i = select(0u, 1u, u < 0);
+    } else {
+        i = select(2u, 3u, v < 0);
+        along = b;
+        across = a;
+    }
+    let share = BL_STAR_ARM_MIN + i32((k >> (13u + 4u * i)) & 15u) * BL_STAR_ARM_SPAN / 15;
+    let arm = radius * share / 128;
+    if (along < arm) {
+        let e = ONE - along * ONE / arm;
+        let width = ((radius * 58) >> 7u) * e / ONE + 4;
+        if (across < width) {
+            let s = ONE - across * ONE / width;
+            let crest = (high * ((e * e) >> 12u)) >> 12u;
+            out = max(out, (crest * s) >> 12u);
+        }
+    }
+    return out;
+}
+
 // ---- rift valleys (`rifts::cut`) ----
 
 fn bl_smooth(e: i32) -> i32 {
@@ -1273,7 +1341,7 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let salt = bl_salt_flat(t, x, z, flat + volcano + glacier + tepui);
     let basalt = bl_basalt(t, x, z, flat + volcano + glacier + tepui + salt);
     let pillar = bl_sea_stack(t, x, z, flat + volcano + glacier + tepui + salt + basalt);
-    let hoodoo = bl_hoodoo(t, x, z) + bl_inselberg(t, x, z) + bl_drumlins(t, x, z) + bl_escarpment(t, x, z);
+    let hoodoo = bl_hoodoo(t, x, z) + bl_inselberg(t, x, z) + bl_drumlins(t, x, z) + bl_escarpment(t, x, z) + bl_star_dune(t, x, z);
     let atoll = bl_atoll(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo);
     let rift = bl_rift(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll);
     let fjord = bl_fjord(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll + rift);

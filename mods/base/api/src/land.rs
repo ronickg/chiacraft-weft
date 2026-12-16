@@ -45,6 +45,7 @@ pub mod inselbergs;
 pub mod drumlins;
 pub mod escarpments;
 pub mod rifts;
+pub mod star_dunes;
 pub mod geothermal;
 pub mod glaciers;
 pub mod gpu;
@@ -144,6 +145,8 @@ pub mod salt {
     pub const RIFT_AREA: u64 = 0x7040;
     pub const RIFTS: u64 = 0x7041;
     pub const RIFT_FLOOR: u64 = 0x7042;
+    pub const STAR_AREA: u64 = 0x7043;
+    pub const STAR_DUNES: u64 = 0x7044;
 }
 
 /// One factor of where a feature applies: 0 at `from`, 1 at `to` (Q12 after `q12`).
@@ -1106,6 +1109,26 @@ pub const RIFT_LIFT: i32 = 10;
 pub const RIFT_DEPTH: i32 = 8;
 pub const RIFT_FLOOR_RISE: i32 = 16;
 pub const RIFT_FLOOR_SIZE: f64 = 900.0;
+/// Star dunes (`star_dunes`; `notes/LAND_WONDERS.md`, step 17): in the sand seas (`STAR_AREA`:
+/// the dunes' hot, dry land a little deeper in, in patches of a noise `STAR_SEA` across over
+/// `STAR_FROM`), one per `STAR_CELL` square at `STAR_CHANCE`, its foot `STAR_RADIUS` blocks out,
+/// `STAR_HIGH` 128ths of that high, its four arms `STAR_ARM` 128ths of it long.
+pub const STAR_SEA: f64 = 2400.0;
+pub const STAR_FROM: f64 = 0.0;
+pub const STAR_AREA: Area = Area {
+    all: &[
+        Ramp::Temperature(0.16, 0.26),
+        Ramp::Humidity(-0.04, -0.12),
+        Ramp::Continent(0.04, 0.1),
+        Ramp::Noise { salt: salt::STAR_AREA, scale: STAR_SEA, from: STAR_FROM, to: STAR_FROM + 0.08 },
+    ],
+    not: false,
+};
+pub const STAR_CELL: i32 = 900;
+pub const STAR_CHANCE: f64 = 0.6;
+pub const STAR_RADIUS: (i32, i32) = (90, 170);
+pub const STAR_HIGH: (i32, i32) = (28, 36);
+pub const STAR_ARM: (i32, i32) = (160, 230);
 
 /// The tropical forest's water (Ronald, 11-04: "A + C's giants + some B"; Plants' sheet): still
 /// water at the sea's level, the level the rivers and the sea hold, so it stays put: the ground
@@ -1444,6 +1467,7 @@ pub fn features() -> Vec<Landform> {
                 drumlins::refresh();
                 escarpments::refresh();
                 rifts::refresh();
+                star_dunes::refresh();
                 customs(f, x, z)
             },
             |f, xs, zs, out| {
@@ -1461,6 +1485,7 @@ pub fn features() -> Vec<Landform> {
                 drumlins::refresh();
                 escarpments::refresh();
                 rifts::refresh();
+                star_dunes::refresh();
                 customs_batch(f, xs, zs, out)
             },
         )
@@ -1479,6 +1504,7 @@ pub fn features() -> Vec<Landform> {
             drumlins::refresh();
             escarpments::refresh();
             rifts::refresh();
+            star_dunes::refresh();
             match ask {
                 GpuAsk::Area(area) => gpu::tables(f, area, out),
                 GpuAsk::Groups(groups) => gpu::tables_groups(f, groups, out),
@@ -1861,7 +1887,7 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     // Sea stacks stand up out of the shallows off the cliffs.
     let stack = sea_stacks::add(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt);
     // Hoodoos stand on whatever ground the badlands have.
-    let hoodoo = hoodoos::add(&h) + inselbergs::add(&h) + drumlins::add(&h) + escarpments::add(&h);
+    let hoodoo = hoodoos::add(&h) + inselbergs::add(&h) + drumlins::add(&h) + escarpments::add(&h) + star_dunes::add(&h);
     // Atolls rise out of the warm deep sea's floor.
     let atoll = atolls::add(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo);
     // The fjords cut through all of it to their floor under the sea (a glacier ends at them).
@@ -1900,8 +1926,8 @@ pub fn customs_batch(f: &Fields, xs: &[i32], zs: &[i32], out: &mut [i32]) {
 
 /// The ground before the karst towers (which stand on it, or rise out of the water over it):
 /// with the volcanoes, the glaciers, the tepuis, the salt flats, the basalt coasts, the sea stacks,
-/// the hoodoos, the inselbergs, the drumlins and eskers, the escarpments, the atolls, the rift
-/// valleys and the fjords.
+/// the hoodoos, the inselbergs, the drumlins and eskers, the escarpments, the star dunes, the
+/// atolls, the rift valleys and the fjords.
 fn base_ground(h: &Here) -> i32 {
     let under = base_under(h);
     let erosion = erosion::erode(h, || under);
@@ -1909,7 +1935,7 @@ fn base_ground(h: &Here) -> i32 {
     let raised = flat + volcanoes::add(h, || flat) + glaciers::add(h, || under, erosion) + tepuis::add(h);
     let raised = raised + salt_flats::flatten(h, || raised);
     let raised = raised + basalt_coast::add(h, || raised);
-    let raised = raised + sea_stacks::add(h, || raised) + hoodoos::add(h) + inselbergs::add(h) + drumlins::add(h) + escarpments::add(h);
+    let raised = raised + sea_stacks::add(h, || raised) + hoodoos::add(h) + inselbergs::add(h) + drumlins::add(h) + escarpments::add(h) + star_dunes::add(h);
     let raised = raised + atolls::add(h, || raised);
     let raised = raised + rifts::cut(h, || raised);
     raised + fjords::cut(h, || raised)
@@ -4372,6 +4398,50 @@ mod tests {
         assert!(floors >= 3 && lakes >= 1, "{floors} rift floor columns, {lakes} under the sea's level, in 40 km");
         let wgsl = gpu::source();
         assert!(wgsl.contains("fn bl_rift") && wgsl.contains("BLS_RIFTS_ON"), "no rift twin on the GPU");
+    }
+
+    /// Star dunes stand in the sand seas: somewhere in 40 km a dune its full height at its peak,
+    /// its arms reaching past its foot, its slopes under sand's angle (they keep their sand); off
+    /// takes them away. The GPU twin is in the land's shader.
+    #[test]
+    fn star_dunes_rise_in_the_sand_seas() {
+        let f = fields(1);
+        let mut dunes = 0;
+        let c = STAR_CELL;
+        for cz in -20480 / c..20480 / c {
+            for cx in -20480 / c..20480 / c {
+                let Some(d) = star_dunes::star_dune(&f, cx, cz) else { continue };
+                if !star_dunes::stands(&f, &d) {
+                    continue;
+                }
+                assert_eq!(star_dunes::height(&d, d.x, d.z), d.high, "star dune at {} {}", d.x, d.z);
+                // An arm past the foot: one of the four still stands a little there.
+                let out = d.radius * 9 / 8;
+                let (ex, ez) = if d.diagonal { (out / 2, out / 2) } else { (out, 0) };
+                let arms = [(ex, ez), (-ex, -ez), (-ez, ex), (ez, -ex)];
+                assert!(
+                    arms.iter().any(|(ax, az)| star_dunes::height(&d, d.x + ax, d.z + az) > 0),
+                    "star dune at {} {}: no arm past its foot",
+                    d.x,
+                    d.z
+                );
+                // Under sand's angle: a block's step along x or z rises under 0.7.
+                for (sx, sz) in [(d.radius / 3, 0), (0, d.radius / 3), (d.radius / 2, d.radius / 4)] {
+                    let (a, b) = (star_dunes::height(&d, d.x + sx, d.z + sz), star_dunes::height(&d, d.x + sx + 1, d.z + sz));
+                    assert!((a - b).abs() < q4(0.7), "star dune at {} {}: too steep for sand", d.x, d.z);
+                }
+                let h = Here::new(&f, d.x * 16, d.z * 16);
+                let on = base_ground(&h);
+                star_dunes::set_on(false);
+                let off = base_ground(&h);
+                star_dunes::set_on(true);
+                assert!(on - off >= d.high, "star dune at {} {}: {} over the land", d.x, d.z, (on - off) >> 4);
+                dunes += 1;
+            }
+        }
+        assert!(dunes >= 2, "{dunes} star dunes in 40 km");
+        let wgsl = gpu::source();
+        assert!(wgsl.contains("fn bl_star_dune") && wgsl.contains("BLS_STAR_DUNES_ON"), "no star dune twin on the GPU");
     }
 
     /// The volcanoes' twin on the GPU reads the same sites: their table words.

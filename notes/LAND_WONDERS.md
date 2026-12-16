@@ -279,6 +279,17 @@ lie dry; smoothstepped walls out to 0.03; shoulders raised 10 blocks out to 0.07
 walls' tops. In `base_ground`, `customs` and the GPU twin `bl_rift`; setting `base:rifts`.
 Later: volcanoes on the shoulders, soda lakes' colours.
 
+### 17. Star dunes (built 12-15, code only, not run)
+
+The sand seas' great pyramid dunes, as the Sahara's ergs and the Namib's: in patches of a
+2400-block noise over the hot, dry dune land a little deeper in, one per 900-block cell kept at
+0.6 by its hash (no table). A peak 0.22 to 0.28 of its 90-170 block foot high (20 to 48 blocks),
+its slopes concave, and four sharp-crested arms 1.25 to 1.8 foot radii long along x and z or the
+diagonals, narrowing to their tips. Distances by the octagon (no square root); every slope under
+0.62 rise over run, so the steep-face rock never takes their sand. In `base_ground`, `customs` and
+the GPU twin `bl_star_dune`; setting `base:star_dunes`. Later: wind ripples on their flanks, three-
+and five-armed ones.
+
 ## Order and checks
 
 1. Volcano height + surface + crater lava + fountain/plume, settings; check

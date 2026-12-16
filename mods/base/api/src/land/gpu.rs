@@ -29,7 +29,7 @@ pub const ENTRY: &str = "bl_land";
 
 /// The noises the WGSL asks for, each one's seed in the table's header (`BLS_<name>`): the
 /// climate fields, the custom features' own, and the areas' (`area_salts`).
-const SALTS: [(&str, u64); 47] = [
+const SALTS: [(&str, u64); 49] = [
     ("CONTINENT", fixed::salt::CONTINENT),
     ("TEMPERATURE", fixed::salt::TEMPERATURE),
     ("HUMIDITY", fixed::salt::HUMIDITY),
@@ -78,10 +78,12 @@ const SALTS: [(&str, u64); 47] = [
     ("RIFT_AREA", salt::RIFT_AREA),
     ("RIFTS", salt::RIFTS),
     ("RIFT_FLOOR", salt::RIFT_FLOOR),
+    ("STAR_AREA", salt::STAR_AREA),
+    ("STAR_DUNES", salt::STAR_DUNES),
 ];
 
 /// The areas the WGSL asks for (`bl_area_<name>`).
-const AREAS: [(&str, Area); 18] = [
+const AREAS: [(&str, Area); 19] = [
     ("mesa", MESA_AREA),
     ("canyon", CANYON_AREA),
     ("karst", KARST_AREA),
@@ -101,6 +103,7 @@ const AREAS: [(&str, Area); 18] = [
     ("drumlin", super::DRUMLIN_AREA),
     ("escarpment", super::ESCARP_AREA),
     ("rift", super::RIFT_AREA),
+    ("star_dune", super::STAR_AREA),
 ];
 
 /// The table's sections, each a word in the header (after its first, which holds where its seeds
@@ -154,6 +157,7 @@ pub fn source() -> String {
     let _ = writeln!(s, "const BLS_DRUMLINS_ON: u32 = {}u;", all.len() + 10);
     let _ = writeln!(s, "const BLS_ESCARPMENTS_ON: u32 = {}u;", all.len() + 11);
     let _ = writeln!(s, "const BLS_RIFTS_ON: u32 = {}u;", all.len() + 12);
+    let _ = writeln!(s, "const BLS_STAR_DUNES_ON: u32 = {}u;", all.len() + 13);
     for (i, name) in SECTIONS.iter().enumerate() {
         let _ = writeln!(s, "const BLT_{name}: u32 = {}u;", 1 + i);
     }
@@ -358,6 +362,15 @@ pub fn source() -> String {
         ("RIFT_FLOOR_RISE", q4(super::RIFT_FLOOR_RISE as f64)),
         ("RIFT_FLOOR_SIZE", q4(super::RIFT_FLOOR_SIZE)),
         ("RIFT_FLOOR_SPREAD", q12(0.4)),
+        ("STAR_CELL", super::STAR_CELL),
+        ("STAR_CHANCE", q12(super::STAR_CHANCE)),
+        ("STAR_REACH", super::star_dunes::reach()),
+        ("STAR_RADIUS_MIN", super::STAR_RADIUS.0),
+        ("STAR_RADIUS_SPAN", super::STAR_RADIUS.1 - super::STAR_RADIUS.0 + 1),
+        ("STAR_HIGH_MIN", super::STAR_HIGH.0),
+        ("STAR_HIGH_SPAN", super::STAR_HIGH.1 - super::STAR_HIGH.0),
+        ("STAR_ARM_MIN", super::STAR_ARM.0),
+        ("STAR_ARM_SPAN", super::STAR_ARM.1 - super::STAR_ARM.0),
     ];
     for (name, v) in consts {
         let _ = writeln!(s, "const BL_{name}: i32 = {v};");
@@ -469,6 +482,7 @@ fn seeds(f: &Fields, out: &mut Vec<i32>) {
     out.push(super::drumlins::on() as i32);
     out.push(super::escarpments::on() as i32);
     out.push(super::rifts::on() as i32);
+    out.push(super::star_dunes::on() as i32);
 }
 
 /// The sections of the table at `start` (its header written, each section's start word 0) for
