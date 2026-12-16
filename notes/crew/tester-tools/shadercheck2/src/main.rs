@@ -482,7 +482,7 @@ fn main() {
                             let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                                 .validate(&module)
                                 .map_err(|e| format!("turned module invalid: {e:?}"))?;
-                            Ok(Shader { module, info, hash: shader.hash ^ 1, push_constant_size: shader.push_constant_size, buffers: shader.buffers.clone() })
+                            Ok(Shader { mesh_variant: None, module, info, hash: shader.hash ^ 1, push_constant_size: shader.push_constant_size, buffers: shader.buffers.clone() })
                         })
                         .and_then(|t| {
                             spirv(&t, ep.stage, &ep.name)?;
