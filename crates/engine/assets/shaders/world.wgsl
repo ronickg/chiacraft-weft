@@ -1686,6 +1686,8 @@ fn fs_lod_open(v: LodOut) -> @location(0) vec4<f32> {
 // A distant face's colour, `fs_lod`'s and `fs_lod_open`'s. A cutout's clear texel (not leaves)
 // comes back with alpha 0 for `fs_lod` to leave out, or with `filled` its texture's average
 // colour (`fs_lod_open`, which can't leave it out).
+// lod_input leaves clip_cube zero. Keep the quad clipping discard out of fs_lod_open,
+// including the cutout path. Both paths use the same light and fog as shade.
 fn lod_face_color(v: LodOut, in: VOut, du: vec2<f32>, dv: vec2<f32>, filled: bool) -> vec4<f32> {
     let uv = fract(in.uv);
     let nuv = filtered_uv(in.size, uv, du, dv, (v.flags & (LOD_LEAVES | LOD_PLANT)) != 0u);
@@ -1723,7 +1725,7 @@ fn lod_face_color(v: LodOut, in: VOut, du: vec2<f32>, dv: vec2<f32>, filled: boo
                 albedo = vec4(albedo.rgb * mix(FAR_GLASS_ROOM, 1.0, albedo.a), 1.0);
             }
         }
-        return vec4(shade(in, albedo).rgb, 1.0);
+        return vec4(shade_solid(in, albedo).rgb, 1.0);
     }
     let cover = smoothstep(0.1, 0.6, albedo.a);
     let tinted = (v.flags & LOD_TINTED) != 0u;
@@ -1744,7 +1746,7 @@ fn lod_face_color(v: LodOut, in: VOut, du: vec2<f32>, dv: vec2<f32>, filled: boo
         let leaf = dot(plant.rgb, vec3(0.2126, 0.7152, 0.0722));
         albedo = vec4(albedo.rgb * mix(0.75, 1.25 + 0.35 * leaf, plant.a), 1.0);
     }
-    return vec4(shade(in, albedo).rgb, 1.0);
+    return vec4(shade_solid(in, albedo).rgb, 1.0);
 }
 
 // A see-through surface far off (a sea), as a near liquid's top is drawn: its picture's own
