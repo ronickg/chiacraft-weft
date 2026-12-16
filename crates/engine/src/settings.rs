@@ -241,6 +241,10 @@ pub fn far_particles() -> f64 {
 pub fn soft_clouds() -> bool {
     number("core:soft_clouds") != 0.0
 }
+pub fn cloud_budget_ms() -> f32 {
+    number("core:cloud_budget_ms") as f32
+}
+
 /// chiacraft: how many pixels each way one soft-cloud trace pixel stands for (`core:cloud_res`), live.
 pub fn cloud_res() -> u32 {
     (number("core:cloud_res") as u32).clamp(1, 4)

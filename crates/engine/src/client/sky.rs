@@ -24,6 +24,47 @@ use crate::gpu_layout::{GpuSky, bind, sky as kind};
 use crate::registry::SkyDef;
 use crate::shaders::{Hook, Slots};
 
+// Only count completed, distinct observations of the trace and resolve.
+// Half resolution has a quarter of the pixels, so require room for the
+// projected cost of returning to the configured resolution.
+#[derive(Default)]
+struct CloudBudget {
+    last: u64,
+    reduced: bool,
+    streak: u32,
+    base: u32,
+}
+
+impl CloudBudget {
+    fn scale(&mut self, profile: Option<&GpuProfile>, budget: f32, base: u32) -> u32 {
+        if budget <= 0.0 || base > 2 || self.base != base || profile.is_none() {
+            *self = Self { base, ..Self::default() };
+            return 1;
+        }
+        let p = profile.unwrap();
+        if p.id != self.last {
+            self.last = p.id;
+            let sample = p
+                .probes
+                .iter()
+                .find(|(k, _)| *k == "late_clouds")
+                .map(|v| v.1);
+            let Some(ms) = sample.filter(|ms| ms.is_finite() && *ms > 0.0) else {
+                self.streak = 0;
+                return if self.reduced { 2 } else { 1 };
+            };
+            let switch = if self.reduced { ms * 4.0 < budget * 0.85 } else { ms > budget * 1.10 };
+            self.streak = if switch { self.streak + 1 } else { 0 };
+            if self.streak >= if self.reduced { 90 } else { 16 } {
+                self.streak = 0;
+                self.reduced = !self.reduced;
+                log::info!(target: "frame", "cloud budget {budget} ms, last {ms:.2} ms, reduced={}", self.reduced);
+            }
+        }
+        if self.reduced { 2 } else { 1 }
+    }
+}
+
 pub const HOOK: Hook = Hook {
     kind: "sky",
     entry: "shade",
@@ -386,6 +427,7 @@ pub struct Sky {
     pub cloud_shade: [[f32; 4]; 2],
     /// Soft clouds (chiacraft, always on): their targets, history and passes.
     pub soft: SoftClouds,
+    cloud_budget: CloudBudget,
     /// The mist's volume (`client::froxels`): wanted (`core:froxels`) and of use this frame (mist
     /// in the air, the eye out of liquids); the client and app set both before `draw`.
     pub froxels: Froxels,
@@ -465,6 +507,7 @@ impl Sky {
             overlay: None,
             cloud_shade: [[0.0; 4]; 2],
             soft: SoftClouds::default(),
+            cloud_budget: CloudBudget::default(),
             froxels: Froxels::default(),
             screen_shade: ScreenShade::default(),
             sky_map: SkyMap::default(),
@@ -900,8 +943,13 @@ impl Sky {
                     // picture's cells stand (`offset`: what is added to a place to find it in them).
                     let offset = glam::DVec2::new(time * s.drift as f64, 0.0);
                     let view_proj = cam.proj(aspect) * cam.view();
+                    let on = self.soft_wanted && self.soft_possible;
+                    let budget = crate::settings::cloud_budget_ms();
+                    let scale = self
+                        .cloud_budget
+                        .scale(gpu.gpu_profile(), if on { budget } else { 0.0 }, crate::settings::cloud_res());
                     self.soft
-                        .prepare(gpu, self.soft_wanted && self.soft_possible, frame.width, frame.height, view_proj, cam.pos, offset);
+                        .prepare(gpu, on, frame.width.div_ceil(scale), frame.height.div_ceil(scale), view_proj, cam.pos, offset);
                     let trace = self
                         .soft
                         .trace_index()
@@ -1073,7 +1121,8 @@ impl Sky {
         self.screen_shade
             .frame(gpu, frame.width, frame.height, buf, scene);
         let soft = clouds.filter(|&i| self.list[i as usize].ids[0] != u32::MAX);
-        self.cloud_cover.frame(gpu, buf, scene, soft, cam.pos.y as f32, rain);
+        self.cloud_cover
+            .frame(gpu, buf, scene, soft, cam.pos.y as f32, rain);
         self.sky_map.frame(gpu, buf, scene);
         self.cloud_shadow
             .frame(gpu, self.cloud_shadow_wanted, buf, scene, clouds);

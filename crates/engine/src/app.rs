@@ -5726,9 +5726,15 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
                 r.post
                     .copy_behind(&mut *r.gpu, &mut r.list, world_info, scene, depth);
             }
-            crate::diag::probe(&mut r.list, "late_copy");
+            let measure = crate::settings::gpu_probes()
+                || (crate::settings::cloud_budget_ms() > 0.0 && !g.client.sky.soft.passes.cmds.is_empty());
+            if measure {
+                r.list.push(Cmd::Probe("late_copy"));
+            }
             r.list.append(&mut g.client.sky.soft.passes);
-            crate::diag::probe(&mut r.list, "late_clouds");
+            if measure {
+                r.list.push(Cmd::Probe("late_clouds"));
+            }
         }
     }
     // What is drawn over the solid world (`Client::render`'s `after`): the sky, clouds, water,
