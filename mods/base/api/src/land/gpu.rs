@@ -29,7 +29,7 @@ pub const ENTRY: &str = "bl_land";
 
 /// The noises the WGSL asks for, each one's seed in the table's header (`BLS_<name>`): the
 /// climate fields, the custom features' own, and the areas' (`area_salts`).
-const SALTS: [(&str, u64); 20] = [
+const SALTS: [(&str, u64); 49] = [
     ("CONTINENT", fixed::salt::CONTINENT),
     ("TEMPERATURE", fixed::salt::TEMPERATURE),
     ("HUMIDITY", fixed::salt::HUMIDITY),
@@ -51,10 +51,39 @@ const SALTS: [(&str, u64); 20] = [
     ("EROSION_0", super::erosion::SALT),
     ("EROSION_1", super::erosion::SALT ^ 1),
     ("EROSION_2", super::erosion::SALT ^ 2),
+    ("CREVASSES", salt::CREVASSES),
+    ("FJORDS", salt::FJORDS),
+    ("TEPUI_AREA", salt::TEPUI_AREA),
+    ("TEPUIS", salt::TEPUIS),
+    ("TEPUI_TALL", salt::TEPUI_TALL),
+    ("TEPUI_TOP", salt::TEPUI_TOP),
+    ("SALT_AREA", salt::SALT_AREA),
+    ("SALT_CRACKS", salt::SALT_CRACKS),
+    ("SALT_CRACKS_2", salt::SALT_CRACKS_2),
+    ("BASALT_COLUMNS", salt::BASALT_COLUMNS),
+    ("SEA_STACKS", salt::SEA_STACKS),
+    ("HOODOO_AREA", salt::HOODOO_AREA),
+    ("HOODOOS", salt::HOODOOS),
+    ("ATOLLS", salt::ATOLLS),
+    ("ATOLL_CHANNELS", salt::ATOLL_CHANNELS),
+    ("INSELBERGS", salt::INSELBERGS),
+    ("INSEL_GULLIES", salt::INSEL_GULLIES),
+    ("DRUMLIN_AREA", salt::DRUMLIN_AREA),
+    ("DRUMLINS", salt::DRUMLINS),
+    ("DRUMLIN_FLOW", salt::DRUMLIN_FLOW),
+    ("ESKERS", salt::ESKERS),
+    ("ESCARP_AREA", salt::ESCARP_AREA),
+    ("ESCARPMENTS", salt::ESCARPMENTS),
+    ("ESCARP_TALL", salt::ESCARP_TALL),
+    ("RIFT_AREA", salt::RIFT_AREA),
+    ("RIFTS", salt::RIFTS),
+    ("RIFT_FLOOR", salt::RIFT_FLOOR),
+    ("STAR_AREA", salt::STAR_AREA),
+    ("STAR_DUNES", salt::STAR_DUNES),
 ];
 
 /// The areas the WGSL asks for (`bl_area_<name>`).
-const AREAS: [(&str, Area); 7] = [
+const AREAS: [(&str, Area); 19] = [
     ("mesa", MESA_AREA),
     ("canyon", CANYON_AREA),
     ("karst", KARST_AREA),
@@ -63,12 +92,24 @@ const AREAS: [(&str, Area); 7] = [
     ("rise", MOUNTAINS_RISE),
     ("hills", HILLS_AREA),
     ("hills_inland", HILLS_INLAND),
+    ("fjord", super::FJORD_AREA),
+    ("tepui", super::TEPUI_AREA),
+    ("salt_flat", super::SALT_AREA),
+    ("basalt", super::BASALT_AREA),
+    ("sea_stack", super::STACK_AREA),
+    ("hoodoo", super::HOODOO_AREA),
+    ("atoll", super::ATOLL_AREA),
+    ("inselberg", super::INSEL_AREA),
+    ("drumlin", super::DRUMLIN_AREA),
+    ("escarpment", super::ESCARP_AREA),
+    ("rift", super::RIFT_AREA),
+    ("star_dune", super::STAR_AREA),
 ];
 
 /// The table's sections, each a word in the header (after its first, which holds where its seeds
 /// start, from the table's first word: a tile's tables share one seed block) holding its start
 /// (from the table's first word): `BLT_<name>`.
-const SECTIONS: [&str; 9] = ["TOWERS", "SINKS", "REEF", "LAKES", "RIVERS", "CRATERS", "TARNS", "STREAMS", "WAYSTONES"];
+const SECTIONS: [&str; 10] = ["TOWERS", "SINKS", "REEF", "LAKES", "RIVERS", "CRATERS", "TARNS", "STREAMS", "WAYSTONES", "VOLCANOES"];
 
 /// Words per record (`BLT_<name>`).
 const TOWER: usize = 6;
@@ -77,6 +118,7 @@ const LAKE: usize = 8;
 const SEG: usize = 7;
 const CRATER: usize = 8;
 const TARN: usize = 7;
+const VOLCANO: usize = 15;
 
 /// Every salt the header carries: `SALTS`, then the areas' noises not among them, in order.
 fn salts() -> Vec<u64> {
@@ -102,12 +144,29 @@ pub fn source() -> String {
     }
     // terrain-wins: the world's erosion setting, the word after the seeds (`seeds`).
     let _ = writeln!(s, "const BLS_EROSION_ON: u32 = {}u;", all.len());
+    // The world's glaciers setting, the word after it (`seeds`).
+    let _ = writeln!(s, "const BLS_GLACIERS_ON: u32 = {}u;", all.len() + 1);
+    let _ = writeln!(s, "const BLS_FJORDS_ON: u32 = {}u;", all.len() + 2);
+    let _ = writeln!(s, "const BLS_TEPUIS_ON: u32 = {}u;", all.len() + 3);
+    let _ = writeln!(s, "const BLS_SALT_FLATS_ON: u32 = {}u;", all.len() + 4);
+    let _ = writeln!(s, "const BLS_BASALT_ON: u32 = {}u;", all.len() + 5);
+    let _ = writeln!(s, "const BLS_SEA_STACKS_ON: u32 = {}u;", all.len() + 6);
+    let _ = writeln!(s, "const BLS_HOODOOS_ON: u32 = {}u;", all.len() + 7);
+    let _ = writeln!(s, "const BLS_ATOLLS_ON: u32 = {}u;", all.len() + 8);
+    let _ = writeln!(s, "const BLS_INSELBERGS_ON: u32 = {}u;", all.len() + 9);
+    let _ = writeln!(s, "const BLS_DRUMLINS_ON: u32 = {}u;", all.len() + 10);
+    let _ = writeln!(s, "const BLS_ESCARPMENTS_ON: u32 = {}u;", all.len() + 11);
+    let _ = writeln!(s, "const BLS_RIFTS_ON: u32 = {}u;", all.len() + 12);
+    let _ = writeln!(s, "const BLS_STAR_DUNES_ON: u32 = {}u;", all.len() + 13);
     for (i, name) in SECTIONS.iter().enumerate() {
         let _ = writeln!(s, "const BLT_{name}: u32 = {}u;", 1 + i);
     }
-    for (name, n) in [("TOWER", TOWER), ("SINK", SINK), ("LAKE", LAKE), ("SEG", SEG), ("CRATER", CRATER), ("TARN", TARN)] {
+    for (name, n) in
+        [("TOWER", TOWER), ("SINK", SINK), ("LAKE", LAKE), ("SEG", SEG), ("CRATER", CRATER), ("TARN", TARN), ("VOLCANO", VOLCANO)]
+    {
         let _ = writeln!(s, "const BLT_{name}: u32 = {n}u;");
     }
+    let g = super::glaciers::shape();
     let lake_reach = LAKE_RADIUS.1 + ((LAKE_RADIUS.1 * q12(LAKE_WOBBLE)) >> 12) + lake_shore_most();
     let consts: &[(&str, i32)] = &[
         ("SEA", q4(SEA as f64)),
@@ -195,6 +254,130 @@ pub fn source() -> String {
         ("CRATER_REACH", craters::reach()),
         ("CRATER_RIM_OUT", q12(CRATER_RIM_OUT)),
         ("TARN_CELL", TARN_CELL),
+        ("VOLCANO_FLOOR", q12(super::VOLCANO_FLOOR)),
+        ("VOLCANO_RIBS", q12(super::VOLCANO_RIBS)),
+        ("CALDERA_ISLAND", q12(super::CALDERA_ISLAND)),
+        ("CALDERA_ISLAND_RISE", q4(super::CALDERA_ISLAND_RISE)),
+        (
+            "SNOW_K",
+            (super::SNOW_COOLING * (1 << 20) as f64)
+                .round()
+                .clamp(-65536.0, 65536.0) as i32,
+        ),
+        ("GLACIER_FILL", g.fill),
+        ("GLACIER_SIDE", g.side),
+        ("GLACIER_THICK", g.thick),
+        ("GLACIER_THIN", g.thin),
+        ("GLACIER_HEIGHT", g.height),
+        ("GLACIER_WIDTH", g.width),
+        ("GLACIER_HILLS", g.hills),
+        ("GLACIER_WHOLE", g.whole),
+        ("GLACIER_SNOUT", g.snout),
+        ("GLACIER_MORAINE_END", g.moraine_end),
+        ("GLACIER_MORAINE", g.moraine),
+        ("GLACIER_CREVASSE_SCALE", g.crevasse_scale),
+        ("GLACIER_CREVASSE_WIDTH", g.crevasse_width),
+        ("GLACIER_CREVASSE_THICK", g.crevasse_thick),
+        ("GLACIER_CREVASSE_DEPTH", g.crevasse_depth),
+        ("FJORD_SCALE", q4(super::FJORD_SCALE)),
+        ("FJORD_CORE", q12(super::FJORD_CORE)),
+        ("FJORD_WALL", q12(super::FJORD_WALL)),
+        ("FJORD_FLOOR", q4((SEA - super::FJORD_DEPTH) as f64)),
+        ("FJORD_RISE", q4((super::FJORD_DEPTH + super::FJORD_HEAD) as f64)),
+        ("FJORD_INLAND_FROM", q12(super::FJORD_INLAND.0)),
+        ("FJORD_INLAND_TO", q12(super::FJORD_INLAND.1)),
+        ("TEPUI_SIZE", q4(super::TEPUI_SIZE)),
+        ("TEPUI_FROM", q12(super::TEPUI_FROM)),
+        ("TEPUI_TOP_FROM", q12(super::TEPUI_FROM + super::TEPUI_CLIFF)),
+        ("TEPUI_TALUS_FROM", q12(super::TEPUI_FROM - super::TEPUI_TALUS)),
+        ("TEPUI_SHARE", q12(super::TEPUI_TALUS_SHARE)),
+        ("TEPUI_LOW", q4(super::TEPUI_LOW)),
+        ("TEPUI_SPAN", q4(super::TEPUI_HIGH - super::TEPUI_LOW)),
+        ("TEPUI_TALL_SIZE", q4(super::TEPUI_TALL_SIZE)),
+        ("TEPUI_ROUGH", q4(super::TEPUI_ROUGH)),
+        ("TEPUI_ROUGH_SIZE", q4(super::TEPUI_ROUGH_SIZE)),
+        ("SALT_LEVEL", super::salt_flats::level()),
+        ("SALT_CRACK", q12(super::SALT_CRACK)),
+        ("SALT_CRACK_SIZE", q4(super::SALT_CRACK_SIZE)),
+        ("BASALT_CLIFF_TO", q12(0.0025)),
+        ("BASALT_CLIFF", q4(super::BASALT_CLIFF as f64)),
+        ("BASALT_SHELF", q4((SEA - super::BASALT_SHELF) as f64)),
+        ("BASALT_STEPS", super::BASALT_STEPS),
+        ("STACK_CELL", super::STACK_CELL),
+        ("STACK_CHANCE", q12(super::STACK_CHANCE)),
+        ("STACK_R_MIN", super::STACK_RADIUS.0),
+        ("STACK_R_MAX", super::STACK_RADIUS.1),
+        ("STACK_TOP_MIN", SEA + super::STACK_LOW),
+        ("STACK_TOP_SPAN", super::STACK_HIGH - super::STACK_LOW + 1),
+        ("STACK_CAP", super::STACK_CAP),
+        ("HOODOO_CELL", super::HOODOO_CELL),
+        ("HOODOO_CHANCE", q12(super::HOODOO_CHANCE)),
+        ("HOODOO_R_MIN", super::HOODOO_RADIUS.0),
+        ("HOODOO_R_MAX", super::HOODOO_RADIUS.1),
+        ("HOODOO_LOW", super::HOODOO_LOW),
+        ("HOODOO_SPAN", super::HOODOO_HIGH - super::HOODOO_LOW + 1),
+        ("ATOLL_CELL", super::ATOLL_CELL),
+        ("ATOLL_CHANCE", q12(super::ATOLL_CHANCE)),
+        ("ATOLL_R_MIN", super::ATOLL_RADIUS.0),
+        ("ATOLL_R_MAX", super::ATOLL_RADIUS.1),
+        ("ATOLL_RING", super::ATOLL_RING),
+        ("ATOLL_SLOPE", super::ATOLL_SLOPE),
+        ("ATOLL_LAGOON", q4((SEA - super::ATOLL_LAGOON) as f64)),
+        ("ATOLL_CHANNEL", (SEA - super::ATOLL_CHANNEL) * 16),
+        ("ATOLL_ISLE", (SEA + 1) * 16),
+        ("ATOLL_RIM", q4((SEA - 2) as f64)),
+        ("ATOLL_CHANNEL_SIZE", q4(super::ATOLL_CHANNEL_SIZE)),
+        ("ATOLL_CHANNELS", q12(super::ATOLL_CHANNELS)),
+        ("INSEL_CELL", super::INSEL_CELL),
+        ("INSEL_CHANCE", q12(super::INSEL_CHANCE)),
+        ("INSEL_REACH", super::inselbergs::reach()),
+        ("INSEL_LONG_MIN", super::INSEL_LONG.0),
+        ("INSEL_LONG_SPAN", super::INSEL_LONG.1 - super::INSEL_LONG.0 + 1),
+        ("INSEL_NARROW_MIN", q12(super::INSEL_NARROW.0)),
+        ("INSEL_NARROW_SPAN", q12(super::INSEL_NARROW.1) - q12(super::INSEL_NARROW.0)),
+        ("INSEL_HIGH_MIN", q4(super::INSEL_HIGH.0 as f64)),
+        ("INSEL_HIGH_SPAN", q4((super::INSEL_HIGH.1 - super::INSEL_HIGH.0) as f64)),
+        ("INSEL_SIDE", q12(0.3)),
+        ("INSEL_GULLY", q12(super::INSEL_GULLY)),
+        ("INSEL_GULLY_SIZE", q4(super::INSEL_GULLY_SIZE)),
+        ("INSEL_GULLY_DEPTH", q4(super::INSEL_GULLY_DEPTH)),
+        ("DRUMLIN_CELL", super::DRUMLIN_CELL),
+        ("DRUMLIN_CHANCE", q12(super::DRUMLIN_CHANCE)),
+        ("DRUMLIN_REACH", super::drumlins::reach()),
+        ("DRUMLIN_LONG_MIN", super::DRUMLIN_LONG.0),
+        ("DRUMLIN_LONG_SPAN", super::DRUMLIN_LONG.1 - super::DRUMLIN_LONG.0 + 1),
+        ("DRUMLIN_NARROW_MIN", q12(super::DRUMLIN_NARROW.0)),
+        ("DRUMLIN_NARROW_SPAN", q12(super::DRUMLIN_NARROW.1) - q12(super::DRUMLIN_NARROW.0)),
+        ("DRUMLIN_TAIL", super::DRUMLIN_TAIL),
+        ("DRUMLIN_HIGH_MIN", q4(super::DRUMLIN_HIGH.0 as f64)),
+        ("DRUMLIN_HIGH_SPAN", q4((super::DRUMLIN_HIGH.1 - super::DRUMLIN_HIGH.0) as f64)),
+        ("DRUMLIN_FLOW", super::DRUMLIN_FLOW),
+        ("ESKER_SIZE", q4(super::ESKER_SIZE)),
+        ("ESKER_WIDTH", q12(super::ESKER_WIDTH)),
+        ("ESKER_HIGH", q4(super::ESKER_HIGH)),
+        ("ESCARP_SIZE", q4(super::ESCARP_SIZE)),
+        ("ESCARP_WALL", q12(super::ESCARP_WALL)),
+        ("ESCARP_HIGH_MIN", q4(super::ESCARP_HIGH.0 as f64)),
+        ("ESCARP_HIGH_SPAN", q4((super::ESCARP_HIGH.1 - super::ESCARP_HIGH.0) as f64)),
+        ("ESCARP_TALL_SIZE", q4(super::ESCARP_TALL_SIZE)),
+        ("RIFT_SIZE", q4(super::RIFT_SIZE)),
+        ("RIFT_FLOOR", q12(super::RIFT_FLOOR)),
+        ("RIFT_WALL", q12(super::RIFT_WALL)),
+        ("RIFT_SHOULDER", q12(super::RIFT_SHOULDER)),
+        ("RIFT_LIFT", q4(super::RIFT_LIFT as f64)),
+        ("RIFT_BOTTOM", q4((SEA - super::RIFT_DEPTH) as f64)),
+        ("RIFT_FLOOR_RISE", q4(super::RIFT_FLOOR_RISE as f64)),
+        ("RIFT_FLOOR_SIZE", q4(super::RIFT_FLOOR_SIZE)),
+        ("RIFT_FLOOR_SPREAD", q12(0.4)),
+        ("STAR_CELL", super::STAR_CELL),
+        ("STAR_CHANCE", q12(super::STAR_CHANCE)),
+        ("STAR_REACH", super::star_dunes::reach()),
+        ("STAR_RADIUS_MIN", super::STAR_RADIUS.0),
+        ("STAR_RADIUS_SPAN", super::STAR_RADIUS.1 - super::STAR_RADIUS.0 + 1),
+        ("STAR_HIGH_MIN", super::STAR_HIGH.0),
+        ("STAR_HIGH_SPAN", super::STAR_HIGH.1 - super::STAR_HIGH.0),
+        ("STAR_ARM_MIN", super::STAR_ARM.0),
+        ("STAR_ARM_SPAN", super::STAR_ARM.1 - super::STAR_ARM.0),
     ];
     for (name, v) in consts {
         let _ = writeln!(s, "const BL_{name}: i32 = {v};");
@@ -287,12 +470,26 @@ pub fn tables_groups(f: &Fields, groups: &[&[(i32, i32)]], out: &mut Vec<i32>) {
     }
 }
 
-/// The header's seeds (`salts`), then whether the erosion is on (`BLS_EROSION_ON`).
+/// The header's seeds (`salts`), then whether the erosion is on (`BLS_EROSION_ON`) and the
+/// glaciers (`BLS_GLACIERS_ON`).
 fn seeds(f: &Fields, out: &mut Vec<i32>) {
     for s in salts() {
         out.push(fixed::seed32(f.seed, s) as i32);
     }
     out.push(super::erosion::on() as i32);
+    out.push(super::glaciers::on() as i32);
+    out.push(super::fjords::on() as i32);
+    out.push(super::tepuis::on() as i32);
+    out.push(super::salt_flats::on() as i32);
+    out.push(super::basalt_coast::on() as i32);
+    out.push(super::sea_stacks::on() as i32);
+    out.push(super::hoodoos::on() as i32);
+    out.push(super::atolls::on() as i32);
+    out.push(super::inselbergs::on() as i32);
+    out.push(super::drumlins::on() as i32);
+    out.push(super::escarpments::on() as i32);
+    out.push(super::rifts::on() as i32);
+    out.push(super::star_dunes::on() as i32);
 }
 
 /// The sections of the table at `start` (its header written, each section's start word 0) for
@@ -457,6 +654,15 @@ fn sections(f: &Fields, points: &[(i32, i32)], start: usize, out: &mut Vec<i32>)
             out.extend_from_slice(&[w.x, w.z]);
             n += 1;
         }
+    }
+    count(out, c, n);
+
+    // Volcanoes, calderas and cinder cones: every one whose foot reaches a point (`volcanoes::add`).
+    let c = section(out, 9);
+    let mut n = 0;
+    for v in super::volcanoes::all_in(f, x0, z0, x1, z1) {
+        out.extend_from_slice(&v.words());
+        n += 1;
     }
     count(out, c, n);
 }

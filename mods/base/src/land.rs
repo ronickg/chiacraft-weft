@@ -209,7 +209,14 @@ fn coasts(t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
     // and lies on its own bed (`RIVER_BEDS`).
     // Warm shallow seas first (`base_api::land::reef_part`): the reef's top 2 under the surface,
     // the lagoon's floor 3-5 under, in warm water near the coasts.
+    // A fjord's floor is the sea's, however far inland it reaches (`base_api::land::fjords`).
     t.rule(
+        BiomeRule::new("ocean")
+            .named("fjord")
+            .height(..=SEA - 2)
+            .field(l::FJORD_FIELD, 0.3..),
+    )
+    .rule(
         BiomeRule::new("coral_reef")
             .height(SEA - 2..=SEA - 2)
             .temperature(l::REEF_WARM_RULE..)
@@ -221,10 +228,38 @@ fn coasts(t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
             .temperature(l::REEF_WARM_RULE..)
             .continent(..l::REEF_COAST),
     )
+    // The volcanic coasts (`base_api::land::basalt_coast`, `BLACK_SAND_AREA`), before the
+    // sea's floor and the beaches: the basalt columns' tops black over the shore and the
+    // causeway's steps out of the sea (the cliff's faces are the steep faces' basalt), only low
+    // by the sea, so with the basalt coasts off the beach keeps its sand; then black sand on the
+    // shallows and the beaches, cold coasts too (Iceland's).
+    .rule(
+        BiomeRule::new("beach")
+            .named("basalt_causeway")
+            .height(SEA - l::BASALT_SHELF..=SEA + l::BASALT_STEPS)
+            .field(l::BLACK_SAND_FIELD, l::BASALT_FROM..)
+            .surface("polished_basalt", "smooth_basalt", 3),
+    )
+    .rule(
+        BiomeRule::new("ocean")
+            .named("black_sand_shallows")
+            .height(SEA - 8..=SEA - 2)
+            .continent(..l::OCEAN_CONTINENT)
+            .field(l::BLACK_SAND_FIELD, 0.5..)
+            .surface("black_sand", "black_sand", 3),
+    )
     .rule(
         BiomeRule::new("ocean")
             .height(..=SEA - 2)
             .continent(..l::OCEAN_CONTINENT),
+    )
+    .rule(
+        BiomeRule::new("beach")
+            .named("black_sand_beach")
+            .height(..=SEA + 1)
+            .continent(..l::BEACH_CONTINENT)
+            .field(l::BLACK_SAND_FIELD, 0.5..)
+            .surface("black_sand", "black_sand", 3),
     )
     .rule(
         BiomeRule::new("snowy_plains")
@@ -255,9 +290,144 @@ fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
             .surface("snow", "snow", l::SNOW_DEPTH - 1)
             .bare_above(i32::MAX)
     };
+    // Volcanoes (`base_api::land::volcanoes`, `notes/LAND_WONDERS.md`): on the field of the same
+    // sites as their cones, from the top: the crater's magma under its lava lake and the glowing
+    // flows near the top over the snow, then (under the snow) the ash, the cooled flows and the
+    // basalt, the land's own biome round the foot. The mountains' biome (its climate and
+    // animals), with these surfaces; never bare.
+    let volcano = |name: &str, from: f64, top: &str, filler: &str, depth: i32| {
+        BiomeRule::new("mountains")
+            .named(name)
+            .height(SEA + 1..)
+            .field(l::VOLCANO_FIELD, from..)
+            .surface(top, filler, depth)
+            .bare_above(i32::MAX)
+    };
+    let flows = |name: &str, from: f64, to: f64, top: &str, filler: &str| {
+        volcano(name, from, top, filler, 3)
+            .field(l::VOLCANO_FIELD, from..to)
+            .field(l::VOLCANO_FLOW_FIELD, l::VOLCANO_FLOW_LINE..)
+    };
+    // Calderas and cinder cones (the same module, sites of their own): over the snow, as the
+    // crater's magma. A caldera's cinder island, the clay bed under its lake, its walls; the land's
+    // own outside. A cinder cone's red scoria round its crater, black cinders down its flanks.
+    let site = |name: &str, field: &'static str, from: f64, top: &str, filler: &str| {
+        BiomeRule::new("mountains")
+            .named(name)
+            .height(SEA + 1..)
+            .field(field, from..)
+            .surface(top, filler, 3)
+            .bare_above(i32::MAX)
+    };
+    let ring = |share: f64| 1.0 - share * share;
+    let caldera_floor = l::CALDERA_CRATER * l::VOLCANO_FLOOR;
+    t = t
+        .rule(site("caldera_island", l::CALDERA_FIELD, ring(l::CALDERA_CRATER * l::CALDERA_ISLAND), "blackstone", "tuff"))
+        .rule(site("caldera_bed", l::CALDERA_FIELD, ring(caldera_floor), "clay", "gravel"))
+        .rule(site("caldera_wall", l::CALDERA_FIELD, ring(l::CALDERA_CRATER), "tuff", "smooth_basalt"))
+        // The cinder cones on the same field, under 0 (`base_api::land::cone_sites`).
+        .rule(
+            site("cinder_crater", l::CINDER_FIELD, ring(l::CINDER_CRATER), "red_terracotta", "blackstone")
+                .field(l::CINDER_FIELD, ..=-ring(l::CINDER_CRATER)),
+        )
+        .rule(site("cinder_cone", l::CINDER_FIELD, 0.1, "blackstone", "tuff").field(l::CINDER_FIELD, ..=-0.1));
+    t = t
+        .rule(volcano("volcano_crater", l::VOLCANO_MAGMA_FROM, "magma_block", "blackstone", 3).height(SEA + l::VOLCANO_CRATER_RISE..))
+        .rule(flows("volcano_hot_flow", l::VOLCANO_FLOW_HOT, l::VOLCANO_MAGMA_FROM, "magma_block", "blackstone"));
+    // Flowing glaciers (`base_api::land::glaciers`, ice as height): over the snow line the snow
+    // lies on them; crevasses show blue through it. Under the snow line (after the snow) the bare
+    // tongue's glacier ice down to its snout, gravel moraines along its sides and across the
+    // valley under the snout. On the same fields as the ice's shape; the cold from the field cooled
+    // by the column's height (the ice's top), as the snow's.
+    let tongue = l::SNOW_COLD + l::GLACIER_TONGUE * l::SNOW_COOLING;
+    let moraine_end = l::SNOW_COLD + (l::GLACIER_TONGUE + l::GLACIER_MORAINE_OUT) * l::SNOW_COOLING;
+    let glacier = |name: &str, from: f64, top: &str| {
+        BiomeRule::new("mountains")
+            .named(name)
+            .height(SEA + 1..)
+            .field(l::GLACIER_FIELD, from..)
+            .cooled(l::GLACIER_COLD_FIELD, ..tongue, l::SNOW_COOLING, SEA)
+            .surface(top, top, 4)
+            .bare_above(i32::MAX)
+    };
+    t = t.rule(glacier("glacier_crevasse", 0.5, "blue_ice").field(l::CREVASSE_FIELD, ..l::GLACIER_CREVASSE_WIDTH));
     t = t
         .rule(snow("snow", l::SNOW_COLD))
         .rule(snow("snow_drift", l::SNOW_COLD + l::SNOW_DRIFT as f64 * l::SNOW_COOLING).field(l::SNOW_DRIFT_FIELD, l::SNOW_DRIFT_FROM..));
+    t = t
+        .rule(flows("volcano_flow", l::VOLCANO_BASALT_FROM, l::VOLCANO_FLOW_HOT, "blackstone", "smooth_basalt"))
+        .rule(volcano("volcano_ash", l::VOLCANO_ASH_FROM, "tuff", "smooth_basalt", 4))
+        .rule(volcano("volcano_basalt", l::VOLCANO_BASALT_FROM, "smooth_basalt", "smooth_basalt", 4));
+    // Lava fields (`base_api::land::LAVA_FIELD_AREA`): black rough `aa` where their roughness is up,
+    // grey smooth pahoehoe where it is down; the volcanoes' own surfaces win on their cones.
+    let lava = |name: &str, top: &str| {
+        BiomeRule::new("mountains")
+            .named(name)
+            .height(SEA + 1..)
+            .field(l::LAVA_FIELD_FIELD, 0.5..)
+            .surface(top, "smooth_basalt", 4)
+            .bare_above(i32::MAX)
+    };
+    t = t
+        .rule(lava("lava_field_aa", "blackstone").field(l::LAVA_FIELD_FIELD, l::LAVA_AA_FROM..))
+        .rule(lava("lava_field_pahoehoe", "smooth_basalt"));
+    // A salt flat's crust (`base_api::land::salt_flats`): white over sand, only at its level, so
+    // with the salt flats off the desert keeps its sand.
+    t = t.rule(
+        BiomeRule::new("desert")
+            .named("salt_flat")
+            .height(..=SEA + l::SALT_LEVEL + 1)
+            .field(l::SALT_FIELD, 0.85..)
+            .surface("calcite", "sand", 2),
+    );
+    // A tepui's top (`base_api::land::tepuis`): bog and shrubs on the rock, a savanna's sparse
+    // growth; its walls the steep faces' striped rock. Only high over the lowland, so with the
+    // tepuis off their patches keep the forest's ground.
+    t = t.rule(
+        BiomeRule::new("savanna")
+            .named("tepui_top")
+            .height(SEA + l::TEPUI_LOW as i32..)
+            .field(l::TEPUI_FIELD, 0.9..)
+            .surface("podzol", "dirt", 2),
+    );
+    t = t
+        .rule(
+            BiomeRule::new("mountains")
+                .named("glacier_side_moraine")
+                .height(SEA + 1..)
+                .field(l::MORAINE_FIELD, 0.3..)
+                .cooled(l::GLACIER_COLD_FIELD, ..tongue, l::SNOW_COOLING, SEA)
+                .surface("gravel", "gravel", 3)
+                .bare_above(i32::MAX),
+        )
+        .rule(glacier("glacier", 0.1, "glacier_ice"))
+        .rule(
+            BiomeRule::new("mountains")
+                .named("glacier_end_moraine")
+                .height(SEA + 1..)
+                .field(l::GLACIER_FIELD, 0.1..)
+                .cooled(l::GLACIER_COLD_FIELD, tongue..moraine_end, l::SNOW_COOLING, SEA)
+                .surface("gravel", "gravel", 3)
+                .bare_above(i32::MAX),
+        );
+    // Geothermal basins (`base_api::land::geothermal`): round each vent (`VENT_FIELD`) its pool's
+    // bed, then the orange and the yellow mats, Grand Prismatic's rings; the basin's white sinter
+    // flat (`GEO_FIELD`) round them; the land's own biome past it. The decoration
+    // (`crate::volcanoes`) digs the pools and builds the cones and mud pots on the same vents.
+    let geo = |name: &str, field: &'static str, from: f64, top: &str, filler: &str| {
+        BiomeRule::new("mountains")
+            .named(name)
+            .height(SEA + 1..)
+            .field(field, from..)
+            .field(l::GEO_FIELD, l::GEO_KEEP..)
+            .surface(top, filler, 2)
+            .bare_above(i32::MAX)
+    };
+    t = t
+        .rule(geo("vent_pool", l::VENT_FIELD, l::VENT_POOL_FROM, "cyan_terracotta", "calcite"))
+        .rule(geo("vent_orange_mat", l::VENT_FIELD, l::VENT_ORANGE_FROM, "orange_terracotta", "calcite"))
+        .rule(geo("vent_yellow_mat", l::VENT_FIELD, l::VENT_YELLOW_FROM, "yellow_terracotta", "calcite"))
+        .rule(geo("geothermal_sinter", l::GEO_FIELD, l::GEO_SINTER_FROM, "calcite", "calcite"));
     // The mountains' bands on the same cooled field as the snow (terrain-wins step 2): bare rock
     // `ROCK_BELOW` under the snow line, alpine ground from the treeline `TREELINE_BELOW` under it
     // (its trees taken away by the scatters' `thin_by_height`); under the treeline, the climate's
@@ -289,6 +459,9 @@ fn finish(t: TerrainBuilder<'_>) {
         // Distant terrain runs no decorations: it asks this what its steep faces show.
         // Far crowns' leaves by the season (a bloom over out of its months).
         .far_leaves(crate::blocks::far_leaves)
+        // chiacraft (far-inland-water): the water decorations put over the land above the sea
+        // (tarns, calderas' lakes), for the far view.
+        .far_water(|seed, x, z, _ground| l::far_water(&l::fields(seed), x, z))
         .faces(l::SNOW_FALL, |f| {
             let [x, _, z] = f.pos();
             // A steep cell is asked once for its top and once per wall band down, the same column
@@ -447,6 +620,13 @@ fn rock(name: &str) -> u32 {
         "grass" => GRASS.id(),
         "podzol" => PODZOL.id(),
         "snowy_grass" => SNOWY_GRASS.id(),
+        // The basalt coasts' columns (`RockSet::Basalt`): the Minecraft set's basalts.
+        "polished_basalt" | "smooth_basalt" => {
+            static POLISHED_BASALT: Block = Block::named("polished_basalt");
+            static SMOOTH_BASALT: Block = Block::named("smooth_basalt");
+            let id = if name == "polished_basalt" { POLISHED_BASALT.id() } else { SMOOTH_BASALT.id() };
+            if id == u32::MAX { STONE.id() } else { id }
+        }
         _ => STONE.id(),
     }
 }
@@ -1391,7 +1571,7 @@ fn landmarks(g: &mut Gen) {
         }
     }
     // A waterfall puts nothing at the sea or under it: its spring stands on a cliff over the sea
-    // and its front falls to `SEA + 1`.
+    // and its front falls to `SEA + 1` (a tepui's to its foot, over the sea too).
     if oy + 15 <= SEA {
         return;
     }
@@ -1402,7 +1582,7 @@ fn landmarks(g: &mut Gen) {
             g.set((sx - ox) as usize, (sy - oy) as usize, (sz - oz) as usize, water);
         }
         let [fx, fz] = w.front;
-        for wy in (SEA + 1)..=sy {
+        for wy in w.bottom..=sy {
             if inside(fx, wy, fz) {
                 // The front: flowing, amount 7; under it falling.
                 let state = if wy == sy { water + 1 } else { water + 8 };

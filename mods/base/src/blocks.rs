@@ -17,6 +17,8 @@ pub static SLATE: Block = Block::named("slate");
 pub static LIMESTONE: Block = Block::named("limestone");
 pub static OCHRE_SANDSTONE: Block = Block::named("ochre_sandstone");
 pub static RED_SANDSTONE: Block = Block::named("red_sandstone");
+/// The volcanic province's beaches and shallows (`base_api::land::BLACK_SAND_AREA`): sand, black.
+pub static BLACK_SAND: Block = Block::named("black_sand");
 pub static CREAM_SANDSTONE: Block = Block::named("cream_sandstone");
 pub static BANDED_CLAY: Block = Block::named("banded_clay");
 pub static WEATHERED_LIMESTONE: Block = Block::named("weathered_limestone");
@@ -693,6 +695,13 @@ pub fn register(r: &mut Registry) {
         .tag("dirt")
         .tab(&crate::tabs::NATURAL);
     r.block(&SAND)
+        .sound_group("sand")
+        .hardness(0.5)
+        .mined_by("shovel", tool_tier::HAND)
+        .tag("sand")
+        .falling()
+        .tab(&crate::tabs::NATURAL);
+    r.block(&BLACK_SAND)
         .sound_group("sand")
         .hardness(0.5)
         .mined_by("shovel", tool_tier::HAND)

@@ -48,6 +48,77 @@ pub fn register(r: &mut Registry) {
         .world();
     // Threads outside the land's callbacks (commands, events, ruins, waystones) read it live.
     base_api::land::erosion::in_game();
+    // Volcanoes (`notes/LAND_WONDERS.md`, step 1): cones, craters and their lava in the volcanic
+    // province, on by default; off takes the cones away (their flat old flows stay as lava plains).
+    r.config(&base_api::land::volcanoes::VOLCANOES)
+        .bool(true)
+        .world();
+    base_api::land::volcanoes::in_game();
+    // Geothermal basins (step 2): geysers, hot pools, fumaroles and mud pots round the province's
+    // edge, on by default; off takes the vents away (the sinter flats' colour stays).
+    r.config(&base_api::land::geothermal::GEOTHERMAL)
+        .bool(true)
+        .world();
+    base_api::land::geothermal::in_game();
+    // Flowing glaciers (step 3): ice as height in the ranges' cold valleys, crevasses and
+    // moraines, on by default; off leaves the valleys bare (the old hollow ice stays).
+    r.config(&base_api::land::glaciers::GLACIERS)
+        .bool(true)
+        .world();
+    base_api::land::glaciers::in_game();
+    // Fjords (step 4): deep sea inlets cut into the ranges on cold coasts, on by default.
+    r.config(&base_api::land::fjords::FJORDS).bool(true).world();
+    base_api::land::fjords::in_game();
+    // Tepuis (step 6): table mountains on sheer walls over the tropical lowlands, on by default.
+    r.config(&base_api::land::tepuis::TEPUIS).bool(true).world();
+    base_api::land::tepuis::in_game();
+    // Salt flats (step 7): dead flat white dry lake beds in the hot inland deserts, on by default.
+    r.config(&base_api::land::salt_flats::SALT_FLATS)
+        .bool(true)
+        .world();
+    base_api::land::salt_flats::in_game();
+    // Basalt coasts (step 8): columnar basalt cliffs and causeways on volcanic shores, on by default.
+    r.config(&base_api::land::basalt_coast::BASALT_COASTS)
+        .bool(true)
+        .world();
+    base_api::land::basalt_coast::in_game();
+    // Sea stacks (step 10): rock pillars in the shallows off the cliffy coasts, on by default.
+    r.config(&base_api::land::sea_stacks::SEA_STACKS)
+        .bool(true)
+        .world();
+    base_api::land::sea_stacks::in_game();
+    // Hoodoos (step 11): fields of thin rock spires in the dry badlands, on by default.
+    r.config(&base_api::land::hoodoos::HOODOOS)
+        .bool(true)
+        .world();
+    base_api::land::hoodoos::in_game();
+    // Atolls (step 12): rings of coral islands round lagoons in the warm deep sea, on by default.
+    r.config(&base_api::land::atolls::ATOLLS).bool(true).world();
+    base_api::land::atolls::in_game();
+    // Inselbergs (step 13): lone domes of bare rock over the dry interior plains, on by default.
+    r.config(&base_api::land::inselbergs::INSELBERGS)
+        .bool(true)
+        .world();
+    base_api::land::inselbergs::in_game();
+    // Drumlins and eskers (step 14): the old ice sheets' hills on the cool lowlands, on by default.
+    r.config(&base_api::land::drumlins::DRUMLINS)
+        .bool(true)
+        .world();
+    base_api::land::drumlins::in_game();
+    // Escarpments (step 15): long cliff lines up to plateaus inland, on by default.
+    r.config(&base_api::land::escarpments::ESCARPMENTS)
+        .bool(true)
+        .world();
+    base_api::land::escarpments::in_game();
+    // Rift valleys (step 16): sunken valleys between fault walls deep inland, lakes in their low
+    // stretches, on by default.
+    r.config(&base_api::land::rifts::RIFTS).bool(true).world();
+    base_api::land::rifts::in_game();
+    // Star dunes (step 17): the sand seas' great pyramid dunes, on by default.
+    r.config(&base_api::land::star_dunes::STAR_DUNES)
+        .bool(true)
+        .world();
+    base_api::land::star_dunes::in_game();
     // Tags say what a biome is (spawning, decoration and mods ask these, not names).
     let (grass, foliage, water) = (&tints::GRASS, &tints::FOLIAGE, &tints::WATER);
     r.biome(&PLAINS)

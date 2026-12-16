@@ -472,6 +472,9 @@ pub struct Terrain {
     /// chiacraft: far crowns' leaves by the time of year (`comp::terrain::FAR_LEAVES`), whose
     /// callback.
     pub far_leaves: Option<FarLeaves>,
+    /// chiacraft (far-inland-water): water over columns above the sea for distant terrain
+    /// (`comp::terrain::FAR_WATER`), whose callback.
+    pub far_water: Option<FarWater>,
     /// chiacraft: the continent noise's scale (Q4, `comp::terrain::CONTINENT_SCALE`; the
     /// `continent` field follows it).
     pub continent_scale: i32,
@@ -585,6 +588,7 @@ impl Clone for Terrain {
             self.cave_biomes.clone(),
         );
         (t.faces, t.far_leaves, t.continent_scale) = (self.faces, self.far_leaves, self.continent_scale);
+        t.far_water = self.far_water;
         t
     }
 }
@@ -621,6 +625,22 @@ impl FarLeaves {
         let mut a = abi::FarLeavesArgs { time, state };
         crate::host::invoke(self.owner, self.call, &mut a);
         a.state
+    }
+}
+
+/// chiacraft (far-inland-water): water over columns above the sea (`comp::terrain::FAR_WATER`).
+#[derive(Clone, Copy)]
+pub struct FarWater {
+    pub owner: ModId,
+    pub call: Callback,
+}
+
+impl FarWater {
+    /// The top block of the water over column (`x`, `z`), its ground `ground` high, if any.
+    pub fn level(&self, seed: u64, dim: u32, x: i32, z: i32, ground: i32) -> Option<i32> {
+        let mut a = abi::FarWaterArgs { seed, dim, x, z, ground, level: i32::MIN };
+        crate::host::invoke(self.owner, self.call, &mut a);
+        (a.level > ground).then_some(a.level)
     }
 }
 
@@ -1050,6 +1070,9 @@ pub fn build(dimension: &str, e: &Entry, names: &Names, errors: &mut Vec<String>
     terrain.far_leaves = e
         .callback(t::FAR_LEAVES)
         .map(|(owner, call)| FarLeaves { owner, call });
+    terrain.far_water = e
+        .callback(t::FAR_WATER)
+        .map(|(owner, call)| FarWater { owner, call });
     terrain.continent_scale = continent_scale;
     terrain
 }
@@ -1141,6 +1164,7 @@ impl Terrain {
             cave_biomes,
             faces: None,
             far_leaves: None,
+            far_water: None,
             continent_scale: weft_noise::fixed::CONTINENT_SCALE,
             cache: ColumnCache::new(32768),
             given: ColumnCache::new(32768),

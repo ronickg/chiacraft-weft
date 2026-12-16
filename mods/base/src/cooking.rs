@@ -58,7 +58,7 @@ pub static CAMPFIRE_MENU: Menu = Menu::named("campfire");
 pub static CAMPFIRE_SMOKE: Particle = Particle::named("campfire_smoke");
 /// Its pictures, a dense puff breaking into wisps over its life (game-art 11-28, our own: 16 frames
 /// of 16 x 16 in light greys, tinted by the particle's colour).
-const CAMPFIRE_SMOKE_FRAMES: [&str; 16] = [
+pub(crate) const CAMPFIRE_SMOKE_FRAMES: [&str; 16] = [
     "campfire_smoke_0",
     "campfire_smoke_1",
     "campfire_smoke_2",

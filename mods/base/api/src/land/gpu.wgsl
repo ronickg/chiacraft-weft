@@ -620,6 +620,102 @@ fn bl_line_rivers(t: u32, x: i32, z: i32, land: i32) -> i32 {
     return ((min(goal - h0, 0)) * strength) >> 12u;
 }
 
+// ---- volcanoes (`land/volcanoes.rs`) ----
+
+fn bl_volcano_profile(kind: i32, s0: i32) -> i32 {
+    let s = clamp(s0, 0, ONE);
+    if (kind == 3) {
+        return ONE - s;
+    }
+    if (kind == 1 || kind == 2) {
+        let a = ONE - ((s * s) >> 12u);
+        return (a * a) >> 12u;
+    }
+    let a = ONE - s;
+    return (a * a) >> 12u;
+}
+
+fn bl_volcano_wave(ux: i32, uz: i32, k: i32, c: i32, s: i32) -> i32 {
+    var re = c;
+    var im = s;
+    for (var i = 0; i < k; i++) {
+        let r = (re * ux - im * uz) >> 12u;
+        im = (re * uz + im * ux) >> 12u;
+        re = r;
+    }
+    return re;
+}
+
+// One volcano's words at `r` (`Volcano::words`) at (`x`, `z`) (Q4) on ground `base`:
+// `volcanoes::shape`.
+fn bl_volcano_shape(t: u32, r: u32, x: i32, z: i32, base: i32) -> i32 {
+    let ex = x - bl_w(t, r) * 16;
+    let ez = z - bl_w(t, r + 1u) * 16;
+    let foot = bl_w(t, r + 2u);
+    let height = bl_w(t, r + 3u);
+    let kind = bl_w(t, r + 7u);
+    let d = i32(bl_isqrt(u32(ex * ex + ez * ez)));
+    if (d >= foot) {
+        return 0;
+    }
+    let s = d * ONE / foot;
+    let sc = bl_w(t, r + 4u) * ONE / max(foot, 1);
+    let flr = bl_w(t, r + 5u);
+    if (s < sc) {
+        let sf = (sc * BL_VOLCANO_FLOOR) >> 12u;
+        if (s <= sf) {
+            // A caldera's island (`Volcano::island`).
+            let lake = bl_w(t, r + 14u);
+            if (kind == 2 && lake != 0) {
+                let island = max((lake << 4u) + 8 + BL_CALDERA_ISLAND_RISE - flr, 0);
+                let ri = (bl_w(t, r + 4u) * BL_CALDERA_ISLAND) >> 12u;
+                if (island > 0 && d < ri) {
+                    return flr + island * (ri - d) / max(ri, 1) - base;
+                }
+            }
+            return flr - base;
+        }
+        let rim = base + ((height * bl_volcano_profile(kind, sc)) >> 12u);
+        let tt = (s - sf) * ONE / max(sc - sf, 1);
+        let eased = (((tt * tt) >> 12u) * (3 * ONE - 2 * tt)) >> 12u;
+        return flr + (((rim - flr) * eased) >> 12u) - base;
+    }
+    let flank = (height * bl_volcano_profile(kind, s)) >> 12u;
+    let tt = (s - sc) * ONE / max(ONE - sc, 1);
+    let w = (4 * tt * (ONE - tt)) >> 12u;
+    let ux = ex * ONE / max(d, 1);
+    let uz = ez * ONE / max(d, 1);
+    let g = (3 * bl_volcano_wave(ux, uz, bl_w(t, r + 8u), bl_w(t, r + 9u), bl_w(t, r + 10u))
+        + 2 * bl_volcano_wave(ux, uz, bl_w(t, r + 11u), bl_w(t, r + 12u), bl_w(t, r + 13u))) / 5;
+    let amp = (height * BL_VOLCANO_RIBS) >> 12u;
+    return flank + ((((amp * w) >> 12u) * g) >> 12u);
+}
+
+// `volcanoes::add`: the highest of the cones whose foot holds (`x`, `z`) (Q4).
+fn bl_volcanoes(t: u32, x: i32, z: i32, base: i32) -> i32 {
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let at = u32(bl_w(t, BLT_VOLCANOES));
+    let n = bl_n(t, at);
+    var best = 0;
+    var found = false;
+    for (var k = 0u; k < n; k++) {
+        let r = at + 1u + k * BLT_VOLCANO;
+        let ex = bx - bl_w(t, r);
+        let ez = bz - bl_w(t, r + 1u);
+        let fb = bl_w(t, r + 2u) >> 4u;
+        if (abs(ex) > fb + 8 || abs(ez) > fb + 8 || ex * ex + ez * ez >= fb * fb + 64) {
+            continue;
+        }
+        let a = bl_volcano_shape(t, r, x, z, base);
+        if (!found || a > best) {
+            best = a;
+        }
+        found = true;
+    }
+    return best;
+}
+
 // ---- craters, tarns, streams ----
 
 fn bl_craters(t: u32, x: i32, z: i32, base: i32) -> i32 {
@@ -721,6 +817,516 @@ fn bl_streams(t: u32, x: i32, z: i32, ground: i32) -> i32 {
 
 // `customs` at (`x`, `z`) (Q4): the engine's sum of the landforms before this one is `below`, so
 // the ground under the mesas (`base_ground`) is `below` plus the mesas and the erosion.
+// ---- glaciers (`glaciers::add`) ----
+
+// `cooled`: a climate value cooled by the height `h` (blocks) over the sea.
+fn bl_cooled(v: i32, h: i32) -> i32 {
+    return v - ((BL_SNOW_K * clamp(h - BL_SEA_BLOCKS, -32767, 32767)) >> 8u);
+}
+
+// 1 at the middle of `a..b`, 0 at its ends and past them (`glaciers::tent`).
+fn bl_tent(v: i32, a: i32, b: i32) -> i32 {
+    let mid = (a + b) / 2;
+    return min(ramp(v, a, mid), ramp(v, b, mid));
+}
+
+// The ice and moraines over the ground `under + erosion` (`under` before the erosion).
+fn bl_glacier(t: u32, x: i32, z: i32, under: i32, erosion: i32) -> i32 {
+    if (bl_seed(t, BLS_GLACIERS_ON) == 0u) {
+        return 0;
+    }
+    let rise = bl_area_rise(t, x, z);
+    if (rise == 0) {
+        return 0;
+    }
+    let cold = bl_cooled(bl_temperature(t, x, z), under >> 4u);
+    if (cold >= BL_GLACIER_MORAINE_END) {
+        return 0;
+    }
+    let r = ONE - min(abs(bl_fbm(t, BLS_MOUNTAINS, x, z, BL_GLACIER_WIDTH, 4u) * 2), ONE);
+    if (r >= BL_GLACIER_SIDE) {
+        return 0;
+    }
+    let ice = ramp(cold, BL_GLACIER_SNOUT, BL_GLACIER_WHOLE);
+    let r2 = (r * r) >> 12u;
+    var thick = 0;
+    if (ice > 0 && r < BL_GLACIER_FILL) {
+        let hills = ((bl_fbm(t, BLS_HILLS, x, z, BL_GLACIER_HILLS, 4u) * BL_GLACIER_HEIGHT) >> 12u) / 7;
+        let top = BL_GLACIER_THICK - ((r2 * BL_GLACIER_THIN) >> 12u);
+        let fill = ((rise * (top - hills)) >> 12u) - erosion;
+        thick = (ice * max(fill, 0)) >> 12u;
+        if (thick > BL_GLACIER_CREVASSE_THICK && abs(bl_fbm(t, BLS_CREVASSES, x, z, BL_GLACIER_CREVASSE_SCALE, 2u)) < BL_GLACIER_CREVASSE_WIDTH) {
+            thick -= BL_GLACIER_CREVASSE_DEPTH;
+        }
+    }
+    let side = (bl_tent(r, BL_GLACIER_FILL, BL_GLACIER_SIDE) * ice) >> 12u;
+    let end = (bl_tent(cold, BL_GLACIER_SNOUT, BL_GLACIER_MORAINE_END) * ramp(r, BL_GLACIER_FILL, (BL_GLACIER_FILL * 3) / 4)) >> 12u;
+    let moraine = (((BL_GLACIER_MORAINE * max(side, end)) >> 12u) * rise) >> 12u;
+    return thick + moraine;
+}
+
+// ---- star dunes (`star_dunes::add`) ----
+
+// What the star dunes add at a column: its own cell's dune, the higher of its cone and nearest arm.
+fn bl_star_dune(t: u32, x: i32, z: i32) -> i32 {
+    if (bl_seed(t, BLS_STAR_DUNES_ON) == 0u) {
+        return 0;
+    }
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let cx = div_floor(bx, BL_STAR_CELL).x;
+    let cz = div_floor(bz, BL_STAR_CELL).x;
+    let h = hash(bl_seed(t, BLS_STAR_DUNES), cx, 0, cz);
+    if ((h & 4095u) >= u32(BL_STAR_CHANCE)) {
+        return 0;
+    }
+    let g = fmix(h);
+    let k = fmix(g);
+    let span = u32(BL_STAR_CELL - 2 * BL_STAR_REACH);
+    let px = cx * BL_STAR_CELL + BL_STAR_REACH + i32((h >> 12u) % span);
+    let pz = cz * BL_STAR_CELL + BL_STAR_REACH + i32(g % span);
+    let dx = bx - px;
+    let dz = bz - pz;
+    if (abs(dx) > BL_STAR_REACH || abs(dz) > BL_STAR_REACH || bl_area_star_dune(t, px * 16, pz * 16) < 2048) {
+        return 0;
+    }
+    var radius = BL_STAR_RADIUS_MIN + i32((g >> 12u) % u32(BL_STAR_RADIUS_SPAN));
+    let r16 = radius * 16;
+    let high = r16 * BL_STAR_HIGH_MIN / 128 + ((i32(k % 4096u) * (r16 * BL_STAR_HIGH_SPAN / 128)) >> 12u);
+    let diagonal = ((k >> 12u) & 1u) == 1u;
+    var u = dx;
+    var v = dz;
+    if (diagonal) {
+        radius = (radius * 181) >> 7u;
+        u = dx + dz;
+        v = dx - dz;
+    }
+    let a = abs(u);
+    let b = abs(v);
+    let r = max(a, b) + ((min(a, b) * 53) >> 7u);
+    var out = 0;
+    if (r < radius) {
+        let c = ONE - r * ONE / radius;
+        out = (high * ((c * c) >> 12u)) >> 12u;
+    }
+    var i = 0u;
+    var along = a;
+    var across = b;
+    if (a >= b) {
+        i = select(0u, 1u, u < 0);
+    } else {
+        i = select(2u, 3u, v < 0);
+        along = b;
+        across = a;
+    }
+    let share = BL_STAR_ARM_MIN + i32((k >> (13u + 4u * i)) & 15u) * BL_STAR_ARM_SPAN / 15;
+    let arm = radius * share / 128;
+    if (along < arm) {
+        let e = ONE - along * ONE / arm;
+        let width = ((radius * 58) >> 7u) * e / ONE + 4;
+        if (across < width) {
+            let s = ONE - across * ONE / width;
+            let crest = (high * ((e * e) >> 12u)) >> 12u;
+            out = max(out, (crest * s) >> 12u);
+        }
+    }
+    return out;
+}
+
+// ---- rift valleys (`rifts::cut`) ----
+
+fn bl_smooth(e: i32) -> i32 {
+    return (((e * e) >> 12u) * (3 * ONE - 2 * e)) >> 12u;
+}
+
+// What the rift valleys change at a column whose ground is `ground`.
+fn bl_rift(t: u32, x: i32, z: i32, ground: i32) -> i32 {
+    if (bl_seed(t, BLS_RIFTS_ON) == 0u) {
+        return 0;
+    }
+    let area = bl_area_rift(t, x, z);
+    if (area == 0) {
+        return 0;
+    }
+    let n = abs(bl_fbm(t, BLS_RIFTS, x, z, BL_RIFT_SIZE, 2u));
+    if (n >= BL_RIFT_SHOULDER) {
+        return 0;
+    }
+    let lift = (bl_smooth(ramp(n, BL_RIFT_SHOULDER, BL_RIFT_WALL)) * BL_RIFT_LIFT) >> 12u;
+    var d = lift;
+    if (n < BL_RIFT_WALL) {
+        let wall = bl_smooth(ramp(n, BL_RIFT_WALL, BL_RIFT_FLOOR));
+        let rise = ramp(bl_fbm(t, BLS_RIFT_FLOOR, x, z, BL_RIFT_FLOOR_SIZE, 1u), -BL_RIFT_FLOOR_SPREAD, BL_RIFT_FLOOR_SPREAD);
+        let floor = BL_RIFT_BOTTOM + ((rise * BL_RIFT_FLOOR_RISE) >> 12u);
+        let drop = min(floor - (ground + lift), 0);
+        d += (wall * drop) >> 12u;
+    }
+    return (d * area) >> 12u;
+}
+
+// ---- escarpments (`escarpments::add`) ----
+
+// What the escarpments add at a column: the plateau on the noise's high side, a step across the wall.
+fn bl_escarpment(t: u32, x: i32, z: i32) -> i32 {
+    if (bl_seed(t, BLS_ESCARPMENTS_ON) == 0u) {
+        return 0;
+    }
+    let area = bl_area_escarpment(t, x, z);
+    if (area == 0) {
+        return 0;
+    }
+    let n = bl_fbm(t, BLS_ESCARPMENTS, x, z, BL_ESCARP_SIZE, 3u);
+    if (n <= -BL_ESCARP_WALL) {
+        return 0;
+    }
+    let e = ramp(n, -BL_ESCARP_WALL, BL_ESCARP_WALL);
+    let step = (((e * e) >> 12u) * (3 * ONE - 2 * e)) >> 12u;
+    let tall = ramp(bl_fbm(t, BLS_ESCARP_TALL, x, z, BL_ESCARP_TALL_SIZE, 1u), -2048, 2048);
+    let high = BL_ESCARP_HIGH_MIN + ((tall * BL_ESCARP_HIGH_SPAN) >> 12u);
+    return (((step * high) >> 12u) * area) >> 12u;
+}
+
+// ---- drumlins and eskers (`drumlins::add`) ----
+
+// What the drumlins and eskers add at a column: its own cell's drumlin or an esker's ridge.
+fn bl_drumlins(t: u32, x: i32, z: i32) -> i32 {
+    if (bl_seed(t, BLS_DRUMLINS_ON) == 0u) {
+        return 0;
+    }
+    let area = bl_area_drumlin(t, x, z);
+    if (area == 0) {
+        return 0;
+    }
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    var hill = 0;
+    let cx = div_floor(bx, BL_DRUMLIN_CELL).x;
+    let cz = div_floor(bz, BL_DRUMLIN_CELL).x;
+    let h = hash(bl_seed(t, BLS_DRUMLINS), cx, 0, cz);
+    if ((h & 4095u) < u32(BL_DRUMLIN_CHANCE)) {
+        let g = fmix(h);
+        let k = fmix(g);
+        let span = u32(BL_DRUMLIN_CELL - 2 * BL_DRUMLIN_REACH);
+        let dx0 = cx * BL_DRUMLIN_CELL + BL_DRUMLIN_REACH + i32((h >> 12u) % span);
+        let dz0 = cz * BL_DRUMLIN_CELL + BL_DRUMLIN_REACH + i32(g % span);
+        let dx = bx - dx0;
+        let dz = bz - dz0;
+        if (abs(dx) <= BL_DRUMLIN_REACH && abs(dz) <= BL_DRUMLIN_REACH && bl_area_drumlin(t, dx0 * 16, dz0 * 16) >= 2048) {
+            var long = BL_DRUMLIN_LONG_MIN + i32((g >> 12u) % u32(BL_DRUMLIN_LONG_SPAN));
+            let share = BL_DRUMLIN_NARROW_MIN + ((i32(k % 4096u) * BL_DRUMLIN_NARROW_SPAN) >> 12u);
+            var narrow = max((long * share) >> 12u, 2);
+            let fh = hash(bl_seed(t, BLS_DRUMLIN_FLOW), div_floor(dx0, BL_DRUMLIN_FLOW).x, 0, div_floor(dz0, BL_DRUMLIN_FLOW).x);
+            let lie = (fh >> 8u) & 3u;
+            if (lie >= 2u) {
+                long = (long * 181) >> 7u;
+                narrow = (narrow * 181) >> 7u;
+            }
+            let high = BL_DRUMLIN_HIGH_MIN + ((i32((k >> 16u) % 4096u) * BL_DRUMLIN_HIGH_SPAN) >> 12u);
+            var u = dx;
+            var v = dz;
+            if (lie == 1u) {
+                u = dz;
+                v = dx;
+            } else if (lie == 2u) {
+                u = dx + dz;
+                v = dx - dz;
+            } else if (lie == 3u) {
+                u = dx - dz;
+                v = dx + dz;
+            }
+            if (u > 0) {
+                long = long * BL_DRUMLIN_TAIL;
+            }
+            if (abs(u) < long && abs(v) < narrow) {
+                let s = u * u * ONE / (long * long) + v * v * ONE / (narrow * narrow);
+                if (s < ONE) {
+                    let w = ONE - s;
+                    hill = (high * ((w * w) >> 12u)) >> 12u;
+                }
+            }
+        }
+    }
+    let n = abs(bl_fbm(t, BLS_ESKERS, x, z, BL_ESKER_SIZE, 2u));
+    var esker = 0;
+    if (n < BL_ESKER_WIDTH) {
+        let e = ramp(n, BL_ESKER_WIDTH, 0);
+        let sm = (((e * e) >> 12u) * (3 * ONE - 2 * e)) >> 12u;
+        esker = (((sm * BL_ESKER_HIGH) >> 12u) * area) >> 12u;
+    }
+    return max(hill, esker);
+}
+
+// ---- inselbergs (`inselbergs::add`) ----
+
+// What the inselbergs add at a column: its own cell's dome.
+fn bl_inselberg(t: u32, x: i32, z: i32) -> i32 {
+    if (bl_seed(t, BLS_INSELBERGS_ON) == 0u) {
+        return 0;
+    }
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let cx = div_floor(bx, BL_INSEL_CELL).x;
+    let cz = div_floor(bz, BL_INSEL_CELL).x;
+    let h = hash(bl_seed(t, BLS_INSELBERGS), cx, 0, cz);
+    if ((h & 4095u) >= u32(BL_INSEL_CHANCE)) {
+        return 0;
+    }
+    let g = fmix(h);
+    let k = fmix(g);
+    let span = u32(BL_INSEL_CELL - 2 * BL_INSEL_REACH);
+    let ix = cx * BL_INSEL_CELL + BL_INSEL_REACH + i32((h >> 12u) % span);
+    let iz = cz * BL_INSEL_CELL + BL_INSEL_REACH + i32(g % span);
+    let dx = bx - ix;
+    let dz = bz - iz;
+    if (abs(dx) > BL_INSEL_REACH || abs(dz) > BL_INSEL_REACH) {
+        return 0;
+    }
+    var long = BL_INSEL_LONG_MIN + i32((g >> 12u) % u32(BL_INSEL_LONG_SPAN));
+    let share = BL_INSEL_NARROW_MIN + ((i32(k % 4096u) * BL_INSEL_NARROW_SPAN) >> 12u);
+    var narrow = (long * share) >> 12u;
+    let lie = (k >> 12u) & 3u;
+    if (lie >= 2u) {
+        long = (long * 181) >> 7u;
+        narrow = (narrow * 181) >> 7u;
+    }
+    var u = dx;
+    var v = dz;
+    if (lie == 1u) {
+        u = dz;
+        v = dx;
+    } else if (lie == 2u) {
+        u = dx + dz;
+        v = dx - dz;
+    } else if (lie == 3u) {
+        u = dx - dz;
+        v = dx + dz;
+    }
+    if (abs(u) >= long || abs(v) >= narrow) {
+        return 0;
+    }
+    let s = u * u * ONE / (long * long) + v * v * ONE / (narrow * narrow);
+    if (s >= ONE || bl_area_inselberg(t, ix * 16, iz * 16) < 2048) {
+        return 0;
+    }
+    let high = BL_INSEL_HIGH_MIN + ((i32((k >> 16u) % 4096u) * BL_INSEL_HIGH_SPAN) >> 12u);
+    let s3 = (((s * s) >> 12u) * s) >> 12u;
+    var up = (high * (ONE - s3)) >> 12u;
+    if (s > BL_INSEL_SIDE) {
+        let n = abs(bl_fbm(t, BLS_INSEL_GULLIES, x, z, BL_INSEL_GULLY_SIZE, 1u));
+        let cut = ramp(n, BL_INSEL_GULLY, 0);
+        up -= (((cut * BL_INSEL_GULLY_DEPTH) >> 12u) * s) >> 12u;
+    }
+    return max(up, 0);
+}
+
+// ---- atolls (`atolls::add`) ----
+
+// What the atolls change at a column whose ground is `ground`: its own cell's atoll.
+fn bl_atoll(t: u32, x: i32, z: i32, ground: i32) -> i32 {
+    if (bl_seed(t, BLS_ATOLLS_ON) == 0u) {
+        return 0;
+    }
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let cx = div_floor(bx, BL_ATOLL_CELL).x;
+    let cz = div_floor(bz, BL_ATOLL_CELL).x;
+    let h = hash(bl_seed(t, BLS_ATOLLS), cx, 0, cz);
+    if ((h & 4095u) >= u32(BL_ATOLL_CHANCE)) {
+        return 0;
+    }
+    let g = fmix(h);
+    let margin = BL_ATOLL_R_MAX + BL_ATOLL_SLOPE + 2;
+    let span = u32(BL_ATOLL_CELL - 2 * margin);
+    let ax = cx * BL_ATOLL_CELL + margin + i32((h >> 12u) % span);
+    let az = cz * BL_ATOLL_CELL + margin + i32(g % span);
+    let r = BL_ATOLL_R_MIN + i32((g >> 12u) % u32(BL_ATOLL_R_MAX - BL_ATOLL_R_MIN + 1));
+    let d2 = (bx - ax) * (bx - ax) + (bz - az) * (bz - az);
+    let inner = r - BL_ATOLL_RING;
+    let foot = r + BL_ATOLL_SLOPE;
+    if (d2 > foot * foot || bl_area_atoll(t, ax * 16, az * 16) < 2048) {
+        return 0;
+    }
+    if (d2 <= inner * inner) {
+        return BL_ATOLL_LAGOON - ground;
+    }
+    if (d2 <= r * r) {
+        let n = bl_fbm(t, BLS_ATOLL_CHANNELS, x, z, BL_ATOLL_CHANNEL_SIZE, 1u);
+        if (n > BL_ATOLL_CHANNELS) {
+            return BL_ATOLL_CHANNEL - ground;
+        }
+        return BL_ATOLL_ISLE - ground;
+    }
+    let u = (d2 - r * r) * ONE / (foot * foot - r * r);
+    return ((BL_ATOLL_RIM - ground) * (ONE - u)) >> 12u;
+}
+
+// ---- hoodoos (`hoodoos::add`) ----
+
+// What the hoodoos add at a column: its own cell's spire's shaft or skirt.
+fn bl_hoodoo(t: u32, x: i32, z: i32) -> i32 {
+    if (bl_seed(t, BLS_HOODOOS_ON) == 0u) {
+        return 0;
+    }
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let cx = div_floor(bx, BL_HOODOO_CELL).x;
+    let cz = div_floor(bz, BL_HOODOO_CELL).x;
+    let h = hash(bl_seed(t, BLS_HOODOOS), cx, 0, cz);
+    if ((h & 4095u) >= u32(BL_HOODOO_CHANCE)) {
+        return 0;
+    }
+    let g = fmix(h);
+    let margin = BL_HOODOO_R_MAX + 2;
+    let span = u32(BL_HOODOO_CELL - 2 * margin);
+    let sx = cx * BL_HOODOO_CELL + margin + i32((h >> 12u) % span);
+    let sz = cz * BL_HOODOO_CELL + margin + i32(g % span);
+    let r = BL_HOODOO_R_MIN + i32((g >> 12u) % u32(BL_HOODOO_R_MAX - BL_HOODOO_R_MIN + 1));
+    let d2 = (bx - sx) * (bx - sx) + (bz - sz) * (bz - sz);
+    let skirt = r + 1;
+    if (d2 > skirt * skirt) {
+        return 0;
+    }
+    let a = bl_area_hoodoo(t, sx * 16, sz * 16);
+    if (a < 1024) {
+        return 0;
+    }
+    var high = BL_HOODOO_LOW + i32((g >> 20u) % u32(BL_HOODOO_SPAN));
+    if (d2 > r * r) {
+        high = high / 3;
+    }
+    return ((high * 16) * a) >> 12u;
+}
+
+// ---- sea stacks (`sea_stacks::add`) ----
+
+// What the sea stacks add at a column whose ground is `ground`: its own cell's stack only.
+fn bl_sea_stack(t: u32, x: i32, z: i32, ground: i32) -> i32 {
+    if (bl_seed(t, BLS_SEA_STACKS_ON) == 0u) {
+        return 0;
+    }
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let cx = div_floor(bx, BL_STACK_CELL).x;
+    let cz = div_floor(bz, BL_STACK_CELL).x;
+    let h = hash(bl_seed(t, BLS_SEA_STACKS), cx, 0, cz);
+    if ((h & 4095u) >= u32(BL_STACK_CHANCE)) {
+        return 0;
+    }
+    let g = fmix(h);
+    let margin = BL_STACK_R_MAX + 1;
+    let span = u32(BL_STACK_CELL - 2 * margin);
+    let sx = cx * BL_STACK_CELL + margin + i32((h >> 12u) % span);
+    let sz = cz * BL_STACK_CELL + margin + i32(g % span);
+    let r = BL_STACK_R_MIN + i32((g >> 12u) % u32(BL_STACK_R_MAX - BL_STACK_R_MIN + 1));
+    let d2 = (bx - sx) * (bx - sx) + (bz - sz) * (bz - sz);
+    if (d2 > r * r || bl_area_sea_stack(t, sx * 16, sz * 16) < 2048) {
+        return 0;
+    }
+    let top = BL_STACK_TOP_MIN + i32((g >> 20u) % u32(BL_STACK_TOP_SPAN));
+    let cap = d2 * BL_STACK_CAP / (r * r);
+    return max((top - cap) * 16 - ground, 0);
+}
+
+// ---- basalt coasts (`basalt_coast::add`) ----
+
+// What the basalt coast adds at a column whose ground is `ground`.
+fn bl_basalt(t: u32, x: i32, z: i32, ground: i32) -> i32 {
+    if (bl_seed(t, BLS_BASALT_ON) == 0u) {
+        return 0;
+    }
+    let a = bl_area_basalt(t, x, z);
+    if (a == 0) {
+        return 0;
+    }
+    let k = ramp(bl_continent(t, x, z), 0, BL_BASALT_CLIFF_TO);
+    let cliff = (k * BL_BASALT_CLIFF) >> 12u;
+    let fill = max(BL_BASALT_SHELF - ground, 0);
+    let cz = (z >> 4u) >> 1u;
+    let cx = ((x >> 4u) + (cz & 1)) >> 1u;
+    let step = i32((hash(bl_seed(t, BLS_BASALT_COLUMNS), cx, 0, cz) >> 16u) % u32(BL_BASALT_STEPS));
+    return ((cliff + fill + step * 16) * a) >> 12u;
+}
+
+// ---- salt flats (`salt_flats::flatten`) ----
+
+// What the salt flats change at a column whose ground is `ground`.
+fn bl_salt_flat(t: u32, x: i32, z: i32, ground: i32) -> i32 {
+    if (bl_seed(t, BLS_SALT_FLATS_ON) == 0u) {
+        return 0;
+    }
+    let a = bl_area_salt_flat(t, x, z);
+    if (a == 0) {
+        return 0;
+    }
+    let w = (((a * a) >> 12u) * (3 * ONE - 2 * a)) >> 12u;
+    var d = ((BL_SALT_LEVEL - ground) * w) >> 12u;
+    if (a == ONE) {
+        let n1 = abs(bl_fbm(t, BLS_SALT_CRACKS, x, z, BL_SALT_CRACK_SIZE, 1u));
+        let n2 = abs(bl_fbm(t, BLS_SALT_CRACKS_2, x, z, BL_SALT_CRACK_SIZE, 1u));
+        if (n1 < BL_SALT_CRACK || n2 < BL_SALT_CRACK) {
+            d += 16;
+        }
+    }
+    return d;
+}
+
+// ---- tepuis (`tepuis::add`) ----
+
+// What the tepuis add at a column.
+fn bl_tepui(t: u32, x: i32, z: i32) -> i32 {
+    if (bl_seed(t, BLS_TEPUIS_ON) == 0u) {
+        return 0;
+    }
+    let area = bl_area_tepui(t, x, z);
+    if (area == 0) {
+        return 0;
+    }
+    let n = bl_fbm(t, BLS_TEPUIS, x, z, BL_TEPUI_SIZE, 3u);
+    if (n <= BL_TEPUI_TALUS_FROM) {
+        return 0;
+    }
+    let wall = ramp(n, BL_TEPUI_FROM, BL_TEPUI_TOP_FROM);
+    let talus = ramp(n, BL_TEPUI_TALUS_FROM, BL_TEPUI_FROM);
+    let shape = (wall * (ONE - BL_TEPUI_SHARE) + talus * BL_TEPUI_SHARE) >> 12u;
+    let tall = ramp(bl_fbm(t, BLS_TEPUI_TALL, x, z, BL_TEPUI_TALL_SIZE, 1u), -2048, 2048);
+    let high = BL_TEPUI_LOW + ((tall * BL_TEPUI_SPAN) >> 12u);
+    var rough = 0;
+    if (wall != 0) {
+        let r = (bl_fbm(t, BLS_TEPUI_TOP, x, z, BL_TEPUI_ROUGH_SIZE, 2u) * BL_TEPUI_ROUGH) >> 12u;
+        rough = (r * wall) >> 12u;
+    }
+    return ((((shape * high) >> 12u) + rough) * area) >> 12u;
+}
+
+// ---- fjords (`fjords::cut`) ----
+
+// What the fjords take from a column whose ground is `ground`.
+fn bl_fjord(t: u32, x: i32, z: i32, ground: i32) -> i32 {
+    if (bl_seed(t, BLS_FJORDS_ON) == 0u) {
+        return 0;
+    }
+    let area = bl_area_fjord(t, x, z);
+    if (area == 0) {
+        return 0;
+    }
+    let n = abs(bl_fbm(t, BLS_FJORDS, x, z, BL_FJORD_SCALE, 2u));
+    if (n >= BL_FJORD_WALL) {
+        return 0;
+    }
+    let inland = ramp(bl_continent(t, x, z), BL_FJORD_INLAND_FROM, BL_FJORD_INLAND_TO);
+    let drop = BL_FJORD_FLOOR + ((inland * BL_FJORD_RISE) >> 12u) - ground;
+    if (drop >= 0) {
+        return 0;
+    }
+    var m = ONE;
+    if (n > BL_FJORD_CORE) {
+        let u = ramp(n, BL_FJORD_WALL, BL_FJORD_CORE);
+        m = (((u * u) >> 12u) * (3 * ONE - 2 * u)) >> 12u;
+    }
+    let s = (m * area) >> 12u;
+    return (s * drop) >> 12u;
+}
+
 fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let mesa = bl_mesa(t, x, z);
     // terrain-wins: the erosion (`erosion.wgsl`), when the world has it (`BLS_EROSION_ON`).
@@ -728,7 +1334,18 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     if (bl_seed(t, BLS_EROSION_ON) != 0u) {
         erosion = bl_erode(t, x, z, below + mesa);
     }
-    let base = below + mesa + erosion;
+    let flat = below + mesa + erosion;
+    let volcano = bl_volcanoes(t, x, z, flat);
+    let glacier = bl_glacier(t, x, z, below + mesa, erosion);
+    let tepui = bl_tepui(t, x, z);
+    let hoodoo = bl_hoodoo(t, x, z) + bl_inselberg(t, x, z) + bl_drumlins(t, x, z) + bl_escarpment(t, x, z) + bl_star_dune(t, x, z);
+    let salt = bl_salt_flat(t, x, z, flat + volcano + glacier + tepui + hoodoo);
+    let basalt = bl_basalt(t, x, z, flat + volcano + glacier + tepui + salt);
+    let pillar = bl_sea_stack(t, x, z, flat + volcano + glacier + tepui + salt + basalt);
+    let atoll = bl_atoll(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo);
+    let rift = bl_rift(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll);
+    let fjord = bl_fjord(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll + rift);
+    let base = flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll + rift + fjord;
     let canyons = bl_canyon_cut(t, x, z, base);
     var karst = bl_karst_sink(t, x, z, base);
     if (bl_area_karst(t, x, z) != 0) {
@@ -746,5 +1363,5 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let before = land + rivers + craters;
     let tarns = bl_tarns(t, x, z, before);
     let streams = bl_streams(t, x, z, before + tarns);
-    return mesa + erosion + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
+    return mesa + erosion + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll + rift + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
 }
