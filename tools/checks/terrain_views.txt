@@ -1,0 +1,65 @@
+# Disposable Vista250 copy. Omit --animate-script to pin shader time.
+# Static pairs characterize residual changes from simulation and temporal effects.
+chat /tk mode spectator
+loaded
+until warmed within 600
+chat /rule core:mob_spawning 0
+chat /rule base:mc_leaf_colours on
+chat /season summer 8
+chat /tk mode spectator
+set_config core:fov 70
+chat /weather clear 99999
+chat /time set 7000
+chat /tp 942.5 320 22.5
+wait 2
+loaded
+look 270 -18
+lod_settled 240
+until warmed within 600
+wait 3
+shot terrain-vista-a.png
+wait 1
+shot terrain-vista-b.png
+set_config core:fov 30
+look 270 -7
+wait 3
+shot terrain-zoom-a.png
+wait 1
+shot terrain-zoom-b.png
+set_config core:fov 70
+look 270 -18
+wait 2
+rec terrain pan begin
+glide 90 -12 8
+rec terrain pan end
+wait 2
+shot terrain-reverse-a.png
+wait 1
+shot terrain-reverse-b.png
+glide 270 -18 4
+chat /time set 7000
+wait 2
+via 1602.5 226 22.5 270 -23
+via 2262.5 230 22.5 270 -7
+via 2922.5 310 22.5 270 -35
+via 3582.5 252 22.5 270 -17
+rec terrain outbound begin
+travel 12 linear
+rec terrain outbound end
+rec terrain turn begin
+glide 90 -9 3
+rec terrain turn end
+via 2678.5 274 -198 107 -36
+via 1764.5 374 -128 88 -40
+via 942.5 320 22.5 82 -13
+rec terrain return begin
+travel 12 linear
+rec terrain return end
+look 270 -18
+lod_settled 240
+chat /time set 7000
+wait 3
+shot terrain-return-a.png
+wait 1
+shot terrain-return-b.png
+quit

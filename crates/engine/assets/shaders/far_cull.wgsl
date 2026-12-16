@@ -133,12 +133,25 @@ fn emit_run(t: Tile, layer: u32, kind: u32, s: u32, len: u32) {
     atomicAdd(&sums[FAR_SUMS_BUCKETS + 2u * bucket + 1u], len);
 }
 
-// The boxes contain the whole generating solid. Expand again for the
+// Both encodings enclose the drawn faces. Expand again for the
 // 1/8-block bias, jitter and roundoff. Depth tests retain camera motion
 // padding and abandon off-screen or near-plane crossings as for tiles.
 fn cluster_hidden(i: u32, j: u32, side: u32, base: vec3<i32>, frac: vec3<f32>, refine: bool) -> bool {
-    let packed = table[i].clusters[j];
-    return bounds_hidden(vec3(packed[0], packed[1], packed[2]), side, base, frac, refine, true);
+    // FarEntry.pad stores a signed Y origin and a positive step in packed mode.
+    let q = table[i].pad;
+    let packed = table[i].clusters[select(j, j / 2u, q != 0u)];
+    let w = vec3(packed[0], packed[1], packed[2]);
+    if q == 0u {
+        return bounds_hidden(w, side, base, frac, refine, true);
+    }
+    // Decode the same conservative intervals as far_table::clusters.
+    let pair = w >> vec3((j & 1u) * 16u);
+    let sx = max(1, table[i].size / 128);
+    let step_size = vec3(sx, i32(q >> 16u), sx);
+    let anchor = base + vec3(-32 * sx, bitcast<i32>(q << 16u) >> 16u, -32 * sx);
+    let low = anchor + vec3<i32>(pair & vec3(255u)) * step_size;
+    let high = anchor + vec3<i32>((pair >> vec3(8u)) & vec3(255u)) * step_size;
+    return box_hidden(vec3<f32>(low) - frac, vec3<f32>(high) - frac, side, refine, true);
 }
 
 fn bounds_hidden(w: vec3<u32>, side: u32, base: vec3<i32>, frac: vec3<f32>, refine: bool, depth: bool) -> bool {
@@ -146,6 +159,10 @@ fn bounds_hidden(w: vec3<u32>, side: u32, base: vec3<i32>, frac: vec3<f32>, refi
     let b = bitcast<vec3<i32>>(w) >> vec3(16u);
     let lo = vec3<f32>(base + a) - frac;
     let hi = vec3<f32>(base + b) - frac;
+    return box_hidden(lo, hi, side, refine, depth);
+}
+
+fn box_hidden(lo: vec3<f32>, hi: vec3<f32>, side: u32, refine: bool, depth: bool) -> bool {
     // Apply the tile's facing test to the tighter box only for a single
     // normal. Mixed ranges (6) and eye-plane crossings stay conservative.
     if side < 6u {
@@ -266,7 +283,8 @@ fn far_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     // The regular box test still handles the near handoff and moving foliage.
     let refine = box_ok && ground == 6u && (far.flags & FAR_REFINE) != 0u;
     t.hidden = (far.flags & FAR_CHECK) == 0u && hidden_box(vec3<f32>(b_lo) - frac, vec3<f32>(b_hi) - frac, refine);
-    if !t.hidden && !covered && ground == 6u && e.cluster_stride > 0u && (far.flags & FAR_CLUSTERS) != 0u {
+    let split_end = ground == 7u && !near_cubes && e.pad != 0u;
+    if !t.hidden && !covered && (ground == 6u || split_end) && e.cluster_stride > 0u && (far.flags & FAR_CLUSTERS) != 0u {
         t.first = e.offset;
         t.stride = e.cluster_stride;
         // Descend only into children intersecting a drawable side.
@@ -277,7 +295,7 @@ fn far_cull(@builtin(global_invocation_id) id: vec3<u32>) {
             if seen[r] && n > 0u {
                 let first = t.count / t.stride;
                 let last = (t.count + n - 1u) / t.stride;
-                candidates |= ((2u << last) - (1u << first));
+                candidates |= (0xffffffffu >> (31u - last)) & (0xffffffffu << first);
             }
             t.count += n;
         }
@@ -297,6 +315,13 @@ fn far_cull(@builtin(global_invocation_id) id: vec3<u32>) {
             if cluster_hidden(i, j, select(6u, rank, single), base, frac, refine) {
                 t.skip |= 1u << j;
             }
+        }
+        // A disjoint hole can add one indirect command. Keep the original
+        // page allocation even for 32 alternating visible and hidden groups.
+        // End tiles here have at most three original runs (six ALWAYS sides).
+        let extra = select(8u, 3u, split_end);
+        if countOneBits(t.skip & ~(t.skip << 1u)) > extra {
+            t.skip = 0u;
         }
     }
     // Its ground: `ALWAYS` by side then `BESIDE_CUBES` by side (seen there only near the cubes), runs of

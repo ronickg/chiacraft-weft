@@ -1219,6 +1219,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:rc_reuse_cells", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // Finer visibility inside dense, rigid terrain runs on indirect-count backends.
         number("core:far_clusters", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
+        // Choose tighter packed bounds for dense ground at tile upload.
+        number("core:far_cluster_detail", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // Test the actual rotating forest bounds against the current frustum.
         number("core:far_forest_bounds", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // Refine ambiguous depth cells for settled terrain only.
