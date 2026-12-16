@@ -865,6 +865,76 @@ fn bl_glacier(t: u32, x: i32, z: i32, under: i32, erosion: i32) -> i32 {
     return thick + moraine;
 }
 
+// ---- drumlins and eskers (`drumlins::add`) ----
+
+// What the drumlins and eskers add at a column: its own cell's drumlin or an esker's ridge.
+fn bl_drumlins(t: u32, x: i32, z: i32) -> i32 {
+    if (bl_seed(t, BLS_DRUMLINS_ON) == 0u) {
+        return 0;
+    }
+    let area = bl_area_drumlin(t, x, z);
+    if (area == 0) {
+        return 0;
+    }
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    var hill = 0;
+    let cx = div_floor(bx, BL_DRUMLIN_CELL).x;
+    let cz = div_floor(bz, BL_DRUMLIN_CELL).x;
+    let h = hash(bl_seed(t, BLS_DRUMLINS), cx, 0, cz);
+    if ((h & 4095u) < u32(BL_DRUMLIN_CHANCE)) {
+        let g = fmix(h);
+        let k = fmix(g);
+        let span = u32(BL_DRUMLIN_CELL - 2 * BL_DRUMLIN_REACH);
+        let dx0 = cx * BL_DRUMLIN_CELL + BL_DRUMLIN_REACH + i32((h >> 12u) % span);
+        let dz0 = cz * BL_DRUMLIN_CELL + BL_DRUMLIN_REACH + i32(g % span);
+        let dx = bx - dx0;
+        let dz = bz - dz0;
+        if (abs(dx) <= BL_DRUMLIN_REACH && abs(dz) <= BL_DRUMLIN_REACH && bl_area_drumlin(t, dx0 * 16, dz0 * 16) >= 2048) {
+            var long = BL_DRUMLIN_LONG_MIN + i32((g >> 12u) % u32(BL_DRUMLIN_LONG_SPAN));
+            let share = BL_DRUMLIN_NARROW_MIN + ((i32(k % 4096u) * BL_DRUMLIN_NARROW_SPAN) >> 12u);
+            var narrow = max((long * share) >> 12u, 2);
+            let fh = hash(bl_seed(t, BLS_DRUMLIN_FLOW), div_floor(dx0, BL_DRUMLIN_FLOW).x, 0, div_floor(dz0, BL_DRUMLIN_FLOW).x);
+            let lie = (fh >> 8u) & 3u;
+            if (lie >= 2u) {
+                long = (long * 181) >> 7u;
+                narrow = (narrow * 181) >> 7u;
+            }
+            let high = BL_DRUMLIN_HIGH_MIN + ((i32((k >> 16u) % 4096u) * BL_DRUMLIN_HIGH_SPAN) >> 12u);
+            var u = dx;
+            var v = dz;
+            if (lie == 1u) {
+                u = dz;
+                v = dx;
+            } else if (lie == 2u) {
+                u = dx + dz;
+                v = dx - dz;
+            } else if (lie == 3u) {
+                u = dx - dz;
+                v = dx + dz;
+            }
+            if (u > 0) {
+                long = long * BL_DRUMLIN_TAIL;
+            }
+            if (abs(u) < long && abs(v) < narrow) {
+                let s = u * u * ONE / (long * long) + v * v * ONE / (narrow * narrow);
+                if (s < ONE) {
+                    let w = ONE - s;
+                    hill = (high * ((w * w) >> 12u)) >> 12u;
+                }
+            }
+        }
+    }
+    let n = abs(bl_fbm(t, BLS_ESKERS, x, z, BL_ESKER_SIZE, 2u));
+    var esker = 0;
+    if (n < BL_ESKER_WIDTH) {
+        let e = ramp(n, BL_ESKER_WIDTH, 0);
+        let sm = (((e * e) >> 12u) * (3 * ONE - 2 * e)) >> 12u;
+        esker = (((sm * BL_ESKER_HIGH) >> 12u) * area) >> 12u;
+    }
+    return max(hill, esker);
+}
+
 // ---- inselbergs (`inselbergs::add`) ----
 
 // What the inselbergs add at a column: its own cell's dome.
@@ -1150,7 +1220,7 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let salt = bl_salt_flat(t, x, z, flat + volcano + glacier + tepui);
     let basalt = bl_basalt(t, x, z, flat + volcano + glacier + tepui + salt);
     let pillar = bl_sea_stack(t, x, z, flat + volcano + glacier + tepui + salt + basalt);
-    let hoodoo = bl_hoodoo(t, x, z) + bl_inselberg(t, x, z);
+    let hoodoo = bl_hoodoo(t, x, z) + bl_inselberg(t, x, z) + bl_drumlins(t, x, z);
     let atoll = bl_atoll(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo);
     let fjord = bl_fjord(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll);
     let base = flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll + fjord;

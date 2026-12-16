@@ -249,6 +249,16 @@ gullies 3 deep along a small noise's zero lines. Faces the striped strata. In `b
 `customs` and the GPU twin `bl_inselberg`; setting `base:inselbergs`. Later: clusters of
 smaller domes (Kata Tjuta), waterholes at their foot.
 
+### 14. Drumlins and eskers (built 12-15, code only, not run)
+
+The old ice sheets' marks on the cool lowlands (the taiga's band and a little warmer, inland, in
+patches of a 1500-block noise). Drumlins in swarms: one per 140-block cell kept at 0.8 by its
+hash (no table), smooth ovals 5 to 12 high, blunt where the ice came from and tapering twice as
+far where it went, all lying one of four ways over each 3000-block square. Eskers: ridges 5 high
+winding along a 400-block noise's zero lines, rounded across. The land's own ground on both (a
+gravel rule on the eskers could not know the setting). In `base_ground`, `customs` and the GPU
+twin `bl_drumlins`; setting `base:drumlins`. Later: kettle lakes between them, erratic boulders.
+
 ## Order and checks
 
 1. Volcano height + surface + crater lava + fountain/plume, settings; check

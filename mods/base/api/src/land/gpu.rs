@@ -29,7 +29,7 @@ pub const ENTRY: &str = "bl_land";
 
 /// The noises the WGSL asks for, each one's seed in the table's header (`BLS_<name>`): the
 /// climate fields, the custom features' own, and the areas' (`area_salts`).
-const SALTS: [(&str, u64); 37] = [
+const SALTS: [(&str, u64); 41] = [
     ("CONTINENT", fixed::salt::CONTINENT),
     ("TEMPERATURE", fixed::salt::TEMPERATURE),
     ("HUMIDITY", fixed::salt::HUMIDITY),
@@ -68,10 +68,14 @@ const SALTS: [(&str, u64); 37] = [
     ("ATOLL_CHANNELS", salt::ATOLL_CHANNELS),
     ("INSELBERGS", salt::INSELBERGS),
     ("INSEL_GULLIES", salt::INSEL_GULLIES),
+    ("DRUMLIN_AREA", salt::DRUMLIN_AREA),
+    ("DRUMLINS", salt::DRUMLINS),
+    ("DRUMLIN_FLOW", salt::DRUMLIN_FLOW),
+    ("ESKERS", salt::ESKERS),
 ];
 
 /// The areas the WGSL asks for (`bl_area_<name>`).
-const AREAS: [(&str, Area); 15] = [
+const AREAS: [(&str, Area); 16] = [
     ("mesa", MESA_AREA),
     ("canyon", CANYON_AREA),
     ("karst", KARST_AREA),
@@ -88,6 +92,7 @@ const AREAS: [(&str, Area); 15] = [
     ("hoodoo", super::HOODOO_AREA),
     ("atoll", super::ATOLL_AREA),
     ("inselberg", super::INSEL_AREA),
+    ("drumlin", super::DRUMLIN_AREA),
 ];
 
 /// The table's sections, each a word in the header (after its first, which holds where its seeds
@@ -138,6 +143,7 @@ pub fn source() -> String {
     let _ = writeln!(s, "const BLS_HOODOOS_ON: u32 = {}u;", all.len() + 7);
     let _ = writeln!(s, "const BLS_ATOLLS_ON: u32 = {}u;", all.len() + 8);
     let _ = writeln!(s, "const BLS_INSELBERGS_ON: u32 = {}u;", all.len() + 9);
+    let _ = writeln!(s, "const BLS_DRUMLINS_ON: u32 = {}u;", all.len() + 10);
     for (i, name) in SECTIONS.iter().enumerate() {
         let _ = writeln!(s, "const BLT_{name}: u32 = {}u;", 1 + i);
     }
@@ -314,6 +320,20 @@ pub fn source() -> String {
         ("INSEL_GULLY", q12(super::INSEL_GULLY)),
         ("INSEL_GULLY_SIZE", q4(super::INSEL_GULLY_SIZE)),
         ("INSEL_GULLY_DEPTH", q4(super::INSEL_GULLY_DEPTH)),
+        ("DRUMLIN_CELL", super::DRUMLIN_CELL),
+        ("DRUMLIN_CHANCE", q12(super::DRUMLIN_CHANCE)),
+        ("DRUMLIN_REACH", super::drumlins::reach()),
+        ("DRUMLIN_LONG_MIN", super::DRUMLIN_LONG.0),
+        ("DRUMLIN_LONG_SPAN", super::DRUMLIN_LONG.1 - super::DRUMLIN_LONG.0 + 1),
+        ("DRUMLIN_NARROW_MIN", q12(super::DRUMLIN_NARROW.0)),
+        ("DRUMLIN_NARROW_SPAN", q12(super::DRUMLIN_NARROW.1) - q12(super::DRUMLIN_NARROW.0)),
+        ("DRUMLIN_TAIL", super::DRUMLIN_TAIL),
+        ("DRUMLIN_HIGH_MIN", q4(super::DRUMLIN_HIGH.0 as f64)),
+        ("DRUMLIN_HIGH_SPAN", q4((super::DRUMLIN_HIGH.1 - super::DRUMLIN_HIGH.0) as f64)),
+        ("DRUMLIN_FLOW", super::DRUMLIN_FLOW),
+        ("ESKER_SIZE", q4(super::ESKER_SIZE)),
+        ("ESKER_WIDTH", q12(super::ESKER_WIDTH)),
+        ("ESKER_HIGH", q4(super::ESKER_HIGH)),
     ];
     for (name, v) in consts {
         let _ = writeln!(s, "const BL_{name}: i32 = {v};");
@@ -422,6 +442,7 @@ fn seeds(f: &Fields, out: &mut Vec<i32>) {
     out.push(super::hoodoos::on() as i32);
     out.push(super::atolls::on() as i32);
     out.push(super::inselbergs::on() as i32);
+    out.push(super::drumlins::on() as i32);
 }
 
 /// The sections of the table at `start` (its header written, each section's start word 0) for

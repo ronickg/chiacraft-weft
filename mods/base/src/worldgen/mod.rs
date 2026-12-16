@@ -106,6 +106,11 @@ pub fn register(r: &mut Registry) {
         .bool(true)
         .world();
     base_api::land::inselbergs::in_game();
+    // Drumlins and eskers (step 14): the old ice sheets' hills on the cool lowlands, on by default.
+    r.config(&base_api::land::drumlins::DRUMLINS)
+        .bool(true)
+        .world();
+    base_api::land::drumlins::in_game();
     // Tags say what a biome is (spawning, decoration and mods ask these, not names).
     let (grass, foliage, water) = (&tints::GRASS, &tints::FOLIAGE, &tints::WATER);
     r.biome(&PLAINS)

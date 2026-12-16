@@ -42,6 +42,7 @@ pub mod sea_stacks;
 pub mod hoodoos;
 pub mod atolls;
 pub mod inselbergs;
+pub mod drumlins;
 pub mod geothermal;
 pub mod glaciers;
 pub mod gpu;
@@ -131,6 +132,10 @@ pub mod salt {
     pub const ATOLL_CHANNELS: u64 = 0x7036;
     pub const INSELBERGS: u64 = 0x7037;
     pub const INSEL_GULLIES: u64 = 0x7038;
+    pub const DRUMLIN_AREA: u64 = 0x7039;
+    pub const DRUMLINS: u64 = 0x703A;
+    pub const DRUMLIN_FLOW: u64 = 0x703B;
+    pub const ESKERS: u64 = 0x703C;
 }
 
 /// One factor of where a feature applies: 0 at `from`, 1 at `to` (Q12 after `q12`).
@@ -1025,6 +1030,34 @@ pub const INSEL_HIGH: (i32, i32) = (60, 120);
 pub const INSEL_GULLY: f64 = 0.06;
 pub const INSEL_GULLY_SIZE: f64 = 14.0;
 pub const INSEL_GULLY_DEPTH: f64 = 3.0;
+/// Drumlins and eskers (`drumlins`; `notes/LAND_WONDERS.md`, step 14): on the cool lowlands, the
+/// taiga's and a little warmer (`DRUMLIN_AREA`: inland, in patches of a noise `DRUMLIN_SIZE`
+/// across over `DRUMLIN_FROM`). Drumlins one per `DRUMLIN_CELL` square at `DRUMLIN_CHANCE`, their
+/// blunt half `DRUMLIN_LONG` long and the tail `DRUMLIN_TAIL` times that, `DRUMLIN_NARROW` of the
+/// blunt half across, `DRUMLIN_HIGH` blocks high, lying the ice's way over each `DRUMLIN_FLOW`
+/// square. Eskers `ESKER_HIGH` high along a noise's (`ESKER_SIZE` across) zero lines, out to
+/// `ESKER_WIDTH` of it (the land's own ground on them: a gravel rule could not know the setting).
+pub const DRUMLIN_SIZE: f64 = 1500.0;
+pub const DRUMLIN_FROM: f64 = 0.05;
+pub const DRUMLIN_AREA: Area = Area {
+    all: &[
+        Ramp::Temperature(TAIGA_BELOW + 0.14, TAIGA_BELOW + 0.08),
+        Ramp::Temperature(TAIGA_BELOW - 0.08, TAIGA_BELOW - 0.04),
+        Ramp::Continent(0.04, 0.1),
+        Ramp::Noise { salt: salt::DRUMLIN_AREA, scale: DRUMLIN_SIZE, from: DRUMLIN_FROM, to: DRUMLIN_FROM + 0.07 },
+    ],
+    not: false,
+};
+pub const DRUMLIN_CELL: i32 = 140;
+pub const DRUMLIN_CHANCE: f64 = 0.8;
+pub const DRUMLIN_LONG: (i32, i32) = (14, 30);
+pub const DRUMLIN_TAIL: i32 = 2;
+pub const DRUMLIN_NARROW: (f64, f64) = (0.35, 0.55);
+pub const DRUMLIN_HIGH: (i32, i32) = (5, 12);
+pub const DRUMLIN_FLOW: i32 = 3000;
+pub const ESKER_SIZE: f64 = 400.0;
+pub const ESKER_WIDTH: f64 = 0.012;
+pub const ESKER_HIGH: f64 = 5.0;
 
 /// The tropical forest's water (Ronald, 11-04: "A + C's giants + some B"; Plants' sheet): still
 /// water at the sea's level, the level the rivers and the sea hold, so it stays put: the ground
@@ -1360,6 +1393,7 @@ pub fn features() -> Vec<Landform> {
                 hoodoos::refresh();
                 atolls::refresh();
                 inselbergs::refresh();
+                drumlins::refresh();
                 customs(f, x, z)
             },
             |f, xs, zs, out| {
@@ -1374,6 +1408,7 @@ pub fn features() -> Vec<Landform> {
                 hoodoos::refresh();
                 atolls::refresh();
                 inselbergs::refresh();
+                drumlins::refresh();
                 customs_batch(f, xs, zs, out)
             },
         )
@@ -1389,6 +1424,7 @@ pub fn features() -> Vec<Landform> {
             hoodoos::refresh();
             atolls::refresh();
             inselbergs::refresh();
+            drumlins::refresh();
             match ask {
                 GpuAsk::Area(area) => gpu::tables(f, area, out),
                 GpuAsk::Groups(groups) => gpu::tables_groups(f, groups, out),
@@ -1771,7 +1807,7 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     // Sea stacks stand up out of the shallows off the cliffs.
     let stack = sea_stacks::add(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt);
     // Hoodoos stand on whatever ground the badlands have.
-    let hoodoo = hoodoos::add(&h) + inselbergs::add(&h);
+    let hoodoo = hoodoos::add(&h) + inselbergs::add(&h) + drumlins::add(&h);
     // Atolls rise out of the warm deep sea's floor.
     let atoll = atolls::add(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo);
     // The fjords cut through all of it to their floor under the sea (a glacier ends at them).
@@ -1808,7 +1844,7 @@ pub fn customs_batch(f: &Fields, xs: &[i32], zs: &[i32], out: &mut [i32]) {
 
 /// The ground before the karst towers (which stand on it, or rise out of the water over it):
 /// with the volcanoes, the glaciers, the tepuis, the salt flats, the basalt coasts, the sea stacks,
-/// the hoodoos, the inselbergs, the atolls and the fjords.
+/// the hoodoos, the inselbergs, the drumlins and eskers, the atolls and the fjords.
 fn base_ground(h: &Here) -> i32 {
     let under = base_under(h);
     let erosion = erosion::erode(h, || under);
@@ -1816,7 +1852,7 @@ fn base_ground(h: &Here) -> i32 {
     let raised = flat + volcanoes::add(h, || flat) + glaciers::add(h, || under, erosion) + tepuis::add(h);
     let raised = raised + salt_flats::flatten(h, || raised);
     let raised = raised + basalt_coast::add(h, || raised);
-    let raised = raised + sea_stacks::add(h, || raised) + hoodoos::add(h) + inselbergs::add(h);
+    let raised = raised + sea_stacks::add(h, || raised) + hoodoos::add(h) + inselbergs::add(h) + drumlins::add(h);
     let raised = raised + atolls::add(h, || raised);
     raised + fjords::cut(h, || raised)
 }
@@ -4166,6 +4202,53 @@ mod tests {
         assert!(seen >= 2, "{seen} inselbergs in 40 km");
         let wgsl = gpu::source();
         assert!(wgsl.contains("fn bl_inselberg") && wgsl.contains("BLS_INSELBERGS_ON"), "no inselberg twin on the GPU");
+    }
+
+    /// Drumlins lie in swarms the ice's way and eskers wind over the cool lowlands: somewhere in
+    /// 20 km a drumlin its full height at its middle, longer to its tail than to its blunt end,
+    /// and an esker's ridge; off takes them away. The GPU twin is in the land's shader.
+    #[test]
+    fn drumlins_lie_the_ice_way() {
+        let f = fields(1);
+        let (mut hills, mut ridges) = (0, 0);
+        let c = DRUMLIN_CELL;
+        for cz in (-10240 / c..10240 / c).step_by(3) {
+            for cx in (-10240 / c..10240 / c).step_by(3) {
+                let Some(d) = drumlins::drumlin(&f, cx, cz) else { continue };
+                if !drumlins::stands(&f, &d) {
+                    continue;
+                }
+                assert_eq!(drumlins::height(&d, d.x, d.z), d.high, "drumlin at {} {}", d.x, d.z);
+                // The tail: half its blunt length out on the positive side still stands higher
+                // than as far out on the blunt side.
+                let (ex, ez) = if d.lie == 1 { (0, 1) } else { (1, 0) };
+                let step = d.long / 2;
+                assert!(
+                    drumlins::height(&d, d.x + ex * step, d.z + ez * step) >= drumlins::height(&d, d.x - ex * step, d.z - ez * step),
+                    "drumlin at {} {}: blunt end the wrong way",
+                    d.x,
+                    d.z
+                );
+                let h = Here::new(&f, d.x * 16, d.z * 16);
+                let on = base_ground(&h);
+                drumlins::set_on(false);
+                let off = base_ground(&h);
+                drumlins::set_on(true);
+                assert!(on - off >= d.high, "drumlin at {} {}: {} over the land", d.x, d.z, (on - off) >> 4);
+                hills += 1;
+            }
+        }
+        for z in (-10240..10240).step_by(61) {
+            for x in (-10240..10240).step_by(59) {
+                let h = Here::new(&f, x * 16, z * 16);
+                if DRUMLIN_AREA.at(&h) == ONE && f.fbm(salt::ESKERS, x * 16, z * 16, q4(ESKER_SIZE), 2).abs() < q12(ESKER_WIDTH * 0.3) {
+                    ridges += 1;
+                }
+            }
+        }
+        assert!(hills >= 5 && ridges >= 1, "{hills} drumlins and {ridges} esker crests in 20 km");
+        let wgsl = gpu::source();
+        assert!(wgsl.contains("fn bl_drumlins") && wgsl.contains("BLS_DRUMLINS_ON"), "no drumlin twin on the GPU");
     }
 
     /// The volcanoes' twin on the GPU reads the same sites: their table words.
