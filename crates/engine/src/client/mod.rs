@@ -5920,7 +5920,7 @@ impl Client {
         self.storms.frame(gpu, storm_on, cam.pos, &self.world, &self.lod, field, sun, self.frame_dt);
         self.world_extent = (frame.width, frame.height);
         let reach = self.radiance_reach(pt);
-        self.radiance.frame(gpu, reach, cam.pos, &self.world, &self.sky.assets);
+        self.radiance.frame(gpu, early, reach, cam.pos, &self.world, &self.sky.assets);
         self.data_textures.frame(gpu);
         let mut scene = self.scene(&cam, frame);
         (scene.taa, scene.taa_prev, scene.taa_prev_inv) = self.taa_frame(&cam, frame);

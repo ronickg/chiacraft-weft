@@ -1388,6 +1388,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         number("core:ground_map", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // Experimental local diffuse light for raster shader packs. No preset enables it.
         number("core:radiance_cascades", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        // Opt-in compute solver, with the CPU path as reference and fallback.
+        number("core:rc_gpu", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         number("core:radiance_distance", ck::INT, 17.0, 9.0, 33.0, 4.0),
         // chiacraft (lod-ab 11-29, fast flight; no page, for A/B runs): far tiles asked nearest first,
         // and tiles not made yet split on the height envelope (`client::lod`), live.

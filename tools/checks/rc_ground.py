@@ -1,0 +1,109 @@
+"""Read a pair of 4K Ultra rc_ground.txt game traces. Output per-scene CSV."""
+import argparse
+import csv
+import math
+import re
+import sys
+from statistics import fmean, median
+
+SCENES = ("forest", "village", "cave", "rain")
+PROFILE = dict(width=3840, height=2160, view=32, lod=512, cap=0, vsync=0, pack=1,
+               plain=0, rt=0, reflect=0, pt=0, rc=1, reach=33, fg=0, dlss=0)
+
+
+def fields(line):
+    return dict(item.split("=", 1) for item in line.split() if "=" in item)
+
+
+def read(path, backend):
+    legs, frames, gpu, graphics = {}, {}, {}, {}
+    active = None
+    complete = False
+    with open(path, errors="replace") as trace:
+        for raw in trace:
+            line = re.sub(r"\x1b\[[0-9;]*m", "", raw)
+            if any(err in line for err in ("testkit: FAIL", "FAIL script", "lod NOT settled", "RC compute unavailable",
+                                           "RC buffers unavailable", "panicked at")):
+                raise ValueError(line.strip())
+            if "testkit: PASS " in line:
+                complete = True
+            if "REC rc " in line:
+                scene, edge = line.split("REC rc ", 1)[1].split()[:2]
+                if edge == "begin" and active is None and scene not in legs:
+                    active = scene
+                    legs[scene] = ([], [], [])
+                elif edge == "end" and active == scene:
+                    active = None
+                else:
+                    raise ValueError(line.strip())
+            elif "GRAPHICS1 " in line:
+                data = line.split("GRAPHICS1 ", 1)[1]
+                graphics[int(data.split()[0])] = fields(data)
+            elif "FLIGHT1 " in line:
+                data = line.split("FLIGHT1 ", 1)[1].split()
+                frame = int(data[0])
+                if active:
+                    legs[active][0].append(frame)
+                    frames[frame] = float(data[1])
+                # Query results on this line usually belong to an earlier submission.
+                if len(data) >= 16:
+                    gid = int(data[7])
+                    if gid in gpu:
+                        raise ValueError(f"duplicate GPU submission {gid}")
+                    timings = {}
+                    for value in data[16:]:
+                        name, ms = value.split("=", 1)
+                        timings[name] = timings.get(name, 0.0) + float(ms)
+                    gpu[gid] = (sum(map(float, data[8:16])), timings)
+            elif "RCSOLVE1 " in line:
+                update = fields(line)
+                if update["solver"] != backend or update["side"] != "72":
+                    raise ValueError(f"unexpected backend or atlas size in {line.strip()}")
+                if active:
+                    legs[active][1].append(update)
+            elif active and "RCSTALE1 " in line:
+                legs[active][2].append(line)
+    if not complete or active or tuple(legs) != SCENES:
+        raise ValueError(f"incomplete route in {path}")
+
+    legs["all"] = tuple([v for group in groups for v in group] for groups in zip(*legs.values()))
+    for scene, (ids, updates, stale) in legs.items():
+        if not updates or not ids or (scene != "all" and ids != list(range(ids[0], ids[-1]+1))):
+            raise ValueError(f"missing solves or frames in {scene}")
+        for i in ids:
+            if any(graphics[i].get(k) != str(v) for k, v in PROFILE.items()):
+                raise ValueError(f"unexpected settings on frame {i} in {scene}")
+        dt = sorted(frames[i] for i in ids)
+        count = len(dt)
+        if any(i not in gpu or "late_clouds" not in gpu[i][1] for i in ids):
+            raise ValueError(f"missing GPU timestamps in {scene}, check core:gpu_probes")
+        samples = [gpu[i][1]["rc_solve"] for i in ids if "rc_solve" in gpu[i][1]]
+        slow = [i for i in ids if frames[i] > 1000/60]
+        if bool(samples) != (backend == "gpu"):
+            raise ValueError(f"unexpected GPU timestamps in {scene}, check core:gpu_probes")
+        yield dict(backend=backend, scene=scene, frames=count, seconds=sum(dt)/1000,
+                   fps=1000/fmean(dt), low_fps=1000/fmean(dt[-math.ceil(count/100):]),
+                   p99_ms=dt[math.ceil(.99*count)-1], worst_ms=dt[-1],
+                   over_60_budget=len(slow),
+                   bound_pct=100*sum(int(graphics[i]["bound"]) for i in ids)/count,
+                   updates=len(updates), stale=len(stale),
+                   worker_ms=median(int(u["worker_us"]) for u in updates)/1000,
+                   host_ms=median(int(u["host_us"]) for u in updates)/1000,
+                   upload_mib=median(int(u["bytes"]) for u in updates)/(1024**2),
+                   gpu_mean_ms=fmean(gpu[i][0] for i in ids),
+                   gpu_updates=len(samples), gpu_solve_ms=median(samples) if samples else "",
+                   clouds_ms=fmean(gpu[i][1]["late_clouds"] for i in ids),
+                   slow_clouds_ms=fmean(gpu[i][1]["late_clouds"] for i in slow) if slow else "",
+                   slow_gpu_updates=sum("rc_solve" in gpu[i][1] for i in slow))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cpu")
+    parser.add_argument("gpu")
+    args = parser.parse_args()
+    rows = [*read(args.cpu, "cpu"), *read(args.gpu, "gpu")]
+    writer = csv.DictWriter(sys.stdout, fieldnames=list(rows[0]))
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({k: round(v, 4) if isinstance(v, float) else v for k, v in row.items()})
