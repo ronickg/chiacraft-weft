@@ -581,6 +581,10 @@ fn soft_distance(s: Sky, dir: vec3<f32>) -> f32 {
     return select(SOFT_REACH, clamp(t, 30.0, SOFT_REACH), t > 0.0 && abs(dir.y) > 1e-4);
 }
 
+// Pack contract. With native TAA (or a fresh history), fs_cloud_resolve
+// copies the trace unchanged, so the engine may bind the trace directly.
+const CLOUD_DIRECT_TAA: bool = true;
+
 // The resolve: this frame's trace blended into last frame's clouds where they stood then
 // (reprojected: the camera's move and the wind's), held to what this frame's neighbourhood allows.
 // Only without temporal anti-aliasing: with it each frame's trace goes through alone, its jitter

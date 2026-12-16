@@ -155,7 +155,7 @@ pub fn noise_atlas() -> Vec<u8> {
 
 struct Targets {
     trace: TextureId,
-    history: [TextureId; 2],
+    history: Option<[TextureId; 2]>,
     index: [u32; 3],
     size: (u32, u32),
 }
@@ -165,6 +165,7 @@ pub struct SoftClouds {
     /// The trace's and the resolve's pipelines, from the sky's shader when the pack draws soft
     /// clouds; kept apart from the targets, which a shader reload keeps.
     pipes: Option<(PipelineId, PipelineId)>,
+    direct_taa: bool,
     targets: Option<Targets>,
     noise: Option<(TextureId, u32)>,
     /// Textures no longer drawn to, kept until the frames that may still use them are done: a
@@ -190,6 +191,13 @@ impl SoftClouds {
             gpu.destroy_pipeline(a);
             gpu.destroy_pipeline(b);
         }
+        // Check the loaded module, including on hot reload. Unmarked packs
+        // may transform the trace even with TAA enabled.
+        self.direct_taa = shader
+            .module
+            .constants
+            .iter()
+            .any(|(_, c)| c.name.as_deref() == Some("CLOUD_DIRECT_TAA"));
         let has = |name: &str| shader.module.entry_points.iter().any(|e| e.name == name);
         if !has("fs_cloud_trace") || !has("fs_cloud_resolve") {
             return;
@@ -224,7 +232,7 @@ impl SoftClouds {
             gpu.destroy_pipeline(b);
         }
         if let Some(t) = self.targets.take() {
-            for id in [t.trace, t.history[0], t.history[1]] {
+            for id in std::iter::once(t.trace).chain(t.history.into_iter().flatten()) {
                 gpu.destroy_texture(id);
             }
         }
@@ -267,16 +275,22 @@ impl SoftClouds {
             self.noise = Some((t, gpu.texture_index(t)));
         }
         let size = quarter(w, h);
-        if self.targets.as_ref().is_none_or(|t| t.size != size) {
+        let direct = self.direct_taa && crate::post::taa_active() && !crate::post::upscaling();
+        if self
+            .targets
+            .as_ref()
+            .is_none_or(|t| t.size != size || t.history.is_some() == direct)
+        {
             if let Some(old) = self.targets.take() {
-                for id in [old.trace, old.history[0], old.history[1]] {
+                for id in std::iter::once(old.trace).chain(old.history.into_iter().flatten()) {
                     self.retired.push((frame, id));
                 }
             }
             let desc = TextureDesc { width: size.0, height: size.1, mips: 1, format: Format::Rgba16Float, render_target: true };
             let trace = gpu.create_texture(&desc, "soft clouds trace");
-            let history = [gpu.create_texture(&desc, "soft clouds a"), gpu.create_texture(&desc, "soft clouds b")];
-            let index = [gpu.texture_index(trace), gpu.texture_index(history[0]), gpu.texture_index(history[1])];
+            let history = (!direct).then(|| [gpu.create_texture(&desc, "soft clouds a"), gpu.create_texture(&desc, "soft clouds b")]);
+            let source = gpu.texture_index(trace);
+            let index = history.map_or([source; 3], |[a, b]| [source, gpu.texture_index(a), gpu.texture_index(b)]);
             self.targets = Some(Targets { trace, history, index, size });
             self.age = 0;
         }
@@ -294,7 +308,12 @@ impl SoftClouds {
             _ => (view_proj, [0.0; 3]),
         };
         self.scene = (
-            [t.index[1 + now] as f32 + 1.0, t.index[1 + before] as f32 + 1.0, self.noise.unwrap().1 as f32, self.age as f32],
+            [
+                t.index[1 + now] as f32 + 1.0,
+                if direct { 0.0 } else { t.index[1 + before] as f32 + 1.0 },
+                self.noise.unwrap().1 as f32,
+                self.age as f32,
+            ],
             prev_vp.to_cols_array_2d(),
             [moved[0], moved[1], moved[2], (frame % 4096) as f32],
         );
@@ -319,21 +338,23 @@ impl SoftClouds {
             .push(Cmd::BeginPass { motion: None, color: Some((Target::Texture(t.trace), Some([0.0, 0.0, 0.0, 1.0]))), depth: None });
         draw(&mut self.passes, trace_pipe);
         self.passes.push(Cmd::EndPass);
+        let Some(history) = t.history else {
+            self.frame += 1;
+            self.age = 0;
+            return;
+        };
         // A history starting anew is cleared before the resolve reads it: new GPU memory is not
         // zeros on every GPU (the Pixel 10's PowerVR gave leftovers and NaNs, which a weight of 0
         // still lets through: black clouds with coloured specks, for good).
         if self.age == 0 {
             let before = 1 - now;
-            self.passes.push(Cmd::BeginPass {
-                motion: None,
-                color: Some((Target::Texture(t.history[before]), Some([0.0; 4]))),
-                depth: None,
-            });
+            self.passes
+                .push(Cmd::BeginPass { motion: None, color: Some((Target::Texture(history[before]), Some([0.0; 4]))), depth: None });
             self.passes.push(Cmd::EndPass);
         }
         // The resolve reads the trace by the index in the clouds entry (`trace_index`).
         self.passes
-            .push(Cmd::BeginPass { motion: None, color: Some((Target::Texture(t.history[now]), None)), depth: None });
+            .push(Cmd::BeginPass { motion: None, color: Some((Target::Texture(history[now]), None)), depth: None });
         draw(&mut self.passes, resolve_pipe);
         self.passes.push(Cmd::EndPass);
         self.frame += 1;
