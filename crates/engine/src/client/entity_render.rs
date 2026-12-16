@@ -60,9 +60,49 @@ struct PaintDone {
     id: u64,
     generation: u32,
     from: Vec<u8>,
-    rgba: Vec<u8>,
+    mips: Vec<Vec<u8>>,
     size: [u32; 2],
     bones: Option<Vec<(String, [f32; 3])>>,
+}
+
+// Rectangular skin atlases often pack unrelated faces close together.
+// Stop at 4x minification and never reduce an odd edge or a tiny layout.
+fn skin_mips(mut pixels: Vec<u8>, [mut w, mut h]: [u32; 2]) -> Vec<Vec<u8>> {
+    let mut levels = Vec::with_capacity(3);
+    while levels.len() < 2 && w.min(h) >= 16 && w % 2 == 0 && h % 2 == 0 {
+        let mut next = Vec::with_capacity((w * h) as usize);
+        for y in (0..h).step_by(2) {
+            for x in (0..w).step_by(2) {
+                let mut sum = [0u32; 4];
+                let i = y * w + x;
+                for p in [i, i + 1, i + w, i + w + 1] {
+                    let rgba = &pixels[p as usize * 4..][..4];
+                    let a = u32::from(rgba[3]);
+                    for channel in 0..3 {
+                        sum[channel] += a * u32::from(rgba[channel]);
+                    }
+                    sum[3] += a;
+                }
+                let weight = sum[3].max(1);
+                for v in &sum[..3] {
+                    next.push(((v + weight / 2) / weight) as u8);
+                }
+                next.push(((sum[3] + 2) / 4) as u8);
+            }
+        }
+        levels.push(pixels);
+        pixels = next;
+        w /= 2;
+        h /= 2;
+    }
+    levels.push(pixels);
+    levels
+}
+
+fn write_skin(gpu: &mut dyn Backend, texture: TextureId, mips: &[Vec<u8>]) {
+    for (level, data) in mips.iter().enumerate() {
+        gpu.write_texture(texture, level as u32, data);
+    }
 }
 
 /// Where mods' skin painters run: two threads of normal priority (what comes into view), apart
@@ -912,13 +952,19 @@ impl EntityRenderer {
                         gpu.destroy_texture(p.tex.0);
                     }
                     let t = gpu.create_texture(
-                        &TextureDesc { width: size[0], height: size[1], mips: 1, format: Format::Rgba8Srgb, render_target: false },
+                        &TextureDesc {
+                            width: size[0],
+                            height: size[1],
+                            mips: done.mips.len() as u32,
+                            format: Format::Rgba8Srgb,
+                            render_target: false,
+                        },
                         "painted skin",
                     );
                     (t, gpu.texture_index(t), size)
                 }
             };
-            gpu.write_texture(tex.0, 0, &done.rgba);
+            write_skin(gpu, tex.0, &done.mips);
             let texture = c.game.entities[e.kind as usize].texture.clone();
             self.painted
                 .insert(done.id, Painted { from: done.from, texture, tex });
@@ -967,7 +1013,8 @@ impl EntityRenderer {
                         })
                         .collect()
                 });
-                let _ = tx.send(PaintDone { id, generation, from, rgba, size, bones: set });
+                let mips = skin_mips(rgba, size);
+                let _ = tx.send(PaintDone { id, generation, from, mips, size, bones: set });
             });
         }
     }
@@ -1253,11 +1300,18 @@ impl EntityRenderer {
                 .and_then(|b| decode_png(&b))
         };
         let loaded = image.map(|img| {
+            let mips = skin_mips(img.rgba, [img.width, img.height]);
             let t = gpu.create_texture(
-                &TextureDesc { width: img.width, height: img.height, mips: 1, format: Format::Rgba8Srgb, render_target: false },
+                &TextureDesc {
+                    width: img.width,
+                    height: img.height,
+                    mips: mips.len() as u32,
+                    format: Format::Rgba8Srgb,
+                    render_target: false,
+                },
                 name,
             );
-            gpu.write_texture(t, 0, &img.rgba);
+            write_skin(gpu, t, &mips);
             let index = gpu.texture_index(t);
             // Its LabPBR maps beside it (chiacraft), in the shared material map by its index,
             // which the pack's `model.wgsl` reads as the world's blocks do.
