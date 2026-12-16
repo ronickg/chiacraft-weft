@@ -5876,6 +5876,7 @@ impl Client {
         signs: &[crate::gpu_layout::GpuBox],
         animate_lod: bool,
     ) -> bool {
+        world_render::poll_budget(gpu);
         self.entity_render.local = self.player_id;
         for (entity, skin) in std::mem::take(&mut self.entity_render.skin_pending) {
             self.entity_render.set_skin(gpu, entity, &skin);

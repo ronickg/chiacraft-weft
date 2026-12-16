@@ -850,6 +850,8 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         string("core:gpu_name", ""),
         number("core:gpu_class", ck::INT, 0.0, 0.0, 3.0, 1.0),
         number("core:gpu_memory_mb", ck::INT, 0.0, 0.0, 1.0e7, 1.0),
+        // Optional live budget for automatic far terrain sizing.
+        number("core:gpu_budget", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // 1 when the GPU can trace rays (`Backend::ray_query`): `core:rt_shadows` then works.
         number("core:gpu_ray_query", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
         // The renderer's upscaler (`Backend::upscaler`), put at start like the GPU's: its name, its

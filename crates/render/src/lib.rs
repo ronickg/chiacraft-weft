@@ -932,6 +932,10 @@ pub trait Backend: Send {
     fn set_surface(&mut self, _window: Option<&dyn Window>) {}
 
     fn create_buffer(&mut self, size: u64, usage: u32, label: &str) -> BufferId;
+    /// Budget and usage in bytes on the largest local heap, if reported.
+    fn memory_budget(&self) -> Option<(u64, u64)> {
+        None
+    }
     /// upstream Weft: a buffer, or none where the device is out of memory (distant terrain's
     /// bounded pools).
     fn try_create_buffer(&mut self, size: u64, usage: u32, label: &str) -> Option<BufferId> {
