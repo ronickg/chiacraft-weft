@@ -176,6 +176,7 @@ fn fs_taa(in: VOut) -> TaaOut {
     var here_a = 0.0;
     var lo_a = 1.0;
     var hi_a = -1.0;
+    var center_d = 0.0;
     var near = at;
     var near_d = -1.0;
     for (var j = -1; j <= 1; j++) {
@@ -195,6 +196,9 @@ fn fs_taa(in: VOut) -> TaaOut {
             lo = min(lo, c);
             hi = max(hi, c);
             let d = textureLoad(textures[pass_.depth], clamp(p, vec2(0), isize - 1), 0).r;
+            if i == 0 && j == 0 {
+                center_d = d;
+            }
             if d > near_d {
                 near_d = d;
                 near = p;
@@ -224,6 +228,27 @@ fn fs_taa(in: VOut) -> TaaOut {
     if any(back < vec2(0.0)) || any(back > vec2(1.0)) {
         return fresh;
     }
+    // A revealed background pixel must not follow foreground motion.
+    // Preserve the deliberate stochastic LOD fade and the stationary case.
+    let px = length(motion * pass_.size);
+    if !far_end && px > 0.75 && near_d > center_d * 1.15 + 1e-7 {
+        let own = taa_motion(pass_.bloom, pass_.depth, at, isize);
+        if length((own - motion) * pass_.size) > 1.0 {
+            var reject = fresh;
+            reject.count.g = length(own * pass_.size);
+            return reject;
+        }
+    }
+    // Fully reactive precipitation has no reusable colour history.
+    var reactive = 0.0;
+    if pass_.bloom != 0u {
+        reactive = clamp(textureLoad(textures[pass_.bloom - 1u], at, 0).w, 0.0, 1.0);
+        if reactive >= 0.99 {
+            var reject = fresh;
+            reject.count.g = px;
+            return reject;
+        }
+    }
     let hist = taa_history(pass_.low - 1u, back);
     // Its gathered count straight, not filtered (the ringing of the lobes would make it up); the
     // most frames without one.
@@ -240,14 +265,9 @@ fn fs_taa(in: VOut) -> TaaOut {
     n = mix(n, 1.0, clamp(gave * 2.0, 0.0, 1.0) * select(1.0, 0.0, far_end));
     // Fast motion: a little more of this frame, so moving land doesn't smear (each frame's history
     // is filtered once more where it is read between texels).
-    let px = length(motion * pass_.size);
     n = min(n, mix(1.0 / max(pass_.strength, 0.02), 4.0, clamp(px / 8.0, 0.0, 1.0)));
     // Where rain or snow lies over it (the motion image's w, the weather's cover): that much more of
     // this frame, so their streaks don't wash out.
-    var reactive = 0.0;
-    if pass_.bloom != 0u {
-        reactive = clamp(textureLoad(textures[pass_.bloom - 1u], at, 0).w, 0.0, 1.0);
-    }
     let w = max(1.0 / (n + 1.0), reactive * 0.8);
     let out = taa_untone(taa_rgb(mix(clipped, here, w)));
     // Negative values mirror solids, positive values mark water. Keep
