@@ -1338,10 +1338,10 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let volcano = bl_volcanoes(t, x, z, flat);
     let glacier = bl_glacier(t, x, z, below + mesa, erosion);
     let tepui = bl_tepui(t, x, z);
-    let salt = bl_salt_flat(t, x, z, flat + volcano + glacier + tepui);
+    let hoodoo = bl_hoodoo(t, x, z) + bl_inselberg(t, x, z) + bl_drumlins(t, x, z) + bl_escarpment(t, x, z) + bl_star_dune(t, x, z);
+    let salt = bl_salt_flat(t, x, z, flat + volcano + glacier + tepui + hoodoo);
     let basalt = bl_basalt(t, x, z, flat + volcano + glacier + tepui + salt);
     let pillar = bl_sea_stack(t, x, z, flat + volcano + glacier + tepui + salt + basalt);
-    let hoodoo = bl_hoodoo(t, x, z) + bl_inselberg(t, x, z) + bl_drumlins(t, x, z) + bl_escarpment(t, x, z) + bl_star_dune(t, x, z);
     let atoll = bl_atoll(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo);
     let rift = bl_rift(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll);
     let fjord = bl_fjord(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll + rift);

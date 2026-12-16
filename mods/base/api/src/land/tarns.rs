@@ -273,10 +273,6 @@ fn trace(f: &Fields, t: &Tarn, ground: &dyn Fn(i32, i32) -> i32) -> Option<Strea
         if g > here {
             break true;
         }
-        if g <= SEA + 1 {
-            path.push((nx, nz, (g - 1).min(bed)));
-            break true;
-        }
         // Under the ground and under its sides (the columns beside it that aren't the way).
         let sides = [(1, 0), (-1, 0), (0, 1), (0, -1)]
             .iter()
@@ -285,6 +281,12 @@ fn trace(f: &Fields, t: &Tarn, ground: &dyn Fn(i32, i32) -> i32) -> Option<Strea
             .map(|(sx, sz)| ground(sx, sz))
             .min()
             .unwrap_or(g);
+        // The mouth too: a shore at the sea's level beside it would take the water a block over
+        // its bed (a fjord's steep walls end many streams there).
+        if g <= SEA + 1 {
+            path.push((nx, nz, (g - 1).min(bed).min(sides - 1)));
+            break true;
+        }
         bed = bed.min(g - 1).min(sides - 1);
         path.push((nx, nz, bed));
         seen.insert((nx, nz));
