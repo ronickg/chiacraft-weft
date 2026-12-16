@@ -59,6 +59,7 @@ struct Key {
     stamps: Vec<Option<u32>>,
     glow: u64,
     bodies: u64,
+    sources: Vec<(IVec3, [u8; 3])>,
 }
 
 enum Solution {
@@ -142,7 +143,7 @@ impl Worker {
         let lo = cube_of(origin - IVec3::splat(PAD));
         let hi = cube_of(origin + IVec3::splat(side + PAD - 1));
         let (bodies, epoch) = world.body_glow();
-        let mut key = Key { origin, stamps: Vec::new(), glow: world.glow.epoch, bodies: epoch };
+        let mut key = Key { origin, stamps: Vec::new(), glow: world.glow.epoch, bodies: epoch, sources: Vec::new() };
         let mut cubes = Vec::new();
         let mut surface = false;
         let first = cube_of(origin);
@@ -166,14 +167,44 @@ impl Worker {
             self.last = None;
             return;
         }
-        if self.last.as_ref() == Some(&key) {
+        let unchanged = self
+            .last
+            .as_ref()
+            .is_some_and(|last| last.origin == origin && last.stamps == key.stamps);
+        if unchanged
+            && self
+                .last
+                .as_ref()
+                .is_some_and(|last| (last.glow, last.bodies) == (key.glow, epoch))
+        {
             return;
         }
-        let mut sources = world.glow.sources().to_vec();
-        sources.extend(bodies.iter().filter_map(|(&p, &v)| {
-            let local = p - origin + IVec3::splat(PAD);
-            (local.min_element() >= 0 && local.max_element() < side + 2 * PAD).then_some((p, v))
-        }));
+        // The worker clips to exactly this padded volume. Epochs are global,
+        // so a moving source outside it need not invalidate an unchanged job.
+        key.sources.extend(
+            world
+                .glow
+                .sources()
+                .iter()
+                .copied()
+                .chain(bodies.iter().map(|(&p, &rgb)| (p, rgb)))
+                .filter(|(p, _)| {
+                    let local = *p - origin + IVec3::splat(PAD);
+                    local.min_element() >= 0 && local.max_element() < side + 2 * PAD
+                }),
+        );
+        key.sources
+            .sort_unstable_by_key(|(p, rgb)| (p.to_array(), *rgb));
+        if unchanged
+            && self
+                .last
+                .as_ref()
+                .is_some_and(|last| last.sources == key.sources)
+        {
+            self.last = Some(key);
+            return;
+        }
+        let sources = key.sources.clone();
         let reuse = crate::config::try_by_name("core:rc_reuse_cells").is_some_and(|id| crate::config::get(id) > 0.5);
         self.last = Some(key);
         // Exactly one job outstanding. A closed channel is handled by frame on the next poll.
@@ -276,7 +307,12 @@ impl Cascades {
                             bytes.len()
                         }
                         Solution::Gpu(input) => {
-                            let Some(bytes) = self.compute.as_mut().unwrap().record(gpu, early, texture, &input) else {
+                            let Some(bytes) = self
+                                .compute
+                                .as_mut()
+                                .unwrap()
+                                .record(gpu, early, texture, input)
+                            else {
                                 log::warn!("RC buffers unavailable, falling back to CPU");
                                 self.destroy(gpu);
                                 self.gpu_unavailable = true;
