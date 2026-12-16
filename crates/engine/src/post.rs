@@ -938,14 +938,21 @@ impl Post {
 
     /// One of a pair of images sized to the frame, made anew (and their bindless indices) when the
     /// size changed: whether they were.
-    fn ensure_pair(gpu: &mut dyn Backend, pair: &mut Option<([TextureId; 2], [u32; 2], (u32, u32))>, w: u32, h: u32, label: &str) -> bool {
+    fn ensure_pair(
+        gpu: &mut dyn Backend,
+        pair: &mut Option<([TextureId; 2], [u32; 2], (u32, u32))>,
+        w: u32,
+        h: u32,
+        label: &str,
+        format: Format,
+    ) -> bool {
         if pair.is_some_and(|t| t.2 == (w, h)) {
             return false;
         }
         if let Some((old, ..)) = pair.take() {
             old.into_iter().for_each(|t| gpu.destroy_texture(t));
         }
-        let desc = TextureDesc { width: w.max(1), height: h.max(1), mips: 1, format: Format::Rgba16Float, render_target: true };
+        let desc = TextureDesc { width: w.max(1), height: h.max(1), mips: 1, format, render_target: true };
         let t = [gpu.create_texture(&desc, label), gpu.create_texture(&desc, label)];
         *pair = Some((t, t.map(|t| gpu.texture_index(t)), (w, h)));
         true
@@ -1343,8 +1350,8 @@ impl Post {
             let (motion, motion_idx) = self
                 .motion_tex
                 .map_or((TextureId(u32::MAX), u32::MAX), |m| (m.0, m.1));
-            let anew = Self::ensure_pair(gpu, &mut self.history, frame.width, frame.height, "temporal aa");
-            if Self::ensure_pair(gpu, &mut self.counts, frame.width, frame.height, "temporal aa count") || anew {
+            let anew = Self::ensure_pair(gpu, &mut self.history, frame.width, frame.height, "temporal aa", Format::Rgba16Float);
+            if Self::ensure_pair(gpu, &mut self.counts, frame.width, frame.height, "temporal aa count", TAA_COUNT_FORMAT) || anew {
                 self.taa_held = false;
             }
             let (hist, hidx, _) = self.history.unwrap();

@@ -1487,6 +1487,7 @@ impl VulkanBackend {
             Format::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
             Format::R8Unorm => vk::Format::R8_UNORM,
             Format::Rgba16Float => vk::Format::R16G16B16A16_SFLOAT,
+            Format::Rg16Float => vk::Format::R16G16_SFLOAT,
             Format::Depth32 => DEPTH_FORMAT,
             Format::Surface => self
                 .swapchain
@@ -3161,7 +3162,7 @@ impl VulkanBackend {
         let colors: Vec<_> = desc
             .color
             .into_iter()
-            .chain(desc.motion.then_some(MOTION_FORMAT))
+            .chain(desc.secondary_format())
             .chain(extra.iter().copied())
             .take(count)
             .map(|f| (self.vk_format(f), load))

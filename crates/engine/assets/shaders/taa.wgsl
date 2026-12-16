@@ -124,7 +124,7 @@ struct TaaOut {
     @location(0) color: vec4<f32>,
     // The frames gathered here (r), read next frame as `exposure`, and how far this pixel moved this
     // frame in pixels (g), for a pack's sharpening in motion (`Scene::taa_frame`).
-    @location(1) count: vec4<f32>,
+    @location(1) count: vec2<f32>,
 }
 
 // (chiacraft) Whether the nearest surface round this pixel (`near`, depth `d`) lies past 0.85 of the
@@ -215,7 +215,7 @@ fn fs_taa(in: VOut) -> TaaOut {
         box_lo = lo;
         box_hi = hi;
     }
-    let fresh = TaaOut(vec4(taa_untone(taa_rgb(here)), here_a), vec4(1.0, 0.0, 0.0, 0.0));
+    let fresh = TaaOut(vec4(taa_untone(taa_rgb(here)), here_a), vec2(1.0, 0.0));
     if pass_.low == 0u || scene.taa.z < 0.5 {
         return fresh;
     }
@@ -255,7 +255,7 @@ fn fs_taa(in: VOut) -> TaaOut {
     // where averaging opposite signs would erase both reflections.
     let prior = clamp(hist.a, lo_a, hi_a);
     let a = select(here_a, mix(prior, here_a, w), sign(prior) == sign(here_a));
-    return TaaOut(vec4(max(out, vec3(0.0)), a), vec4(mix(n + 1.0, 1.0, reactive), px, 0.0, 0.0));
+    return TaaOut(vec4(max(out, vec3(0.0)), a), vec2(mix(n + 1.0, 1.0, reactive), px));
 }
 
 // The whole motion image for an upscaler (DLSS, Arm ASR: `post::TemporalInputs`): xy the motion
