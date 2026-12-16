@@ -32,6 +32,38 @@ const RUNS: [u32; FAR_BUCKETS as usize] = [7, 14, 6, 1, 3];
 pub struct Clusters {
     stride: u32,
     bounds: [[u32; 3]; 16],
+    pub forest_bounds: [u32; 4],
+}
+
+/// Bound forest_vertex for every yaw and pitch. Right and up are orthogonal,
+/// so the corner can reach sqrt(2) * sqrt(3) half-extents on any axis.
+/// Round outwards and keep the original tile path for unrepresentable boxes.
+pub fn forest_bounds(key: TileKey, forest: &[[u32; 4]]) -> Option<[u32; 4]> {
+    if forest.is_empty() {
+        return None;
+    }
+    let scale = 2.0_f32.powi(key.level.saturating_sub(crate::gpu_layout::lod_draw::PACKED_LEVEL) as i32);
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for &[xz, y, r, _] in forest {
+        let radius = f32::from_bits(r);
+        let half = (y >> 16) as f32 * 0.5;
+        if !radius.is_finite() || radius <= 0.0 || half == 0.0 {
+            return None;
+        }
+        let center = [(xz & 65535) as f32 * scale, y as i16 as f32 + half - 0.125, (xz >> 16) as f32 * scale];
+        for (axis, extent) in [radius, half, radius].into_iter().enumerate() {
+            lo[axis] = lo[axis].min(center[axis] - 2.5 * extent);
+            hi[axis] = hi[axis].max(center[axis] + 2.5 * extent);
+        }
+    }
+    let mut packed = [0, 0, 0, 1];
+    for a in 0..3 {
+        let low = i16::try_from(lo[a].floor() as i32).ok()?;
+        let high = i16::try_from(hi[a].ceil() as i32).ok()?;
+        packed[a] = low as u16 as u32 | (high as u16 as u32) << 16;
+    }
+    Some(packed)
 }
 
 const MIN_CLUSTER_FACES: usize = 512;
@@ -178,6 +210,7 @@ impl FarFacts {
             cluster_stride: self.clusters.stride,
             pad: 0,
             clusters: self.clusters.bounds,
+            forest_bounds: self.clusters.forest_bounds,
         }
     }
 }
@@ -188,6 +221,7 @@ struct Out {
     draws: BufferId,
     origins: BufferId,
     capacity: u32,
+    mesh: bool,
 }
 
 /// Per frame slot: what the CPU's loop counted for the tiles the table held that frame (check mode), and
@@ -238,6 +272,7 @@ pub struct FarTable {
     /// What capped draws left out (`core:debug_no_draw_count`'s reading, `world_render::CapMiss`).
     pub(crate) cap_miss: super::world_render::CapMiss,
     groups: Vec<(u32, u32, u32)>,
+    layout_capacity: Option<u32>,
     expect: Vec<Option<Expect>>,
     /// The last frame's GPU sums read back: drawn quads by level, by ground kind, behind nearer far land.
     pub drawn_level: [u64; 8],
@@ -390,6 +425,7 @@ impl FarTable {
         if self.per_page.len() <= p {
             self.per_page.resize(p + 1, 0);
         }
+        self.layout_capacity = None;
         self.per_page[p] = self.per_page[p].saturating_add_signed(by);
     }
 
@@ -397,8 +433,13 @@ impl FarTable {
     /// The previous implementation cleared every active bit before checking
     /// membership, so every slot counted toward the conservative growth cap.
     /// Keep that bound even for reused slots and sudden changes of view.
-    pub fn swap_active(&mut self, slots: &mut Vec<u32>) {
+    pub fn swap_active(&mut self, slots: &mut Vec<u32>, track_growth: bool) {
         std::mem::swap(&mut self.active, slots);
+        // Native indirect counts never use the CPU estimate. When switching
+        // back to capped draws, the first frame already counts every active tile.
+        if !track_growth {
+            return;
+        }
         for i in 0..self.active.len() {
             if let Some((_, facts)) = &self.facts[self.active[i] as usize] {
                 self.grow(facts.page);
@@ -499,6 +540,9 @@ impl FarTable {
 
     /// The buckets' first records and room: each page's places times the most runs a tile writes there.
     fn layout(&mut self) -> u32 {
+        if let Some(needed) = self.layout_capacity {
+            return needed;
+        }
         self.groups.clear();
         let mut base = 0;
         for &n in &self.per_page {
@@ -508,6 +552,7 @@ impl FarTable {
                 base += room;
             }
         }
+        self.layout_capacity = Some(base.max(1));
         base.max(1)
     }
 
@@ -534,7 +579,8 @@ impl FarTable {
             self.grown.pop_front();
         }
         let needed = self.layout();
-        if self.out.as_ref().is_none_or(|o| o.capacity < needed) {
+        let mesh = gpu.mesh_draw_count();
+        if self.out.as_ref().is_none_or(|o| o.capacity < needed || o.mesh != mesh) {
             let _span = crate::diag::span("far table/grow out");
             if crate::diag::watchdog_on() {
                 log::info!(
@@ -550,8 +596,9 @@ impl FarTable {
             }
             let capacity = needed.next_power_of_two().max(4096);
             self.out = Some(Out {
-                draws: gpu.create_buffer(capacity as u64 * 20, usage::INDIRECT | usage::STORAGE, "far table draws"),
-                origins: gpu.create_buffer(capacity as u64 * 16, usage::STORAGE, "far table origins"),
+                mesh,
+                draws: gpu.create_buffer(capacity as u64 * if mesh { 32 } else { 20 }, usage::INDIRECT | usage::STORAGE, "far table draws"),
+                origins: gpu.create_buffer(capacity as u64 * if mesh { 32 } else { 16 }, usage::STORAGE, "far table origins"),
                 capacity,
             });
         }
@@ -596,9 +643,12 @@ impl FarTable {
                 self.drawn_level = std::array::from_fn(|l| words[l] as u64);
                 self.drawn_kind = std::array::from_fn(|k| words[8 + k] as u64);
                 self.horizon_quads = words[11] as u64;
-                if words[12] > 0 && crate::settings::gpu_probes() {
+                if crate::settings::gpu_probes() {
                     log::info!(target: "frame", "FARVIS1 candidates={:?} submitted={:?} eligible={} rejected={}",
-                        &words[..8], &words[14..FAR_SUMS_BUCKETS as usize], words[12], words[13]);
+                        &words[..8], &words[14..22], words[12], words[13]);
+                    let triangles = words[14..22].iter().map(|&n| u64::from(n) * 2).sum::<u64>();
+                    log::info!(target: "frame", "FARGEOM1 slot={slot} triangles={triangles} forest={} outside={} mesh_groups={} mesh_quads={}",
+                        words[22], words[23], words[24], words[25]);
                 }
                 if let Some(e) = expect {
                     self.compare(&e, words);
@@ -618,6 +668,7 @@ impl FarTable {
         gpu.mapped(actives)[..self.active.len() * 4].copy_from_slice(bytemuck::cast_slice(&self.active));
         params.count = self.active.len() as u32;
         params.pages = self.per_page.len() as u32;
+        params.pad[0] = self.mesh_capacity().unwrap_or(0);
         let pbuf = crate::gpu_layout::frame_buffer(
             gpu,
             &mut self.params,
@@ -648,6 +699,11 @@ impl FarTable {
         list.bind(b::DEPTHS, depths.unwrap_or(sums));
         list.push(Cmd::Dispatch { x: (self.active.len() as u32).div_ceil(64).max(1), y: 1, z: 1 });
         list.push(Cmd::Barrier);
+    }
+
+    // The tail arrays share the indexed buffers. No extra descriptor slots.
+    pub fn mesh_capacity(&self) -> Option<u32> {
+        self.out.as_ref().filter(|o| o.mesh).map(|o| o.capacity)
     }
 
     /// The buckets with room, as draws: (kind, layer, page, bucket, first record, room).

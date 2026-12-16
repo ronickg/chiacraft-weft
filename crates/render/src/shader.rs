@@ -2,6 +2,8 @@ use naga::valid::{Capabilities, ValidationFlags, Validator};
 
 /// Parsed and validated WGSL. Backends translate it to their own format.
 pub struct Shader {
+    /// Separate module so the ordinary pipelines retain their original SPIR-V requirements.
+    pub mesh_variant: Option<Box<Shader>>,
     pub module: naga::Module,
     pub info: naga::valid::ModuleInfo,
     /// Content hash of the source (a key for caching compiled modules).
@@ -87,6 +89,6 @@ impl Shader {
         }
         buffers.sort_by_key(|b| b.0);
 
-        Ok(Shader { module, info, hash: weft_noise::fnv(full.as_bytes()), push_constant_size, buffers })
+        Ok(Shader { mesh_variant: None, module, info, hash: weft_noise::fnv(full.as_bytes()), push_constant_size, buffers })
     }
 }

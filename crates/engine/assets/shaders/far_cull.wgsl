@@ -116,6 +116,19 @@ fn emit_run(t: Tile, layer: u32, kind: u32, s: u32, len: u32) {
     out_draws[d + 3u] = s * 4u;
     out_draws[d + 4u] = at;
     out_origins[at] = t.origin;
+    // Preserve indexed commands for depth, fallback and non-mesh buckets.
+    // Only compacted, visible runs are partitioned into 16-quad meshlets.
+    if far.pad0 != 0u && layer == 0u && kind == 6u {
+        if (far.flags & FAR_PROBE_LEVELS) != 0u {
+            atomicAdd(&sums[24u], (len + 15u) / 16u);
+            atomicAdd(&sums[25u], len);
+        }
+        let m = far.pad0 * 5u + at * 3u;
+        out_draws[m] = (len + 15u) / 16u;
+        out_draws[m + 1u] = 1u;
+        out_draws[m + 2u] = 1u;
+        out_origins[far.pad0 + at] = vec4<i32>(i32(s), i32(len), 0, 0);
+    }
     atomicAdd(&sums[FAR_SUMS_BUCKETS + 2u * bucket], 1u);
     atomicAdd(&sums[FAR_SUMS_BUCKETS + 2u * bucket + 1u], len);
 }
@@ -125,7 +138,10 @@ fn emit_run(t: Tile, layer: u32, kind: u32, s: u32, len: u32) {
 // padding and abandon off-screen or near-plane crossings as for tiles.
 fn cluster_hidden(i: u32, j: u32, side: u32, base: vec3<i32>, frac: vec3<f32>, refine: bool) -> bool {
     let packed = table[i].clusters[j];
-    let w = vec3(packed[0], packed[1], packed[2]);
+    return bounds_hidden(vec3(packed[0], packed[1], packed[2]), side, base, frac, refine, true);
+}
+
+fn bounds_hidden(w: vec3<u32>, side: u32, base: vec3<i32>, frac: vec3<f32>, refine: bool, depth: bool) -> bool {
     let a = bitcast<vec3<i32>>(w << vec3(16u)) >> vec3(16u);
     let b = bitcast<vec3<i32>>(w) >> vec3(16u);
     let lo = vec3<f32>(base + a) - frac;
@@ -147,7 +163,7 @@ fn cluster_hidden(i: u32, j: u32, side: u32, base: vec3<i32>, frac: vec3<f32>, r
             return true;
         }
     }
-    return hidden_box(lo - vec3(1.0), hi + vec3(1.0), refine);
+    return depth && hidden_box(lo - vec3(1.0), hi + vec3(1.0), refine);
 }
 
 fn floor_div16(v: i32) -> i32 {
@@ -331,6 +347,19 @@ fn far_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let forest = e.counts[4][0];
     if forest > 0u && (far.flags & FAR_FOREST) != 0u {
+        // Rotating crowns use only the current view planes. Never trust
+        // previous frame depth to remove an individual crown at a silhouette.
+        if far.pad1 != 0u && !t.hidden && e.forest_bounds.w != 0u {
+            let outside = bounds_hidden(e.forest_bounds.xyz, 6u, t.origin.xyz * 16, frac, false, false);
+            if (far.flags & FAR_PROBE_LEVELS) != 0u {
+                atomicAdd(&sums[22u], forest);
+                if outside {
+                    atomicAdd(&sums[23u], forest);
+                }
+            }
+            // Keep the pre-cull level counters consistent with the other runs.
+            t.hidden = outside;
+        }
         draw(t, 1u, plants_at + plants, forest, false);
     }
 }

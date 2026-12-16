@@ -20,23 +20,34 @@ def read(path, backend, scenes=SCENES):
     storm = {"heavy": [], "sky": []}
     active = None
     complete = False
+    mesh_active = False
     with open(path, errors="replace") as trace:
         for raw in trace:
             line = re.sub(r"\x1b\[[0-9;]*m", "", raw)
             if any(err in line for err in ("testkit: FAIL", "FAIL script", "lod NOT settled", "RC compute unavailable",
                                            "RC buffers unavailable", "panicked at")):
                 raise ValueError(line.strip())
+            if "world shader:" in line and "ERROR" in line:
+                raise ValueError(line.strip())
+            if "far terrain mesh draw active" in line:
+                mesh_active = True
             if "testkit: PASS " in line:
                 complete = True
             if "REC rc " in line:
                 scene, edge = line.split("REC rc ", 1)[1].split()[:2]
                 if edge == "begin" and active is None and scene not in legs:
                     active = scene
-                    legs[scene] = ([], [], [])
+                    legs[scene] = ([], [], [], [], [])
                 elif edge == "end" and active == scene:
                     active = None
                 else:
                     raise ValueError(line.strip())
+            elif active and "FARGEOM1 " in line:
+                # Slot readbacks lag the camera. Summarize over each leg, never
+                # attribute individual stalls to a neighboring geometry record.
+                legs[active][3].append(fields(line))
+            elif active and "TRANSWORK1 " in line:
+                legs[active][4].append(fields(line))
             elif active in storm and "weather sound:" in line:
                 # Read client precipitation, not the sound mix or cloud darkness.
                 weather = re.search(r", rain ([0-9.]+) thunder ([0-9.]+) snow ([0-9.]+),", line)
@@ -83,7 +94,7 @@ def read(path, backend, scenes=SCENES):
     if scenes != SCENES:
         legs["original"] = pool(SCENES)
     legs["all"] = pool(scenes)
-    for scene, (ids, updates, stale) in legs.items():
+    for scene, (ids, updates, stale, geom, trans) in legs.items():
         if not updates or not ids or (scene in scenes and ids != list(range(ids[0], ids[-1]+1))):
             raise ValueError(f"missing solves or frames in {scene}")
         for i in ids:
@@ -107,6 +118,19 @@ def read(path, backend, scenes=SCENES):
             combined = sorted(gpu[i][1]["late_clouds"] + gpu[i][1]["cloud_cover"] for i in ids)
             extra = dict(cover_ms=fmean(gpu[i][1]["cloud_cover"] for i in ids),
                          combined_ms=fmean(combined), combined_p99_ms=combined[math.ceil(.99*count)-1])
+        land = [gpu[i][1]["table_land"] for i in ids if "table_land" in gpu[i][1]]
+        extra.update(
+            table_land_ms=fmean(land) if len(land) == count else "",
+            mesh_draw_seen=int(mesh_active),
+            geom_samples=len(geom),
+            far_triangles=fmean(int(g["triangles"]) for g in geom) if geom else "",
+            forest_candidates=fmean(int(g["forest"]) for g in geom) if geom else "",
+            forest_outside=fmean(int(g["outside"]) for g in geom) if geom else "",
+            mesh_groups_written=fmean(int(g["mesh_groups"]) for g in geom) if geom else "",
+            mesh_quads_written=fmean(int(g["mesh_quads"]) for g in geom) if geom else "",
+            trans_batches=len(trans) if geom else "",
+            trans_worst_us=max((int(t["prepare_us"]) + int(t["upload_us"]) for t in trans), default=""),
+        )
         yield dict(backend=backend, scene=scene, frames=count, seconds=sum(dt)/1000,
                    fps=1000/fmean(dt), low_fps=1000/fmean(dt[-math.ceil(count/100):]),
                    p99_ms=dt[math.ceil(.99*count)-1], worst_ms=dt[-1],

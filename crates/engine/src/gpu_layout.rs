@@ -1430,6 +1430,8 @@ pub struct FarEntry {
     pub pad: u32,
     /// Up to sixteen contiguous slices. Each axis packs its low and high block coordinates.
     pub clusters: [[u32; 3]; 16],
+    /// Billboard bounds in the same packed format. The fourth word marks validity.
+    pub forest_bounds: [u32; 4],
 }
 
 /// `FarEntry::flags`: behind nearer far land (the horizon cull's set).
@@ -1488,8 +1490,9 @@ pub const FAR_FADE_FROM: u32 = 128;
 /// Buckets a page has: ground kinds 3, 6 and 7, then forest (layer 1) and see-through (layer 2), kind 3.
 pub const FAR_BUCKETS: u32 = 5;
 /// `far_cull.wgsl`'s `sums` words: drawn quads by level (8), by ground kind (3), behind nearer far land
-/// (1), cluster candidates and rejections (2), submitted by level (8, probes only), then per bucket records and quads.
-pub const FAR_SUMS_BUCKETS: u32 = 22;
+/// (1), cluster candidates and rejections (2), submitted by level (8, probes only), forest candidates and rejects (2),
+/// mesh groups and quads (2), then per bucket records and quads.
+pub const FAR_SUMS_BUCKETS: u32 = 26;
 
 /// `particle_sim.wgsl`'s push constants.
 #[repr(C)]
@@ -3059,7 +3062,7 @@ const OCCLUSION_VIEW: &str = "struct View {\n    prev: mat4x4<f32>,\n    planes:
 pub fn far_cull_prelude() -> String {
     let mut s = String::from(OCCLUSION_VIEW);
     s.push_str(
-        "struct FarEntry {\n    org: vec4<i32>,\n    size: i32,\n    spill: i32,\n    level: u32,\n    page: u32,\n    offset: u32,\n    flags: u32,\n    margin: i32,\n    data: i32,\n    cover: vec4<i32>,\n    counts: array<array<u32, 6>, 5>,\n    cluster_stride: u32,\n    pad: u32,\n    clusters: array<array<u32, 3>, 16>,\n}\nstruct FarParams {\n    cam_col: vec2<i32>,\n    mask_half: i32,\n    window: i32,\n    masked: vec2<i32>,\n    cubes_end: f32,\n    fade_from: f32,\n    end_from: f32,\n    flags: u32,\n    skip_kinds: u32,\n    count: u32,\n    pages: u32,\n    pad0: u32,\n    pad1: u32,\n    pad2: u32,\n}\nstruct Bucket {\n    count: atomic<u32>,\n    base: u32,\n}\n",
+        "struct FarEntry {\n    org: vec4<i32>,\n    size: i32,\n    spill: i32,\n    level: u32,\n    page: u32,\n    offset: u32,\n    flags: u32,\n    margin: i32,\n    data: i32,\n    cover: vec4<i32>,\n    counts: array<array<u32, 6>, 5>,\n    cluster_stride: u32,\n    pad: u32,\n    clusters: array<array<u32, 3>, 16>,\n    forest_bounds: vec4<u32>,\n}\nstruct FarParams {\n    cam_col: vec2<i32>,\n    mask_half: i32,\n    window: i32,\n    masked: vec2<i32>,\n    cubes_end: f32,\n    fade_from: f32,\n    end_from: f32,\n    flags: u32,\n    skip_kinds: u32,\n    count: u32,\n    pages: u32,\n    pad0: u32,\n    pad1: u32,\n    pad2: u32,\n}\nstruct Bucket {\n    count: atomic<u32>,\n    base: u32,\n}\n",
     );
     for (i, (name, ty)) in bindings("far_cull.wgsl").iter().enumerate() {
         let access = if matches!(*name, "view" | "far" | "table" | "places") { "read" } else { "read_write" };
