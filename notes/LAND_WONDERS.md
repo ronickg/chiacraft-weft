@@ -228,6 +228,17 @@ high, 6 to 20 blocks over the ground under it, lower toward the field's edge. Th
 steep faces' striped strata. In `base_ground`, `customs` and the GPU twin `bl_hoodoo`; setting
 `base:hoodoos`. Later: caps of a harder rock, the amphitheatres they stand in.
 
+### 12. Atolls (built 12-15, code only, not run)
+
+Rings of low coral islands round a shallow lagoon in the warm deep sea (the reefs' warmth, past
+the shallows), as the Maldives' and the Tuamotus': one per 640-block cell kept at 0.3 by its
+hash (no table, its whole reach in its cell), the ring's outer edge 50 to 130 blocks out, 12 wide,
+a block over the sea (the beach rule), cut to 3 under the sea where a 40-block noise is high (the
+passes), the lagoon's floor 4 under (the reefs' lagoon rule: turquoise), a reef slope 40 blocks
+out down to the deep floor. Distances are compared squared, so no square root on either side.
+In `base_ground`, `customs` and the GPU twin `bl_atoll`; setting `base:atolls`. Later: palms on
+the islets, patch reefs in the lagoon.
+
 ## Order and checks
 
 1. Volcano height + surface + crater lava + fountain/plume, settings; check

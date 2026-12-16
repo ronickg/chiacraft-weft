@@ -96,6 +96,11 @@ pub fn register(r: &mut Registry) {
         .bool(true)
         .world();
     base_api::land::hoodoos::in_game();
+    // Atolls (step 12): rings of coral islands round lagoons in the warm deep sea, on by default.
+    r.config(&base_api::land::atolls::ATOLLS)
+        .bool(true)
+        .world();
+    base_api::land::atolls::in_game();
     // Tags say what a biome is (spawning, decoration and mods ask these, not names).
     let (grass, foliage, water) = (&tints::GRASS, &tints::FOLIAGE, &tints::WATER);
     r.biome(&PLAINS)

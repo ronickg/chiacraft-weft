@@ -29,7 +29,7 @@ pub const ENTRY: &str = "bl_land";
 
 /// The noises the WGSL asks for, each one's seed in the table's header (`BLS_<name>`): the
 /// climate fields, the custom features' own, and the areas' (`area_salts`).
-const SALTS: [(&str, u64); 33] = [
+const SALTS: [(&str, u64); 35] = [
     ("CONTINENT", fixed::salt::CONTINENT),
     ("TEMPERATURE", fixed::salt::TEMPERATURE),
     ("HUMIDITY", fixed::salt::HUMIDITY),
@@ -64,10 +64,12 @@ const SALTS: [(&str, u64); 33] = [
     ("SEA_STACKS", salt::SEA_STACKS),
     ("HOODOO_AREA", salt::HOODOO_AREA),
     ("HOODOOS", salt::HOODOOS),
+    ("ATOLLS", salt::ATOLLS),
+    ("ATOLL_CHANNELS", salt::ATOLL_CHANNELS),
 ];
 
 /// The areas the WGSL asks for (`bl_area_<name>`).
-const AREAS: [(&str, Area); 13] = [
+const AREAS: [(&str, Area); 14] = [
     ("mesa", MESA_AREA),
     ("canyon", CANYON_AREA),
     ("karst", KARST_AREA),
@@ -82,6 +84,7 @@ const AREAS: [(&str, Area); 13] = [
     ("basalt", super::BASALT_AREA),
     ("sea_stack", super::STACK_AREA),
     ("hoodoo", super::HOODOO_AREA),
+    ("atoll", super::ATOLL_AREA),
 ];
 
 /// The table's sections, each a word in the header (after its first, which holds where its seeds
@@ -130,6 +133,7 @@ pub fn source() -> String {
     let _ = writeln!(s, "const BLS_BASALT_ON: u32 = {}u;", all.len() + 5);
     let _ = writeln!(s, "const BLS_SEA_STACKS_ON: u32 = {}u;", all.len() + 6);
     let _ = writeln!(s, "const BLS_HOODOOS_ON: u32 = {}u;", all.len() + 7);
+    let _ = writeln!(s, "const BLS_ATOLLS_ON: u32 = {}u;", all.len() + 8);
     for (i, name) in SECTIONS.iter().enumerate() {
         let _ = writeln!(s, "const BLT_{name}: u32 = {}u;", 1 + i);
     }
@@ -281,6 +285,18 @@ pub fn source() -> String {
         ("HOODOO_R_MAX", super::HOODOO_RADIUS.1),
         ("HOODOO_LOW", super::HOODOO_LOW),
         ("HOODOO_SPAN", super::HOODOO_HIGH - super::HOODOO_LOW + 1),
+        ("ATOLL_CELL", super::ATOLL_CELL),
+        ("ATOLL_CHANCE", q12(super::ATOLL_CHANCE)),
+        ("ATOLL_R_MIN", super::ATOLL_RADIUS.0),
+        ("ATOLL_R_MAX", super::ATOLL_RADIUS.1),
+        ("ATOLL_RING", super::ATOLL_RING),
+        ("ATOLL_SLOPE", super::ATOLL_SLOPE),
+        ("ATOLL_LAGOON", q4((SEA - super::ATOLL_LAGOON) as f64)),
+        ("ATOLL_CHANNEL", (SEA - super::ATOLL_CHANNEL) * 16),
+        ("ATOLL_ISLE", (SEA + 1) * 16),
+        ("ATOLL_RIM", q4((SEA - 2) as f64)),
+        ("ATOLL_CHANNEL_SIZE", q4(super::ATOLL_CHANNEL_SIZE)),
+        ("ATOLL_CHANNELS", q12(super::ATOLL_CHANNELS)),
     ];
     for (name, v) in consts {
         let _ = writeln!(s, "const BL_{name}: i32 = {v};");
@@ -387,6 +403,7 @@ fn seeds(f: &Fields, out: &mut Vec<i32>) {
     out.push(super::basalt_coast::on() as i32);
     out.push(super::sea_stacks::on() as i32);
     out.push(super::hoodoos::on() as i32);
+    out.push(super::atolls::on() as i32);
 }
 
 /// The sections of the table at `start` (its header written, each section's start word 0) for

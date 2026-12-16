@@ -40,6 +40,7 @@ pub mod salt_flats;
 pub mod basalt_coast;
 pub mod sea_stacks;
 pub mod hoodoos;
+pub mod atolls;
 pub mod geothermal;
 pub mod glaciers;
 pub mod gpu;
@@ -125,6 +126,8 @@ pub mod salt {
     pub const SEA_STACKS: u64 = 0x7032;
     pub const HOODOO_AREA: u64 = 0x7033;
     pub const HOODOOS: u64 = 0x7034;
+    pub const ATOLLS: u64 = 0x7035;
+    pub const ATOLL_CHANNELS: u64 = 0x7036;
 }
 
 /// One factor of where a feature applies: 0 at `from`, 1 at `to` (Q12 after `q12`).
@@ -984,6 +987,24 @@ pub const HOODOO_CHANCE: f64 = 0.55;
 pub const HOODOO_RADIUS: (i32, i32) = (1, 2);
 pub const HOODOO_LOW: i32 = 6;
 pub const HOODOO_HIGH: i32 = 20;
+/// Atolls (`atolls`; `notes/LAND_WONDERS.md`, step 12): in the warm deep sea (`ATOLL_AREA`: the
+/// reefs' warmth, past the shallows), one per `ATOLL_CELL` square at `ATOLL_CHANCE`, its ring's
+/// outer edge `ATOLL_RADIUS` out, the ring `ATOLL_RING` wide a block over the sea, cut down to
+/// `ATOLL_CHANNEL` under it where a noise `ATOLL_CHANNEL_SIZE` across is over `ATOLL_CHANNELS`,
+/// the lagoon's floor `ATOLL_LAGOON` under the sea, the reef slope `ATOLL_SLOPE` blocks out.
+pub const ATOLL_AREA: Area = Area {
+    all: &[Ramp::Temperature(REEF_WARM.0, REEF_WARM.1), Ramp::Continent(-0.16, -0.22)],
+    not: false,
+};
+pub const ATOLL_CELL: i32 = 640;
+pub const ATOLL_CHANCE: f64 = 0.3;
+pub const ATOLL_RADIUS: (i32, i32) = (50, 130);
+pub const ATOLL_RING: i32 = 12;
+pub const ATOLL_SLOPE: i32 = 40;
+pub const ATOLL_LAGOON: i32 = 4;
+pub const ATOLL_CHANNEL: i32 = 3;
+pub const ATOLL_CHANNEL_SIZE: f64 = 40.0;
+pub const ATOLL_CHANNELS: f64 = 0.3;
 
 /// The tropical forest's water (Ronald, 11-04: "A + C's giants + some B"; Plants' sheet): still
 /// water at the sea's level, the level the rivers and the sea hold, so it stays put: the ground
@@ -1317,6 +1338,7 @@ pub fn features() -> Vec<Landform> {
                 basalt_coast::refresh();
                 sea_stacks::refresh();
                 hoodoos::refresh();
+                atolls::refresh();
                 customs(f, x, z)
             },
             |f, xs, zs, out| {
@@ -1329,6 +1351,7 @@ pub fn features() -> Vec<Landform> {
                 basalt_coast::refresh();
                 sea_stacks::refresh();
                 hoodoos::refresh();
+                atolls::refresh();
                 customs_batch(f, xs, zs, out)
             },
         )
@@ -1342,6 +1365,7 @@ pub fn features() -> Vec<Landform> {
             basalt_coast::refresh();
             sea_stacks::refresh();
             hoodoos::refresh();
+            atolls::refresh();
             match ask {
                 GpuAsk::Area(area) => gpu::tables(f, area, out),
                 GpuAsk::Groups(groups) => gpu::tables_groups(f, groups, out),
@@ -1725,9 +1749,11 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let stack = sea_stacks::add(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt);
     // Hoodoos stand on whatever ground the badlands have.
     let hoodoo = hoodoos::add(&h);
+    // Atolls rise out of the warm deep sea's floor.
+    let atoll = atolls::add(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo);
     // The fjords cut through all of it to their floor under the sea (a glacier ends at them).
-    let fjord = fjords::cut(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo);
-    let base = || *base.get_or_init(|| under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo + fjord);
+    let fjord = fjords::cut(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo + atoll);
+    let base = || *base.get_or_init(|| under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo + atoll + fjord);
     let land = || *land.get_or_init(|| land_on(&h, base()));
     let mesa = mesa_at(&h) + erosion;
     let canyons = if !canyons::near(&h) { 0 } else { canyons::cut(&h, base()) };
@@ -1740,7 +1766,7 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let before = || *before.get_or_init(|| land() + rivers + craters);
     let tarns = tarns::cut(f, x, z, &before, &|x, z| before_tarns(f, x * 16, z * 16) >> 4);
     let streams = stream_cut(f, x, z, || before() + tarns);
-    mesa + volcano + glacier + tepui + salt + basalt + stack + hoodoo + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
+    mesa + volcano + glacier + tepui + salt + basalt + stack + hoodoo + atoll + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
 }
 
 /// `customs` at each (`xs[i]`, `zs[i]`) (Q4) into `out[i]`: the engine asks a near cube column's
@@ -1759,7 +1785,7 @@ pub fn customs_batch(f: &Fields, xs: &[i32], zs: &[i32], out: &mut [i32]) {
 
 /// The ground before the karst towers (which stand on it, or rise out of the water over it):
 /// with the volcanoes, the glaciers, the tepuis, the salt flats, the basalt coasts, the sea stacks,
-/// the hoodoos and the fjords.
+/// the hoodoos, the atolls and the fjords.
 fn base_ground(h: &Here) -> i32 {
     let under = base_under(h);
     let erosion = erosion::erode(h, || under);
@@ -1768,6 +1794,7 @@ fn base_ground(h: &Here) -> i32 {
     let raised = raised + salt_flats::flatten(h, || raised);
     let raised = raised + basalt_coast::add(h, || raised);
     let raised = raised + sea_stacks::add(h, || raised) + hoodoos::add(h);
+    let raised = raised + atolls::add(h, || raised);
     raised + fjords::cut(h, || raised)
 }
 
@@ -4051,6 +4078,36 @@ mod tests {
         assert!(tall >= 5, "{tall} whole hoodoos in 20 km");
         let wgsl = gpu::source();
         assert!(wgsl.contains("fn bl_hoodoo") && wgsl.contains("BLS_HOODOOS_ON"), "no hoodoo twin on the GPU");
+    }
+
+    /// Atolls stand in the warm deep sea: somewhere in 40 km a ring a block over the sea round a
+    /// lagoon at its floor's depth, the sea deep past its slope; off takes them away. The GPU twin
+    /// is in the land's shader.
+    #[test]
+    fn atolls_ring_their_lagoons() {
+        let f = fields(1);
+        let mut seen = 0;
+        let c = ATOLL_CELL;
+        for cz in -20480 / c..20480 / c {
+            for cx in -20480 / c..20480 / c {
+                let Some(a) = atolls::atoll(&f, cx, cz) else { continue };
+                if !atolls::stands(&f, &a) {
+                    continue;
+                }
+                let at = |dx: i32| base_ground(&Here::new(&f, (a.x + dx) * 16, a.z * 16)) >> 4;
+                assert_eq!(at(0), SEA - ATOLL_LAGOON, "atoll at {} {}: its lagoon", a.x, a.z);
+                let ring = at(a.radius - ATOLL_RING / 2);
+                assert!(ring == SEA + 1 || ring == SEA - ATOLL_CHANNEL, "atoll at {} {}: ring at {ring}", a.x, a.z);
+                atolls::set_on(false);
+                let off = at(0);
+                atolls::set_on(true);
+                assert!(off < SEA - ATOLL_LAGOON, "atoll at {} {}: the sea there {off} deep without it", a.x, a.z);
+                seen += 1;
+            }
+        }
+        assert!(seen >= 2, "{seen} atolls in 40 km");
+        let wgsl = gpu::source();
+        assert!(wgsl.contains("fn bl_atoll") && wgsl.contains("BLS_ATOLLS_ON"), "no atoll twin on the GPU");
     }
 
     /// The volcanoes' twin on the GPU reads the same sites: their table words.

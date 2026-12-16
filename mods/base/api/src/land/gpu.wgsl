@@ -865,6 +865,47 @@ fn bl_glacier(t: u32, x: i32, z: i32, under: i32, erosion: i32) -> i32 {
     return thick + moraine;
 }
 
+// ---- atolls (`atolls::add`) ----
+
+// What the atolls change at a column whose ground is `ground`: its own cell's atoll.
+fn bl_atoll(t: u32, x: i32, z: i32, ground: i32) -> i32 {
+    if (bl_seed(t, BLS_ATOLLS_ON) == 0u) {
+        return 0;
+    }
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let cx = div_floor(bx, BL_ATOLL_CELL).x;
+    let cz = div_floor(bz, BL_ATOLL_CELL).x;
+    let h = hash(bl_seed(t, BLS_ATOLLS), cx, 0, cz);
+    if ((h & 4095u) >= u32(BL_ATOLL_CHANCE)) {
+        return 0;
+    }
+    let g = fmix(h);
+    let margin = BL_ATOLL_R_MAX + BL_ATOLL_SLOPE + 2;
+    let span = u32(BL_ATOLL_CELL - 2 * margin);
+    let ax = cx * BL_ATOLL_CELL + margin + i32((h >> 12u) % span);
+    let az = cz * BL_ATOLL_CELL + margin + i32(g % span);
+    let r = BL_ATOLL_R_MIN + i32((g >> 12u) % u32(BL_ATOLL_R_MAX - BL_ATOLL_R_MIN + 1));
+    let d2 = (bx - ax) * (bx - ax) + (bz - az) * (bz - az);
+    let inner = r - BL_ATOLL_RING;
+    let foot = r + BL_ATOLL_SLOPE;
+    if (d2 > foot * foot || bl_area_atoll(t, ax * 16, az * 16) < 2048) {
+        return 0;
+    }
+    if (d2 <= inner * inner) {
+        return BL_ATOLL_LAGOON - ground;
+    }
+    if (d2 <= r * r) {
+        let n = bl_fbm(t, BLS_ATOLL_CHANNELS, x, z, BL_ATOLL_CHANNEL_SIZE, 1u);
+        if (n > BL_ATOLL_CHANNELS) {
+            return BL_ATOLL_CHANNEL - ground;
+        }
+        return BL_ATOLL_ISLE - ground;
+    }
+    let u = (d2 - r * r) * ONE / (foot * foot - r * r);
+    return ((BL_ATOLL_RIM - ground) * (ONE - u)) >> 12u;
+}
+
 // ---- hoodoos (`hoodoos::add`) ----
 
 // What the hoodoos add at a column: its own cell's spire's shaft or skirt.
@@ -1047,8 +1088,9 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let basalt = bl_basalt(t, x, z, flat + volcano + glacier + tepui + salt);
     let pillar = bl_sea_stack(t, x, z, flat + volcano + glacier + tepui + salt + basalt);
     let hoodoo = bl_hoodoo(t, x, z);
-    let fjord = bl_fjord(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo);
-    let base = flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + fjord;
+    let atoll = bl_atoll(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo);
+    let fjord = bl_fjord(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll);
+    let base = flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll + fjord;
     let canyons = bl_canyon_cut(t, x, z, base);
     var karst = bl_karst_sink(t, x, z, base);
     if (bl_area_karst(t, x, z) != 0) {
@@ -1066,5 +1108,5 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let before = land + rivers + craters;
     let tarns = bl_tarns(t, x, z, before);
     let streams = bl_streams(t, x, z, before + tarns);
-    return mesa + erosion + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
+    return mesa + erosion + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
 }
