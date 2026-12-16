@@ -11,6 +11,7 @@ use gpu_allocator::MemoryLocation;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator, AllocatorCreateDesc};
 use weft_render::*;
 
+mod bc1;
 // chiacraft: compiles kept within the machine's memory (shader-compile, 11-29).
 mod compile_gate;
 mod host_alloc;
@@ -200,6 +201,7 @@ pub struct VulkanBackend {
     draw_count_fn: Option<khr::draw_indirect_count::Device>,
     compaction: Option<PipelineId>,
     /// Several indirect draws in one call.
+    bc1_albedo: bool,
     multi_draw: bool,
     passes: HashMap<PassKey, vk::RenderPass>,
     /// Compiled pipelines, kept in `cache_file` between runs; `cache_dirty` once one was added.
@@ -764,7 +766,21 @@ impl VulkanBackend {
             let draw_count = multi_draw && has_ext(khr::draw_indirect_count::NAME);
             log::info!("multi-draw: {multi_draw}, draw counts: {draw_count}");
 
+            let bc1_albedo = bindless
+                && !old_api
+                && base.texture_compression_bc != vk::FALSE
+                && std::env::var("WEFT_BC1_ALBEDO").as_deref() == Ok("1")
+                && instance
+                    .get_physical_device_format_properties(pdev, vk::Format::BC1_RGB_SRGB_BLOCK)
+                    .optimal_tiling_features
+                    .contains(
+                        vk::FormatFeatureFlags::SAMPLED_IMAGE
+                            | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR
+                            | vk::FormatFeatureFlags::TRANSFER_DST,
+                    );
+            log::info!("BC1 albedo enabled: {bc1_albedo}");
             let features = vk::PhysicalDeviceFeatures::default()
+                .texture_compression_bc(bc1_albedo)
                 .multi_draw_indirect(multi_draw)
                 .draw_indirect_first_instance(true)
                 .sampler_anisotropy(true)
@@ -1134,6 +1150,7 @@ impl VulkanBackend {
                 mesh_fn,
                 draw_count_fn,
                 compaction: None,
+                bc1_albedo,
                 multi_draw,
                 passes: HashMap::new(),
                 pipeline_cache,
@@ -2466,7 +2483,10 @@ impl VulkanBackend {
     }
 
     fn make_texture(&mut self, desc: &TextureDesc, label: &str, extra: vk::ImageUsageFlags) -> TextureId {
-        let format = self.vk_format(desc.format);
+        self.make_texture_format(desc, label, extra, self.vk_format(desc.format))
+    }
+
+    fn make_texture_format(&mut self, desc: &TextureDesc, label: &str, extra: vk::ImageUsageFlags, format: vk::Format) -> TextureId {
         let depth = desc.format == Format::Depth32;
         // Depth is also sampled: screen effects read how far each pixel is (it stays bindless,
         // read in SHADER_READ_ONLY_OPTIMAL between the passes that draw into it).
@@ -3916,6 +3936,24 @@ impl Backend for VulkanBackend {
                 .retain(|e| !matches!(e.0, Early::Buffer { dst, .. } if dst == buffer.0));
             self.defer(Deferred::Buffer(b.raw, b.alloc));
         }
+    }
+
+    fn try_compressed_albedo(&mut self, edge: u32, mips: &[Vec<u8>], label: &str) -> Option<TextureId> {
+        if !self.bc1_albedo || self.pages.is_some() {
+            return None;
+        }
+        let blocks = bc1::chain(edge, mips)?;
+        let desc = TextureDesc { width: edge, height: edge, mips: mips.len() as u32, format: Format::Rgba8Srgb, render_target: false };
+        // Only the Vulkan image and view use the compressed format. These immutable
+        // sampled images never enter the render-target or page allocation paths.
+        let image = self.make_texture_format(&desc, label, vk::ImageUsageFlags::empty(), vk::Format::BC1_RGB_SRGB_BLOCK);
+        for (m, data) in blocks.iter().enumerate() {
+            self.write_texture(image, m as u32, data);
+        }
+        let before: usize = mips.iter().map(Vec::len).sum();
+        let after: usize = blocks.iter().map(Vec::len).sum();
+        log::debug!(target: "frame", "BC1ALBEDO1 name={label} bytes={before} encoded={after}");
+        Some(image)
     }
 
     fn create_texture(&mut self, desc: &TextureDesc, label: &str) -> TextureId {

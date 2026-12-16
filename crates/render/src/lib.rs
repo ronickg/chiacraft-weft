@@ -943,6 +943,11 @@ pub trait Backend: Send {
     fn write_buffer(&mut self, buffer: BufferId, offset: u64, data: &[u8]);
     fn destroy_buffer(&mut self, buffer: BufferId);
 
+    /// Optionally store an immutable square RGBA8 sRGB mip chain in a compressed format.
+    /// The caller retains the ordinary upload path when this returns None.
+    fn try_compressed_albedo(&mut self, _edge: u32, _mips: &[Vec<u8>], _label: &str) -> Option<TextureId> {
+        None
+    }
     /// Returns the texture and its bindless index (into `textures`).
     fn create_texture(&mut self, desc: &TextureDesc, label: &str) -> TextureId;
     /// `data` holds one mip level, tightly packed.
