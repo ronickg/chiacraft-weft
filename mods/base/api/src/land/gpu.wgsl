@@ -865,6 +865,28 @@ fn bl_glacier(t: u32, x: i32, z: i32, under: i32, erosion: i32) -> i32 {
     return thick + moraine;
 }
 
+// ---- escarpments (`escarpments::add`) ----
+
+// What the escarpments add at a column: the plateau on the noise's high side, a step across the wall.
+fn bl_escarpment(t: u32, x: i32, z: i32) -> i32 {
+    if (bl_seed(t, BLS_ESCARPMENTS_ON) == 0u) {
+        return 0;
+    }
+    let area = bl_area_escarpment(t, x, z);
+    if (area == 0) {
+        return 0;
+    }
+    let n = bl_fbm(t, BLS_ESCARPMENTS, x, z, BL_ESCARP_SIZE, 3u);
+    if (n <= -BL_ESCARP_WALL) {
+        return 0;
+    }
+    let e = ramp(n, -BL_ESCARP_WALL, BL_ESCARP_WALL);
+    let step = (((e * e) >> 12u) * (3 * ONE - 2 * e)) >> 12u;
+    let tall = ramp(bl_fbm(t, BLS_ESCARP_TALL, x, z, BL_ESCARP_TALL_SIZE, 1u), -2048, 2048);
+    let high = BL_ESCARP_HIGH_MIN + ((tall * BL_ESCARP_HIGH_SPAN) >> 12u);
+    return (((step * high) >> 12u) * area) >> 12u;
+}
+
 // ---- drumlins and eskers (`drumlins::add`) ----
 
 // What the drumlins and eskers add at a column: its own cell's drumlin or an esker's ridge.
@@ -1220,7 +1242,7 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let salt = bl_salt_flat(t, x, z, flat + volcano + glacier + tepui);
     let basalt = bl_basalt(t, x, z, flat + volcano + glacier + tepui + salt);
     let pillar = bl_sea_stack(t, x, z, flat + volcano + glacier + tepui + salt + basalt);
-    let hoodoo = bl_hoodoo(t, x, z) + bl_inselberg(t, x, z) + bl_drumlins(t, x, z);
+    let hoodoo = bl_hoodoo(t, x, z) + bl_inselberg(t, x, z) + bl_drumlins(t, x, z) + bl_escarpment(t, x, z);
     let atoll = bl_atoll(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo);
     let fjord = bl_fjord(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll);
     let base = flat + volcano + glacier + tepui + salt + basalt + pillar + hoodoo + atoll + fjord;

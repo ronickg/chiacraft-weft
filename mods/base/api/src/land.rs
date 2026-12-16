@@ -43,6 +43,7 @@ pub mod hoodoos;
 pub mod atolls;
 pub mod inselbergs;
 pub mod drumlins;
+pub mod escarpments;
 pub mod geothermal;
 pub mod glaciers;
 pub mod gpu;
@@ -136,6 +137,9 @@ pub mod salt {
     pub const DRUMLINS: u64 = 0x703A;
     pub const DRUMLIN_FLOW: u64 = 0x703B;
     pub const ESKERS: u64 = 0x703C;
+    pub const ESCARP_AREA: u64 = 0x703D;
+    pub const ESCARPMENTS: u64 = 0x703E;
+    pub const ESCARP_TALL: u64 = 0x703F;
 }
 
 /// One factor of where a feature applies: 0 at `from`, 1 at `to` (Q12 after `q12`).
@@ -1058,6 +1062,24 @@ pub const DRUMLIN_FLOW: i32 = 3000;
 pub const ESKER_SIZE: f64 = 400.0;
 pub const ESKER_WIDTH: f64 = 0.012;
 pub const ESKER_HIGH: f64 = 5.0;
+/// Escarpments (`escarpments`; `notes/LAND_WONDERS.md`, step 15): in provinces inland
+/// (`ESCARP_AREA`: a noise `ESCARP_PROVINCE` across over `ESCARP_FROM`, its edge a wide ramp so
+/// the plateaus sink back to the land there), the land on a big noise's (`ESCARP_SIZE` across)
+/// high side `ESCARP_HIGH` blocks up (a slow noise `ESCARP_TALL_SIZE` across picks where between),
+/// the wall `ESCARP_WALL` of the noise to either side of its zero line.
+pub const ESCARP_PROVINCE: f64 = 3200.0;
+pub const ESCARP_FROM: f64 = 0.1;
+pub const ESCARP_AREA: Area = Area {
+    all: &[
+        Ramp::Continent(0.1, 0.18),
+        Ramp::Noise { salt: salt::ESCARP_AREA, scale: ESCARP_PROVINCE, from: ESCARP_FROM, to: ESCARP_FROM + 0.1 },
+    ],
+    not: false,
+};
+pub const ESCARP_SIZE: f64 = 2200.0;
+pub const ESCARP_WALL: f64 = 0.006;
+pub const ESCARP_HIGH: (i32, i32) = (18, 40);
+pub const ESCARP_TALL_SIZE: f64 = 1400.0;
 
 /// The tropical forest's water (Ronald, 11-04: "A + C's giants + some B"; Plants' sheet): still
 /// water at the sea's level, the level the rivers and the sea hold, so it stays put: the ground
@@ -1394,6 +1416,7 @@ pub fn features() -> Vec<Landform> {
                 atolls::refresh();
                 inselbergs::refresh();
                 drumlins::refresh();
+                escarpments::refresh();
                 customs(f, x, z)
             },
             |f, xs, zs, out| {
@@ -1409,6 +1432,7 @@ pub fn features() -> Vec<Landform> {
                 atolls::refresh();
                 inselbergs::refresh();
                 drumlins::refresh();
+                escarpments::refresh();
                 customs_batch(f, xs, zs, out)
             },
         )
@@ -1425,6 +1449,7 @@ pub fn features() -> Vec<Landform> {
             atolls::refresh();
             inselbergs::refresh();
             drumlins::refresh();
+            escarpments::refresh();
             match ask {
                 GpuAsk::Area(area) => gpu::tables(f, area, out),
                 GpuAsk::Groups(groups) => gpu::tables_groups(f, groups, out),
@@ -1807,7 +1832,7 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     // Sea stacks stand up out of the shallows off the cliffs.
     let stack = sea_stacks::add(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt);
     // Hoodoos stand on whatever ground the badlands have.
-    let hoodoo = hoodoos::add(&h) + inselbergs::add(&h) + drumlins::add(&h);
+    let hoodoo = hoodoos::add(&h) + inselbergs::add(&h) + drumlins::add(&h) + escarpments::add(&h);
     // Atolls rise out of the warm deep sea's floor.
     let atoll = atolls::add(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo);
     // The fjords cut through all of it to their floor under the sea (a glacier ends at them).
@@ -1844,7 +1869,7 @@ pub fn customs_batch(f: &Fields, xs: &[i32], zs: &[i32], out: &mut [i32]) {
 
 /// The ground before the karst towers (which stand on it, or rise out of the water over it):
 /// with the volcanoes, the glaciers, the tepuis, the salt flats, the basalt coasts, the sea stacks,
-/// the hoodoos, the inselbergs, the drumlins and eskers, the atolls and the fjords.
+/// the hoodoos, the inselbergs, the drumlins and eskers, the escarpments, the atolls and the fjords.
 fn base_ground(h: &Here) -> i32 {
     let under = base_under(h);
     let erosion = erosion::erode(h, || under);
@@ -1852,7 +1877,7 @@ fn base_ground(h: &Here) -> i32 {
     let raised = flat + volcanoes::add(h, || flat) + glaciers::add(h, || under, erosion) + tepuis::add(h);
     let raised = raised + salt_flats::flatten(h, || raised);
     let raised = raised + basalt_coast::add(h, || raised);
-    let raised = raised + sea_stacks::add(h, || raised) + hoodoos::add(h) + inselbergs::add(h) + drumlins::add(h);
+    let raised = raised + sea_stacks::add(h, || raised) + hoodoos::add(h) + inselbergs::add(h) + drumlins::add(h) + escarpments::add(h);
     let raised = raised + atolls::add(h, || raised);
     raised + fjords::cut(h, || raised)
 }
@@ -4249,6 +4274,43 @@ mod tests {
         assert!(hills >= 5 && ridges >= 1, "{hills} drumlins and {ridges} esker crests in 20 km");
         let wgsl = gpu::source();
         assert!(wgsl.contains("fn bl_drumlins") && wgsl.contains("BLS_DRUMLINS_ON"), "no drumlin twin on the GPU");
+    }
+
+    /// Escarpments step the land up to plateaus: somewhere in 20 km a wall where the ground
+    /// within 24 blocks rises by most of its lowest height, and nothing on the noise's low side;
+    /// off takes them away. The GPU twin is in the land's shader.
+    #[test]
+    fn escarpments_step_up_to_plateaus() {
+        let f = fields(1);
+        let mut walls = 0;
+        let rise = |x: i32, z: i32| {
+            let h = Here::new(&f, x * 16, z * 16);
+            let on = base_ground(&h);
+            escarpments::set_on(false);
+            let off = base_ground(&h);
+            escarpments::set_on(true);
+            on - off
+        };
+        for z in (-10240..10240).step_by(97) {
+            for x in (-10240..10240).step_by(89) {
+                let h = Here::new(&f, x * 16, z * 16);
+                if ESCARP_AREA.at(&h) < ONE {
+                    continue;
+                }
+                let n = f.fbm(salt::ESCARPMENTS, x * 16, z * 16, q4(ESCARP_SIZE), 3);
+                if n < -q12(ESCARP_WALL) {
+                    assert_eq!(rise(x, z), 0, "escarpment at {x} {z} on its low side");
+                }
+                let r = [(24, 0), (-24, 0), (0, 24), (0, -24)].iter().map(|(dx, dz)| rise(x + dx, z + dz)).max().unwrap();
+                let l = [(24, 0), (-24, 0), (0, 24), (0, -24)].iter().map(|(dx, dz)| rise(x + dx, z + dz)).min().unwrap();
+                if r - l >= q4(ESCARP_HIGH.0 as f64 * 0.8) {
+                    walls += 1;
+                }
+            }
+        }
+        assert!(walls >= 3, "{walls} escarpment walls in 20 km");
+        let wgsl = gpu::source();
+        assert!(wgsl.contains("fn bl_escarpment") && wgsl.contains("BLS_ESCARPMENTS_ON"), "no escarpment twin on the GPU");
     }
 
     /// The volcanoes' twin on the GPU reads the same sites: their table words.

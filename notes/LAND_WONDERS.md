@@ -259,6 +259,16 @@ winding along a 400-block noise's zero lines, rounded across. The land's own gro
 gravel rule on the eskers could not know the setting). In `base_ground`, `customs` and the GPU
 twin `bl_drumlins`; setting `base:drumlins`. Later: kettle lakes between them, erratic boulders.
 
+### 15. Escarpments (built 12-15, code only, not run)
+
+Long cliff lines where the land steps up to a plateau, as the Drakensberg's and the Niagara
+Escarpment: in provinces inland (a 3200-block noise over 0.1, its edge wide so the plateaus sink
+back to the land there), the ground on a 2200-block noise's high side stands 18 to 40 blocks up
+(a slow noise picks where between), the step a smooth but steep wall across 0.006 of the noise to
+either side of its zero line, ragged by the noise's own fine octaves. The lines wind for
+kilometres and close round tablelands here and there. In `base_ground`, `customs` and the GPU
+twin `bl_escarpment`; setting `base:escarpments`. Later: waterfalls where rivers fall over them.
+
 ## Order and checks
 
 1. Volcano height + surface + crater lava + fountain/plume, settings; check

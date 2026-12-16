@@ -29,7 +29,7 @@ pub const ENTRY: &str = "bl_land";
 
 /// The noises the WGSL asks for, each one's seed in the table's header (`BLS_<name>`): the
 /// climate fields, the custom features' own, and the areas' (`area_salts`).
-const SALTS: [(&str, u64); 41] = [
+const SALTS: [(&str, u64); 44] = [
     ("CONTINENT", fixed::salt::CONTINENT),
     ("TEMPERATURE", fixed::salt::TEMPERATURE),
     ("HUMIDITY", fixed::salt::HUMIDITY),
@@ -72,10 +72,13 @@ const SALTS: [(&str, u64); 41] = [
     ("DRUMLINS", salt::DRUMLINS),
     ("DRUMLIN_FLOW", salt::DRUMLIN_FLOW),
     ("ESKERS", salt::ESKERS),
+    ("ESCARP_AREA", salt::ESCARP_AREA),
+    ("ESCARPMENTS", salt::ESCARPMENTS),
+    ("ESCARP_TALL", salt::ESCARP_TALL),
 ];
 
 /// The areas the WGSL asks for (`bl_area_<name>`).
-const AREAS: [(&str, Area); 16] = [
+const AREAS: [(&str, Area); 17] = [
     ("mesa", MESA_AREA),
     ("canyon", CANYON_AREA),
     ("karst", KARST_AREA),
@@ -93,6 +96,7 @@ const AREAS: [(&str, Area); 16] = [
     ("atoll", super::ATOLL_AREA),
     ("inselberg", super::INSEL_AREA),
     ("drumlin", super::DRUMLIN_AREA),
+    ("escarpment", super::ESCARP_AREA),
 ];
 
 /// The table's sections, each a word in the header (after its first, which holds where its seeds
@@ -144,6 +148,7 @@ pub fn source() -> String {
     let _ = writeln!(s, "const BLS_ATOLLS_ON: u32 = {}u;", all.len() + 8);
     let _ = writeln!(s, "const BLS_INSELBERGS_ON: u32 = {}u;", all.len() + 9);
     let _ = writeln!(s, "const BLS_DRUMLINS_ON: u32 = {}u;", all.len() + 10);
+    let _ = writeln!(s, "const BLS_ESCARPMENTS_ON: u32 = {}u;", all.len() + 11);
     for (i, name) in SECTIONS.iter().enumerate() {
         let _ = writeln!(s, "const BLT_{name}: u32 = {}u;", 1 + i);
     }
@@ -334,6 +339,11 @@ pub fn source() -> String {
         ("ESKER_SIZE", q4(super::ESKER_SIZE)),
         ("ESKER_WIDTH", q12(super::ESKER_WIDTH)),
         ("ESKER_HIGH", q4(super::ESKER_HIGH)),
+        ("ESCARP_SIZE", q4(super::ESCARP_SIZE)),
+        ("ESCARP_WALL", q12(super::ESCARP_WALL)),
+        ("ESCARP_HIGH_MIN", q4(super::ESCARP_HIGH.0 as f64)),
+        ("ESCARP_HIGH_SPAN", q4((super::ESCARP_HIGH.1 - super::ESCARP_HIGH.0) as f64)),
+        ("ESCARP_TALL_SIZE", q4(super::ESCARP_TALL_SIZE)),
     ];
     for (name, v) in consts {
         let _ = writeln!(s, "const BL_{name}: i32 = {v};");
@@ -443,6 +453,7 @@ fn seeds(f: &Fields, out: &mut Vec<i32>) {
     out.push(super::atolls::on() as i32);
     out.push(super::inselbergs::on() as i32);
     out.push(super::drumlins::on() as i32);
+    out.push(super::escarpments::on() as i32);
 }
 
 /// The sections of the table at `start` (its header written, each section's start word 0) for
