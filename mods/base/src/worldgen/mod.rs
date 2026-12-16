@@ -86,6 +86,11 @@ pub fn register(r: &mut Registry) {
         .bool(true)
         .world();
     base_api::land::basalt_coast::in_game();
+    // Sea stacks (step 10): rock pillars in the shallows off the cliffy coasts, on by default.
+    r.config(&base_api::land::sea_stacks::SEA_STACKS)
+        .bool(true)
+        .world();
+    base_api::land::sea_stacks::in_game();
     // Tags say what a biome is (spawning, decoration and mods ask these, not names).
     let (grass, foliage, water) = (&tints::GRASS, &tints::FOLIAGE, &tints::WATER);
     r.biome(&PLAINS)

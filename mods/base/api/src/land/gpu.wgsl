@@ -865,6 +865,36 @@ fn bl_glacier(t: u32, x: i32, z: i32, under: i32, erosion: i32) -> i32 {
     return thick + moraine;
 }
 
+// ---- sea stacks (`sea_stacks::add`) ----
+
+// What the sea stacks add at a column whose ground is `ground`: its own cell's stack only.
+fn bl_sea_stack(t: u32, x: i32, z: i32, ground: i32) -> i32 {
+    if (bl_seed(t, BLS_SEA_STACKS_ON) == 0u) {
+        return 0;
+    }
+    let bx = x >> 4u;
+    let bz = z >> 4u;
+    let cx = div_floor(bx, BL_STACK_CELL).x;
+    let cz = div_floor(bz, BL_STACK_CELL).x;
+    let h = hash(bl_seed(t, BLS_SEA_STACKS), cx, 0, cz);
+    if ((h & 4095u) >= u32(BL_STACK_CHANCE)) {
+        return 0;
+    }
+    let g = fmix(h);
+    let margin = BL_STACK_R_MAX + 1;
+    let span = u32(BL_STACK_CELL - 2 * margin);
+    let sx = cx * BL_STACK_CELL + margin + i32((h >> 12u) % span);
+    let sz = cz * BL_STACK_CELL + margin + i32(g % span);
+    let r = BL_STACK_R_MIN + i32((g >> 12u) % u32(BL_STACK_R_MAX - BL_STACK_R_MIN + 1));
+    let d2 = (bx - sx) * (bx - sx) + (bz - sz) * (bz - sz);
+    if (d2 > r * r || bl_area_sea_stack(t, sx * 16, sz * 16) < 2048) {
+        return 0;
+    }
+    let top = BL_STACK_TOP_MIN + i32((g >> 20u) % u32(BL_STACK_TOP_SPAN));
+    let cap = d2 * BL_STACK_CAP / (r * r);
+    return max((top - cap) * 16 - ground, 0);
+}
+
 // ---- basalt coasts (`basalt_coast::add`) ----
 
 // What the basalt coast adds at a column whose ground is `ground`.
@@ -978,8 +1008,9 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let tepui = bl_tepui(t, x, z);
     let salt = bl_salt_flat(t, x, z, flat + volcano + glacier + tepui);
     let basalt = bl_basalt(t, x, z, flat + volcano + glacier + tepui + salt);
-    let fjord = bl_fjord(t, x, z, flat + volcano + glacier + tepui + salt + basalt);
-    let base = flat + volcano + glacier + tepui + salt + basalt + fjord;
+    let pillar = bl_sea_stack(t, x, z, flat + volcano + glacier + tepui + salt + basalt);
+    let fjord = bl_fjord(t, x, z, flat + volcano + glacier + tepui + salt + basalt + pillar);
+    let base = flat + volcano + glacier + tepui + salt + basalt + pillar + fjord;
     let canyons = bl_canyon_cut(t, x, z, base);
     var karst = bl_karst_sink(t, x, z, base);
     if (bl_area_karst(t, x, z) != 0) {
@@ -997,5 +1028,5 @@ fn bl_land(x: i32, z: i32, below: i32, t: u32) -> i32 {
     let before = land + rivers + craters;
     let tarns = bl_tarns(t, x, z, before);
     let streams = bl_streams(t, x, z, before + tarns);
-    return mesa + erosion + volcano + glacier + tepui + salt + basalt + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
+    return mesa + erosion + volcano + glacier + tepui + salt + basalt + pillar + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams;
 }

@@ -38,6 +38,7 @@ pub mod fjords;
 pub mod tepuis;
 pub mod salt_flats;
 pub mod basalt_coast;
+pub mod sea_stacks;
 pub mod geothermal;
 pub mod glaciers;
 pub mod gpu;
@@ -120,6 +121,7 @@ pub mod salt {
     pub const SALT_CRACKS: u64 = 0x702F;
     pub const SALT_CRACKS_2: u64 = 0x7030;
     pub const BASALT_COLUMNS: u64 = 0x7031;
+    pub const SEA_STACKS: u64 = 0x7032;
 }
 
 /// One factor of where a feature applies: 0 at `from`, 1 at `to` (Q12 after `q12`).
@@ -942,6 +944,24 @@ pub const BLACK_SAND_AREA: Area = Area {
     not: false,
 };
 pub const BLACK_SAND_FIELD: &str = "base:black_sand";
+/// Sea stacks (`sea_stacks`; `notes/LAND_WONDERS.md`, step 10): off the cliffy coasts (the coast
+/// cliffs' noise, a little wider) in the shallows (`STACK_AREA`), one in a `STACK_CELL` square at
+/// `STACK_CHANCE`, `STACK_RADIUS` blocks across its foot, its top `STACK_LOW` to `STACK_HIGH`
+/// over the sea, rounded `STACK_CAP` blocks down to its edge.
+pub const STACK_AREA: Area = Area {
+    all: &[
+        Ramp::Noise { salt: salt::COAST_CLIFFS, scale: 650.0, from: -0.08, to: -0.03 },
+        Ramp::Continent(-0.08, -0.06),
+        Ramp::Continent(-0.005, -0.015),
+    ],
+    not: false,
+};
+pub const STACK_CELL: i32 = 48;
+pub const STACK_CHANCE: f64 = 0.4;
+pub const STACK_RADIUS: (i32, i32) = (3, 7);
+pub const STACK_LOW: i32 = 12;
+pub const STACK_HIGH: i32 = 38;
+pub const STACK_CAP: i32 = 3;
 
 /// The tropical forest's water (Ronald, 11-04: "A + C's giants + some B"; Plants' sheet): still
 /// water at the sea's level, the level the rivers and the sea hold, so it stays put: the ground
@@ -1273,6 +1293,7 @@ pub fn features() -> Vec<Landform> {
                 tepuis::refresh();
                 salt_flats::refresh();
                 basalt_coast::refresh();
+                sea_stacks::refresh();
                 customs(f, x, z)
             },
             |f, xs, zs, out| {
@@ -1283,6 +1304,7 @@ pub fn features() -> Vec<Landform> {
                 tepuis::refresh();
                 salt_flats::refresh();
                 basalt_coast::refresh();
+                sea_stacks::refresh();
                 customs_batch(f, xs, zs, out)
             },
         )
@@ -1294,6 +1316,7 @@ pub fn features() -> Vec<Landform> {
             tepuis::refresh();
             salt_flats::refresh();
             basalt_coast::refresh();
+            sea_stacks::refresh();
             match ask {
                 GpuAsk::Area(area) => gpu::tables(f, area, out),
                 GpuAsk::Groups(groups) => gpu::tables_groups(f, groups, out),
@@ -1673,9 +1696,11 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let salt = salt_flats::flatten(&h, || under() + erosion + volcano + glacier + tepui);
     // The basalt coasts stand their columns on the shore (none in the deserts' flats).
     let basalt = basalt_coast::add(&h, || under() + erosion + volcano + glacier + tepui + salt);
+    // Sea stacks stand up out of the shallows off the cliffs.
+    let stack = sea_stacks::add(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt);
     // The fjords cut through all of it to their floor under the sea (a glacier ends at them).
-    let fjord = fjords::cut(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt);
-    let base = || *base.get_or_init(|| under() + erosion + volcano + glacier + tepui + salt + basalt + fjord);
+    let fjord = fjords::cut(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt + stack);
+    let base = || *base.get_or_init(|| under() + erosion + volcano + glacier + tepui + salt + basalt + stack + fjord);
     let land = || *land.get_or_init(|| land_on(&h, base()));
     let mesa = mesa_at(&h) + erosion;
     let canyons = if !canyons::near(&h) { 0 } else { canyons::cut(&h, base()) };
@@ -1688,7 +1713,7 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let before = || *before.get_or_init(|| land() + rivers + craters);
     let tarns = tarns::cut(f, x, z, &before, &|x, z| before_tarns(f, x * 16, z * 16) >> 4);
     let streams = stream_cut(f, x, z, || before() + tarns);
-    mesa + volcano + glacier + tepui + salt + basalt + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
+    mesa + volcano + glacier + tepui + salt + basalt + stack + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
 }
 
 /// `customs` at each (`xs[i]`, `zs[i]`) (Q4) into `out[i]`: the engine asks a near cube column's
@@ -1706,7 +1731,8 @@ pub fn customs_batch(f: &Fields, xs: &[i32], zs: &[i32], out: &mut [i32]) {
 }
 
 /// The ground before the karst towers (which stand on it, or rise out of the water over it):
-/// with the volcanoes, the glaciers, the tepuis, the salt flats, the basalt coasts and the fjords.
+/// with the volcanoes, the glaciers, the tepuis, the salt flats, the basalt coasts, the sea stacks
+/// and the fjords.
 fn base_ground(h: &Here) -> i32 {
     let under = base_under(h);
     let erosion = erosion::erode(h, || under);
@@ -1714,6 +1740,7 @@ fn base_ground(h: &Here) -> i32 {
     let raised = flat + volcanoes::add(h, || flat) + glaciers::add(h, || under, erosion) + tepuis::add(h);
     let raised = raised + salt_flats::flatten(h, || raised);
     let raised = raised + basalt_coast::add(h, || raised);
+    let raised = raised + sea_stacks::add(h, || raised);
     raised + fjords::cut(h, || raised)
 }
 
@@ -3940,6 +3967,30 @@ mod tests {
             }
         }
         assert!(black >= 3, "{black} black sand beach columns in 20 km");
+    }
+
+    /// Sea stacks stand in the shallows off the cliffy coasts: somewhere in 20 km a stack whose
+    /// middle is its top, over the sea, and its foot's ground under the sea; off takes them away.
+    /// The GPU twin is in the land's shader.
+    #[test]
+    fn sea_stacks_stand_in_the_shallows() {
+        let f = fields(1);
+        let mut seen = 0;
+        for s in sea_stacks::near(&f, 0, 0, 10240) {
+            let middle = base_ground(&Here::new(&f, s.x * 16, s.z * 16)) >> 4;
+            assert!(middle >= s.top, "stack at {} {}: middle {} under its top {}", s.x, s.z, middle, s.top);
+            let foot = base_ground(&Here::new(&f, (s.x + s.radius + 2) * 16, s.z * 16)) >> 4;
+            if middle == s.top && foot < SEA {
+                seen += 1;
+            }
+            sea_stacks::set_on(false);
+            let off = base_ground(&Here::new(&f, s.x * 16, s.z * 16)) >> 4;
+            sea_stacks::set_on(true);
+            assert!(off < s.top, "stack at {} {}: there with the stacks off", s.x, s.z);
+        }
+        assert!(seen >= 3, "{seen} sea stacks standing out of the sea in 20 km");
+        let wgsl = gpu::source();
+        assert!(wgsl.contains("fn bl_sea_stack") && wgsl.contains("BLS_SEA_STACKS_ON"), "no sea stack twin on the GPU");
     }
 
     /// The volcanoes' twin on the GPU reads the same sites: their table words.

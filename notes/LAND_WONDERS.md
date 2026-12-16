@@ -209,6 +209,16 @@ snowy coast, so Iceland's cold beaches are black too), the map's colour. A surfa
 setting. The basalt causeway's rule moved to the coasts' rules with them: after the beaches it
 never matched under SEA+2.
 
+### 10. Sea stacks (built 12-15, code only, not run)
+
+Rock pillars standing alone in the shallows off the cliffy coasts (the coast cliffs' noise, a
+little wider, continent -0.08 to -0.005), as the Twelve Apostles and the Old Man of Hoy: one per
+48-block cell kept at 0.4 by its hash, 3 to 7 blocks to its foot, its top 12 to 38 over the sea and
+rounded 3 down to its edge, sheer from the sea floor (the steep faces' rock), grass on top. No
+table: a stack's middle never crosses its cell, so a column asks its own cell's hash. In
+`base_ground`, `customs` and the GPU twin `bl_sea_stack`; setting `base:sea_stacks`. Later:
+arches through them (a decoration, as the landmarks' arches), seabirds.
+
 ## Order and checks
 
 1. Volcano height + surface + crater lava + fountain/plume, settings; check
