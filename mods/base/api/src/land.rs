@@ -30,30 +30,30 @@ use weft_sdk::terrain::{Expr, GpuAsk, Landform, preset};
 
 use crate::SEA;
 
+pub mod atolls;
+pub mod basalt_coast;
 mod canyons;
 pub mod caves;
 mod craters;
-pub mod erosion;
-pub mod fjords;
-pub mod tepuis;
-pub mod salt_flats;
-pub mod basalt_coast;
-pub mod sea_stacks;
-pub mod hoodoos;
-pub mod atolls;
-pub mod inselbergs;
 pub mod drumlins;
+pub mod erosion;
 pub mod escarpments;
-pub mod rifts;
-pub mod star_dunes;
+pub mod fjords;
 pub mod geothermal;
 pub mod glaciers;
 pub mod gpu;
+pub mod hoodoos;
+pub mod inselbergs;
 mod karst;
 pub mod landmarks;
 mod net;
 mod reefs;
+pub mod rifts;
+pub mod salt_flats;
+pub mod sea_stacks;
+pub mod star_dunes;
 mod tarns;
+pub mod tepuis;
 pub mod volcanoes;
 
 /// Salts of our own noises (the engine's are in `weft_noise::fixed::salt`).
@@ -646,10 +646,7 @@ pub const CRATER_RIM_OUT: f64 = 1.8;
 /// on it); ribs down the flanks `VOLCANO_RIBS` of the height deep.
 pub const VOLCANO_PROVINCE: f64 = 2400.0;
 pub const VOLCANO_AREA: Area = Area {
-    all: &[
-        Ramp::Noise { salt: salt::VOLCANIC, scale: VOLCANO_PROVINCE, from: 0.28, to: 0.30 },
-        Ramp::Continent(-0.32, -0.30),
-    ],
+    all: &[Ramp::Noise { salt: salt::VOLCANIC, scale: VOLCANO_PROVINCE, from: 0.28, to: 0.30 }, Ramp::Continent(-0.32, -0.30)],
     not: false,
 };
 pub const VOLCANO_SPACING: f64 = 512.0;
@@ -971,10 +968,8 @@ pub const BASALT_STEPS: i32 = 4;
 /// shallows before them, out over a wider band of its noise than the basalt coasts
 /// (`BLACK_SAND_AREA`), are black sand: the basalt and the lava ground fine by the sea. A
 /// surface only (`BLACK_SAND_FIELD`), on the coasts' rules.
-pub const BLACK_SAND_AREA: Area = Area {
-    all: &[Ramp::Noise { salt: salt::VOLCANIC, scale: VOLCANO_PROVINCE, from: 0.14, to: 0.18 }],
-    not: false,
-};
+pub const BLACK_SAND_AREA: Area =
+    Area { all: &[Ramp::Noise { salt: salt::VOLCANIC, scale: VOLCANO_PROVINCE, from: 0.14, to: 0.18 }], not: false };
 /// The black sand's and the basalt coasts' rule field (one: 32 a terrain at most): the black
 /// sand's mask plus the basalt coasts' (`BASALT_AREA` by the shore), which lie inside it, so 0.5
 /// and over is the black sand, `BASALT_FROM` and over the basalt coast.
@@ -1022,10 +1017,7 @@ pub const HOODOO_HIGH: i32 = 20;
 /// outer edge `ATOLL_RADIUS` out, the ring `ATOLL_RING` wide a block over the sea, cut down to
 /// `ATOLL_CHANNEL` under it where a noise `ATOLL_CHANNEL_SIZE` across is over `ATOLL_CHANNELS`,
 /// the lagoon's floor `ATOLL_LAGOON` under the sea, the reef slope `ATOLL_SLOPE` blocks out.
-pub const ATOLL_AREA: Area = Area {
-    all: &[Ramp::Temperature(REEF_WARM.0, REEF_WARM.1), Ramp::Continent(-0.16, -0.22)],
-    not: false,
-};
+pub const ATOLL_AREA: Area = Area { all: &[Ramp::Temperature(REEF_WARM.0, REEF_WARM.1), Ramp::Continent(-0.16, -0.22)], not: false };
 pub const ATOLL_CELL: i32 = 640;
 pub const ATOLL_CHANCE: f64 = 0.3;
 pub const ATOLL_RADIUS: (i32, i32) = (50, 130);
@@ -1040,10 +1032,8 @@ pub const ATOLL_CHANNELS: f64 = 0.3;
 /// its long end and `INSEL_NARROW` of that across, `INSEL_HIGH` blocks high, gullies
 /// `INSEL_GULLY_DEPTH` deep down its sides (a noise `INSEL_GULLY_SIZE` across within
 /// `INSEL_GULLY` of zero).
-pub const INSEL_AREA: Area = Area {
-    all: &[Ramp::Temperature(0.06, 0.12), Ramp::Humidity(0.08, 0.0), Ramp::Continent(0.2, 0.3)],
-    not: false,
-};
+pub const INSEL_AREA: Area =
+    Area { all: &[Ramp::Temperature(0.06, 0.12), Ramp::Humidity(0.08, 0.0), Ramp::Continent(0.2, 0.3)], not: false };
 pub const INSEL_CELL: i32 = 1100;
 pub const INSEL_CHANCE: f64 = 0.35;
 pub const INSEL_LONG: (i32, i32) = (90, 240);
@@ -1106,10 +1096,7 @@ pub const ESCARP_TALL_SIZE: f64 = 1400.0;
 pub const RIFT_PROVINCE: f64 = 4500.0;
 pub const RIFT_FROM: f64 = 0.18;
 pub const RIFT_AREA: Area = Area {
-    all: &[
-        Ramp::Continent(0.15, 0.25),
-        Ramp::Noise { salt: salt::RIFT_AREA, scale: RIFT_PROVINCE, from: RIFT_FROM, to: RIFT_FROM + 0.08 },
-    ],
+    all: &[Ramp::Continent(0.15, 0.25), Ramp::Noise { salt: salt::RIFT_AREA, scale: RIFT_PROVINCE, from: RIFT_FROM, to: RIFT_FROM + 0.08 }],
     not: false,
 };
 pub const RIFT_SIZE: f64 = 3000.0;
@@ -1589,7 +1576,13 @@ pub fn rule_fields() -> Vec<(&'static str, Expr)> {
         (CREVASSE_FIELD, Expr::fbm(salt::CREVASSES, GLACIER_CREVASSE_SCALE, 2).abs()),
         (MORAINE_FIELD, moraine_field()),
         (SALT_FIELD, SALT_AREA.mask()),
-        (BLACK_SAND_FIELD, BLACK_SAND_AREA.mask() + BASALT_AREA.mask().and(Expr::continent().ramp(0.0025, -0.01))),
+        (
+            BLACK_SAND_FIELD,
+            BLACK_SAND_AREA.mask()
+                + BASALT_AREA
+                    .mask()
+                    .and(Expr::continent().ramp(0.0025, -0.01)),
+        ),
         (
             TEPUI_FIELD,
             TEPUI_AREA
@@ -1598,9 +1591,11 @@ pub fn rule_fields() -> Vec<(&'static str, Expr)> {
         ),
         (
             FJORD_FIELD,
-            FJORD_AREA
-                .mask()
-                .and(Expr::fbm(salt::FJORDS, FJORD_SCALE, 2).abs().ramp(FJORD_WALL, FJORD_CORE)),
+            FJORD_AREA.mask().and(
+                Expr::fbm(salt::FJORDS, FJORD_SCALE, 2)
+                    .abs()
+                    .ramp(FJORD_WALL, FJORD_CORE),
+            ),
         ),
         (RIDGE_FIELDS[0], rs),
         (RIDGE_FIELDS[1], rn),
@@ -1677,7 +1672,9 @@ pub fn moraine_field() -> Expr {
     let r = || Expr::ridge(fixed::salt::MOUNTAINS, MOUNTAINS.1);
     let (a, b) = (GLACIER_FILL, GLACIER_FILL * GLACIER_MORAINE_SIDE);
     let mid = (a + b) / 2.0;
-    r().ramp(a, mid).min(r().ramp(b, mid)).and(MOUNTAINS_RISE.mask())
+    r().ramp(a, mid)
+        .min(r().ramp(b, mid))
+        .and(MOUNTAINS_RISE.mask())
 }
 
 /// The lava fields' height over the land (Q4, before their area's mask): their thickness, the
@@ -1709,7 +1706,9 @@ pub fn lava_field(f: &Fields, x: i32, z: i32) -> i32 {
 /// `LAVA_TUBE_ROOF + LAVA_TUBE_HIGH - 1` under the column's top.
 pub fn lava_tube(f: &Fields, x: i32, z: i32) -> Option<i32> {
     let (qx, qz) = (x * 16, z * 16);
-    let n = f.fbm(salt::LAVA_TUBES, qx, qz, q4(LAVA_TUBE_SCALE), 2).abs();
+    let n = f
+        .fbm(salt::LAVA_TUBES, qx, qz, q4(LAVA_TUBE_SCALE), 2)
+        .abs();
     let w = q12(LAVA_TUBE_WIDTH);
     if n >= w || LAVA_FIELD_AREA.value(f, qx, qz) < q12(0.5) {
         return None;
@@ -1912,7 +1911,8 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     // The rifts sink their valleys through it all (deep inland: no fjords, atolls or coasts).
     let rift = rifts::cut(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo + atoll);
     let fjord = fjords::cut(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo + atoll + rift);
-    let base = || *base.get_or_init(|| under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo + atoll + rift + fjord);
+    let base =
+        || *base.get_or_init(|| under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo + atoll + rift + fjord);
     let land = || *land.get_or_init(|| land_on(&h, base()));
     let mesa = mesa_at(&h) + erosion;
     let canyons = if !canyons::near(&h) { 0 } else { canyons::cut(&h, base()) };
@@ -1925,7 +1925,24 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let before = || *before.get_or_init(|| land() + rivers + craters);
     let tarns = tarns::cut(f, x, z, &before, &|x, z| before_tarns(f, x * 16, z * 16) >> 4);
     let streams = stream_cut(f, x, z, || before() + tarns);
-    mesa + volcano + glacier + tepui + salt + basalt + stack + hoodoo + atoll + rift + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
+    mesa + volcano
+        + glacier
+        + tepui
+        + salt
+        + basalt
+        + stack
+        + hoodoo
+        + atoll
+        + rift
+        + fjord
+        + canyons
+        + karst
+        + reefs
+        + lakes
+        + rivers
+        + craters
+        + tarns
+        + streams
 }
 
 /// `customs` at each (`xs[i]`, `zs[i]`) (Q4) into `out[i]`: the engine asks a near cube column's
@@ -1953,7 +1970,13 @@ fn base_ground(h: &Here) -> i32 {
     let raised = flat + volcanoes::add(h, || flat) + glaciers::add(h, || under, erosion) + tepuis::add(h);
     let raised = raised + salt_flats::flatten(h, || raised);
     let raised = raised + basalt_coast::add(h, || raised);
-    let raised = raised + sea_stacks::add(h, || raised) + hoodoos::add(h) + inselbergs::add(h) + drumlins::add(h) + escarpments::add(h) + star_dunes::add(h);
+    let raised = raised
+        + sea_stacks::add(h, || raised)
+        + hoodoos::add(h)
+        + inselbergs::add(h)
+        + drumlins::add(h)
+        + escarpments::add(h)
+        + star_dunes::add(h);
     let raised = raised + atolls::add(h, || raised);
     let raised = raised + rifts::cut(h, || raised);
     raised + fjords::cut(h, || raised)
@@ -3844,7 +3867,12 @@ mod tests {
                 .max()
                 .unwrap();
             let want = (v.height * volcanoes::profile(v.kind, v.crater * ONE / v.foot)) >> 12;
-            assert!(rim - v.ground >= want * 6 / 10, "volcano at {x} {z}: rim {} over its ground, want {}", (rim - v.ground) >> 4, want >> 4);
+            assert!(
+                rim - v.ground >= want * 6 / 10,
+                "volcano at {x} {z}: rim {} over its ground, want {}",
+                (rim - v.ground) >> 4,
+                want >> 4
+            );
             // A level crater floor round the middle, under the rim.
             let floor = land_height(&f, x * 16, z * 16) >> 4;
             assert_eq!(floor, v.floor_y(), "volcano at {x} {z}: floor");
@@ -3882,7 +3910,9 @@ mod tests {
             assert_eq!(VOLCANO_AREA.value(&f, x * 16, z * 16), 0, "basin at {x} {z}: inside the province");
             // By the province: a volcano within a province's width.
             assert!(
-                volcanoes.iter().any(|v| ((v.x - x) as f64).hypot((v.z - z) as f64) < VOLCANO_PROVINCE),
+                volcanoes
+                    .iter()
+                    .any(|v| ((v.x - x) as f64).hypot((v.z - z) as f64) < VOLCANO_PROVINCE),
                 "basin at {x} {z}: no volcano near"
             );
             let vents = geothermal::vents_in(&f, x - b.foot, z - b.foot, x + b.foot, z + b.foot);
@@ -3936,7 +3966,10 @@ mod tests {
         // (crevasses aside), where the ground under it climbs and falls with the hills.
         for &(x, z) in thick.iter().take(40) {
             let top = |dx: i32| base_ground(&Here::new(&f, x + dx * 16, z)) >> 4;
-            let steps = (-4..4).map(|d| (top(d + 1) - top(d)).abs()).filter(|&d| d > 2 && d < 5).count();
+            let steps = (-4..4)
+                .map(|d| (top(d + 1) - top(d)).abs())
+                .filter(|&d| d > 2 && d < 5)
+                .count();
             assert!(steps <= 2, "glacier at {} {}: a rough top", x >> 4, z >> 4);
         }
         glaciers::set_on(false);
@@ -3964,7 +3997,12 @@ mod tests {
             if v.lake == 0 {
                 continue;
             }
-            assert!(v.floor_y() >= SEA + CALDERA_ABOVE_SEA && v.lake > v.floor_y(), "caldera at {x} {z}: lake {} on floor {}", v.lake, v.floor_y());
+            assert!(
+                v.floor_y() >= SEA + CALDERA_ABOVE_SEA && v.lake > v.floor_y(),
+                "caldera at {x} {z}: lake {} on floor {}",
+                v.lake,
+                v.floor_y()
+            );
             // The island out of the lake at its middle, the level floor under the lake beside it.
             assert!(land_height(&f, x * 16, z * 16) >> 4 > v.lake, "caldera at {x} {z}: island under the lake");
             let off = ((v.crater as f64 * CALDERA_ISLAND) as i32 >> 4) + 3;
@@ -4180,7 +4218,10 @@ mod tests {
             for x in (-10240..10240).step_by(29) {
                 let (_, biome, top) = top(&f, x, z);
                 if top.name() == "black_sand" {
-                    assert!(biome == "beach" && BLACK_SAND_AREA.value(&f, x * 16, z * 16) > 0, "black sand at {x} {z} off a volcanic beach");
+                    assert!(
+                        biome == "beach" && BLACK_SAND_AREA.value(&f, x * 16, z * 16) > 0,
+                        "black sand at {x} {z} off a volcanic beach"
+                    );
                     black += 1;
                 }
             }
@@ -4378,8 +4419,16 @@ mod tests {
                 if n < -q12(ESCARP_WALL) {
                     assert_eq!(rise(x, z), 0, "escarpment at {x} {z} on its low side");
                 }
-                let r = [(24, 0), (-24, 0), (0, 24), (0, -24)].iter().map(|(dx, dz)| rise(x + dx, z + dz)).max().unwrap();
-                let l = [(24, 0), (-24, 0), (0, 24), (0, -24)].iter().map(|(dx, dz)| rise(x + dx, z + dz)).min().unwrap();
+                let r = [(24, 0), (-24, 0), (0, 24), (0, -24)]
+                    .iter()
+                    .map(|(dx, dz)| rise(x + dx, z + dz))
+                    .max()
+                    .unwrap();
+                let l = [(24, 0), (-24, 0), (0, 24), (0, -24)]
+                    .iter()
+                    .map(|(dx, dz)| rise(x + dx, z + dz))
+                    .min()
+                    .unwrap();
                 if r - l >= q4(ESCARP_HIGH.0 as f64 * 0.8) {
                     walls += 1;
                 }
@@ -4408,7 +4457,12 @@ mod tests {
                 rifts::set_on(false);
                 let off = base_ground(&h);
                 rifts::set_on(true);
-                assert!(ground == floor || off + q4(RIFT_LIFT as f64) <= floor, "rift at {x} {z}: ground {} floor {}", ground >> 4, floor >> 4);
+                assert!(
+                    ground == floor || off + q4(RIFT_LIFT as f64) <= floor,
+                    "rift at {x} {z}: ground {} floor {}",
+                    ground >> 4,
+                    floor >> 4
+                );
                 floors += 1;
                 lakes += (ground < q4(SEA as f64)) as i32;
             }
@@ -4438,7 +4492,8 @@ mod tests {
                 let (ex, ez) = if d.diagonal { (out / 2, out / 2) } else { (out, 0) };
                 let arms = [(ex, ez), (-ex, -ez), (-ez, ex), (ez, -ex)];
                 assert!(
-                    arms.iter().any(|(ax, az)| star_dunes::height(&d, d.x + ax, d.z + az) > 0),
+                    arms.iter()
+                        .any(|(ax, az)| star_dunes::height(&d, d.x + ax, d.z + az) > 0),
                     "star dune at {} {}: no arm past its foot",
                     d.x,
                     d.z

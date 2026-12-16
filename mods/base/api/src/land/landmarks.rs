@@ -9,8 +9,8 @@ use rustc_hash::FxHashMap as HashMap;
 use weft_sdk::noise::fixed::{self, Fields, div_floor, q12};
 
 use super::{
-    ARCH_CELL, ARCH_CHANCE, ARCH_DEPTH, ARCH_INNER, ARCH_THICK, FALL_CELL, FALL_CHANCE, FALL_CLIFF, Here, RockSet, TEPUI_AREA,
-    TEPUI_CLIFF, TEPUI_FALL_CELL, TEPUI_FALL_CHANCE, TEPUI_FALL_CLIFF, TEPUI_FROM, height, rock_set, salt, tepuis,
+    ARCH_CELL, ARCH_CHANCE, ARCH_DEPTH, ARCH_INNER, ARCH_THICK, FALL_CELL, FALL_CHANCE, FALL_CLIFF, Here, RockSet, TEPUI_AREA, TEPUI_CLIFF,
+    TEPUI_FALL_CELL, TEPUI_FALL_CHANCE, TEPUI_FALL_CLIFF, TEPUI_FROM, height, rock_set, salt, tepuis,
 };
 use crate::SEA;
 
@@ -231,7 +231,11 @@ fn tepui_fall(f: &Fields, cx: i32, cz: i32) -> Option<Waterfall> {
         for j in 0..c / 8 {
             for i in 0..c / 8 {
                 let (sx, sz) = (x0 + ((i + off) % (c / 8)) * 8 + 4, z0 + j * 8 + 4);
-                if n(sx, sz) < top || !dirs.iter().any(|(dx, dz)| n(sx + dx * 8, sz + dz * 8) < foot) {
+                if n(sx, sz) < top
+                    || !dirs
+                        .iter()
+                        .any(|(dx, dz)| n(sx + dx * 8, sz + dz * 8) < foot)
+                {
                     continue;
                 }
                 for dz in -4..=4 {
@@ -242,10 +246,7 @@ fn tepui_fall(f: &Fields, cx: i32, cz: i32) -> Option<Waterfall> {
                         for (ex, ez) in dirs {
                             let (fx, fz) = (x + ex, z + ez);
                             let below = ground(fx, fz);
-                            if below <= h - TEPUI_FALL_CLIFF
-                                && ground(x + ez, z + ex) >= y
-                                && ground(x - ez, z - ex) >= y
-                            {
+                            if below <= h - TEPUI_FALL_CLIFF && ground(x + ez, z + ex) >= y && ground(x - ez, z - ex) >= y {
                                 return Some(Waterfall { spring: [x, y, z], front: [fx, fz], bottom: below + 1 });
                             }
                         }

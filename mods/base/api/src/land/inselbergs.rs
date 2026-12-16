@@ -128,7 +128,9 @@ pub fn add(h: &Here) -> i32 {
     let mut up = (i.high * (ONE - s3)) >> 12;
     // Gullies down the sides: along a noise's zero lines, deepest where the side is steepest.
     if s > q12(0.3) {
-        let n = h.f.fbm(salt::INSEL_GULLIES, h.x, h.z, q4(INSEL_GULLY_SIZE), 1).abs();
+        let n =
+            h.f.fbm(salt::INSEL_GULLIES, h.x, h.z, q4(INSEL_GULLY_SIZE), 1)
+                .abs();
         let cut = ramp(n, q12(INSEL_GULLY), 0);
         up -= (((cut * q4(INSEL_GULLY_DEPTH)) >> 12) * s) >> 12;
     }

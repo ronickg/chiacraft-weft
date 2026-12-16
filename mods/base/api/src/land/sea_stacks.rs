@@ -7,7 +7,7 @@
 
 use weft_sdk::noise::fixed::{self, Fields, div_floor, q12};
 
-use super::{STACK_AREA, STACK_CAP, STACK_CELL, STACK_CHANCE, STACK_HIGH, STACK_LOW, STACK_RADIUS, Here, salt};
+use super::{Here, STACK_AREA, STACK_CAP, STACK_CELL, STACK_CHANCE, STACK_HIGH, STACK_LOW, STACK_RADIUS, salt};
 use crate::SEA;
 
 /// Whether the land has the sea stacks (as `glaciers::GLACIERS`).

@@ -59,8 +59,12 @@ pub fn flatten(h: &Here, ground: impl FnOnce() -> i32) -> i32 {
     let mut d = ((to as i64 * w as i64) >> 12) as i32;
     if a == ONE {
         let crack = q12(SALT_CRACK);
-        let n1 = h.f.fbm(salt::SALT_CRACKS, h.x, h.z, q4(SALT_CRACK_SIZE), 1).abs();
-        let n2 = h.f.fbm(salt::SALT_CRACKS_2, h.x, h.z, q4(SALT_CRACK_SIZE), 1).abs();
+        let n1 =
+            h.f.fbm(salt::SALT_CRACKS, h.x, h.z, q4(SALT_CRACK_SIZE), 1)
+                .abs();
+        let n2 =
+            h.f.fbm(salt::SALT_CRACKS_2, h.x, h.z, q4(SALT_CRACK_SIZE), 1)
+                .abs();
         if n1 < crack || n2 < crack {
             d += 16;
         }

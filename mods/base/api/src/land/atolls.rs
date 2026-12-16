@@ -92,7 +92,8 @@ pub fn add(h: &Here, ground: impl FnOnce() -> i32) -> i32 {
         return q4((SEA - ATOLL_LAGOON) as f64) - ground;
     }
     if d2 <= outer * outer {
-        let n = h.f.fbm(salt::ATOLL_CHANNELS, h.x, h.z, q4(ATOLL_CHANNEL_SIZE), 1);
+        let n =
+            h.f.fbm(salt::ATOLL_CHANNELS, h.x, h.z, q4(ATOLL_CHANNEL_SIZE), 1);
         let top = if n > q12(ATOLL_CHANNELS) { SEA - ATOLL_CHANNEL } else { SEA + 1 };
         return top * 16 - ground;
     }

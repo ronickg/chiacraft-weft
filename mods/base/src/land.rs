@@ -326,7 +326,10 @@ fn heights(mut t: TerrainBuilder<'_>) -> TerrainBuilder<'_> {
         .rule(site("caldera_bed", l::CALDERA_FIELD, ring(caldera_floor), "clay", "gravel"))
         .rule(site("caldera_wall", l::CALDERA_FIELD, ring(l::CALDERA_CRATER), "tuff", "smooth_basalt"))
         // The cinder cones on the same field, under 0 (`base_api::land::cone_sites`).
-        .rule(site("cinder_crater", l::CINDER_FIELD, ring(l::CINDER_CRATER), "red_terracotta", "blackstone").field(l::CINDER_FIELD, ..=-ring(l::CINDER_CRATER)))
+        .rule(
+            site("cinder_crater", l::CINDER_FIELD, ring(l::CINDER_CRATER), "red_terracotta", "blackstone")
+                .field(l::CINDER_FIELD, ..=-ring(l::CINDER_CRATER)),
+        )
         .rule(site("cinder_cone", l::CINDER_FIELD, 0.1, "blackstone", "tuff").field(l::CINDER_FIELD, ..=-0.1));
     t = t
         .rule(volcano("volcano_crater", l::VOLCANO_MAGMA_FROM, "magma_block", "blackstone", 3).height(SEA + l::VOLCANO_CRATER_RISE..))

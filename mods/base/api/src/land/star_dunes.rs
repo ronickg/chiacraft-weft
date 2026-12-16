@@ -73,7 +73,8 @@ pub fn star_dune(f: &weft_sdk::noise::fixed::Fields, cx: i32, cz: i32) -> Option
     let x = cx * STAR_CELL + margin + ((h >> 12) % span) as i32;
     let z = cz * STAR_CELL + margin + (g % span) as i32;
     let mut radius = STAR_RADIUS.0 + ((g >> 12) % (STAR_RADIUS.1 - STAR_RADIUS.0 + 1) as u32) as i32;
-    let high = q4(radius as f64) * STAR_HIGH.0 / 128 + ((((k % 4096) as i32) * (q4(radius as f64) * (STAR_HIGH.1 - STAR_HIGH.0) / 128)) >> 12);
+    let high =
+        q4(radius as f64) * STAR_HIGH.0 / 128 + ((((k % 4096) as i32) * (q4(radius as f64) * (STAR_HIGH.1 - STAR_HIGH.0) / 128)) >> 12);
     let diagonal = (k >> 12) & 1 == 1;
     if diagonal {
         radius = (radius * 181) >> 7;

@@ -107,7 +107,11 @@ fn vents(g: &mut Gen) {
         }
     };
     // Water only where the ground round it holds it (no neighbour lower than its top).
-    let holds = |x: i32, z: i32, h: i32| [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|&(dx, dz)| height(x + dx, z + dz).is_none_or(|n| n >= h));
+    let holds = |x: i32, z: i32, h: i32| {
+        [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .iter()
+            .all(|&(dx, dz)| height(x + dx, z + dz).is_none_or(|n| n >= h))
+    };
     for v in vents {
         let (cx, cz) = (v.x - ox, v.z - oz);
         let r = v.radius;

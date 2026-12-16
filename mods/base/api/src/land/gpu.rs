@@ -161,7 +161,9 @@ pub fn source() -> String {
     for (i, name) in SECTIONS.iter().enumerate() {
         let _ = writeln!(s, "const BLT_{name}: u32 = {}u;", 1 + i);
     }
-    for (name, n) in [("TOWER", TOWER), ("SINK", SINK), ("LAKE", LAKE), ("SEG", SEG), ("CRATER", CRATER), ("TARN", TARN), ("VOLCANO", VOLCANO)] {
+    for (name, n) in
+        [("TOWER", TOWER), ("SINK", SINK), ("LAKE", LAKE), ("SEG", SEG), ("CRATER", CRATER), ("TARN", TARN), ("VOLCANO", VOLCANO)]
+    {
         let _ = writeln!(s, "const BLT_{name}: u32 = {n}u;");
     }
     let g = super::glaciers::shape();
@@ -256,7 +258,12 @@ pub fn source() -> String {
         ("VOLCANO_RIBS", q12(super::VOLCANO_RIBS)),
         ("CALDERA_ISLAND", q12(super::CALDERA_ISLAND)),
         ("CALDERA_ISLAND_RISE", q4(super::CALDERA_ISLAND_RISE)),
-        ("SNOW_K", (super::SNOW_COOLING * (1 << 20) as f64).round().clamp(-65536.0, 65536.0) as i32),
+        (
+            "SNOW_K",
+            (super::SNOW_COOLING * (1 << 20) as f64)
+                .round()
+                .clamp(-65536.0, 65536.0) as i32,
+        ),
         ("GLACIER_FILL", g.fill),
         ("GLACIER_SIDE", g.side),
         ("GLACIER_THICK", g.thick),

@@ -67,14 +67,10 @@ pub fn register(r: &mut Registry) {
         .world();
     base_api::land::glaciers::in_game();
     // Fjords (step 4): deep sea inlets cut into the ranges on cold coasts, on by default.
-    r.config(&base_api::land::fjords::FJORDS)
-        .bool(true)
-        .world();
+    r.config(&base_api::land::fjords::FJORDS).bool(true).world();
     base_api::land::fjords::in_game();
     // Tepuis (step 6): table mountains on sheer walls over the tropical lowlands, on by default.
-    r.config(&base_api::land::tepuis::TEPUIS)
-        .bool(true)
-        .world();
+    r.config(&base_api::land::tepuis::TEPUIS).bool(true).world();
     base_api::land::tepuis::in_game();
     // Salt flats (step 7): dead flat white dry lake beds in the hot inland deserts, on by default.
     r.config(&base_api::land::salt_flats::SALT_FLATS)
@@ -97,9 +93,7 @@ pub fn register(r: &mut Registry) {
         .world();
     base_api::land::hoodoos::in_game();
     // Atolls (step 12): rings of coral islands round lagoons in the warm deep sea, on by default.
-    r.config(&base_api::land::atolls::ATOLLS)
-        .bool(true)
-        .world();
+    r.config(&base_api::land::atolls::ATOLLS).bool(true).world();
     base_api::land::atolls::in_game();
     // Inselbergs (step 13): lone domes of bare rock over the dry interior plains, on by default.
     r.config(&base_api::land::inselbergs::INSELBERGS)
@@ -118,9 +112,7 @@ pub fn register(r: &mut Registry) {
     base_api::land::escarpments::in_game();
     // Rift valleys (step 16): sunken valleys between fault walls deep inland, lakes in their low
     // stretches, on by default.
-    r.config(&base_api::land::rifts::RIFTS)
-        .bool(true)
-        .world();
+    r.config(&base_api::land::rifts::RIFTS).bool(true).world();
     base_api::land::rifts::in_game();
     // Star dunes (step 17): the sand seas' great pyramid dunes, on by default.
     r.config(&base_api::land::star_dunes::STAR_DUNES)
