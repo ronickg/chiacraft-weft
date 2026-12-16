@@ -2488,8 +2488,6 @@ fn around(pos: IVec3, mask: u32) -> impl Iterator<Item = IVec3> {
         .map(move |i| pos + crate::world::cube::around(i))
 }
 
-const BORDER_ROW: [i32; 18] = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
-
 /// The entities' light (`glow`) in a cube and the blocks around it, by padded index.
 fn glow_around(glow: &super::glow::Glow, pos: IVec3) -> Vec<(usize, [u8; 3])> {
     if !(0..27).any(|i| glow.cubes.contains(&(pos + crate::world::cube::around(i)))) {
@@ -2527,7 +2525,7 @@ fn neighborhood(around: &[Option<Arc<Cube>>; 27], hidden: u32, filler: u32, pos:
             (pidx(at.x, at.y, at.z), parts.clone())
         })
         .collect();
-    // The cube itself whole, a row at a time; the border from its neighbors block by block.
+    // The center cube, decoded once and copied by row.
     let mut own = [0u32; crate::world::cube::VOLUME];
     center.decode(&mut own);
     for y in 0..16 {
@@ -2537,47 +2535,54 @@ fn neighborhood(around: &[Option<Arc<Cube>>; 27], hidden: u32, filler: u32, pos:
             center.light_row(src, &mut light[dst..dst + 16]);
         }
     }
-    for y in -1..17i32 {
-        let cy = if y < 0 {
-            0
-        } else if y > 15 {
-            2
-        } else {
-            1
-        };
-        for z in -1..17i32 {
-            let cz = if z < 0 {
-                0
-            } else if z > 15 {
-                2
-            } else {
-                1
-            };
-            let xs: &[i32] = if cy == 1 && cz == 1 { &[-1, 16] } else { &BORDER_ROW };
-            for &x in xs {
-                let cx = if x < 0 {
-                    0
-                } else if x > 15 {
-                    2
-                } else {
-                    1
-                };
-                let Some(cube) = &around[cy * 9 + cz * 3 + cx] else {
-                    // A face neighbor that is never coming is solid ground: no faces toward it.
-                    let face = [cx, cy, cz].iter().filter(|&&v| v != 1).count() == 1;
-                    if face && hidden & (1 << (cy * 9 + cz * 3 + cx)) != 0 {
-                        let pi = pidx(x, y, z);
-                        states[pi] = filler;
-                        light[pi] = super::mesher::ABSENT;
-                    }
+    // Walk each of the 26 neighbors once. Four faces supply full x rows,
+    // the sides, edges and corners supply shorter spans. Skip missing
+    // neighbors wholesale except where a hidden face needs the solid filler.
+    let span = |c| match c {
+        0 => -1..0,
+        1 => 0..16,
+        _ => 16..17,
+    };
+    for (k, neighbor) in around.iter().enumerate() {
+        if k == 13 {
+            continue;
+        }
+        let (cx, cy, cz) = (k % 3, k / 9, k / 3 % 3);
+        let xs = span(cx);
+        let width = xs.len();
+        let first = (xs.start & 15) as usize;
+        if neighbor.is_none() && (hidden & (1 << k) == 0 || [cx, cy, cz].iter().filter(|&&v| v != 1).count() != 1) {
+            continue;
+        }
+        let uniform = neighbor.as_ref().and_then(|cube| cube.uniform_state());
+        let layouts = neighbor
+            .as_ref()
+            .is_some_and(|cube| cube.layouts().next().is_some());
+        for y in span(cy) {
+            for z in span(cz) {
+                let dst = pidx(xs.start, y, z);
+                let Some(cube) = neighbor else {
+                    states[dst..dst + width].fill(filler);
+                    light[dst..dst + width].fill(mesher::ABSENT);
                     continue;
                 };
-                let li = crate::world::cube::index((x & 15) as usize, (y & 15) as usize, (z & 15) as usize);
-                let pi = pidx(x, y, z);
-                states[pi] = cube.get(li);
-                light[pi] = cube.light(li);
-                if cube.layout(li) != &crate::world::placement::EMPTY_LAYOUT {
-                    extras.insert(pi, cube.layout(li).clone());
+                let src = crate::world::cube::index(first, (y & 15) as usize, (z & 15) as usize);
+                let row = &mut states[dst..dst + width];
+                if let Some(state) = uniform {
+                    row.fill(state);
+                } else {
+                    for (i, state) in row.iter_mut().enumerate() {
+                        *state = cube.get(src + i);
+                    }
+                }
+                cube.light_row(src, &mut light[dst..dst + width]);
+                if layouts {
+                    for i in 0..width {
+                        let layout = cube.layout(src + i);
+                        if layout != &crate::world::placement::EMPTY_LAYOUT {
+                            extras.insert(dst + i, layout.clone());
+                        }
+                    }
                 }
             }
         }
@@ -2823,6 +2828,27 @@ mod tests {
         // A cube still to draw counts once, waiting and meshing alike.
         let new = IVec3::new(0, 3, 0);
         assert_eq!(first_meshes([drawn[0], new, new].into_iter(), shown), 1);
+    }
+
+    #[test]
+    fn neighborhood_border_layouts_and_hidden_faces() {
+        let mut around: [Option<Arc<Cube>>; 27] = Default::default();
+        around[13] = Some(Arc::new(Cube::uniform(2, 15)));
+        let mut corner = Cube::uniform(5, 7);
+        let mut layout = CellLayout::EMPTY;
+        layout.extras.push(3);
+        corner.set_layout(crate::world::cube::index(15, 15, 15), layout.clone());
+        around[0] = Some(Arc::new(corner));
+        around[14] = Some(Arc::new(Cube::uniform(6, 11)));
+        let face = pidx(2, -1, 7);
+        let glow = [12, 7, 9];
+        let lit = pidx(16, 3, 4);
+        let n = neighborhood(&around, u32::MAX, 9, IVec3::ZERO, &[(face, glow), (lit, glow)]);
+        assert_eq!((n.states[face], n.light[face]), (9, mesher::ABSENT));
+        assert_eq!((n.states[lit], n.light[lit]), (6, super::super::glow::with_glow(11, glow)));
+        assert_eq!(n.states[pidx(-1, -1, 5)], AIR);
+        assert_eq!(n.extras.len(), 1);
+        assert!(n.extras.get(&pidx(-1, -1, -1)) == Some(&layout));
     }
 
     /// The whole-cube copy gives what reading every block does.
