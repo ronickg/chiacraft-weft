@@ -477,6 +477,7 @@ impl WgpuBackend {
             Format::Rgba8Unorm => wgpu::TextureFormat::Rgba8Unorm,
             Format::R8Unorm => wgpu::TextureFormat::R8Unorm,
             Format::Rgba16Float => wgpu::TextureFormat::Rgba16Float,
+            Format::Rg16Float => wgpu::TextureFormat::Rg16Float,
             Format::Depth32 => DEPTH,
             Format::Surface => self.view_format,
         }

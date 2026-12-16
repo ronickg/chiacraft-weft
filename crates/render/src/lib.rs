@@ -220,6 +220,7 @@ pub enum Format {
     Rgba8Unorm,
     R8Unorm,
     Rgba16Float,
+    Rg16Float,
     Depth32,
     /// Whatever the presentation surface uses.
     Surface,
@@ -305,6 +306,16 @@ pub struct PipelineDesc<'a> {
 /// it (reverse Z), w the share of the pixel that is not to be gathered over frames (reactive).
 pub const MOTION_FORMAT: Format = Format::Rgba16Float;
 
+/// The reserved fs_taa entry writes history length and speed at location 1.
+/// All other motion attachments retain depth and reactive coverage too.
+pub const TAA_COUNT_FORMAT: Format = Format::Rg16Float;
+impl PipelineDesc<'_> {
+    pub fn secondary_format(&self) -> Option<Format> {
+        self.motion
+            .then_some(if self.fragment == Some("fs_taa") { TAA_COUNT_FORMAT } else { MOTION_FORMAT })
+    }
+}
+
 pub struct ComputeDesc<'a> {
     pub label: &'a str,
     pub shader: &'a Shader,
@@ -322,7 +333,7 @@ pub enum Cmd {
     BeginPass {
         color: Option<(Target, Option<[f32; 4]>)>,
         depth: Option<(TextureId, Option<f32>)>,
-        /// A second color image, at `@location(1)` ([`MOTION_FORMAT`]); every pipeline drawn in
+        /// A second color image, at `@location(1)` ([`PipelineDesc::secondary_format`]); every pipeline drawn in
         /// the pass must be made with `PipelineDesc::motion`.
         motion: Option<(TextureId, Option<[f32; 4]>)>,
     },
