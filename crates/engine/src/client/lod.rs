@@ -852,7 +852,7 @@ const TP_STEP: f64 = 512.0;
 const TP_PROBE: Duration = Duration::from_millis(500);
 /// ...then one a second until this long after it (tpG1 tp2: a coarse shell stood over finished cubes 7 s on).
 const TP_PROBE_LONG: Duration = Duration::from_secs(8);
-/// chiacraft (near lane, 12-12, `core:lod_near_lane`, off): `IN_FLIGHT`'s last `NEAR_LANE` slots are kept for
+/// chiacraft (near lane, 12-12, `core:lod_near_lane`, on): `IN_FLIGHT`'s last `NEAR_LANE` slots are kept for
 /// tiles within `NEAR_LANE_REACH` of the camera (nearest edge), which are asked before the rest and started
 /// first (`jobs::Lane`). tfCEb1 tpopen: the 256 slots were filled at +0.5 s by farther tiles (the 4-thread
 /// start pool flat out, 252 in flight), so the children the L6 box under the camera needed, wanted from +1.5 s
@@ -870,7 +870,7 @@ fn camera_sibling(key: TileKey, camera: TileKey, max_level: u32) -> bool {
     key.level < max_level && key.parent() == camera.ancestor_at(key.level + 1)
 }
 
-/// chiacraft (soft tp, 12-12, `core:lod_soft_tp`, off): for `SOFT_TP_FAST` after a teleport memsoft checks
+/// chiacraft (soft tp, 12-12, `core:lod_soft_tp`, on): for `SOFT_TP_FAST` after a teleport memsoft checks
 /// every `SOFT_TP_EVERY`, not once a second. tfCEb1: its check at the teleport saw the old spot's tiles
 /// (98% used, 98% picked) and the next came 1 s later (8% picked, 69% spare -> up a step), so the share
 /// stood at 0.70 and 51 splits were held by the cap till +1.5 s, the box under the camera among them.
@@ -13928,6 +13928,12 @@ impl Lod {
                 })
                 .collect();
             near.sort_unstable();
+            // Every promoted key still has an ordinary entry. Don't reconsider
+            // it in the same pass when a column or slot blocks its first try.
+            if !near.is_empty() {
+                let promoted: FxHashSet<_> = near.iter().map(|v| v.3).collect();
+                order.retain(|(_, k, _, _)| !promoted.contains(k));
+            }
             let front = near.into_iter().map(|(std::cmp::Reverse(cover), _, r, k)| {
                 let error = if cover { f32::INFINITY } else { f32::MAX };
                 (r, k, cover, Some((0u8, error)))

@@ -1585,13 +1585,13 @@ pub fn engine_configs(keys: &[(String, String)]) -> Vec<RawEntry> {
         // chiacraft (near lane, 12-12): the last 32 of the far request's 256 slots kept for tiles within 256
         // blocks of the camera, asked and started first (tfCEb1: the box under the camera stood 4.9 s while
         // farther tiles held every slot). 0: as before.
-        number("core:lod_near_lane", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        number("core:lod_near_lane", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // With lod_near_lane, also prioritize the wanted siblings of the camera tile at
         // each split. They can hold the entire near view behind a distant missing tile.
-        number("core:lod_near_siblings", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        number("core:lod_near_siblings", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (soft tp, 12-12): for 2 s after a teleport the far memory's soft limit checks every 200 ms,
         // not once a second, so a share held down at the old spot comes back as soon as it fits. 0: as before.
-        number("core:lod_soft_tp", ck::BOOL, 0.0, 0.0, 1.0, 0.0),
+        number("core:lod_soft_tp", ck::BOOL, 1.0, 0.0, 1.0, 0.0),
         // chiacraft (lod-morph, 12-07): a far tile fading in over its parent (or out to it) slides its ground
         // from the parent's instead of swapping it at the dither (`client::lod` `morph_on`, the world
         // shaders' `lod_morph`; LOD study #5b), live.
