@@ -1121,8 +1121,7 @@ impl Sky {
         self.screen_shade
             .frame(gpu, frame.width, frame.height, buf, scene);
         let soft = clouds.filter(|&i| self.list[i as usize].ids[0] != u32::MAX);
-        self.cloud_cover
-            .frame(gpu, buf, scene, soft, cam.pos.y as f32, rain);
+        self.cloud_cover.frame(gpu, buf, scene, soft, cam.pos.y as f32, rain);
         self.sky_map.frame(gpu, buf, scene);
         self.cloud_shadow
             .frame(gpu, self.cloud_shadow_wanted, buf, scene, clouds);

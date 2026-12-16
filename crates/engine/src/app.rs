@@ -5726,8 +5726,8 @@ fn record_passes(r: &mut Running, info: &weft_render::FrameInfo, world_info: &we
                 r.post
                     .copy_behind(&mut *r.gpu, &mut r.list, world_info, scene, depth);
             }
-            let measure = crate::settings::gpu_probes()
-                || (crate::settings::cloud_budget_ms() > 0.0 && !g.client.sky.soft.passes.cmds.is_empty());
+            let measure =
+                crate::settings::gpu_probes() || (crate::settings::cloud_budget_ms() > 0.0 && !g.client.sky.soft.passes.cmds.is_empty());
             if measure {
                 r.list.push(Cmd::Probe("late_copy"));
             }
