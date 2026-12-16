@@ -39,6 +39,7 @@ pub mod tepuis;
 pub mod salt_flats;
 pub mod basalt_coast;
 pub mod sea_stacks;
+pub mod hoodoos;
 pub mod geothermal;
 pub mod glaciers;
 pub mod gpu;
@@ -122,6 +123,8 @@ pub mod salt {
     pub const SALT_CRACKS_2: u64 = 0x7030;
     pub const BASALT_COLUMNS: u64 = 0x7031;
     pub const SEA_STACKS: u64 = 0x7032;
+    pub const HOODOO_AREA: u64 = 0x7033;
+    pub const HOODOOS: u64 = 0x7034;
 }
 
 /// One factor of where a feature applies: 0 at `from`, 1 at `to` (Q12 after `q12`).
@@ -962,6 +965,25 @@ pub const STACK_RADIUS: (i32, i32) = (3, 7);
 pub const STACK_LOW: i32 = 12;
 pub const STACK_HIGH: i32 = 38;
 pub const STACK_CAP: i32 = 3;
+/// Hoodoos (`hoodoos`; `notes/LAND_WONDERS.md`, step 11): fields of spires in the dry, warm
+/// badlands (`HOODOO_AREA`: the mesas' climate, a noise of their own `HOODOO_SIZE` across over
+/// `HOODOO_FROM`), one per `HOODOO_CELL` square at `HOODOO_CHANCE`, `HOODOO_RADIUS` to the shaft,
+/// `HOODOO_LOW` to `HOODOO_HIGH` blocks high.
+pub const HOODOO_SIZE: f64 = 700.0;
+pub const HOODOO_FROM: f64 = 0.12;
+pub const HOODOO_AREA: Area = Area {
+    all: &[
+        Ramp::Temperature(0.08, 0.14),
+        Ramp::Humidity(0.04, -0.04),
+        Ramp::Noise { salt: salt::HOODOO_AREA, scale: HOODOO_SIZE, from: HOODOO_FROM, to: HOODOO_FROM + 0.08 },
+    ],
+    not: false,
+};
+pub const HOODOO_CELL: i32 = 11;
+pub const HOODOO_CHANCE: f64 = 0.55;
+pub const HOODOO_RADIUS: (i32, i32) = (1, 2);
+pub const HOODOO_LOW: i32 = 6;
+pub const HOODOO_HIGH: i32 = 20;
 
 /// The tropical forest's water (Ronald, 11-04: "A + C's giants + some B"; Plants' sheet): still
 /// water at the sea's level, the level the rivers and the sea hold, so it stays put: the ground
@@ -1294,6 +1316,7 @@ pub fn features() -> Vec<Landform> {
                 salt_flats::refresh();
                 basalt_coast::refresh();
                 sea_stacks::refresh();
+                hoodoos::refresh();
                 customs(f, x, z)
             },
             |f, xs, zs, out| {
@@ -1305,6 +1328,7 @@ pub fn features() -> Vec<Landform> {
                 salt_flats::refresh();
                 basalt_coast::refresh();
                 sea_stacks::refresh();
+                hoodoos::refresh();
                 customs_batch(f, xs, zs, out)
             },
         )
@@ -1317,6 +1341,7 @@ pub fn features() -> Vec<Landform> {
             salt_flats::refresh();
             basalt_coast::refresh();
             sea_stacks::refresh();
+            hoodoos::refresh();
             match ask {
                 GpuAsk::Area(area) => gpu::tables(f, area, out),
                 GpuAsk::Groups(groups) => gpu::tables_groups(f, groups, out),
@@ -1698,9 +1723,11 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let basalt = basalt_coast::add(&h, || under() + erosion + volcano + glacier + tepui + salt);
     // Sea stacks stand up out of the shallows off the cliffs.
     let stack = sea_stacks::add(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt);
+    // Hoodoos stand on whatever ground the badlands have.
+    let hoodoo = hoodoos::add(&h);
     // The fjords cut through all of it to their floor under the sea (a glacier ends at them).
-    let fjord = fjords::cut(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt + stack);
-    let base = || *base.get_or_init(|| under() + erosion + volcano + glacier + tepui + salt + basalt + stack + fjord);
+    let fjord = fjords::cut(&h, || under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo);
+    let base = || *base.get_or_init(|| under() + erosion + volcano + glacier + tepui + salt + basalt + stack + hoodoo + fjord);
     let land = || *land.get_or_init(|| land_on(&h, base()));
     let mesa = mesa_at(&h) + erosion;
     let canyons = if !canyons::near(&h) { 0 } else { canyons::cut(&h, base()) };
@@ -1713,7 +1740,7 @@ pub fn customs(f: &Fields, x: i32, z: i32) -> i32 {
     let before = || *before.get_or_init(|| land() + rivers + craters);
     let tarns = tarns::cut(f, x, z, &before, &|x, z| before_tarns(f, x * 16, z * 16) >> 4);
     let streams = stream_cut(f, x, z, || before() + tarns);
-    mesa + volcano + glacier + tepui + salt + basalt + stack + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
+    mesa + volcano + glacier + tepui + salt + basalt + stack + hoodoo + fjord + canyons + karst + reefs + lakes + rivers + craters + tarns + streams
 }
 
 /// `customs` at each (`xs[i]`, `zs[i]`) (Q4) into `out[i]`: the engine asks a near cube column's
@@ -1731,8 +1758,8 @@ pub fn customs_batch(f: &Fields, xs: &[i32], zs: &[i32], out: &mut [i32]) {
 }
 
 /// The ground before the karst towers (which stand on it, or rise out of the water over it):
-/// with the volcanoes, the glaciers, the tepuis, the salt flats, the basalt coasts, the sea stacks
-/// and the fjords.
+/// with the volcanoes, the glaciers, the tepuis, the salt flats, the basalt coasts, the sea stacks,
+/// the hoodoos and the fjords.
 fn base_ground(h: &Here) -> i32 {
     let under = base_under(h);
     let erosion = erosion::erode(h, || under);
@@ -1740,7 +1767,7 @@ fn base_ground(h: &Here) -> i32 {
     let raised = flat + volcanoes::add(h, || flat) + glaciers::add(h, || under, erosion) + tepuis::add(h);
     let raised = raised + salt_flats::flatten(h, || raised);
     let raised = raised + basalt_coast::add(h, || raised);
-    let raised = raised + sea_stacks::add(h, || raised);
+    let raised = raised + sea_stacks::add(h, || raised) + hoodoos::add(h);
     raised + fjords::cut(h, || raised)
 }
 
@@ -2843,8 +2870,9 @@ pub fn rock_set(f: &Fields, x: i32, z: i32, height: i32, sandy: bool) -> RockSet
     } else if basalt_coast::on() && BASALT_AREA.at(&here) > 0 {
         // The province's coasts are columnar basalt, cliff and causeway.
         RockSet::Basalt
-    } else if tepuis::on() && TEPUI_AREA.at(&here) > 0 {
-        // Tepuis' walls are bedded sandstone and quartzite: the striped rock.
+    } else if (tepuis::on() && TEPUI_AREA.at(&here) > 0) || (hoodoos::on() && HOODOO_AREA.at(&here) > 0) {
+        // Tepuis' walls are bedded sandstone and quartzite, hoodoos bedded siltstone and
+        // limestone: the striped rock.
         RockSet::Strata
     } else if KARST_AREA.at(&here) > 0 {
         // Karst towers are weathered limestone however high they stand, and where the savanna's
@@ -3991,6 +4019,38 @@ mod tests {
         assert!(seen >= 3, "{seen} sea stacks standing out of the sea in 20 km");
         let wgsl = gpu::source();
         assert!(wgsl.contains("fn bl_sea_stack") && wgsl.contains("BLS_SEA_STACKS_ON"), "no sea stack twin on the GPU");
+    }
+
+    /// Hoodoos stand in fields in the dry badlands: many spires in 20 km, each its full height
+    /// over the ground beside it where its field is whole, none where it is not warm; off takes
+    /// them away. The GPU twin is in the land's shader.
+    #[test]
+    fn hoodoos_stand_in_fields() {
+        let f = fields(1);
+        let mut tall = 0;
+        let c = HOODOO_CELL;
+        for cz in (-10240 / c..10240 / c).step_by(7) {
+            for cx in (-10240 / c..10240 / c).step_by(7) {
+                let Some(s) = hoodoos::hoodoo(&f, cx, cz) else { continue };
+                let h = Here::new(&f, s.x * 16, s.z * 16);
+                let a = HOODOO_AREA.at(&h);
+                if a == 0 {
+                    continue;
+                }
+                assert!(h.temperature() >= q12(0.08), "hoodoo at {} {} where it is not warm", s.x, s.z);
+                let top = base_ground(&h);
+                hoodoos::set_on(false);
+                let under = base_ground(&h);
+                hoodoos::set_on(true);
+                assert!(top - under <= q4(HOODOO_HIGH as f64), "hoodoo at {} {}: {} high", s.x, s.z, (top - under) >> 4);
+                if a == ONE && top - under == s.high * 16 {
+                    tall += 1;
+                }
+            }
+        }
+        assert!(tall >= 5, "{tall} whole hoodoos in 20 km");
+        let wgsl = gpu::source();
+        assert!(wgsl.contains("fn bl_hoodoo") && wgsl.contains("BLS_HOODOOS_ON"), "no hoodoo twin on the GPU");
     }
 
     /// The volcanoes' twin on the GPU reads the same sites: their table words.

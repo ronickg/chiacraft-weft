@@ -91,6 +91,11 @@ pub fn register(r: &mut Registry) {
         .bool(true)
         .world();
     base_api::land::sea_stacks::in_game();
+    // Hoodoos (step 11): fields of thin rock spires in the dry badlands, on by default.
+    r.config(&base_api::land::hoodoos::HOODOOS)
+        .bool(true)
+        .world();
+    base_api::land::hoodoos::in_game();
     // Tags say what a biome is (spawning, decoration and mods ask these, not names).
     let (grass, foliage, water) = (&tints::GRASS, &tints::FOLIAGE, &tints::WATER);
     r.biome(&PLAINS)

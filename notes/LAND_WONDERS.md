@@ -219,6 +219,15 @@ table: a stack's middle never crosses its cell, so a column asks its own cell's 
 `base_ground`, `customs` and the GPU twin `bl_sea_stack`; setting `base:sea_stacks`. Later:
 arches through them (a decoration, as the landmarks' arches), seabirds.
 
+### 11. Hoodoos (built 12-15, code only, not run)
+
+Fields of thin spires in the dry, warm badlands (the mesas' climate, their own 700-block noise
+over 0.12), as Bryce Canyon's: one per 11-block cell kept at 0.55 by its hash (no table, as the
+sea stacks), its shaft 1 or 2 blocks in radius with a talus skirt a block wider and a third as
+high, 6 to 20 blocks over the ground under it, lower toward the field's edge. Their faces the
+steep faces' striped strata. In `base_ground`, `customs` and the GPU twin `bl_hoodoo`; setting
+`base:hoodoos`. Later: caps of a harder rock, the amphitheatres they stand in.
+
 ## Order and checks
 
 1. Volcano height + surface + crater lava + fountain/plume, settings; check
